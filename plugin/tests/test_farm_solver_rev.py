@@ -240,7 +240,17 @@ def _stub_old(farm):
     _stub_says_in_work_folder(farm, "none")
 
 
-def _queue(monkeypatch, status):
+def _isolated_client(monkeypatch, tmp_path):
+    """A farm home of its own with the client role on: the CLI refuses a client that is off, and without this
+    the test would read the farm state of whoever runs it (it passed on a machine with the farm enabled and
+    failed on CI)."""
+    monkeypatch.setenv("EMFDTD_FARM_HOME", str(tmp_path / "client-home"))
+    config.set_enabled("client", True)
+
+
+def _queue(monkeypatch, status, tmp_path):
+    _isolated_client(monkeypatch, tmp_path)
+
     async def fake_status(bundle, host, port):
         return status()
 
@@ -273,7 +283,7 @@ def _device(worker, rev, dirty, **extra):
 @when(parsers.parse("the queue shows a device with the revision {rev} and the dirty flag {dirty}"))
 def _queue_fake(ctx, monkeypatch, rev, dirty):
     dev = _device("box", _val(rev), _val(dirty))
-    ctx["queue"] = _queue(monkeypatch, lambda: {"jobs": [], "devices": [dev], "locks": []})
+    ctx["queue"] = _queue(monkeypatch, lambda: {"jobs": [], "devices": [dev], "locks": []}, ctx["tmp"])
 
 
 @then(parsers.parse('the device line ends with "{text}"'))
@@ -294,6 +304,7 @@ def _farm_devices(ctx, win):
 
 @when(parsers.parse("a job is submitted {how}"))
 def _submit(ctx, monkeypatch, capsys, how):
+    _isolated_client(monkeypatch, ctx["tmp"])
     sent = []
 
     async def fake_status(bundle, host, port):
