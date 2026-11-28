@@ -53,6 +53,11 @@ assert s["points"] == 5 and len(s["table"]) == 5
 assert abs(s["best"]["freq_hz"] - 2.4e9) < 1 and abs(s["best"]["db"] + 20.0) < 1e-6
 assert s["band_10db"] is None or s["band_10db"]["low_hz"] < 2.4e9 < s["band_10db"]["high_hz"]
 
+# The build identity a farm checks (scripts/solver_rev_check.py): one line, rev (12 hex or unknown) and dirty.
+import re
+line = subprocess.run([exe, "--build-info"], capture_output=True, text=True, check=True).stdout
+assert re.fullmatch(r"rev=([0-9a-f]{12}|unknown) dirty=[01]\n", line), repr(line)
+
 assert "error" in run("--run-info", os.path.join(scratch, "nope"), "--json", code=1)
 assert "error" in run(os.path.join(scratch, "no-such-snapshot.json"), "--json", code=1)
 print("cli_json_check: ok")

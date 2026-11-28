@@ -10,6 +10,22 @@ Feature: The agent starts and stops a real worker and says what it is doing
     Then every check passes
     And the certificate check says the coordinator accepted us
 
+  Scenario: Doctor says which build the solver is
+    When the user runs "agent doctor --json"
+    Then the check "build" passes saying "rev="
+
+  Scenario: Doctor fails a solver older than the build-info flag
+    Given the solver is older than the build-info flag
+    When the user runs "agent doctor --json"
+    Then the command fails
+    And the check "build" fails saying "no build info"
+    And that check has a fix
+
+  Scenario: Doctor passes a dirty solver build with a warning
+    Given the solver was built with uncommitted edits
+    When the user runs "agent doctor --json"
+    Then the check "build" passes saying "warning"
+
   Scenario: A certificate from another farm is rejected by the doctor
     Given the worker identity is replaced by one issued by a different farm
     When the user runs "agent doctor --json"

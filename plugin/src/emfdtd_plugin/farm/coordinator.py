@@ -13,7 +13,7 @@ import re
 import ssl
 import time
 
-from . import audit, config, gpulock, jobs, pki, policy, procs, protocol, store
+from . import audit, config, gpulock, jobs, pki, policy, procs, protocol, solver_rev, store
 from .scheduler import Scheduler, SchedulerError
 
 READ_TIMEOUT = 30.0
@@ -394,6 +394,12 @@ class Coordinator:
             if not re.match(r"^[0-9a-f]{4,32}$", d["uuid"]):
                 continue
             mem, speed = d.get("memory_bytes"), d.get("mcells_per_s")
+            # an older worker sends neither field: kept as None, "does not report its build"
+            rev, dirty = (
+                solver_rev.clean_wire(d["solver_rev"], d.get("solver_dirty"))
+                if "solver_rev" in d
+                else (None, None)
+            )
             out.append(
                 {
                     "uuid": d["uuid"],
@@ -401,6 +407,8 @@ class Coordinator:
                     "driver": str(d.get("driver", ""))[:80],
                     "memory_bytes": mem if isinstance(mem, int) and not isinstance(mem, bool) else 0,
                     "mcells_per_s": float(speed) if isinstance(speed, (int, float)) else 0.0,
+                    "solver_rev": rev,
+                    "solver_dirty": dirty,
                     "ok": True,
                 }
             )

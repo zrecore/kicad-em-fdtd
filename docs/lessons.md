@@ -95,3 +95,15 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     that prints the smallest cell AT those places and not only overall; a setting that does not change the result is
     first suspected of not being applied where it matters. *Enforced:* `docs/trust.md` convergence rows must name the
     cell size at the edges; the planned `refine_copper_edges` setting (docs/PLAN.md) puts the refinement in the product.
+
+
+19. **A farm worker ran a day-old solver and nothing noticed (2026-11-28).** The Mac agent runs a pinned copy of the
+    solver (`out/antennas/bin/emfdtd_antenna`, copied once on 27 November). It missed the lateral-growth fix and the
+    new `refine_copper_edges_mm` setting, so farm jobs on the Mac used a different mesh from local runs and a job using
+    the new setting failed with "setting ... is not allowed"; the worker also caches its solver's settings list, so even
+    a restart is not enough if the binary is old. *Rule:* a solver says which commit it came from, and every place that
+    uses one asserts it is current. *Enforced:* `emfdtd --build-info` (`cmake/BuildRev.cmake`, every run's `summary.txt`
+    has `solver build:`), `scripts/solver_rev_check.py` (run by `scripts/check.sh`: the local builds and the agent's
+    pinned solver, which must be clean and current), `agent doctor` (the solver must report a build), the worker's
+    report to the coordinator (`queue` shows `solver REV`), and `submit` refusing a job pinned to a stale or
+    non-reporting device unless `--allow-old-solver`.

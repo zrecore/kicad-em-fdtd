@@ -26,6 +26,7 @@
 #include <unistd.h>
 #endif
 
+#include "app/build_info.hpp"
 #include "app/checkpoint.hpp"
 #include "app/cli_json.hpp"
 #include "app/field_recorder.hpp"
@@ -89,6 +90,7 @@ void usage() {
       "wifi)\n"
       "  --set KEY=VALUE          change any setting (repeatable); --list-settings shows them\n"
       "  --version                print the version (semver) and exit\n"
+      "  --build-info             print the git revision this binary was built from (rev=... dirty=0|1)\n"
       "  --list-settings          print every setting with its default, tier and help, then exit\n"
       "  --include REF[,REF...]   model only these footprints (default: the whole board)\n"
       "  --body-label REF=TEXT    note printed with that body (for example how well it matches a datasheet)\n"
@@ -328,6 +330,11 @@ int main(int argc, char** argv) {
         emitJson(app::clijson::error(FDTD_VERSION, e.what()));
         return 1;
       }
+    }
+    if (std::string(argv[1]) ==
+        "--build-info") { // one line, read by scripts/solver_rev_check.py and the farm
+      std::printf("%s\n", app::buildInfoLine().c_str());
+      return 0;
     }
     if (std::string(argv[1]) == "--version") {
       std::printf("emfdtd %s\n", FDTD_VERSION);

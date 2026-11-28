@@ -11,7 +11,7 @@ import ssl
 import sys
 from pathlib import Path
 
-from . import agent, client, config, enroll, estimate, jobs, local_worker, pki, policy
+from . import agent, client, config, enroll, estimate, jobs, local_worker, pki, policy, solver_rev
 
 CONSEQUENCE = {
     "client": (
@@ -214,6 +214,12 @@ def _parser():
         help="send the job only to this worker (and a GPU whose name contains GPU), for example mac-m1",
     )
     s.add_argument(
+        "--allow-old-solver",
+        action="store_true",
+        help="send the job even to a pinned device whose solver is not the build of this checkout "
+        "(or does not report its build)",
+    )
+    s.add_argument(
         "--no-estimate",
         action="store_true",
         help="do not ask the local solver for a dry run (the estimate keeps a long job off a worker "
@@ -293,6 +299,31 @@ def _spec(args):
     if getattr(args, "keep_fields", False):
         spec["keep_fields"] = True
     return spec
+
+
+def _solver_gate(bundle, host, port, args):
+    """Before a submit: compare the online devices the job could run on with the last solver change of this
+    checkout. A job pinned to a device whose solver is not current is refused (unless --allow-old-solver);
+    an unpinned job only warns. Skipped silently where there is no checkout or no git. Returns 1 to refuse."""
+    repo = solver_rev.default_repo()
+    latest = solver_rev.latest_solver_commit(repo) if repo else None
+    if latest is None:
+        return 0
+    try:
+        devices = _run(client.status(bundle, host, port))["devices"]
+    except (client.ClientError, OSError, KeyError):
+        return 0  # the submit itself reports a farm that cannot be reached
+    pin = getattr(args, "device", None)
+    refusals, warnings = solver_rev.judge_devices(devices, pin, latest, repo=str(repo))
+    for text in warnings:
+        print(text, file=sys.stderr)
+    if refusals and args.allow_old_solver:
+        for text in refusals:
+            print(f"warning: {text} (sent anyway: --allow-old-solver)", file=sys.stderr)
+        return 0
+    for text in refusals:
+        print(f"error: {text}; or send it anyway with --allow-old-solver", file=sys.stderr)
+    return 1 if refusals else 0
 
 
 def _run(coro):
@@ -632,7 +663,11 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             return 0
         say("devices:")
         for d in st["devices"]:
-            say(f"  {d['worker']:<14} {d['name']:<28} {d['state']:<8} {d['mcells_per_s']:.0f} Mcells/s")
+            build = solver_rev.label(d.get("solver_rev"), d.get("solver_dirty"))
+            say(
+                f"  {d['worker']:<14} {d['name']:<28} {d['state']:<8} {d['mcells_per_s']:.0f} Mcells/s"
+                f"  {build}"
+            )
         for lk in st.get("locks", []):
             waiting = f", {len(lk['waiting'])} waiting" if lk["waiting"] else ""
             say(f"  lock {lk['lock']}: held by {lk['holder'] or 'nobody'} for {lk['held_s']:.0f} s{waiting}")
@@ -692,6 +727,8 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             say(path)
         return 0
     # submit
+    if _solver_gate(bundle, host, port, args):
+        return 1
     spec = _spec(args)
     specs, group = [spec], None
     if args.sweep:

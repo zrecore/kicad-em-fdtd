@@ -5,6 +5,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (a solver says which commit it was built from; the farm checks it)
+- `emfdtd --build-info` prints `rev=<12 hex> dirty=<0|1>`; every run's `summary.txt` has a `solver build:` line. `scripts/solver_rev_check.py` (run by `scripts/check.sh`) fails when a local build or the farm agent's pinned solver predates the last solver change; `agent doctor` requires the solver to report a build; workers report it and `queue` shows it; `submit` refuses a job pinned to a stale or non-reporting device unless `--allow-old-solver`. A stale pinned solver had run farm jobs for a day (`docs/lessons.md` 19).
+
 ### Added (fine cells at open copper ends, on by default)
 - Setting `refine_copper_edges_mm` (advanced, Mesh; default 0.12; 0 is off, and a run then prints a WARNING naming the accuracy cost): puts 3 mm deep boxes of this cell at each open end of the copper a port feeds (a patch's four edges), where a coarse cell reads the resonance low. On the 60 mm air patch 0.12 mm moves the resonance from 4.5561 to 4.6728 GHz (openEMS 4.6899) at 18 times the cells, so default runs of boards with open copper ends now carry more cells and take longer than before. The run notes list each box. Implementation: `board::suggestCopperEnds`.
 

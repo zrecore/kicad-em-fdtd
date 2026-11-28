@@ -454,6 +454,26 @@ other tools, wrap the solver in your own lock with `--lock-command`, for example
   RTX and an Apple M1 Pro GPU to 4e-7 in S11 (the same resonance to four digits); MoltenVK and KosmicKrisp agree to
   3e-8.
 
+## Is the solver the right build?
+
+A worker runs whatever solver binary its `agent.json` points at, and that binary does not update itself. Every
+build records the git commit it came from: `emfdtd --build-info` prints `rev=<12 hex> dirty=<0|1>` (dirty: tracked
+files under `src apps data shaders cmake CMakeLists.txt VERSION` differed from the commit), and each run's
+`summary.txt` has a `solver build:` line, so a result says which solver made it. A solver is **current** when it was
+built from the last commit that changed those paths, or a later one (`scripts/solver_rev_check.py` works that out
+with `git log` and `git merge-base --is-ancestor`). It is checked in these places:
+
+| Where | What it asserts |
+|---|---|
+| `scripts/check.sh` (also `--fast`) | `build/ci` and `build/release` are current (dirty allowed: uncommitted edits being tested); the agent's pinned solver is current and clean, or the whole check fails with the command that fixes it |
+| `emfdtd-farm agent doctor` | the solver reports a build (an older binary without `--build-info` fails the check); a dirty one passes with a warning. The worker has no checkout, so it cannot judge currency |
+| the worker's hello | each device carries `solver_rev` and `solver_dirty`; `emfdtd-farm queue` shows `solver REV`, `(dirty)` or `unknown` |
+| `emfdtd-farm submit` | a job pinned (`--device`) to a device whose solver is stale, dirty or does not report is refused with the reason, unless `--allow-old-solver` (for reproducing an old result on purpose); an unpinned job gets one warning line per such device. Skipped when the submitting machine has no checkout |
+
+To update a solver after a solver commit: build it from a clean tree (`cmake --build --preset release`), copy it
+over the path in `agent.json` (copy to a new name and `mv`, so a running copy is not overwritten), and restart the
+agent (`agent restart`: the worker caches its solver's settings list for its lifetime).
+
 ## Troubleshooting
 
 - *cannot enable: this Python has no TLS 1.3*: use a newer Python (see Requirements).

@@ -5,6 +5,7 @@ writes the results folder. Behaviour switches come from the snapshot file's "stu
 
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -19,6 +20,28 @@ if args[:1] == ["--list-devices"]:
     print(
         "2  Old GPU  uuid 0000000000000000000000000000cafe  discrete  1.0 GiB  vulkan 1.1  driver Old  (below Vulkan 1.2: not usable)"
     )
+    sys.exit(0)
+if args[:1] == ["--build-info"]:
+    # STUB_BUILD_INFO overrides the line ("none": an older solver that does not know the flag)
+    # (a worker scrubs the environment: it can set the same text in ./stub-build-info of its work folder)
+    fake = os.environ.get("STUB_BUILD_INFO")
+    if os.path.isfile("stub-build-info"):
+        fake = open("stub-build-info").read().strip()
+    if fake == "none":
+        print("usage: stub_solver [--checkpoint-dir DIR [--resume]] ...")
+        sys.exit(2)
+    if fake is None:  # the checkout's own HEAD, so the stub counts as a current solver
+        try:
+            head = subprocess.run(
+                ["git", "rev-parse", "--short=12", "HEAD"],
+                capture_output=True,
+                text=True,
+                cwd=os.path.dirname(os.path.abspath(__file__)),
+            )
+            fake = f"rev={head.stdout.strip() or 'unknown'} dirty=0"
+        except OSError:
+            fake = "rev=unknown dirty=0"
+    print(fake)
     sys.exit(0)
 if args[:1] == ["--version"]:
     print("emfdtd stub 0.0.0")

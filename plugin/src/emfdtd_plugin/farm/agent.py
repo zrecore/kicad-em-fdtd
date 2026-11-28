@@ -21,7 +21,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import autostart, config, enroll, jobs, pki
+from . import autostart, config, enroll, jobs, pki, solver_rev
 
 TOOL = Path(__file__).resolve().parents[3] / "tools" / "emfdtd_farm.py"
 STATUS_FRESH_S = 45.0  # a worker that has not touched its status file for this long is hung or gone
@@ -49,6 +49,7 @@ CHECK_TITLES = {
     "coordinator": "The coordinator is reachable",
     "certificate": "The coordinator accepts our certificate",
     "solver": "The solver runs",
+    "build": "The solver says which build it is",
     "settings": "The solver lists its settings",
     "devices": "The GPUs to offer are recorded",
     "workdir": "The work folder is writable and has room",
@@ -514,6 +515,24 @@ async def _probe(host, port, bundle, timeout=5.0):
         writer.close()
 
 
+def _build_check(solver):
+    """The solver must identify its build (`--build-info`). The agent has no git checkout, so it cannot judge
+    whether it is current: `scripts/solver_rev_check.py --agent` and `submit` do (they have the repo)."""
+    code, out = _solver_check(solver, "--build-info")
+    rev, dirty = solver_rev.parse_build_info(out) if code == 0 else (None, None)
+    if rev is None:
+        return _check(
+            "build",
+            False,
+            "the solver has no build info (older than the build-info flag): rebuild it",
+            "rebuild emfdtd from the current sources and point `agent configure --solver` at it",
+        )
+    text = f"rev={rev} dirty={int(dirty)}"
+    if dirty:
+        text += " (warning: built with uncommitted edits; farm results cannot be traced to a commit)"
+    return _check("build", True, text, "")
+
+
 def _solver_check(solver, flag):
     """Run `solver FLAG` (never a Vulkan call): (exit code, output)."""
     return _run([solver, flag], timeout=30)
@@ -606,7 +625,7 @@ def doctor():
         "(--no-lock | --lock-command CMD | --turn-from-coordinator)"
     )
     if cfg is None:
-        for cid in ("solver", "settings", "devices", "workdir"):
+        for cid in ("solver", "build", "settings", "devices", "workdir"):
             checks.append(_check(cid, False, f"not checked: {cfg_error}", fix_cfg))
         checks.append(_check("config", False, cfg_error, fix_cfg))
         return {"ok": False, "checks": checks}
@@ -621,6 +640,7 @@ def doctor():
             "build or install emfdtd for this machine and point `agent configure --solver` at it",
         )
     )
+    checks.append(_build_check(cfg["solver"]))
     code, out = _solver_check(cfg["solver"], "--list-settings")
     names = jobs.parse_list_settings(out) if code == 0 else {}
     checks.append(

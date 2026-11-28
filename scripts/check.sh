@@ -38,6 +38,13 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" sh -ec '
 '
 if [ "$GPU" = 1 ]; then "$LOCK" nice -n 10 ctest --preset ci -L gpu; fi
 
+# A binary built from older sources than the last solver change must not pass for a healthy tree (a stale pinned
+# farm solver once ran jobs for a day). The local binaries may be dirty (uncommitted edits are being tested); the
+# farm agent's pinned solver may not, and a stale one fails with the command that fixes it. Cheap: runs under
+# --fast too. See scripts/solver_rev_check.py.
+python3 scripts/solver_rev_check.py --allow-dirty build/ci/apps/emfdtd/emfdtd build/release/apps/emfdtd/emfdtd
+python3 scripts/solver_rev_check.py --agent
+
 # clang-tidy: always, except in --fast when no C++ file under src/ or apps/ differs from origin/main (committed,
 # uncommitted or new): a push that adds a tidy finding fails CI (the ratchet), and --fast hid it once.
 TIDY=1

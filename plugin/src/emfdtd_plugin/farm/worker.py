@@ -17,7 +17,7 @@ import statistics
 import time
 from pathlib import Path
 
-from . import jobs, pki, policy, procs, protocol, store
+from . import jobs, pki, policy, procs, protocol, solver_rev, store
 
 DEVICE_LINE = re.compile(
     r"^(?P<index>\d+|-)\s{2}(?P<name>.+?)\s{2}uuid (?P<uuid>[0-9a-f]*)\s{2}(?P<kind>\S+)\s{2}"
@@ -163,6 +163,7 @@ class Worker:
         self.bad_devices = set()  # devices the last pre-job check did not find
         self.bundle, self.host, self.port = bundle, host, port
         self.solver = str(solver)
+        self.build = ("unknown", False)  # (rev, dirty) of the solver, set by probe_build
         self.work_root = Path(work_root)
         self.allow = list(allow)
         self.lock_command = list(lock_command)
@@ -329,6 +330,13 @@ class Worker:
             self.checkpoint = False
             self._status(last_error="the solver has no --checkpoint-dir: jobs run without checkpoints")
 
+    async def probe_build(self):
+        """Which build the solver is (`--build-info`, no GPU call): reported with every device so that a stale
+        solver shows in `queue` and `submit`. An older solver has no such flag: it reports "unknown"."""
+        code, text = await self._capture("--build-info")
+        rev, dirty = solver_rev.parse_build_info(text) if code == 0 else (None, None)
+        self.build = (rev or "unknown", bool(dirty))
+
     async def tiers(self):
         if self._tiers is None:
             code, text = await self._capture("--list-settings")
@@ -373,6 +381,8 @@ class Worker:
                 "driver": d["driver"],
                 "memory_bytes": d["memory_bytes"],
                 "mcells_per_s": self._speed.get(d["uuid"], 0.0),
+                "solver_rev": self.build[0],
+                "solver_dirty": self.build[1],
             }
             for d in devs
         ]
@@ -520,6 +530,7 @@ class Worker:
         beat = dog = None
         try:
             await self.probe_checkpoint()
+            await self.probe_build()
             devs = await self.devices_for_hello()
             self.sweep_jobs()  # before the hello lists what is held: nothing past its retention is reported
             hello = {

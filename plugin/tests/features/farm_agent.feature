@@ -43,7 +43,7 @@ Feature: A person configures, checks and inspects the farm agent without an assi
     Given a clean farm home
     When the user runs "agent doctor --json"
     Then the command fails
-    And the report has the checks tls13, role, identity, coordinator, certificate, solver, settings, devices, workdir, config in that order
+    And the report has the checks tls13, role, identity, coordinator, certificate, solver, build, settings, devices, workdir, config in that order
     And every failing check has a title, a detail and a one-line fix
 
   Scenario: Status of an agent that is not running has the fixed shape

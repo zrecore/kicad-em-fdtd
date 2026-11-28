@@ -1,5 +1,7 @@
 #include "app/results.hpp"
 
+#include "app/build_info.hpp"
+
 #include <cstdlib>
 #include <fstream>
 
@@ -32,6 +34,7 @@ void writeResults(const fs::path& runDir, const fs::path& snapshotFile, const bo
       << " GHz\n"
       << "grid: " << g.cells(fdtd::X) << " x " << g.cells(fdtd::Y) << " x " << g.cells(fdtd::Z)
       << " cells, smallest cell " << estimate.smallestCell * 1e3 << " mm\n"
+      << "solver build: " << buildInfoLine() << "\n"
       << "steps: " << result.steps << ", time step " << result.dt * 1e12 << " ps, backend " << backendName
       << "\n";
   for (const std::string& key : settings.modifiedKeys())

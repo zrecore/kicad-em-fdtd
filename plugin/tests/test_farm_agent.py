@@ -190,8 +190,8 @@ def _fails(ctx):
 
 
 @then(
-    "the report has the checks tls13, role, identity, coordinator, certificate, solver, settings, devices, "
-    "workdir, config in that order"
+    "the report has the checks tls13, role, identity, coordinator, certificate, solver, build, settings, "
+    "devices, workdir, config in that order"
 )
 def _ids(ctx):
     report = _json(ctx["out"])
@@ -204,6 +204,7 @@ def _ids(ctx):
         "coordinator",
         "certificate",
         "solver",
+        "build",
         "settings",
         "devices",
         "workdir",
@@ -400,6 +401,22 @@ def _cert_ok(ctx):
 def _check_fails(ctx, cid, text):
     check = {c["id"]: c for c in _json(ctx["out"])["checks"]}[cid]
     assert check["ok"] is False and text in check["detail"], check
+
+
+@given("the solver is older than the build-info flag")
+def _old_solver(monkeypatch):
+    monkeypatch.setenv("STUB_BUILD_INFO", "none")
+
+
+@given("the solver was built with uncommitted edits")
+def _dirty_solver(monkeypatch):
+    monkeypatch.setenv("STUB_BUILD_INFO", "rev=0123456789ab dirty=1")
+
+
+@then(parsers.parse('the check "{cid}" passes saying "{text}"'))
+def _check_passes(ctx, cid, text):
+    check = {c["id"]: c for c in _json(ctx["out"])["checks"]}[cid]
+    assert check["ok"] is True and text in check["detail"], check
 
 
 @when("the user starts the agent")

@@ -116,6 +116,11 @@ SCENARIO("A sweep runs one point per value, keeps each S11 and each results fold
         const std::string text((std::istreambuf_iterator<char>(f)), {});
         REQUIRE_THAT(text, ContainsSubstring("changed from default: sweep_points"));
       }
+      AND_THEN("the point's summary names the solver build that made it") {
+        std::ifstream f(pts[0].dir / "summary.txt");
+        const std::string text((std::istreambuf_iterator<char>(f)), {});
+        REQUIRE_THAT(text, ContainsSubstring("solver build: rev="));
+      }
     }
   }
 }

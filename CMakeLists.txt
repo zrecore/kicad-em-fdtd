@@ -102,6 +102,14 @@ target_link_libraries(imgui_vulkan PUBLIC Vulkan::Vulkan)
 configure_file(src/version.hpp.in ${CMAKE_BINARY_DIR}/generated/version.hpp @ONLY)
 add_library(fdtd_version INTERFACE)
 target_include_directories(fdtd_version INTERFACE ${CMAKE_BINARY_DIR}/generated)
+# The git revision of the build, refreshed at every build (not only at configure): a binary says which commit
+# it came from (emfdtd --build-info, the run summary), so a stale solver on a farm worker can be caught.
+add_custom_target(build_rev ALL
+  COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${CMAKE_BINARY_DIR}/generated/build_rev.hpp
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildRev.cmake
+  BYPRODUCTS ${CMAKE_BINARY_DIR}/generated/build_rev.hpp
+  COMMENT "Recording the git revision of this build")
+add_dependencies(fdtd_version build_rev)
 
 add_subdirectory(src/fdtd)
 add_subdirectory(src/board)
