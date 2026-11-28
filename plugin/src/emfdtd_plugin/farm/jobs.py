@@ -15,7 +15,9 @@ BODY_TREATMENT = re.compile(r"^(ignore|metal|dielectric:[0-9.]+(:[0-9.]+)?)$")
 DEVICE = re.compile(r"^[0-9a-fA-F]{4,32}$|^[0-9]{1,3}$")
 PIN = re.compile(r"^[A-Za-z0-9_.-]{1,40}(:[A-Za-z0-9 _.+-]{1,60})?$")
 # Fields the scheduler uses and the worker never sees (an older worker would refuse an unknown field)
-SCHEDULING_HINTS = ("estimate", "pin")
+SCHEDULING_HINTS = ("estimate", "pin", "solver_revs")
+REV = re.compile(r"^[0-9a-f]{4,40}$")
+MAX_SOLVER_REVS = 16
 MAX_CELLS = 5e9
 MAX_ESTIMATE_STEPS = 1e8
 
@@ -123,7 +125,18 @@ def validate(spec, tiers, limits):  # noqa: C901  (complexity ratchet: split whe
         out["estimate"] = _estimate(spec["estimate"])
     if "pin" in spec:
         out["pin"] = _word(spec["pin"], "pin", PIN)
+    if "solver_revs" in spec:
+        out["solver_revs"] = _solver_revs(spec["solver_revs"])
     return out
+
+
+def _solver_revs(value):
+    """The solver revisions the job may run on (a scheduling hint): 1 to 16 hex revisions, 4 to 40 digits."""
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_SOLVER_REVS:
+        raise JobError(f"solver_revs is a list of 1 to {MAX_SOLVER_REVS} revisions")
+    if not all(isinstance(r, str) and REV.match(r) for r in value):
+        raise JobError("solver_revs holds a value that is not a revision")
+    return list(value)
 
 
 def _estimate(value):

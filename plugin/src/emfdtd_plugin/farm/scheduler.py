@@ -445,7 +445,12 @@ class Scheduler:
                 self._groups[job.group] = self.device_class(dev)
             offers.append((job, worker, uuid_))
         for job in self.jobs.values():
-            if job.state == "queued" and (job.spec.get("estimate") or job.spec.get("pin") or job.hold_worker):
+            if job.state == "queued" and (
+                job.spec.get("estimate")
+                or job.spec.get("pin")
+                or job.spec.get("solver_revs")
+                or job.hold_worker
+            ):
                 why = self._wait_reason(job)
                 if why:
                     job.reason = job._waiting = why
@@ -465,25 +470,12 @@ class Scheduler:
                 text += f"; starts again from step 0 on any worker after {self.hold_s / 60:g} min"
             return text
         if pin_worker:
-            w = self.workers.get(pin_worker)
-            if not w or not w["online"]:
-                return f"waiting for {pin_worker} (not connected)"
-            devs = [d for d in w["devices"].values() if self._device_matches(d, pin_device)]
-            if not devs:
-                return f"{pin_worker} has no device matching '{pin_device}'"
-            ok = [d for d in devs if self._fits(job, w, d)]
-            if not ok:
-                if not any(self._fits_memory(job, d) for d in devs):
-                    return self._memory_reason(job, devs, f"'{pin_device or pin_worker}'")
-                need = min((n for n in (self._need_seconds(job, d) for d in devs) if n), default=None)
-                ceiling = self._ceiling(w)
-                if need and ceiling:
-                    return f"needs about {round(need / 60)} min but {pin_worker} allows {ceiling:g}"
-                return f"waiting for {pin_worker} (busy)"
-            return f"waiting for {pin_worker} (busy)"
+            return self._pinned_reason(job, pin_worker, pin_device)
         online = {n: w for n, w in self.workers.items() if w["online"]}
         if not online:
             return "no worker is online"
+        if not any(self._solver_ok(job, d) for w in online.values() for d in w["devices"].values()):
+            return self._solver_reason(job)
         fitting = [n for n, w in online.items() if any(self._fits(job, w, d) for d in w["devices"].values())]
         if fitting:
             return "waiting for " + " or ".join(fitting) + " (busy)"
@@ -498,6 +490,42 @@ class Scheduler:
         if need and allow:
             return f"needs about {round(need / 60)} min; the online workers allow " + " and ".join(allow)
         return ""
+
+    def _pinned_reason(self, job, pin_worker, pin_device):
+        w = self.workers.get(pin_worker)
+        if not w or not w["online"]:
+            return f"waiting for {pin_worker} (not connected)"
+        devs = [d for d in w["devices"].values() if self._device_matches(d, pin_device)]
+        if not devs:
+            return f"{pin_worker} has no device matching '{pin_device}'"
+        if not any(self._solver_ok(job, d) for d in devs):
+            return self._solver_reason(job)
+        ok = [d for d in devs if self._fits(job, w, d)]
+        if not ok:
+            if not any(self._fits_memory(job, d) for d in devs):
+                return self._memory_reason(job, devs, f"'{pin_device or pin_worker}'")
+            need = min((n for n in (self._need_seconds(job, d) for d in devs) if n), default=None)
+            ceiling = self._ceiling(w)
+            if need and ceiling:
+                return f"needs about {round(need / 60)} min but {pin_worker} allows {ceiling:g}"
+            return f"waiting for {pin_worker} (busy)"
+        return f"waiting for {pin_worker} (busy)"
+
+    @staticmethod
+    def _solver_ok(job, dev):
+        """False when the job names the solver revisions it accepts and this device's solver is not one of
+        them (a device that reports no revision is not). A job without the hint runs anywhere."""
+        revs = job.spec.get("solver_revs")
+        return not revs or dev.get("solver_rev") in revs
+
+    @staticmethod
+    def _solver_reason(job):
+        return (
+            "waiting for a device whose solver is one of: "
+            + ", ".join(job.spec["solver_revs"])
+            + " (a device that updated since you submitted needs the job submitted again, "
+            "or submit with --allow-old-solver)"
+        )
 
     @staticmethod
     def _ceiling(w):
@@ -579,6 +607,8 @@ class Scheduler:
                 if not free or (pinned is not None and self.device_class(d) != pinned):
                     continue
                 if not self._device_matches(d, pin_device) or (not job.resume and not self._fits(job, w, d)):
+                    continue
+                if not job.hold_worker and not self._solver_ok(job, d):
                     continue
                 slots.append((d.get("mcells_per_s", 0.0), name, uuid_))
         slots.sort(key=lambda s: (-s[0], s[1], s[2]))  # fastest first, then by name for a stable order
@@ -740,6 +770,8 @@ class Scheduler:
                         # None: the worker did not say (an older worker)
                         "solver_rev": d.get("solver_rev"),
                         "solver_dirty": d.get("solver_dirty"),
+                        "agent_rev": d.get("agent_rev"),
+                        "agent_dirty": d.get("agent_dirty"),
                         "ceiling_minutes": self._ceiling(w),  # None: the worker has not said (an old worker)
                         "state": "offline" if not w["online"] else "busy" if d.get("busy") else "idle",
                         "ok": d.get("ok", True),

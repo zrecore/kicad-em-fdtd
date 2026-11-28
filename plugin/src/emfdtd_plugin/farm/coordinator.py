@@ -325,7 +325,7 @@ class Coordinator:
             await self._send(writer, {"type": "refused", "reason": "the worker's solver data differs"})
             return
         name = ident[1]
-        devices = self._clean_devices(hello["devices"])
+        devices = self._clean_devices(hello["devices"], self._clean_agent(hello))
         old = self.sessions.pop(name, None)
         if old:
             old.close()
@@ -386,7 +386,14 @@ class Coordinator:
         return out
 
     @staticmethod
-    def _clean_devices(raw):
+    def _clean_agent(hello):
+        """(rev, dirty) of the worker's agent bundle; (None, None) from a worker that does not say."""
+        if "agent_rev" not in hello:
+            return None, None
+        return solver_rev.clean_agent_wire(hello["agent_rev"], hello.get("agent_dirty"))
+
+    @staticmethod
+    def _clean_devices(raw, agent=(None, None)):
         out = []
         for d in raw[:16]:
             if not (isinstance(d, dict) and isinstance(d.get("uuid"), str)):
@@ -409,6 +416,8 @@ class Coordinator:
                     "mcells_per_s": float(speed) if isinstance(speed, (int, float)) else 0.0,
                     "solver_rev": rev,
                     "solver_dirty": dirty,
+                    "agent_rev": agent[0],
+                    "agent_dirty": agent[1],
                     "ok": True,
                 }
             )

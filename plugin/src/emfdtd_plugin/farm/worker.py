@@ -164,6 +164,8 @@ class Worker:
         self.bundle, self.host, self.port = bundle, host, port
         self.solver = str(solver)
         self.build = ("unknown", False)  # (rev, dirty) of the solver, set by probe_build
+        self.agent = solver_rev.agent_build()  # (rev, dirty) of this agent bundle ("source": a checkout)
+        self._solver_stamp = None  # (mtime_ns, size) of the solver file when its settings were last read
         self.work_root = Path(work_root)
         self.allow = list(allow)
         self.lock_command = list(lock_command)
@@ -333,11 +335,32 @@ class Worker:
     async def probe_build(self):
         """Which build the solver is (`--build-info`, no GPU call): reported with every device so that a stale
         solver shows in `queue` and `submit`. An older solver has no such flag: it reports "unknown"."""
+        self._solver_stamp = self._stat_solver()
         code, text = await self._capture("--build-info")
         rev, dirty = solver_rev.parse_build_info(text) if code == 0 else (None, None)
         self.build = (rev or "unknown", bool(dirty))
 
+    def _stat_solver(self):
+        try:
+            st = os.stat(self.solver)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    async def _refresh_if_replaced(self):
+        """A solver binary replaced while the agent runs knows other settings and says another build: forget
+        what was read from the old one (one stat per job)."""
+        stamp = self._stat_solver()
+        if stamp == self._solver_stamp:
+            return
+        replaced = self._solver_stamp is not None
+        self._tiers = None
+        self._solver_stamp = stamp
+        if replaced:
+            await self.probe_build()
+
     async def tiers(self):
+        await self._refresh_if_replaced()
         if self._tiers is None:
             code, text = await self._capture("--list-settings")
             if code != 0:
@@ -543,6 +566,8 @@ class Worker:
                 "watchdog_s": self.watchdog_s,
                 # the longest job this worker will run: lets the coordinator keep a longer job away from it
                 "limits": {"max_minutes": self.caps["max_minutes"]},
+                "agent_rev": self.agent[0],
+                "agent_dirty": self.agent[1],
                 # this worker can pause a job at a checkpoint and resume it (an older worker says nothing)
                 "features": ["checkpoint"] if self.checkpoint else [],
                 "checkpoints": self.held_checkpoints() if self.checkpoint else [],

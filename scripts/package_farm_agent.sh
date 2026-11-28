@@ -27,6 +27,12 @@ cp plugin/tools/emfdtd_farm.py plugin/tools/emfdtd-farm "$STAGE/tools/"
 sed 's/\r$//; s/$/\r/' plugin/tools/emfdtd-farm.cmd >"$STAGE/tools/emfdtd-farm.cmd"
 cp docs/farm.md docs/farm-setup.md "$STAGE/docs/"
 cp LICENSE "$STAGE/"
+# Which commit the bundle was built from, so a worker can report it and `submit` can warn about an old agent.
+# dirty=1: tracked changes under plugin/ or the farm docs differ from HEAD.
+BUNDLE_REV=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+if [ "$BUNDLE_REV" = unknown ]; then fail "cannot tell the commit (not a git checkout): the bundle must say where it came from"; fi
+if git diff --quiet HEAD -- plugin docs/farm.md docs/farm-setup.md 2>/dev/null; then BUNDLE_DIRTY=0; else BUNDLE_DIRTY=1; fi
+echo "rev=$BUNDLE_REV dirty=$BUNDLE_DIRTY" >"$STAGE/BUNDLE_INFO"
 cat >"$STAGE/emfdtd-farm" <<'SH'
 #!/bin/sh
 exec "$(cd "$(dirname "$0")" && pwd)/tools/emfdtd-farm" "$@"
@@ -64,8 +70,10 @@ HOME_DIR=$(cd "$DIST/verify-home" && pwd)
 
 (cd "$B" && if command -v sha256sum >/dev/null 2>&1; then sha256sum -c SHA256SUMS >/dev/null; else shasum -a 256 -c SHA256SUMS >/dev/null; fi) \
   || fail "SHA256SUMS does not match the unpacked files"
+[ -f "$B/BUNDLE_INFO" ] || fail "the bundle has no BUNDLE_INFO"
+grep -E -q '^rev=[0-9a-f]{4,40} dirty=[01]$' "$B/BUNDLE_INFO" || fail "BUNDLE_INFO is not 'rev=<hex> dirty=<0|1>': $(cat "$B/BUNDLE_INFO")"
 # only the intended files, nothing else
-EXTRA=$(cd "$B" && find . -type f | sed 's#^\./##' | grep -v -E '^(SHA256SUMS|LICENSE|README-FIRST\.txt|emfdtd-farm|emfdtd-farm\.cmd|docs/farm\.md|docs/farm-setup\.md|tools/emfdtd_farm\.py|tools/emfdtd-farm|tools/emfdtd-farm\.cmd|src/emfdtd_plugin/__init__\.py|src/emfdtd_plugin/farm/[a-z_]+\.py|src/emfdtd_plugin/farm/gui/[a-z_]+\.py)$' || true)
+EXTRA=$(cd "$B" && find . -type f | sed 's#^\./##' | grep -v -E '^(SHA256SUMS|LICENSE|BUNDLE_INFO|README-FIRST\.txt|emfdtd-farm|emfdtd-farm\.cmd|docs/farm\.md|docs/farm-setup\.md|tools/emfdtd_farm\.py|tools/emfdtd-farm|tools/emfdtd-farm\.cmd|src/emfdtd_plugin/__init__\.py|src/emfdtd_plugin/farm/[a-z_]+\.py|src/emfdtd_plugin/farm/gui/[a-z_]+\.py)$' || true)
 [ -z "$EXTRA" ] || fail "unexpected files in the bundle: $EXTRA"
 if find "$B" -name __pycache__ | grep -q .; then fail "the bundle contains __pycache__"; fi
 
@@ -112,6 +120,14 @@ except RuntimeError:
     pass  # no solver known and no launcher: a clean, catchable failure
 print('every farm module imports; the bundle has no launcher and says so cleanly')
 " || fail "a farm module does not import from the bundle, or default_solver crashes without the launcher"
+EXPECT=$(sed 's/ dirty=.*//; s/^rev=//' "$B/BUNDLE_INFO")
+GOT=$(env -u PYTHONPATH "$PY" -I -c "
+import sys
+sys.path.insert(0, r'$B/src')
+from emfdtd_plugin.farm import solver_rev
+print(solver_rev.agent_build()[0])
+") || fail "the bundle cannot read its BUNDLE_INFO"
+[ "$GOT" = "$EXPECT" ] || fail "the bundle reads agent rev '$GOT', BUNDLE_INFO says '$EXPECT'"
 OUT=$(env -u PYTHONPATH EMFDTD_FARM_HOME="$HOME_DIR" "$B/emfdtd-farm" status) || fail "emfdtd-farm status failed"
 echo "$OUT" | grep -q "farm state folder: $HOME_DIR" || fail "status did not use the scratch farm folder: $OUT"
 echo "$OUT" | grep -q "worker .* off" || fail "status does not show the worker role off: $OUT"

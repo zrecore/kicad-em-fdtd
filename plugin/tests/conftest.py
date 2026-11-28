@@ -101,7 +101,7 @@ class Farm:
         devs = [{**d, "vulkan": list(d["vulkan"])} for d in parse_devices(out)]
         (work / "devices.json").write_text(json.dumps(devs))
 
-    def add_worker(self, name, allow, limits=None, via_proxy=False, **worker_args):
+    def add_worker(self, name, allow, limits=None, via_proxy=False, solver=None, **worker_args):
         """A worker with the stub solver. Unless a test passes a turn mechanism, the stub GPU is nobody
         else's: an explicit no_lock, which the Worker would otherwise refuse to start without."""
         policy.add_device("worker", name, limits=limits)
@@ -115,7 +115,7 @@ class Farm:
         async def make():
             port = self.proxy.port if via_proxy else self.coord.port
             w = Worker(
-                bundle, "127.0.0.1", port, STUB, self.tmp / ("work-" + name), [allow],
+                bundle, "127.0.0.1", port, solver or STUB, self.tmp / ("work-" + name), [allow],
                 heartbeat=0.3, **worker_args,
             )  # fmt: skip
             self.workers[name] = w

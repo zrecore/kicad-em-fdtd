@@ -52,6 +52,9 @@ if args[:1] == ["--list-settings"]:
     print("max_steps                      advanced  400000  [Run] cap")
     print("backend                        common  auto  [Run] backend")
     print("expert_knob                    expert  1  [Run] expert")
+    if os.path.isfile("stub-extra-settings"):  # settings a newer build of the stub knows (work folder)
+        for name in open("stub-extra-settings").read().split():
+            print(f"{name:<30} common  1  [Run] extra")
     sys.exit(0)
 
 if not sys.argv[1:]:  # like the real solver: no arguments prints the usage (the worker looks for the flag)

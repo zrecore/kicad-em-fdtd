@@ -19,6 +19,10 @@ from typing import NamedTuple, Optional
 SOLVER_PATHS = ("src", "apps", "data", "shaders", "cmake", "CMakeLists.txt", "VERSION")
 BUILD_INFO = re.compile(r"^rev=([0-9a-f]{4,40}|unknown) dirty=([01])\s*$", re.MULTILINE)
 REV_WIRE = re.compile(r"^([0-9a-f]{4,40}|unknown)$")
+AGENT_REV_WIRE = re.compile(r"^([0-9a-f]{4,40}|unknown|source)$")
+BUNDLE_INFO = re.compile(r"^rev=([0-9a-f]{4,40}) dirty=([01])\s*$", re.MULTILINE)
+AGENT_PATHS = ("plugin/src/emfdtd_plugin/farm",)
+MAX_HINT_REVS = 16
 FIX_REBUILD = "rebuild it (cmake --build --preset release)"
 FIX_AGENT = (
     "then copy it over {where} and restart the agent: python3 plugin/tools/emfdtd_farm.py agent restart"
@@ -66,6 +70,13 @@ def default_repo():
 def latest_solver_commit(repo, run=run_git):
     """The newest commit that touched a solver-affecting path (full hash), or None when git cannot say."""
     code, out = run(["log", "-1", "--format=%H", "--", *SOLVER_PATHS], str(repo))
+    out = out.strip()
+    return out if code == 0 and re.fullmatch(r"[0-9a-f]{40}", out) else None
+
+
+def latest_agent_commit(repo, run=run_git):
+    """The newest commit that touched the farm package (full hash), or None when git cannot say."""
+    code, out = run(["log", "-1", "--format=%H", "--", *AGENT_PATHS], str(repo))
     out = out.strip()
     return out if code == 0 and re.fullmatch(r"[0-9a-f]{40}", out) else None
 
@@ -132,11 +143,33 @@ def assess(rev, dirty, latest, run=run_git, repo=".", farm=True, where="the solv
     return Assessment(True, "current", f"{where} is current (rev {rev})")
 
 
-def clean_wire(rev, dirty):
+def clean_wire(rev, dirty, pattern=REV_WIRE):
     """A revision as a worker reports it and the coordinator keeps it: (str, bool). Anything that is not 4 to
     40 hex digits or "unknown" counts as "unknown"."""
-    rev = rev if isinstance(rev, str) and len(rev) <= 40 and REV_WIRE.match(rev) else "unknown"
+    rev = rev if isinstance(rev, str) and len(rev) <= 40 and pattern.match(rev) else "unknown"
     return rev, dirty is True
+
+
+def clean_agent_wire(rev, dirty):
+    """The same for an agent bundle: a revision, "unknown", or "source" (run from a checkout, no bundle)."""
+    return clean_wire(rev, dirty, AGENT_REV_WIRE)
+
+
+def bundle_root():
+    """The folder above src/ when this file is in an agent bundle (plugin/src/... in a checkout)."""
+    return Path(__file__).resolve().parents[3]
+
+
+def agent_build(root=None):
+    """(rev, dirty) of the agent bundle this code runs from, from its BUNDLE_INFO file; ("source", False) when
+    there is none (run from a checkout); ("unknown", False) when the file is not well formed."""
+    path = Path(root or bundle_root()) / "BUNDLE_INFO"
+    try:
+        text = path.read_text()
+    except OSError:
+        return "source", False
+    m = BUNDLE_INFO.search(text)
+    return (m.group(1), m.group(2) == "1") if m else ("unknown", False)
 
 
 def _pin_matches(dev, pin):
@@ -147,42 +180,89 @@ def _pin_matches(dev, pin):
     return not gpu or gpu in dev.get("name", "").lower() or dev.get("uuid", "").startswith(gpu)
 
 
-def judge_devices(devices, pin, latest, run=run_git, repo="."):
-    """For `submit`: (refusals, warnings) over the online devices the job could run on (all, or the pinned
-    ones). Each device dict is a row of the farm's device listing. A device that does not report a build
-    (an older worker) has solver_rev missing."""
-    refusals, warnings = [], []
+def _device_assessment(d, latest, run, repo):
+    rev = d.get("solver_rev")
+    who = d.get("worker", "?")
+    if rev is None:
+        return Assessment(
+            False,
+            "missing",
+            f"{who}'s solver does not report its build (an older worker or solver): update and restart "
+            "it, with a rebuilt solver",
+        )
+    return assess(rev, d.get("solver_dirty") is True, latest, run, repo, True, f"{who}'s solver")
+
+
+def _excluded_warning(who, rev, r, allow_old):
+    tail = "it may get this job (--allow-old-solver)" if allow_old else "this job will not run there"
+    if r.state == "stale":
+        return f"warning: {who}'s solver {rev} is stale: {tail}"
+    return f"warning: {r.reason}: {tail}"
+
+
+def judge_devices(devices, pin, latest, run=run_git, repo=".", allow_old=False):
+    """For `submit`: (refusals, warnings, accepted). Each device dict is a row of the farm's device listing;
+    a device that does not report a build (an older worker) has solver_rev missing. `accepted` is the sorted
+    list of revisions of the online devices whose solver is current and clean (what the scheduler may use as
+    the job's `solver_revs`). A job pinned to devices whose solver is not good is refused; an unpinned job
+    warns once per excluded device and is refused only when no online device qualifies. With `allow_old`
+    nothing unpinned is refused."""
+    refusals, warnings, accepted = [], [], set()
     seen = set()
+    online = 0
     for d in devices:
-        if d.get("state") == "offline" or (pin and not _pin_matches(d, pin)):
+        if d.get("state") == "offline":
             continue
-        rev = d.get("solver_rev")
-        key = (d.get("worker"), rev, d.get("solver_dirty"))
+        online += 1
+        key = (d.get("worker"), d.get("solver_rev"), d.get("solver_dirty"))
+        r = _device_assessment(d, latest, run, repo)
+        if r.ok:
+            accepted.add(d["solver_rev"])
+            continue
         if key in seen:
             continue
         seen.add(key)
-        who = d.get("worker", "?")
-        if rev is None:
-            r = Assessment(
-                False,
-                "missing",
-                f"{who}'s solver does not report its build (an older worker or solver): update and restart "
-                "it, with a rebuilt solver",
-            )
-        else:
-            r = assess(rev, d.get("solver_dirty") is True, latest, run, repo, True, f"{who}'s solver")
-        if r.ok:
-            continue
         if pin:
-            refusals.append(r.reason)
-        elif r.state == "stale":
-            warnings.append(
-                f"warning: {who}'s solver {rev} predates the last solver change {latest[:12]}; "
-                "it may get this job"
-            )
+            if _pin_matches(d, pin):
+                refusals.append(r.reason)
         else:
-            warnings.append(f"warning: {r.reason}; it may get this job")
-    return refusals, warnings
+            warnings.append(_excluded_warning(d.get("worker", "?"), d.get("solver_rev"), r, allow_old))
+    if online and not accepted and not pin and not allow_old:
+        refusals.append(
+            "no online device has a current, clean solver: "
+            + FIX_REBUILD
+            + ", copy it to the device and restart its agent"
+        )
+    return refusals, warnings, sorted(accepted)[:MAX_HINT_REVS]
+
+
+def judge_agents(devices, latest, run=run_git, repo="."):
+    """Warnings (never refusals) for each online worker whose agent bundle is older than the last change to
+    the farm package, or does not say. A worker run from a checkout ("source") is not judged."""
+    warnings, seen = [], set()
+    for d in devices:
+        who = d.get("worker", "?")
+        if d.get("state") == "offline" or who in seen:
+            continue
+        seen.add(who)
+        rev = d.get("agent_rev")
+        if rev is None or rev == "unknown":
+            warnings.append(f"warning: {who}'s agent bundle unknown (older than build reporting): update it")
+        elif rev != "source" and latest is not None:
+            current = _is_current(rev, latest, repo, run)
+            if current is None or not current:
+                warnings.append(
+                    f"warning: {who}'s agent bundle (rev {rev}) predates the last change to the farm "
+                    f"package ({latest[:12]}): update it"
+                )
+    return warnings
+
+
+def agent_label(rev: Optional[str], dirty) -> str:
+    """The text `queue` prints for a worker's agent bundle."""
+    if not rev or rev == "unknown":
+        return "agent unknown"
+    return f"agent {rev}" + (" (dirty)" if dirty else "")
 
 
 def label(rev: Optional[str], dirty) -> str:

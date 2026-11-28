@@ -1,19 +1,23 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
-from emfdtd_plugin.farm import cli, config, solver_rev
+from emfdtd_plugin.farm import cli, config, jobs, policy, solver_rev
 from emfdtd_plugin.farm.coordinator import Coordinator
+from emfdtd_plugin.farm.scheduler import Scheduler
 
 scenarios("features/farm_solver_rev.feature")
 
 SCRIPT = str(Path(__file__).resolve().parents[2] / "scripts" / "solver_rev_check.py")
+STUB_SOLVER = Path(__file__).parent / "farm_stub" / "stub_solver.py"
 UNKNOWN_REV = "aaaaaaaaaaaa"  # a commit no checkout has
 
 
@@ -274,7 +278,10 @@ def _queue_real(farm, monkeypatch, text):
 
 
 def _device(worker, rev, dirty, **extra):
-    d = {"worker": worker, "uuid": "aaaa1111", "name": "GPU", "state": "idle", "mcells_per_s": 1.0}
+    d = {
+        "worker": worker, "uuid": "aaaa1111", "name": "GPU", "state": "idle", "mcells_per_s": 1.0,
+        "agent_rev": "source", "agent_dirty": False,
+    }  # fmt: skip
     if rev != "absent":
         d.update(solver_rev=rev, solver_dirty=dirty)
     return {**d, **extra}
@@ -286,6 +293,12 @@ def _queue_fake(ctx, monkeypatch, rev, dirty):
     ctx["queue"] = _queue(monkeypatch, lambda: {"jobs": [], "devices": [dev], "locks": []}, ctx["tmp"])
 
 
+@then(parsers.parse('the device line shows "{text}"'))
+def _shows(ctx, text):
+    line = next(ln for ln in ctx["queue"].splitlines() if "box" in ln)
+    assert text in line, line
+
+
 @then(parsers.parse('the device line ends with "{text}"'))
 def _ends(ctx, text):
     line = next(ln for ln in ctx["queue"].splitlines() if "box" in ln)
@@ -295,11 +308,45 @@ def _ends(ctx, text):
 # --- submit -------------------------------------------------------------------------------------
 
 
-@given(parsers.parse("a farm with the devices win-egpu ({win}) and mac-m1 (current)"))
-def _farm_devices(ctx, win):
-    revs = ctx.get("revs") or {"before": UNKNOWN_REV, "later": UNKNOWN_REV}
-    rev = {"stale": revs["before"], "current": revs["later"], "not reporting": "absent"}[win]
-    ctx["devices"] = [_device("win-egpu", rev, False), _device("mac-m1", revs["later"], False)]
+def _described(ctx, who, text):
+    """A device row from a description: stale|current|not reporting, then optional ", offline" and
+    ", agent X" (X: a commit name of the checkout, absent, unknown or source)."""
+    revs = ctx.get("revs") or dict.fromkeys(("before", "later", "latest", "agent_latest"), UNKNOWN_REV)
+    parts = [p.strip() for p in text.split(",")]
+    current = revs["latest"] if who == "win-egpu" else revs["later"]  # two different current builds
+    rev = {"stale": revs["before"], "current": current, "not reporting": "absent"}[parts[0]]
+    extra = {}
+    for part in parts[1:]:
+        if part == "offline":
+            extra["state"] = "offline"
+        elif part.startswith("agent "):
+            name = part[6:]
+            if name == "absent":
+                extra["agent_rev"] = extra["agent_dirty"] = None
+            else:
+                agents = {"the last farm change": "agent_latest", "a later docs-only commit": "later"}
+                agents["the commit before the change"] = "before"
+                extra["agent_rev"] = revs[agents[name]] if name in agents else name
+    return _device(who, rev, False, **extra)
+
+
+@given(parsers.parse("a farm with the devices win-egpu ({win}) and mac-m1 ({mac})"))
+def _farm_devices(ctx, win, mac):
+    ctx["devices"] = [_described(ctx, "win-egpu", win), _described(ctx, "mac-m1", mac)]
+
+
+@given("a checkout whose last farm change is followed by a change to the docs only")
+def _farm_checkout(ctx, monkeypatch):
+    repo = ctx["tmp"] / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    revs = {"first": _commit(repo, "src/a.cpp", "1")}
+    revs["before"] = _commit(repo, "plugin/src/emfdtd_plugin/farm/a.py", "1")
+    revs["agent_latest"] = _commit(repo, "plugin/src/emfdtd_plugin/farm/a.py", "2")
+    revs["later"] = _commit(repo, "docs/y.md", "1")
+    revs["latest"] = revs["agent_latest"]
+    ctx["repo"], ctx["revs"] = repo, revs
+    monkeypatch.setattr(solver_rev, "default_repo", lambda: repo)
 
 
 @when(parsers.parse("a job is submitted {how}"))
@@ -330,6 +377,25 @@ def _submit(ctx, monkeypatch, capsys, how):
     ctx["err"] = capsys.readouterr().err
 
 
+@then(parsers.parse("the job carries solver_revs {which}"))
+def _carries(ctx, which):
+    spec = ctx["sent"][0]
+    if which == "nothing":
+        assert "solver_revs" not in spec, spec
+        return
+    revs = ctx["revs"]
+    want = {"mac-m1": [revs["later"]], "both": sorted([revs["later"], revs["latest"]])}[which]
+    assert spec["solver_revs"] == want, spec
+
+
+@then(parsers.parse('the submit says "{text}"'))
+def _submit_says(ctx, text):
+    if text == "-":
+        assert "error" not in ctx["err"], ctx["err"]
+    else:
+        assert text in ctx["err"], ctx["err"]
+
+
 @then(parsers.parse('the submit {result} and says "{text}"'))
 def _submit_result(ctx, result, text):
     assert result in ("is sent", "is refused")
@@ -339,3 +405,200 @@ def _submit_result(ctx, result, text):
         assert text in ctx["err"], ctx["err"]
     else:
         assert "warning" not in ctx["err"] and "error" not in ctx["err"], ctx["err"]
+
+
+# --- the job hint, validated --------------------------------------------------------------------
+
+
+@when(parsers.parse("a job with solver_revs {value} is validated"))
+def _validate(ctx, value):
+    revs = (
+        [f"{i:012x}" for i in range(int(value.split()[0]))]
+        if value.endswith(" revisions")
+        else json.loads(value)
+    )
+    ctx["spec"] = {"solver_revs": revs}
+    try:
+        ctx["job"] = jobs.validate(ctx["spec"], None, dict(policy.DEFAULT_LIMITS))
+        ctx["error"] = None
+    except jobs.JobError as e:
+        ctx["job"], ctx["error"] = None, str(e)
+
+
+@then(parsers.parse("the job is {result}"))
+def _job_result(ctx, result):
+    assert (ctx["error"] is None) == (result == "accepted"), ctx["error"]
+    if result == "accepted":
+        assert ctx["job"]["solver_revs"] == ctx["spec"]["solver_revs"]
+
+
+@then("the worker's copy of the job has no solver_revs")
+def _worker_copy(ctx):
+    assert ctx["job"]["solver_revs"] and "solver_revs" not in jobs.worker_spec(ctx["job"])
+
+
+# --- the scheduler --------------------------------------------------------------------------------
+
+
+def _sdev(uuid, mcells, rev):
+    d = {"uuid": uuid, "name": "GPU " + uuid, "driver": "d", "mcells_per_s": float(mcells), "ok": True}
+    if rev != "none":
+        d.update(solver_rev=rev, solver_dirty=False)
+    return d
+
+
+@given(
+    "a scheduler with the devices win (solver abc123def456), mac (solver 0123456789ab) and old "
+    "(no solver report)"
+)
+def _sched(ctx):
+    ctx["s"] = Scheduler()
+    ctx["now"] = 1000.0
+    for name, mcells, rev in (
+        ("win", 900, "abc123def456"),
+        ("mac", 100, "0123456789ab"),
+        ("old", 500, "none"),
+    ):
+        ctx["s"].worker_hello(name, [_sdev("u-" + name, mcells, rev)], ctx["now"])
+
+
+def _queue_job(ctx, spec):
+    job = ctx["s"].submit("alice", spec, "0" * 64, 10, "t", ctx["now"])
+    ctx["s"].input_received(job.id)
+    ctx["job"] = job
+    ctx["offers"] = ctx["s"].next_offers(ctx["now"])
+
+
+@when(parsers.parse("a job that accepts the solver {rev} is queued and offered"))
+def _queue_one(ctx, rev):
+    _queue_job(ctx, {"solver_revs": [rev]})
+
+
+@when(parsers.parse("a job that accepts the solvers {a} and {b} is queued and offered"))
+def _queue_two(ctx, a, b):
+    _queue_job(ctx, {"solver_revs": [a, b]})
+
+
+@when(parsers.parse("a job pinned to {worker} that accepts the solver {rev} is queued and offered"))
+def _queue_pinned(ctx, worker, rev):
+    _queue_job(ctx, {"solver_revs": [rev], "pin": worker})
+
+
+@when("a job without the hint is queued and offered")
+def _queue_plain(ctx):
+    _queue_job(ctx, {})
+
+
+@then(parsers.parse("it is offered to {worker}"))
+def _offered_to(ctx, worker):
+    assert [(w) for _, w, _ in ctx["offers"]] == [worker], ctx["offers"]
+
+
+@then("it is offered, whichever the device")
+def _offered_any(ctx):
+    assert len(ctx["offers"]) == 1
+
+
+@then("it is not offered")
+def _not_offered(ctx):
+    assert ctx["offers"] == [] and ctx["job"].state == "queued"
+
+
+@then(parsers.parse('its reason says "{text}"'))
+def _reason_says(ctx, text):
+    assert text in ctx["job"].reason, ctx["job"].reason
+
+
+# --- a real farm: the hint and the replaced solver --------------------------------------------------
+
+
+def _submit_real(farm, spec):
+    farm.who = "alice"
+    farm.submit("alice", spec)
+
+
+@when(parsers.parse('"alice" submits a job that accepts the solver {rev}'))
+def _real_accepts(farm, rev):
+    _submit_real(farm, {"profile": "bluetooth", "sets": {}, "solver_revs": [rev]})
+
+
+@then(parsers.parse('the job stays queued and its reason says "{text}"'))
+def _stays_queued(farm, text):
+    time.sleep(1.0)  # the scheduler has had its turns
+    info = farm.job_info("alice", farm.jobs[-1])
+    assert info["state"] == "queued" and text in info["reason"], info
+
+
+@then("the latest job finishes")
+def _latest_finishes(farm):
+    info = farm.wait_state("alice", farm.jobs[-1], ("done", "failed", "cancelled"))
+    assert info["state"] == "done", info
+
+
+@then(parsers.parse('the latest job fails and its reason says "{text}"'))
+def _latest_fails(farm, text):
+    info = farm.wait_state("alice", farm.jobs[-1], ("done", "failed", "cancelled"))
+    assert info["state"] == "failed" and text in info["reason"], info
+
+
+@when(parsers.parse('"alice" submits a job with the setting new_knob "{value}"'))
+def _knob(farm, value):
+    _submit_real(farm, {"profile": "bluetooth", "sets": {"new_knob": value}})
+
+
+@given(parsers.parse('a worker "{name}" offering "{allow}" with its own copy of the stub solver'))
+def _own_stub(farm, name, allow):
+    copy = farm.tmp / "own-stub" / "stub_solver.py"
+    copy.parent.mkdir()
+    shutil.copy2(STUB_SOLVER, copy)
+    farm.own_solver = copy
+    farm.add_worker(name, allow, solver=str(copy))
+
+
+@when(parsers.parse('the solver file of "{name}" is replaced by one that also lists new_knob'))
+def _replace(farm, name):
+    work = farm.tmp / ("work-" + name)
+    (work / "stub-extra-settings").write_text("new_knob\n")
+    with open(farm.own_solver, "a") as f:  # a new build: another size and time stamp
+        f.write("# rebuilt\n")
+    os.utime(farm.own_solver, ns=(1_000_000_000_000, 2_000_000_000_000))
+
+
+# --- the agent bundle -------------------------------------------------------------------------------
+
+
+@when(parsers.parse("a worker reports the agent {rev} {dirty}"))
+def _report_agent(ctx, rev, dirty):
+    agent = Coordinator._clean_agent({"agent_rev": rev, "agent_dirty": _val(dirty)})
+    ctx["kept"] = Coordinator._clean_devices([{"uuid": "aaaa1111"}], agent)
+
+
+@when("a worker reports no agent revision")
+def _report_no_agent(ctx):
+    ctx["kept"] = Coordinator._clean_devices([{"uuid": "aaaa1111"}], Coordinator._clean_agent({}))
+
+
+@then(parsers.parse("the coordinator keeps the agent revision {rev} and the dirty flag {dirty}"))
+def _kept_agent(ctx, rev, dirty):
+    d = ctx["kept"][0]
+    assert (d["agent_rev"], d["agent_dirty"]) == (_val(rev), _val(dirty))
+
+
+@given(parsers.parse("a bundle folder whose BUNDLE_INFO says {text}"))
+def _bundle(ctx, text):
+    root = ctx["tmp"] / "bundle"
+    root.mkdir()
+    if text != "no file":
+        (root / "BUNDLE_INFO").write_text(text + "\n")
+    ctx["bundle"] = root
+
+
+@then(parsers.parse("the bundle reports the agent {rev} {dirty}"))
+def _bundle_reports(ctx, rev, dirty):
+    assert solver_rev.agent_build(ctx["bundle"]) == (rev, _val(dirty))
+
+
+@when(parsers.parse("the queue shows a device whose agent is {rev} {dirty}"))
+def _queue_agent(ctx, monkeypatch, rev, dirty):
+    dev = _device("box", "abc123def456", False, agent_rev=_val(rev), agent_dirty=_val(dirty))
+    ctx["queue"] = _queue(monkeypatch, lambda: {"jobs": [], "devices": [dev], "locks": []}, ctx["tmp"])

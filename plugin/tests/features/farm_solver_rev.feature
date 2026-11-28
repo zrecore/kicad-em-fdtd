@@ -109,7 +109,7 @@ Feature: A solver that is not the build of this checkout is noticed
 
   Scenario Outline: The queue prints each device's solver build
     When the queue shows a device with the revision <rev> and the dirty flag <dirty>
-    Then the device line ends with "<text>"
+    Then the device line shows "<text>"
 
     Examples:
       | rev          | dirty | text                       |
@@ -129,7 +129,7 @@ Feature: A solver that is not the build of this checkout is noticed
       | stale | pinned to win-egpu                    | is refused | --allow-old-solver               |
       | stale | pinned to win-egpu with --allow-old-solver | is sent | sent anyway                    |
       | stale | pinned to mac-m1                      | is sent   | -                                 |
-      | stale | without a pin                         | is sent   | warning: win-egpu's solver        |
+      | stale | without a pin                         | is sent   | win-egpu's solver                 |
       | current | pinned to win-egpu                  | is sent   | -                                 |
       | not reporting | pinned to win-egpu            | is refused | does not report its build        |
       | not reporting | pinned to win-egpu with --allow-old-solver | is sent | sent anyway            |
@@ -139,3 +139,166 @@ Feature: A solver that is not the build of this checkout is noticed
     And a farm with the devices win-egpu (stale) and mac-m1 (current)
     When a job is submitted pinned to win-egpu
     Then the submit is sent and says "-"
+
+  Scenario Outline: An unpinned job carries the solvers it may run on, and a pinned one too
+    Given a checkout whose last solver change is followed by a change to the docs only
+    And a farm with the devices win-egpu (<win>) and mac-m1 (current)
+    When a job is submitted <how>
+    Then the job carries solver_revs <revs>
+    And the submit says "<text>"
+
+    Examples:
+      | win           | how                                        | revs            | text                                      |
+      | stale         | without a pin                              | mac-m1          | win-egpu's solver                         |
+      | stale         | without a pin                              | mac-m1          | this job will not run there               |
+      | current       | without a pin                              | both            | -                                         |
+      | not reporting | without a pin                              | mac-m1          | this job will not run there               |
+      | stale         | pinned to mac-m1                           | mac-m1          | -                                         |
+      | stale         | without a pin with --allow-old-solver      | nothing         | --allow-old-solver                        |
+
+  Scenario: An unpinned job is refused when no online device has a current solver
+    Given a checkout whose last solver change is followed by a change to the docs only
+    And a farm with the devices win-egpu (stale) and mac-m1 (stale)
+    When a job is submitted without a pin
+    Then the submit is refused and says "no online device has a current, clean solver"
+    And the submit says "--allow-old-solver"
+
+  Scenario: An unpinned job is sent anyway with --allow-old-solver when no device is current
+    Given a checkout whose last solver change is followed by a change to the docs only
+    And a farm with the devices win-egpu (stale) and mac-m1 (stale)
+    When a job is submitted without a pin with --allow-old-solver
+    Then the submit is sent and says "it may get this job"
+    And the job carries solver_revs nothing
+
+  Scenario: A device that is offline does not decide what the job accepts
+    Given a checkout whose last solver change is followed by a change to the docs only
+    And a farm with the devices win-egpu (current, offline) and mac-m1 (current)
+    When a job is submitted without a pin
+    Then the job carries solver_revs mac-m1
+
+  Scenario: Where no checkout can be found no hint is sent
+    Given no checkout can be found
+    And a farm with the devices win-egpu (stale) and mac-m1 (current)
+    When a job is submitted without a pin
+    Then the job carries solver_revs nothing
+
+  Scenario Outline: The solver revisions of a job are validated
+    When a job with solver_revs <value> is validated
+    Then the job is <result>
+
+    Examples:
+      | value                                | result   |
+      | ["abc123def456", "0123abcd"]         | accepted |
+      | []                                   | rejected |
+      | "abc123def456"                       | rejected |
+      | ["ABC123"]                           | rejected |
+      | ["abc"]                              | rejected |
+      | ["abc123def456; rm -rf"]             | rejected |
+      | [123456]                             | rejected |
+      | 17 revisions                         | rejected |
+      | 16 revisions                         | accepted |
+
+  Scenario: The worker never sees the solver revisions
+    When a job with solver_revs ["abc123def456"] is validated
+    Then the worker's copy of the job has no solver_revs
+
+  Scenario: The scheduler offers a job only to a device whose solver it accepts
+    Given a scheduler with the devices win (solver abc123def456), mac (solver 0123456789ab) and old (no solver report)
+    When a job that accepts the solver 0123456789ab is queued and offered
+    Then it is offered to mac
+
+  Scenario: A job that accepts a solver nobody runs says what it waits for
+    Given a scheduler with the devices win (solver abc123def456), mac (solver 0123456789ab) and old (no solver report)
+    When a job that accepts the solvers fedcba987654 and 111122223333 is queued and offered
+    Then it is not offered
+    And its reason says "waiting for a device whose solver is one of: fedcba987654, 111122223333"
+    And its reason says "submitted again, or submit with --allow-old-solver"
+
+  Scenario: A job pinned to a device whose solver it does not accept waits with the same reason
+    Given a scheduler with the devices win (solver abc123def456), mac (solver 0123456789ab) and old (no solver report)
+    When a job pinned to win that accepts the solver 0123456789ab is queued and offered
+    Then it is not offered
+    And its reason says "waiting for a device whose solver is one of: 0123456789ab"
+
+  Scenario: A job without the hint is offered to any device
+    Given a scheduler with the devices win (solver abc123def456), mac (solver 0123456789ab) and old (no solver report)
+    When a job without the hint is queued and offered
+    Then it is offered, whichever the device
+
+  Scenario: A real farm runs a job only on a worker whose solver it accepts
+    Given a farm with a coordinator
+    And a client "alice"
+    And a stub solver that says rev=abc123def456 dirty=0
+    And a worker "gpu-box" offering "Stub GPU A"
+    When "alice" submits a job that accepts the solver 111122223333
+    Then the job stays queued and its reason says "one of: 111122223333"
+    When "alice" submits a job that accepts the solver abc123def456
+    Then the latest job finishes
+
+  Scenario Outline: The coordinator keeps what a worker says about its agent bundle, sanitized
+    When a worker reports the agent <rev> <dirty>
+    Then the coordinator keeps the agent revision <kept> and the dirty flag <kept_dirty>
+
+    Examples:
+      | rev          | dirty | kept         | kept_dirty |
+      | abc123def456 | True  | abc123def456 | True       |
+      | source       | False | source       | False      |
+      | unknown      | False | unknown      | False      |
+      | not-hex!     | False | unknown      | False      |
+      | abc123def456 | yes   | abc123def456 | False      |
+
+  Scenario: An older worker that sends no agent revision is kept as not reporting
+    When a worker reports no agent revision
+    Then the coordinator keeps the agent revision None and the dirty flag None
+
+  Scenario Outline: An agent bundle reports the revision in its BUNDLE_INFO
+    Given a bundle folder whose BUNDLE_INFO says <text>
+    Then the bundle reports the agent <rev> <dirty>
+
+    Examples:
+      | text                     | rev          | dirty |
+      | rev=abc123def456 dirty=0 | abc123def456 | False |
+      | rev=abc123def456 dirty=1 | abc123def456 | True  |
+      | nonsense                 | unknown      | False |
+      | no file                  | source       | False |
+
+  Scenario: A real worker reports its agent and the queue shows it
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "gpu-box" offering "Stub GPU A"
+    Then the queue lists the device with "agent source"
+
+  Scenario Outline: The queue prints each worker's agent bundle after the solver
+    When the queue shows a device whose agent is <rev> <dirty>
+    Then the device line ends with "<text>"
+
+    Examples:
+      | rev          | dirty | text                      |
+      | 0123456789ab | False | agent 0123456789ab        |
+      | 0123456789ab | True  | agent 0123456789ab (dirty) |
+      | source       | False | agent source              |
+      | None         | None  | agent unknown             |
+
+  Scenario Outline: Submit warns, never refuses, about an agent bundle older than the last farm change
+    Given a checkout whose last farm change is followed by a change to the docs only
+    And a farm with the devices win-egpu (current, agent <agent>) and mac-m1 (current)
+    When a job is submitted without a pin
+    Then the submit is sent and says "<text>"
+
+    Examples:
+      | agent                        | text                                                             |
+      | the last farm change         | -                                                                |
+      | a later docs-only commit     | -                                                                |
+      | the commit before the change | win-egpu's agent bundle (rev                                     |
+      | absent                       | win-egpu's agent bundle unknown (older than build reporting): update it |
+      | unknown                      | win-egpu's agent bundle unknown (older than build reporting): update it |
+
+  Scenario: A solver replaced while the worker runs is read again
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "gpu-box" offering "Stub GPU A" with its own copy of the stub solver
+    When "alice" submits a job with the setting new_knob "7"
+    Then the latest job fails and its reason says "not allowed"
+    When the solver file of "gpu-box" is replaced by one that also lists new_knob
+    And "alice" submits a job with the setting new_knob "7"
+    Then the latest job finishes

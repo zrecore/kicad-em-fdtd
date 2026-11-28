@@ -229,7 +229,7 @@ worker is then started with `--turn-from-coordinator`. Details, limits and the r
   again from the new folder (`emfdtd-farm agent doctor` first checks everything and `agent start` runs it itself).
   Update `emfdtd` itself the same way: stop, replace the program, run `emfdtd --version` and `emfdtd --build-info`
   (one line, `rev=<12 hex> dirty=0`: the commit it was built from; build from a clean checkout, the farm refuses jobs
-  pinned to a solver that is dirty, stale or reports nothing, see "Is the solver the right build?" in `farm.md`), start. Update the bundle and the program together:
+  pinned to a solver that is dirty, stale or reports nothing, and an unpinned job is not sent to one, see "Is the solver the right build?" in `farm.md`), start. The bundle says which commit it is (`BUNDLE_INFO` in its folder; `emfdtd-farm queue` shows it as `agent REV`) and `submit` warns when it is older than the farm code of the submitter's checkout. Update the bundle and the program together:
   a worker offers checkpoints (pause and resume at the time ceiling) only if its `emfdtd` lists `--checkpoint-dir` in the usage text
   (`emfdtd` with no arguments prints it), and a solver older than the voxelizer fix of 2026-11-26 gives different results for sheet copper.
 - **Pause:** stop the worker. Nothing else needs to change.

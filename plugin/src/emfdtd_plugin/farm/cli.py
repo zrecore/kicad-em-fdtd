@@ -302,28 +302,37 @@ def _spec(args):
 
 
 def _solver_gate(bundle, host, port, args):
-    """Before a submit: compare the online devices the job could run on with the last solver change of this
-    checkout. A job pinned to a device whose solver is not current is refused (unless --allow-old-solver);
-    an unpinned job only warns. Skipped silently where there is no checkout or no git. Returns 1 to refuse."""
+    """Before a submit: compare the online devices with the last solver change of this checkout. Returns
+    (exit code, solver_revs): a job pinned to a device whose solver is not current is refused (unless
+    --allow-old-solver), and so is an unpinned job when no online device is current; otherwise solver_revs
+    is the list of revisions the scheduler may use for the job (None: send no hint). Skipped silently where
+    there is no checkout, no git or no status."""
     repo = solver_rev.default_repo()
     latest = solver_rev.latest_solver_commit(repo) if repo else None
     if latest is None:
-        return 0
+        return 0, None
     try:
         devices = _run(client.status(bundle, host, port))["devices"]
     except (client.ClientError, OSError, KeyError):
-        return 0  # the submit itself reports a farm that cannot be reached
+        return 0, None  # the submit itself reports a farm that cannot be reached
     pin = getattr(args, "device", None)
-    refusals, warnings = solver_rev.judge_devices(devices, pin, latest, repo=str(repo))
-    for text in warnings:
+    allow = args.allow_old_solver
+    refusals, warnings, accepted = solver_rev.judge_devices(
+        devices, pin, latest, repo=str(repo), allow_old=allow
+    )
+    for text in warnings + solver_rev.judge_agents(
+        devices, solver_rev.latest_agent_commit(repo), repo=str(repo)
+    ):
         print(text, file=sys.stderr)
-    if refusals and args.allow_old_solver:
+    if refusals and allow:
         for text in refusals:
             print(f"warning: {text} (sent anyway: --allow-old-solver)", file=sys.stderr)
-        return 0
+        return 0, None
     for text in refusals:
         print(f"error: {text}; or send it anyway with --allow-old-solver", file=sys.stderr)
-    return 1 if refusals else 0
+    if refusals:
+        return 1, None
+    return 0, (None if allow else accepted or None)
 
 
 def _run(coro):
@@ -666,7 +675,7 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             build = solver_rev.label(d.get("solver_rev"), d.get("solver_dirty"))
             say(
                 f"  {d['worker']:<14} {d['name']:<28} {d['state']:<8} {d['mcells_per_s']:.0f} Mcells/s"
-                f"  {build}"
+                f"  {build}  {solver_rev.agent_label(d.get('agent_rev'), d.get('agent_dirty'))}"
             )
         for lk in st.get("locks", []):
             waiting = f", {len(lk['waiting'])} waiting" if lk["waiting"] else ""
@@ -727,9 +736,12 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             say(path)
         return 0
     # submit
-    if _solver_gate(bundle, host, port, args):
+    refused, revs = _solver_gate(bundle, host, port, args)
+    if refused:
         return 1
     spec = _spec(args)
+    if revs:
+        spec["solver_revs"] = revs
     specs, group = [spec], None
     if args.sweep:
         key, _, values = args.sweep.partition("=")
