@@ -472,7 +472,12 @@ with `git log` and `git merge-base --is-ancestor`). It is checked in these place
 
 To update a solver after a solver commit: build it from a clean tree (`cmake --build --preset release`), copy it
 over the path in `agent.json` (copy to a new name and `mv`, so a running copy is not overwritten), and restart the
-agent (`agent restart`: the worker caches its solver's settings list for its lifetime).
+agent (`agent restart`: the worker caches its solver's settings list for its lifetime). After a change to the farm
+code itself (new device facts, new job fields) restart the coordinator as well (`kill PID`, then `serve --listen ADDRESS
+--port 7420` again, see "Restarting the coordinator"): a coordinator started before the change does not know the new
+fields (a worker's solver then shows as `unknown` in `queue` although it reports a build). A worker's bundle is
+updated like its solver (`farm-setup.md`, section 10); the PC needs both, because the bundle's `worker.py` is what
+reports the build.
 
 ## Troubleshooting
 
