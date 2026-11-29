@@ -762,3 +762,42 @@ SCENARIO("Open copper ends are refined by default, and switching that off prints
     }
   }
 }
+
+SCENARIO("A run says when the antenna is drawn into the ground pour and no end was refined") {
+  GIVEN("a 30 mm board whose F.Cu is one pour polygon with a 10 mm patch hanging from it on a 1 mm neck") {
+    const auto snap =
+        board::parseSnapshot(R"({"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"t"},
+      "outline":[[0,0],[0.03,0],[0.03,0.03],[0,0.03]],
+      "stackup":[{"name":"F.Cu","kind":"copper"},
+                 {"name":"core","kind":"dielectric","thickness":0.0016,"epsilon_r":4.5,"loss_tangent":0.02},
+                 {"name":"B.Cu","kind":"copper"}],
+      "copper":[{"layer":"B.Cu","owner":"","net":"G","polygon":[[-0.001,-0.001],[0.031,-0.001],[0.031,0.031],[-0.001,0.031]]},
+                {"layer":"F.Cu","owner":"","net":"G","polygon":[[0,0],[0.03,0],[0.03,0.03],[0.023,0.03],[0.023,0.014],
+                 [0.0155,0.014],[0.0155,0.018],[0.02,0.018],[0.02,0.025],[0.01,0.025],[0.01,0.018],[0.0145,0.018],
+                 [0.0145,0.014],[0.007,0.014],[0.007,0.03],[0,0.03]]}],
+      "vias":[],"components":[],
+      "ports":[{"name":"P1","layer":"F.Cu","layer_b":"B.Cu","a":[0.015,0.021],"width":0,"impedance":50}]})");
+    auto noteWith = [](const app::Prepared& p, const std::string& text) {
+      for (const auto& n : p.model.notes)
+        if (n.find(text) != std::string::npos)
+          return true;
+      return false;
+    };
+    WHEN("the settings are left at their defaults") {
+      app::Settings s(catalog());
+      const auto p = app::prepare(snap, s, board::Selection{});
+      THEN("a note names the port and says the pour kept its coarse cell, and no end box was added") {
+        REQUIRE(noteWith(p, "NOTE: port 'P1' lies inside a ground pour"));
+        REQUIRE_FALSE(noteWith(p, "refinement (refine_copper_edges_mm)"));
+      }
+    }
+    WHEN("refinement is switched off") {
+      app::Settings s(catalog());
+      s.set("refine_copper_edges_mm", 0.0);
+      const auto p = app::prepare(snap, s, board::Selection{});
+      THEN("the note about the pour is not printed: nothing was asked of the refinement") {
+        REQUIRE_FALSE(noteWith(p, "lies inside a ground pour"));
+      }
+    }
+  }
+}

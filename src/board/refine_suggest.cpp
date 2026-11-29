@@ -267,4 +267,53 @@ std::vector<RefineSuggestion> suggestCopperEnds(const Snapshot& s, const Selecti
   return out;
 }
 
+std::vector<std::string> portsInPlane(const Snapshot& s, const Selection& sel, double groundShare) {
+  constexpr double mm = 1e-3;
+  double ox0 = 1e300, oy0 = 1e300, ox1 = -1e300, oy1 = -1e300;
+  for (const Point& p : s.outline) {
+    ox0 = std::min(ox0, p.x);
+    ox1 = std::max(ox1, p.x);
+    oy0 = std::min(oy0, p.y);
+    oy1 = std::max(oy1, p.y);
+  }
+  const double boardArea = std::max(0.0, ox1 - ox0) * std::max(0.0, oy1 - oy0);
+  std::vector<std::string> out;
+  if (boardArea <= 0)
+    return out;
+  for (const PortDef& port : s.ports) {
+    const double reach = 1.0 * mm, cell = 0.05 * mm; // the same 1 mm look-around as the end suggester
+    Raster plane(port.a.x - reach, port.a.y - reach, port.a.x + reach, port.a.y + reach, cell);
+    Raster own(port.a.x - reach, port.a.y - reach, port.a.x + reach, port.a.y + reach, cell);
+    for (const CopperShape& c : s.copper) {
+      if (c.layer != port.layer || c.outer.size() < 3 || !sel.includes(c.owner) || !sel.netIncluded(c.net))
+        continue;
+      double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+      for (const Point& p : c.outer) {
+        x0 = std::min(x0, p.x);
+        x1 = std::max(x1, p.x);
+        y0 = std::min(y0, p.y);
+        y1 = std::max(y1, p.y);
+      }
+      std::vector<const Ring*> rings{&c.outer};
+      for (const Ring& h : c.holes)
+        rings.push_back(&h);
+      ((x1 - x0) * (y1 - y0) < groundShare * boardArea ? own : plane).paint(rings);
+    }
+    const int look = static_cast<int>(std::ceil(reach / cell));
+    auto near = [&](const Raster& r) {
+      for (int j = r.nv / 2 - look; j <= r.nv / 2 + look; ++j)
+        for (int i = r.nu / 2 - look; i <= r.nu / 2 + look; ++i)
+          if (r.at(i, j))
+            return true;
+      return false;
+    };
+    // a port with copper of its own within the look-around is the end suggester's business, even with a pour
+    // next to it: only a port whose only copper is the plane-sized shape cannot be refined
+    const bool hit = near(plane) && !near(own);
+    if (hit)
+      out.push_back(port.name);
+  }
+  return out;
+}
+
 } // namespace board

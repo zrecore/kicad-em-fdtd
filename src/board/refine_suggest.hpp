@@ -42,3 +42,10 @@ std::vector<RefineSuggestion> suggestCopperEnds(const Snapshot& s, const Selecti
                                                 double groundShare = 0.6);
 
 } // namespace board
+
+namespace board {
+// The names of the ports that lie inside a plane-sized copper shape on their own layer (a shape in the
+// model whose bounding box covers `groundShare` of the board's): the antenna is drawn into the ground pour,
+// so `suggestCopperEnds` skips that shape as a plane and finds no end to refine for the port. Pure logic.
+std::vector<std::string> portsInPlane(const Snapshot& s, const Selection& sel, double groundShare = 0.6);
+} // namespace board

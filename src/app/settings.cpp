@@ -280,7 +280,8 @@ void Settings::build() {
       "Cell size within 3 mm of every open end of the copper a port feeds (a patch's edges, an antenna's "
       "tips), where the field piles up. With a coarse cell there the resonance reads low (a 60 mm patch: 3 "
       "percent). Refining costs many more cells (about 18 times on that patch): the preview shows them. 0 "
-      "turns it off, and a run then warns that open ends use the coarse cell.",
+      "turns it off, and a run then warns that open ends use the coarse cell. It finds only copper that "
+      "is its own shape: an antenna drawn into the ground pour is not found, and the run says so.",
       "Mesh", "mm", Tier::Advanced, 0, 10, {"refine", "edge", "end", "tip", "patch", "open"});
   num("air_near_cell_mm", "Fine air cell next to the board",
       "Vertical cell size in the air layer next to the board, so a part body thinner than the coarse cells "

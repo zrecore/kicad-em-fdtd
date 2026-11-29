@@ -180,3 +180,81 @@ SCENARIO("The open ends of the copper a port feeds are turned into suggested ref
     }
   }
 }
+
+namespace {
+// The patchBoard, but the patch is drawn inside the ground pour: one F.Cu polygon (the whole board but a
+// notch) whose 20 x 14 mm patch hangs from the pour on a 1 mm neck, as on a board whose antenna is part of
+// the ground zone. The probe port sits on the patch (x 30 mm, y 43 mm).
+board::Snapshot pourBoard() {
+  auto s = patchBoard(false);
+  s.copper.erase(s.copper.begin()); // the isolated patch
+  const double m = 1e-3;
+  board::Ring r;
+  for (const auto& [x, y] : std::vector<std::pair<double, double>>{{0, 0},
+                                                                   {60, 0},
+                                                                   {60, 60},
+                                                                   {45, 60},
+                                                                   {45, 30},
+                                                                   {30.5, 30},
+                                                                   {30.5, 36},
+                                                                   {40, 36},
+                                                                   {40, 50},
+                                                                   {20, 50},
+                                                                   {20, 36},
+                                                                   {29.5, 36},
+                                                                   {29.5, 30},
+                                                                   {15, 30},
+                                                                   {15, 60},
+                                                                   {0, 60}})
+    r.push_back({x * m, y * m});
+  s.copper.insert(s.copper.begin(), {"F.Cu", "", "GND", r, {}});
+  s.ports[0].a = s.ports[0].b = {0.03, 0.043};
+  return s;
+}
+} // namespace
+
+SCENARIO("A port that sits in a ground pour is reported, because its open ends cannot be refined") {
+  GIVEN("a patch drawn inside the pour: the port lies in a polygon covering most of the board") {
+    const auto s = pourBoard();
+    const auto names = board::portsInPlane(s, board::Selection{});
+    THEN("the port is named, and no open end was suggested for it (the limit the note explains)") {
+      REQUIRE(names.size() == 1);
+      REQUIRE(names[0] == "probe");
+      REQUIRE(board::suggestCopperEnds(s, board::Selection{}).empty());
+    }
+  }
+  GIVEN("an isolated patch, a board without ports, and a pour that is not on the port's layer") {
+    auto noPort = pourBoard();
+    noPort.ports.clear();
+    THEN("no port is reported") {
+      REQUIRE(board::portsInPlane(patchBoard(false), board::Selection{}).empty());
+      REQUIRE(board::portsInPlane(noPort, board::Selection{}).empty());
+    }
+  }
+  GIVEN("a pour that is not in the model") {
+    board::Selection sel;
+    sel.netFilter = true;
+    sel.nets = {"RF"}; // only net RF is in: the pour is net GND
+    THEN("it is not reported either, because it is not in the model") {
+      board::Selection s2 = sel;
+      REQUIRE(board::portsInPlane(pourBoard(), s2).empty());
+    }
+  }
+}
+
+SCENARIO("A patch with a ground pour a fraction of a millimeter away is refined and gets no pour note") {
+  GIVEN(
+      "an isolated patch whose probe sits 0.5 mm inside its lower edge, in a frame-shaped pour 0.3 mm away") {
+    auto s = patchBoard(false);
+    const double m = 1e-3;
+    board::Ring frame = {{0, 0}, {60 * m, 0}, {60 * m, 60 * m}, {0, 60 * m}};
+    board::Ring hole = {
+        {19.7 * m, 22.7 * m}, {40.3 * m, 22.7 * m}, {40.3 * m, 37.3 * m}, {19.7 * m, 37.3 * m}};
+    s.copper.push_back({"F.Cu", "", "GND", frame, {hole}});
+    s.ports[0].a = s.ports[0].b = {0.03, 0.0235};
+    THEN("the port is not reported (its own copper is within reach) and the four edges still get boxes") {
+      REQUIRE(board::portsInPlane(s, board::Selection{}).empty());
+      REQUIRE(board::suggestCopperEnds(s, board::Selection{}).size() == 4);
+    }
+  }
+}

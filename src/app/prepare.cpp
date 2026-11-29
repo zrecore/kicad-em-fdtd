@@ -160,6 +160,13 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
         "but an open end meshed coarsely reads its resonance low (about 3 percent on a 60 mm patch, "
         "docs/trust.md); "
         "set refine_copper_edges_mm to 0.1 to 0.15 for the accurate result.");
+  if (endCell > 0)
+    for (const std::string& name : board::portsInPlane(snapshot, selection))
+      endNotes.push_back("NOTE: port '" + name +
+                         "' lies inside a ground pour (one copper shape covering most of the board), so "
+                         "refine_copper_edges_mm found no open copper end to refine for it: an antenna drawn "
+                         "into the pour keeps the coarse cell at its edges (add a --refine box there if its "
+                         "tips matter).");
   refine.insert(refine.end(), extraRefine.begin(), extraRefine.end());
   refine.insert(refine.end(), selection.refine.begin(),
                 selection.refine.end()); // the user's switched-on boxes
