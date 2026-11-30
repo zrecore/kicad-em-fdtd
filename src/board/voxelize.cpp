@@ -47,6 +47,37 @@ bool insideShapeOrOn(const CopperShape& s, double x, double y, double tol = 1e-7
                       [&](const Ring& h) { return insideRing(h, x, y) && distanceToRing(h, x, y) > tol; });
 }
 
+// A range of indices along one axis, the upper one excluded.
+struct Span {
+  std::size_t lo = 0, hi = 0;
+};
+
+// The nodes of `axis` whose position (in board coordinates: grid plus `origin`) may lie in [lo, hi], with one
+// more on each side, never more than `count`. Used to look for a shape only inside its own bounding box: a
+// search of the whole grid for every shape costs shapes x nodes x corners, and a board with a few thousand
+// pads then takes minutes to prepare. One node more on each side makes the range safe for the cell centers of
+// an edge and for the tolerance of the inside test, so the result is that of the whole search, edge for edge
+// (tests/cpu/voxelize_bounds_test.cpp).
+Span spanOf(const fdtd::Grid& g, fdtd::Axis axis, double origin, double lo, double hi, std::size_t count) {
+  std::size_t a = 0, b = g.nodes(axis); // the first node at or above lo, by halving
+  while (a < b) {
+    const std::size_t m = (a + b) / 2;
+    if (g.edge(axis, m) + origin < lo)
+      a = m + 1;
+    else
+      b = m;
+  }
+  std::size_t c = a, d = g.nodes(axis); // the first node above hi
+  while (c < d) {
+    const std::size_t m = (c + d) / 2;
+    if (g.edge(axis, m) + origin <= hi)
+      c = m + 1;
+    else
+      d = m;
+  }
+  return {std::min(a > 0 ? a - 1 : 0, count), std::min(c + 1, count)};
+}
+
 // n equal cells covering [lo, hi] with cells no larger than `cell`.
 void appendUniform(std::vector<double>& edges, double lo, double hi, double cell) {
   const std::size_t n =
@@ -508,6 +539,19 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     const std::size_t li = layerIndex(shape.layer);
     // Sheets too: snapping puts grid lines exactly on copper edges, where the even-odd test is a coin toss.
     auto inside = [&](double x, double y) { return insideShapeOrOn(shape, x, y); };
+    double bx0 = 1e300, bx1 = -1e300, by0 = 1e300, by1 = -1e300; // the shape's box, in board coordinates
+    for (const Point& p : shape.outer) {
+      bx0 = std::min(bx0, p.x);
+      bx1 = std::max(bx1, p.x);
+      by0 = std::min(by0, p.y);
+      by1 = std::max(by1, p.y);
+    }
+    constexpr double kTol =
+        1e-6; // ten times the inside test's tolerance: a node on the border must not be lost
+    const Span nodesX = spanOf(g, fdtd::X, m.originX, bx0 - kTol, bx1 + kTol, g.nodes(fdtd::X)),
+               nodesY = spanOf(g, fdtd::Y, m.originY, by0 - kTol, by1 + kTol, g.nodes(fdtd::Y)),
+               cellsX = spanOf(g, fdtd::X, m.originX, bx0 - kTol, bx1 + kTol, g.cells(fdtd::X)),
+               cellsY = spanOf(g, fdtd::Y, m.originY, by0 - kTol, by1 + kTol, g.cells(fdtd::Y));
     std::uint16_t id = 0;
     std::vector<std::uint16_t>* claim = nullptr;
     std::vector<std::uint16_t>* nodeClaim = nullptr;
@@ -539,8 +583,8 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
       claimSlot(*nodeClaim, node0, xm, ym);
       claimSlot(*nodeClaim, node1, xm, ym);
     };
-    for (std::size_t j = 0; j <= g.cells(fdtd::Y); ++j)
-      for (std::size_t i = 0; i < g.cells(fdtd::X); ++i) { // Ex edges: centre of cell i, node j
+    for (std::size_t j = nodesY.lo; j < nodesY.hi; ++j)
+      for (std::size_t i = cellsX.lo; i < cellsX.hi; ++i) { // Ex edges: centre of cell i, node j
         const double x = toBoardX(g.edge(fdtd::X, i) + 0.5 * g.cellSize(fdtd::X, i));
         const double y = toBoardY(g.edge(fdtd::Y, j));
         if (inside(x, y)) {
@@ -550,8 +594,8 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
             note(i + g.nodes(fdtd::X) * j, i + g.nodes(fdtd::X) * j, i + 1 + g.nodes(fdtd::X) * j, x, y);
         }
       }
-    for (std::size_t j = 0; j < g.cells(fdtd::Y); ++j)
-      for (std::size_t i = 0; i <= g.cells(fdtd::X); ++i) { // Ey edges: node i, centre of cell j
+    for (std::size_t j = cellsY.lo; j < cellsY.hi; ++j)
+      for (std::size_t i = nodesX.lo; i < nodesX.hi; ++i) { // Ey edges: node i, centre of cell j
         const double x = toBoardX(g.edge(fdtd::X, i));
         const double y = toBoardY(g.edge(fdtd::Y, j) + 0.5 * g.cellSize(fdtd::Y, j));
         if (inside(x, y)) {
@@ -563,8 +607,8 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
         }
       }
     if (slabHiNode[li] > slabLoNode[li]) // the conductor is solid between its faces: Ez is zero inside it
-      for (std::size_t j = 0; j <= g.cells(fdtd::Y); ++j)
-        for (std::size_t i = 0; i <= g.cells(fdtd::X); ++i)
+      for (std::size_t j = nodesY.lo; j < nodesY.hi; ++j)
+        for (std::size_t i = nodesX.lo; i < nodesX.hi; ++i)
           if (inside(toBoardX(g.edge(fdtd::X, i)), toBoardY(g.edge(fdtd::Y, j))))
             for (std::size_t kk = slabLoNode[li]; kk < slabHiNode[li]; ++kk)
               m.pecEdges.push_back({fdtd::Z, g.nodeIndex(i, j, kk)});
@@ -694,8 +738,13 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     std::vector<std::pair<std::size_t, std::size_t>> columns;
     double bestD2 = 1e300;
     std::pair<std::size_t, std::size_t> nearest{0, 0};
-    for (std::size_t j = 0; j < g.nodes(fdtd::Y); ++j)
-      for (std::size_t i = 0; i < g.nodes(fdtd::X); ++i) {
+    // The barrel's box and one node around it: the nearest node is in it even when the barrel holds none (the
+    // two nodes on each side of the center are). A via outside the grid keeps the nearest border node, as
+    // before.
+    const Span viaX = spanOf(g, fdtd::X, m.originX, v.x - r, v.x + r, g.nodes(fdtd::X)),
+               viaY = spanOf(g, fdtd::Y, m.originY, v.y - r, v.y + r, g.nodes(fdtd::Y));
+    for (std::size_t j = viaY.lo; j < viaY.hi; ++j)
+      for (std::size_t i = viaX.lo; i < viaX.hi; ++i) {
         const double dx = toBoardX(g.edge(fdtd::X, i)) - v.x, dy = toBoardY(g.edge(fdtd::Y, j)) - v.y;
         const double d2 = dx * dx + dy * dy;
         if (d2 < bestD2)
