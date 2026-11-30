@@ -123,3 +123,14 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     `near` as empty macros; `printFar(... & far)` compiled on the Mac and on CI, and the PC build failed a commit later. *Rule:* a file that includes
     `core/resources.hpp` does not name anything `far` or `near`; before a commit that changes such a file goes to the PC, compile it with `-Dfar= -Dnear=`
     (it reproduces the MSVC error at the same line). *Enforced:* not yet automatic: the simulation is a scratch script and no Windows machine is in CI.
+24. **A threshold meant for sorting decided the physics (2026-11-29).** Gerbers have no nets, so the import kept a via only inside copper above 400 mm2 on
+    both outer layers: 58 of 337. A 138 mm2 ground plate beside the antenna lost its 24 vias and floated, a resonator, for six days, in
+    our runs and in openEMS's (same snapshot), and the second resonance it made was studied as a mesh effect. TI's measured curve, in our own notes, has no
+    such resonance. *Rule:* a via joins whatever copper it lands in, so it needs no sorting; an import reports every hole it drops and every large
+    piece of copper that ends up joined to nothing; two solvers that share an input do not check it. *Enforced:* not yet: the sanity checks (docs/PLAN.md) and a
+    report in `gerber_to_snapshot.py` are the next work. A rule about "supported" must name what follows for every verdict: ours said the openEMS
+    numbers are void "if supported", so the corrected model needed its own reason (the 58-via case files, counted) before that was written down.
+25. **A KiCad check that passed had not been shown to fail, and two checks were not run (2026-11-29).** The coupon's DRC gave 0 violations, but with the pin on
+    the ground net it still named only side effects; ERC and the board-against-schematic comparison, which name the fault, had not been run because there was no
+    schematic. *Rule:* a generated board has a schematic, and ERC, DRC and parity each catch a planted fault before their pass is believed. *Enforced:*
+    `out/patch-coupon/kicad_checks.py` (to move into the coupon's selftest).

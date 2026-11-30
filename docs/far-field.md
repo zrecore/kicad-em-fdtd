@@ -63,6 +63,9 @@ f_top = f0 + BW/2 * sqrt(ln 1e6 / ln 20). The interval is the largest multiple o
 Built 2026-11-29 (all five modes, headless and window): `src/app/far_field.*` (resolver, dips, warning), `src/app/far_record.*` (the recording),
 `FieldRecorder` (`resolveFar`, `startRecord`), the settings, the two flags. Scenarios: `tests/cpu/far_field_test.cpp`, `settings_test.cpp`,
 `field_recorder_test.cpp` (some `[slow]`), `scripts/keep_fields_check.sh` section 5, `plugin/tests/test_farm_jobs.py`.
-Not done: a gather kernel for `record` (it reads `Engine::field()`; the cost on a discrete GPU is not measured), a far-field frequency
+Measured on the RTX 4060 Ti (2026-11-29, TI board, 20 000 steps, 3 runs each way, alternating): `record` 89.1 s, `list` 89.0 s (median; runs 88.3 to 89.7), S11
+byte-identical, 133 MB against 52 MB on disk; a file written by the MSVC build reads on the Mac. So a gather kernel for `record` has nothing to gain. Keeping field
+data at all costs more: about 1220 Mcells/s against about 2100 without `--keep-fields`.
+Not done: a far-field frequency
 control in the window beyond the registry's widgets, checkpoints with fields (refused, as before), `--far-field-at --json`.
 Proposed and not confirmed by the user: `channels` as the default, the View group and the tiers.
