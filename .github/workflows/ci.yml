@@ -32,6 +32,9 @@ jobs:
           cmake --build --preset ci
       - name: clang-tidy (bugprone, performance and analyzer findings are errors; see .clang-tidy)
         run: scripts/tidy.sh # canary, file count and the ratchet are inside the script
+      - name: Every function has a comment (ratchet; needs the compile database of the build above)
+        timeout-minutes: 5
+        run: python3 scripts/doc_check.py
       - name: CPU tests
         timeout-minutes: 15
         run: ctest --preset ci -L '^cpu$' --timeout 600 # the whole CPU suite is one ctest test (about 5 minutes): 10 minutes is the ceiling

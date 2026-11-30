@@ -33,7 +33,7 @@ class FarRecorder {
 public:
   // `interval` in steps (recordInterval). Creates the folder and the file; throws if it cannot.
   FarRecorder(std::filesystem::path file, fdtd::NtffPlan plan, std::size_t interval);
-  ~FarRecorder();
+  ~FarRecorder(); // deletes the file unless finish() was called
   // not copyable: two owners of one file would both delete it
   FarRecorder(const FarRecorder&) = delete;
   FarRecorder& operator=(const FarRecorder&) = delete;

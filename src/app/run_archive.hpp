@@ -15,7 +15,7 @@ namespace app {
 // float holds only 6e-8 to 65504 and solver units are far below that). Public: the far-field recording shares
 // them.
 std::uint16_t toHalf(float f);
-float fromHalf(std::uint16_t h);
+float fromHalf(std::uint16_t h); // exact: every half float is a float
 
 void savePhasors(const std::filesystem::path& file, const viz::PhasorAccumulator& acc);
 

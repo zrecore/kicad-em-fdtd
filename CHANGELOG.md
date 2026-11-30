@@ -9,6 +9,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - Settings `far_field_mode` (channels, list, even, resonance, record; **default `channels`, so new runs record the radio profile's channel centers instead of five even points**: `even` gives the old list), `far_field_ghz`, `far_field_points`, `far_field_max_mb`; flags `--far-field MODE[:GHZ,...]` (with `--keep-fields` in a headless run) and `--far-field-at RUNDIR GHZ,...`. `resonance` solves twice and records at the |S11| dips; `record` keeps the box fields in time (`fields/ntff_time.f16`) so a far field at any frequency is computed later without solving. A dry run prints the frequencies and the size; a run warns when the best match is far from every recorded frequency. Design and rules: `docs/far-field.md`. `--list-settings --json` has a new kind, `text`.
 - A farm job may set `far_field_ghz` (the job validator refused commas): the coordinator and workers need the new bundle for that.
 
+### Added (every function has a comment, checked)
+- `scripts/doc_check.py` (in `check.sh` and CI): a new C++ or Python function or type without a comment fails; the old ones are a per-file baseline (`scripts/doc_baseline.json`) that may only fall.
+
 ### Fixed
 - A refused command line (exit 2) says why on stderr; without `--json` it said nothing.
 - A command-line run's `summary.txt` has the `solver build:` line (only window runs had it).

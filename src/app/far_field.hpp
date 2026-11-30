@@ -21,6 +21,7 @@ struct FarFieldRequest {
   bool needsS11() const { return mode == "resonance" || mode == "record"; } // known only after a solve
 };
 
+// What chooseFarField decided.
 struct FarFieldChoice {
   std::vector<double> hz;         // ascending, no duplicates
   std::vector<std::string> notes; // what was dropped or replaced, for the dry run and the summary

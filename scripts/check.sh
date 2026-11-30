@@ -64,6 +64,9 @@ if [ -x plugin/.venv/bin/pytest ]; then
   CLEAN_HOME="$PWD/out/cleanhome"; mkdir -p "$CLEAN_HOME"
   (cd plugin && .venv/bin/ruff check . && .venv/bin/ruff format --check . && HOME="$CLEAN_HOME" env -u EMFDTD_FARM_HOME .venv/bin/pytest -q --cov=emfdtd_plugin --cov-fail-under=72)
 fi
+# Every function has a comment (ratchet). After the build: it needs build/ci/compile_commands.json. Parsing every
+# file takes about 75 s of CPU time, so it is in --fast too.
+scripts/with_cpu_lock.sh -l "check.sh: doc_check" python3 scripts/doc_check.py
 python3 scripts/bdd_check.py # BDD conformance: every scenario has a Then, no new bare tests (ratchet)
 python3 scripts/antenna/selftest.py >/dev/null # closed-form checks of the antenna helper scripts
 python3 scripts/gerber/selftest.py >/dev/null # Gerber and Excellon tools (skipped without numpy)
