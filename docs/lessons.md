@@ -107,3 +107,12 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     pinned solver, which must be clean and current), `agent doctor` (the solver must report a build), the worker's
     report to the coordinator (`queue` shows `solver REV`), and `submit` refusing a job pinned to a stale or
     non-reporting device unless `--allow-old-solver`.
+
+20. **A label in a scratch tool became a fact in the ledger (2026-11-29).** A dump tool printed `ANTENNA` for a guessed bounding box;
+    for two days the notes called that copper "the meander" of the antenna and tested its width, its connectivity and a 0.1 mm box over it. It is the chip's
+    balun line, floating in the model, a few mm from the real antenna. *Rule:* before testing a feature, plot the copper and the port, and confirm what
+    the feature is from the vendor's schematic or net; a scan that counts pieces of X is checked by removing X (our piece count still listed a pad that was not X).
+    *Enforced:* habit; the picture goes into the run folder with the test.
+21. **Two spreads were compared with two different formulas (2026-11-29).** 0.57 % was a population std and 1.23 % a sample std; with one
+    formula the ratio is 2.0 and borderline at 8 against 8 points. *Rule:* one named estimator per comparison, computed by the same code in
+    the same run, and the sample sizes stated with the ratio needed to call it a difference. *Enforced:* `out/validation/*/RULE.md` written before the runs.
