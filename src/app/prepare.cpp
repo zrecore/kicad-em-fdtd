@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "core/units.hpp"
 #include "fdtd/grid.hpp"
 
 namespace app {
@@ -171,18 +172,23 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
   refine.insert(refine.end(), selection.refine.begin(),
                 selection.refine.end()); // the user's switched-on boxes
   // The absorbing layer sits outside the free space, so the margin is not eaten by it.
-  const board::GridPlan grid{.lateralCell = plan.coarseCell,
-                             .maxDielectricCell = plan.dielectricCell,
-                             .airMargin =
-                                 plan.airMargin + static_cast<double>(plan.pmlCells) * plan.coarseCell,
-                             .airCell = plan.coarseCell,
-                             .refine = refine,
-                             .snapToGeometry = true,
-                             .airNearCell = plan.airNearCell,
-                             .airNearHeight = plan.airNearHeight,
-                             .airGrowth = plan.airGrowth,
-                             .copperSlab = plan.copperSlab,
-                             .lateralGrowth = plan.lateralGrowth};
+  const double shortest =
+      fdtd::units::kSpeedOfLight / plan.bandHz[1]; // the wavelength in air at the top of the band
+  const board::GridPlan grid{
+      .lateralCell = plan.coarseCell,
+      .maxDielectricCell = plan.dielectricCell,
+      .airMargin = plan.airMargin + static_cast<double>(plan.pmlCells) * plan.coarseCell,
+      .airCell = plan.coarseCell,
+      .refine = refine,
+      .snapToGeometry = true,
+      .airNearCell = plan.airNearCell,
+      .airNearHeight = plan.airNearHeight,
+      .airGrowth = plan.airGrowth,
+      .copperSlab = plan.copperSlab,
+      .lateralGrowth = plan.lateralGrowth,
+      .checks = {.minExtent = settings.number("check_piece_wavelengths") * shortest,
+                 .floatExtent = settings.number("check_float_wavelengths") * shortest,
+                 .floatReach = settings.number("check_float_reach_wavelengths") * shortest}};
   board::Selection withBodies = selection;
   if (withBodies.defaultBody.kind == board::BodyKind::Ignore) { // the settings give the default treatment
     const std::string mode = settings.text("component_bodies");

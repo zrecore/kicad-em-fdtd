@@ -51,6 +51,16 @@ struct Selection {
   }
 };
 
+// What the continuity checks (board/continuity.hpp) look for, metres. 0 turns a check off; all are off by
+// default, so that a model made by a test or a tool is the same as before they existed. The app sets them
+// from its settings.
+struct ContinuityPlan {
+  double minExtent =
+      0; // breaks, bridges and layout breaks: pieces at least this long (0: those checks are off)
+  double floatExtent = 0; // floating copper: pieces at least this long (0: off)
+  double floatReach = 0;  // floating copper: within this distance of a port
+};
+
 struct GridPlan {                     // metres
   double lateralCell;                 // x and y cell size (the coarse size when refinement boxes are given)
   double maxDielectricCell;           // cells per dielectric layer = ceil(thickness / this)
@@ -63,6 +73,7 @@ struct GridPlan {                     // metres
   double airGrowth = 1.3; // air cells grow from the adjacent board cell by this ratio up to airCell (1: even)
   bool copperSlab = false;    // copper layers with a thickness fill z cells of that thickness, not a sheet
   double lateralGrowth = 1.3; // lateral cells grow by at most this ratio from a refinement box outward
+  ContinuityPlan checks = {}; // sanity checks of the copper, as notes; they never change the model
 };
 
 // A refinement box around every port, `pad` larger on each side, with cells of size `cell`.

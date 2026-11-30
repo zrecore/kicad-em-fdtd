@@ -1,5 +1,7 @@
 #include "board/voxelize.hpp"
 
+#include "board/continuity.hpp"
+#include "board/geometry.hpp"
 #include "board/parts.hpp"
 
 #include <algorithm>
@@ -17,35 +19,6 @@ namespace board {
 namespace {
 
 using fdtd::Axis;
-
-bool insideRing(const Ring& r, double x, double y) { // even-odd ray casting
-  bool in = false;
-  for (std::size_t a = 0, b = r.size() - 1; a < r.size(); b = a++)
-    if ((r[a].y > y) != (r[b].y > y) && x < (r[b].x - r[a].x) * (y - r[a].y) / (r[b].y - r[a].y) + r[a].x)
-      in = !in;
-  return in;
-}
-
-double distanceToRing(const Ring& r, double x, double y) {
-  double best = std::numeric_limits<double>::max();
-  for (std::size_t a = 0, b = r.size() - 1; a < r.size(); b = a++) {
-    const double ex = r[a].x - r[b].x, ey = r[a].y - r[b].y;
-    const double t =
-        std::clamp(((x - r[b].x) * ex + (y - r[b].y) * ey) / std::max(ex * ex + ey * ey, 1e-300), 0.0, 1.0);
-    best = std::min(best, std::hypot(x - (r[b].x + t * ex), y - (r[b].y + t * ey)));
-  }
-  return best;
-}
-
-// Inside the shape, where a point on its edge (within `tol`, metres) counts as inside, on every side.
-// The even-odd ray test decides a point exactly on an edge by rounding, so with grid lines snapped onto a
-// copper edge one wall of a slab could be claimed and the opposite one not. A hole's edge is copper too.
-bool insideShapeOrOn(const CopperShape& s, double x, double y, double tol = 1e-7) {
-  if (!insideRing(s.outer, x, y) && distanceToRing(s.outer, x, y) > tol)
-    return false;
-  return std::none_of(s.holes.begin(), s.holes.end(),
-                      [&](const Ring& h) { return insideRing(h, x, y) && distanceToRing(h, x, y) > tol; });
-}
 
 // A range of indices along one axis, the upper one excluded.
 struct Span {
@@ -514,6 +487,15 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   };
 
   std::set<std::string> leftOut, netLeftOut;
+  // For the continuity checks: which copper made each conductor edge, kept apart from the model so that the
+  // checks cannot change it. Empty (and free) when they are off.
+  MeshCopper copper{g, m.originX, m.originY, {}, {}};
+  const bool checking = plan.checks.minExtent > 0;
+  auto tag = [&](Axis axis, std::size_t node, std::size_t item) {
+    if (checking)
+      copper.tags.push_back({3 * static_cast<std::uint64_t>(node) + static_cast<std::uint64_t>(axis),
+                             static_cast<std::uint32_t>(item)});
+  };
   // Which net owns each planar copper edge of each layer: two nets claiming one edge are one conductor in the
   // model, however the board's designer drew them (a track overlapping a pour edge by a micrometre does it).
   // A gap under one cell leaves no edge claimed twice but two nets' edges meeting at one node, which is as
@@ -537,6 +519,7 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
       continue;
     }
     const std::size_t li = layerIndex(shape.layer);
+    const auto item = static_cast<std::size_t>(&shape - s.copper.data());
     // Sheets too: snapping puts grid lines exactly on copper edges, where the even-odd test is a coin toss.
     auto inside = [&](double x, double y) { return insideShapeOrOn(shape, x, y); };
     double bx0 = 1e300, bx1 = -1e300, by0 = 1e300, by1 = -1e300; // the shape's box, in board coordinates
@@ -588,8 +571,10 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
         const double x = toBoardX(g.edge(fdtd::X, i) + 0.5 * g.cellSize(fdtd::X, i));
         const double y = toBoardY(g.edge(fdtd::Y, j));
         if (inside(x, y)) {
-          for (std::size_t kk = slabLoNode[li]; kk <= slabHiNode[li]; ++kk)
+          for (std::size_t kk = slabLoNode[li]; kk <= slabHiNode[li]; ++kk) {
             m.pecEdges.push_back({fdtd::X, g.nodeIndex(i, j, kk)});
+            tag(fdtd::X, g.nodeIndex(i, j, kk), item);
+          }
           if (claim)
             note(i + g.nodes(fdtd::X) * j, i + g.nodes(fdtd::X) * j, i + 1 + g.nodes(fdtd::X) * j, x, y);
         }
@@ -599,8 +584,10 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
         const double x = toBoardX(g.edge(fdtd::X, i));
         const double y = toBoardY(g.edge(fdtd::Y, j) + 0.5 * g.cellSize(fdtd::Y, j));
         if (inside(x, y)) {
-          for (std::size_t kk = slabLoNode[li]; kk <= slabHiNode[li]; ++kk)
+          for (std::size_t kk = slabLoNode[li]; kk <= slabHiNode[li]; ++kk) {
             m.pecEdges.push_back({fdtd::Y, g.nodeIndex(i, j, kk)});
+            tag(fdtd::Y, g.nodeIndex(i, j, kk), item);
+          }
           if (claim)
             note(g.nodes(fdtd::X) * g.nodes(fdtd::Y) + i + g.nodes(fdtd::X) * j, i + g.nodes(fdtd::X) * j,
                  i + g.nodes(fdtd::X) * (j + 1), x, y);
@@ -610,8 +597,10 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
       for (std::size_t j = nodesY.lo; j < nodesY.hi; ++j)
         for (std::size_t i = nodesX.lo; i < nodesX.hi; ++i)
           if (inside(toBoardX(g.edge(fdtd::X, i)), toBoardY(g.edge(fdtd::Y, j))))
-            for (std::size_t kk = slabLoNode[li]; kk < slabHiNode[li]; ++kk)
+            for (std::size_t kk = slabLoNode[li]; kk < slabHiNode[li]; ++kk) {
               m.pecEdges.push_back({fdtd::Z, g.nodeIndex(i, j, kk)});
+              tag(fdtd::Z, g.nodeIndex(i, j, kk), item);
+            }
   }
   // Gaps between two nets that are only a few cells wide near a port: the field between them is
   // under-resolved, and a coplanar feed there reads its impedance low (docs/PLAN.md: 3 cells across the gap
@@ -755,8 +744,10 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     if (columns.empty()) // narrower than the grid here: the nearest node stands in, a via is never dropped
       columns.push_back(nearest);
     for (const auto& [i, j] : columns)
-      for (std::size_t k = vLow; k < vHigh; ++k)
+      for (std::size_t k = vLow; k < vHigh; ++k) {
         m.pecEdges.push_back({fdtd::Z, g.nodeIndex(i, j, k)});
+        tag(fdtd::Z, g.nodeIndex(i, j, k), s.copper.size() + static_cast<std::size_t>(&v - s.vias.data()));
+      }
     // Where the column ends meets copper of another net, the via short-circuits it.
     if (!v.net.empty())
       for (std::size_t li2 = 0; li2 < s.stackup.size(); ++li2) {
@@ -1099,6 +1090,12 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     m.notes.push_back(
         "copper layer " + name +
         " has no thickness in the snapshot or the settings, so it is a sheet in the slab model");
+  for (const PortPlan& pp : m.ports)
+    for (const PortEdge& pe : pp.edges)
+      copper.opened.push_back(3 * static_cast<std::uint64_t>(g.nodeIndex(pe.edge.i, pe.edge.j, pe.edge.k)) +
+                              static_cast<std::uint64_t>(pe.edge.component));
+  const std::vector<std::string> found = continuityNotes(s, sel, plan.checks, copper);
+  m.notes.insert(m.notes.end(), found.begin(), found.end());
   // Port paths: follow the conductor from each port's two terminals (docs/PLAN.md, plugin lessons 2).
   if (!m.ports.empty()) {
     const std::size_t nx = g.nodes(fdtd::X), ny = g.nodes(fdtd::Y), nodes = nx * ny * g.nodes(fdtd::Z);

@@ -1,0 +1,46 @@
+# Sanity checks on the copper
+
+Before a run the solver compares the copper of the model with the copper on the board and adds lines that begin with `CHECK` (a layout break: `WARNING: CHECK`) to the run's notes (`summary.txt`, the preview, the dry run). They never change the
+model. Silence means "checked and clean"; a check that cannot run says so (`CHECK not done: ...`).
+
+| Line | Means | What to do |
+|---|---|---|
+| `CHECK break` ... `is one conductor on the board but N in the model` | the grid is too coarse for a neck or a thin line, so the model has an open circuit there | refine there (`--refine`, or a finer cell) |
+| `CHECK break` ... `is not in the model`, `is in the model with only N mm of it in one part` | a trace or a shape between two grid lines: it makes no edge, or only bits of itself | refine there |
+| `CHECK bridge` | copper that is apart on the board is one conductor in the model: the grid closes a gap | refine there |
+| `WARNING: CHECK layout break` | copper of a net the port leads to, through copper or fitted two-terminal parts, that it does not reach: a cut trace, or an open in the layout. Followed from the port's first terminal and not through the copper of the second, so the cut feed of a grounded antenna (an inverted F) is found although the ground reaches the antenna. Copper that holds a pad counts however short it is | look at the place named; if it is meant, ignore it |
+| `CHECK floating` | a long piece of copper near a port that joins neither terminal, by copper or by a fitted two-terminal part | ground it, remove it, or join it; near an antenna it is a second resonator |
+| `CHECK not done` | the check could not run, and why (no net names; copper ending on an IC) | judge it yourself |
+
+At most three lines of a kind are printed, ranked by size over distance from the port, and the last counts the rest.
+
+Settings (expert, Mesh group): `check_piece_wavelengths` (0.02: a fragment shorter than this fraction of the wavelength in air at the top of the band is not reported; 2.4 mm at 2.5 GHz), `check_float_wavelengths` (0.05) and
+`check_float_reach_wavelengths` (0.5). 0 turns a check off. These are judgments, not measurements.
+
+## How it works
+Connectivity on the board comes from the shapes as drawn (`board::boardPieces`: overlapping or touching shapes of one layer, and vias, join; a via joins whatever copper it lands in, with no size limit). It uses no grid
+and no net names. Connectivity in the model comes from the conductor edges the voxelizer made, each tagged with the shape or via it came from, without the edges a port or a fitted part opened on purpose. A conductor is
+compared, not a net: what the board joins and the mesh splits is a break, what the board keeps apart and the mesh joins is a bridge. A bridge is named for the part of a piece that is in that conductor, because the
+grid may have broken the piece. Parts (short, R, L, C, fitted, with a readable value) are followed for floating copper and for layout breaks; an IC, a connector and an unreadable value are not, and their
+copper is counted as not judged.
+
+Cost, warm, best of six, interleaved with and without: TI reference board 85 ms of 1.41 s (6.1 %), nRF52840 board 47 ms of 0.28 s (17 %), 6400 pads 12 ms of 0.03 s, 102 400 pads 98 ms of 0.34 s. The target written
+beforehand was 5 % on TI and the pad board: missed on both; in absolute terms under 0.1 s on every board measured.
+
+## How it was tested
+`tests/cpu/continuity_test.cpp`: 32 scenarios. About 60 deliberate errors in the code were applied one by one; each is caught by a scenario, or the code it changed was found redundant and removed, or it only affects speed.
+The fault the checks exist for was planted in a real KiCad export (nRF52840 board, 28 parts, inverted F, expectations written first): the feed cut at its last leg, at its corner, and a missing track between two
+parts each give a layout break at the place, the board as drawn and the board with the series part opened give none.
+On five TI models (193 to 198 thousand conductor edges each) a separate Python script (`out/overnight-20261129/crosscheck2.py`, kept out of the repository with the board) derives the board's pieces, the model's
+conductors and which copper made which edge by itself, and compares both ways: every reported bridge is real (813 of 813) and none is missing or surplus (168, 180, 143, 166, 156 expected and reported); every broken
+piece is named (15, 8, 11, 15, 12) and no other. It does not check the layout breaks, the floating copper, the distances or the places named: those rest on the scenarios. It reads the final edges and grid lines from the
+solver's own model, so a fault of the voxelizer itself would be in both.
+The eight models of the voxelizer's byte-identity test are unchanged. Expected output per board was written before the code (`out/validation/sanity/EXPECTED.md`) and was met, with the exceptions that file records.
+
+## What it does not do
+- Its first version was silent about copper with no edge at all (33 of the 78 long shapes of one nRF52840 snapshot at the default mesh, all of them chip lines more than 30 mm from the port) and about the cut feed of a grounded antenna. Both were found by asking what silence
+  had been shown to mean, after every test had passed. What else it does not see is not known.
+- Copper under a component body, a 3D obstacle or an IC's internals is not considered.
+- It does not say whether a fault matters electrically: a short 60 mm from an antenna may be irrelevant; the ranking by angle subtended at the port is a guess at what matters.
+- `layout break` needs net names: a Gerber board gets `CHECK not done`.
+- A net overlap drawn by the designer (an inverted F's leg on ground) is one conductor on the board and therefore neither a break nor a bridge; the separate note `copper of nets ... touch` covers it.

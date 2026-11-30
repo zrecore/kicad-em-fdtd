@@ -135,7 +135,7 @@
   "src/board/refine_suggest.hpp": 1,
   "src/board/snapshot.cpp": 5,
   "src/board/snapshot.hpp": 5,
-  "src/board/voxelize.cpp": 4,
+  "src/board/voxelize.cpp": 3,
   "src/board/voxelize.hpp": 7,
   "src/core/bytes.hpp": 10,
   "src/core/resources.hpp": 1,

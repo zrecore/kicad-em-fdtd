@@ -134,3 +134,20 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     the ground net it still named only side effects; ERC and the board-against-schematic comparison, which name the fault, had not been run because there was no
     schematic. *Rule:* a generated board has a schematic, and ERC, DRC and parity each catch a planted fault before their pass is believed. *Enforced:*
     `out/patch-coupon/kicad_checks.py` (to move into the coupon's selftest).
+26. **A comparison that shares its method checks nothing (2026-11-30).** The mesh side of a copper check was first built from the connectivity of *pieces of the board*, so it agreed with itself: at 42
+    cells per wavelength it said a plate was bridged to ground that the conductor graph says it is not. An independent script (its own walk, its own point-in-polygon, no shared code) over five
+    models found that, a mislabeled shape, and breaks the check missed (a thin trace whose every node is shared with other copper). Then the first version of the script was itself too weak: it confirmed what was reported
+    and never asked what was missing, and it took its pieces of the board from the code under test; a second version does both. *Rule:* a
+    check of a result is written separately from the code it checks and run on the real boards before the check is believed; a "caught" mutation counts only if the unmutated tests pass before and after, and a
+    mutation that cannot be applied fails loudly. *Enforced:* `scripts/` none yet: the cross-check lives in `out/overnight-20261129/` and the mutation runner is `mutate.sh` there (to be promoted or written as a test).
+27. **Silence was never tested (2026-11-30).** The copper checks said "silence means checked and clean". They started from the edges the mesh has, so 33 of 78 long traces of a real board, which had none, were silent (all more than 30 mm from its antenna, which the first report of it did not say); and they
+    called copper reached if the ground reached it, so the cut feed of an inverted F, the fault they were asked for, was silent. 27 scenarios, 40 mutations and an independent cross-check had passed: all of them started from the same
+    edges. *Rule:* for every "nothing to report", plant the fault in a real board and watch it being reported, before saying that silence means anything; write the expectation first, and check that the board is what it is
+    thought to be (the one chosen had its antenna removed). *Enforced:* scenarios for both, and the planted faults P0 to P4 in `out/validation/sanity/EXPECTED.md`.
+28. **A known pitfall of the shell was used again an hour later (2026-11-30).** In zsh, `cmd 2>&1 >/dev/null | grep '^X'` sends both streams to the pipe; a line is glued to another and `^` misses it. It was noticed, and then the same
+    redirect measured "must be silent", which read 0 on a board that printed a false alarm, and was reported as a pass twice. *Rule:* output that decides something goes to a file first (`cmd >out 2>err`), and a count of 0 is
+    believed only where the same command has been seen to count 1. *Enforced:* not yet.
+
+29. **Agreement of an unsettled method with itself was reported as accuracy (2026-11-30).** The coupon's pole ratio was quoted as 1.1407 with 0.02 % agreement over four feeds and pushed. It was a rational fit of order 3; raising the
+    order, as the tool's own text says to, moves every feed together to 1.1415 (0.07 %), where it stays. *Rule:* a number from a fit is quoted only with its value at the next orders and on another band; agreement between cases says nothing
+    about a bias they share. And a rule's "as before" (here: "order 4, the order used for the 0.02 %") is looked up, not remembered. *Enforced:* the coupon rule's second amendment and `verdict.py`, which refuses a run whose orders 10 to 12 differ; `boards/patch-coupon/poles.py` raises the order until the poles stop and prints no result if they never do (its selftest shows order 3 to be wrong on data with known poles).

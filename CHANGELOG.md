@@ -5,6 +5,10 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (sanity checks on the copper, 2026-11-30)
+- The run notes now name, in lines that begin with `CHECK`, a conductor the mesh breaks or has not got at all, a gap it closes, copper of the port's net that the port does not reach (a cut trace: this line is a `WARNING`), and long copper near a port that joins nothing (settings `check_piece_wavelengths`, `check_float_wavelengths`, `check_float_reach_wavelengths`; expert; 0 turns a check off). They never change the model. See `docs/sanity-checks.md`.
+- `scripts/gerber/gerber_to_snapshot.py`: every hole that reaches copper on two or more layers becomes a via (it dropped most holes of TI's board before, which left a ground plate floating); the old rule is kept as `"keep": "ground"`. What is dropped is counted and printed. **Recipes without `keep` now keep more vias: rebuild the models made with the old rule or add `"keep": "ground"` to their recipe.**
+
 ### Changed (preparing a model no longer grows with shapes times grid)
 - The voxelizer looks for each copper shape and via only inside its own bounding box. The model is unchanged, edge for edge (eight models compared byte for byte, notes included; `tests/cpu/voxelize_bounds_test.cpp` against a search of the whole grid, five mutations caught). Measured on the Mac: the TI reference board (419 shapes, 37 200 corners) prepares in 2.2 s instead of 24 s, a board of 6 400 pads in 0.03 s instead of 9.4 s.
 

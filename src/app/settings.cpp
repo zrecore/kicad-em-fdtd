@@ -283,6 +283,29 @@ void Settings::build() {
       "turns it off, and a run then warns that open ends use the coarse cell. It finds only copper that "
       "is its own shape: an antenna drawn into the ground pour is not found, and the run says so.",
       "Mesh", "mm", Tier::Advanced, 0, 10, {"refine", "edge", "end", "tip", "patch", "open"});
+  num("check_piece_wavelengths", "Sanity checks: shortest piece",
+      "Compares the copper in the model with the copper on the board and reports, in the run's notes, a "
+      "conductor the "
+      "mesh breaks, a gap it closes, and copper of the port's net that the port does not reach. Pieces "
+      "shorter than this "
+      "fraction of the wavelength in air at the top of the band are not reported. It never changes the "
+      "model. 0 turns "
+      "these checks off.",
+      "Mesh", "wavelengths", Tier::Expert, 0, 10,
+      {"continuity", "break", "bridge", "short", "open", "cut", "check"});
+  num("check_float_wavelengths", "Sanity checks: shortest floating copper",
+      "Reports copper at least this long (a fraction of the wavelength in air at the top of the band) that "
+      "joins neither "
+      "side of a port: near an antenna it is a second resonator. Parts are not followed, so copper behind a "
+      "chip counts. "
+      "It never changes the model. 0 turns the check off.",
+      "Mesh", "wavelengths", Tier::Expert, 0, 10,
+      {"continuity", "floating", "island", "plate", "ground", "check"});
+  num("check_float_reach_wavelengths", "Sanity checks: reach for floating copper",
+      "Floating copper is reported within this distance of a port, as a fraction of the wavelength in air at "
+      "the top of "
+      "the band.",
+      "Mesh", "wavelengths", Tier::Expert, 0, 10, {"continuity", "floating", "distance", "near", "check"});
   num("air_near_cell_mm", "Fine air cell next to the board",
       "Vertical cell size in the air layer next to the board, so a part body thinner than the coarse cells "
       "is modelled (a body smaller than the grid is left out and reported). 0 keeps the coarse cell.",
@@ -557,6 +580,12 @@ Value Settings::defaultValue(const std::string& key) const {
     return 0.0;
   if (key == "refine_copper_edges_mm")
     return 0.12;
+  if (key == "check_piece_wavelengths")
+    return 0.02; // 2.4 mm at 2.5 GHz: a shorter fragment is far from resonant (a judgment, not a measurement)
+  if (key == "check_float_wavelengths")
+    return 0.05; // set before the code existed: out/validation/sanity/EXPECTED.md
+  if (key == "check_float_reach_wavelengths")
+    return 0.5; // likewise
   if (key == "dielectric_cells_min")
     return 3.0;
   if (key == "mesh_growth_ratio" || key == "lateral_growth_ratio")

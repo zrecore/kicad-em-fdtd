@@ -27,7 +27,7 @@
   "modernize-use-auto": 26,
   "modernize-use-emplace": 43,
   "modernize-use-integer-sign-comparison": 10,
-  "modernize-use-ranges": 52,
+  "modernize-use-ranges": 51,
   "modernize-use-scoped-lock": 42,
   "modernize-use-starts-ends-with": 14,
   "modernize-use-std-numbers": 5,

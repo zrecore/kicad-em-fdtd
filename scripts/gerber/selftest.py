@@ -109,7 +109,7 @@ recipe = {"name": "selftest", "outline": {"rect_mm": [0, 0, 40, 30]},
           "layers": [{"name": "F.Cu", "file": "top.gbr", "res_mm": 0.05, "min_area_mm2": 0.5},
                      {"name": "B.Cu", "file": "bottom.gbr", "res_mm": 0.1, "min_area_mm2": 1.0}],
           "vias": {"file": "holes.drl", "format": {"int_digits": 2, "dec_digits": 3, "units": "inch", "zeros": "trailing"},
-                   "tool": "most", "diameter_mm": 0.5, "drill_mm": 0.254, "ground_in_layers": ["F.Cu", "B.Cu"],
+                   "keep": "ground", "tool": "most", "diameter_mm": 0.5, "drill_mm": 0.254, "ground_in_layers": ["F.Cu", "B.Cu"],
                    "ground_min_area_mm2": 50},
           "port": {"name": "P1", "layer": "F.Cu", "layer_b": "B.Cu", "a_mm": [20, 5], "width_mm": 0.3, "impedance": 50},
           "erase": [{"layer": "F.Cu", "box_mm": [30, 4, 36, 6]}]}
@@ -123,6 +123,41 @@ check("the recipe builds a valid snapshot with the pour, the trace and the strip
       len(top) == 2 and info["vias"] == (1, 2) and abs(snap["vias"][0]["x"] - 0.00762) < 1e-6 and len(snap["outline"]) == 4
       and snap["ports"][0]["layer_b"] == "B.Cu",
       "F.Cu shapes %d, vias kept %s" % (len(top), info["vias"]))
+# which holes become vias: any hole that joins copper of two layers, whatever the copper's size and the drill's size. The old rule
+# (a hole counts only inside copper above 400 mm2 on every named layer, and only the most common drill) dropped 279 of TI's 337
+# holes, and a ground plate of 138 mm2 floated beside its antenna (docs/lessons.md, 24).
+write("pads.gbr", HEAD + "%ADD11C,0.8*%\nD11*\nX10000Y10000D03*\nX20000Y10000D03*\nX30000Y10000D03*\n"  # three 0.8 mm pads
+      "G36*\nX2000Y15000D02*\nX38000Y15000D01*\nX38000Y28000*\nX2000Y28000*\nX2000Y15000*\nG37*\nM02*\n")  # and a 468 mm2 pour
+# the bottom: a pour with a 2 mm clearance square around (20, 10); no copper at (30, 10)
+write("plane.gbr", HEAD + "G36*\nX1000Y1000D02*\nX25000Y1000D01*\nX25000Y29000*\nX1000Y29000*\nX1000Y1000*\nG37*\n"
+      "%LPC*%\nG36*\nX19000Y9000D02*\nX21000Y9000D01*\nX21000Y11000*\nX19000Y11000*\nX19000Y9000*\nG37*\n%LPD*%\nM02*\n")
+# tool 1 (most common): (7.62, 20.32) pour to plane and twice in empty board; tool 2: (10, 10) pad to plane, (20, 10) pad in the
+# plane's clearance, (30, 10) pad over nothing
+write("two.drl", "INCH\nT01C0.010\nT02C0.020\n%\nT01\nX00300Y00800\nX01500Y00300\nX01550Y00300\n"
+      "T02\nX00394Y00394\nX00787Y00394\nX01181Y00394\n")
+two = json.loads(json.dumps(recipe))
+two["layers"] = [{"name": "F.Cu", "file": "pads.gbr", "res_mm": 0.05, "min_area_mm2": 0.2},
+                 {"name": "B.Cu", "file": "plane.gbr", "res_mm": 0.05, "min_area_mm2": 0.2}]
+two["vias"] = {"file": "two.drl", "format": recipe["vias"]["format"], "diameter_mm": 0.5, "drill_mm": 0.254}
+del two["erase"]
+snap2, info2 = gerber_to_snapshot.build(write("two.json", json.dumps(two)))
+at = sorted(tuple(round(v[k] * 1e3, 1 if k in "xy" else 3) for k in ("x", "y", "drill", "diameter")) for v in snap2["vias"])
+check("every hole that joins two layers is a via, of every drill size and whatever the size of the copper, with its own drill",
+      at == [(7.6, 20.3, 0.254, 0.5), (10.0, 10.0, 0.508, 0.754)], "vias %s" % at)
+check("what is dropped is counted by reason", info2["dropped"] == {"joins fewer than two layers": 4}, "dropped %s" % info2["dropped"])
+ground = json.loads(json.dumps(two))
+ground["vias"].update({"keep": "ground", "tool": "most", "ground_in_layers": ["F.Cu", "B.Cu"], "ground_min_area_mm2": 400})
+snap3, info3 = gerber_to_snapshot.build(write("ground.json", json.dumps(ground)))
+check("the old rule is there by name, and says how many holes it drops that join copper of two layers",
+      len(snap3["vias"]) == 1 and info3["dropped"].get("joins two layers, left out by the 'ground' rule") == 1
+      and info3["dropped"].get("another drill size") == 2, "vias %d dropped %s" % (len(snap3["vias"]), info3["dropped"]))
+quiet = json.loads(json.dumps(two))
+del quiet["vias"]["drill_mm"]
+try:
+    gerber_to_snapshot.build(write("bad.json", json.dumps(dict(two, vias=dict(two["vias"], keep="some")))))
+    check("an unknown rule is refused", False)
+except ValueError as e:
+    check("an unknown rule is refused", "keep" in str(e), str(e))
 import snapshot_to_kicad  # noqa: E402
 
 outer = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
