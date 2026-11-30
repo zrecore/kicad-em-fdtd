@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "app/far_record.hpp"
 #include "app/phasor_feed.hpp"
 #include "app/prepare.hpp"
 #include "app/run_store.hpp"
@@ -35,8 +36,13 @@ struct FieldRecorder {
   fdtd::SurfaceCurrentList currentList;
   fdtd::NtffPlan ntffPlan;
   std::vector<double> ntffFreqs;
-  std::string ntffNote; // why there is no far field, or empty
+  std::string ntffNote;   // why there is no far field, or empty
+  std::string farWarning; // the |S11| minimum is far from every recorded frequency (farFieldWarning)
+  std::vector<std::string> farNotes; // what the choice of far-field frequencies left out or replaced
   bool hasNtff = false;
+  // The mode needs the S11 of a finished solve (resonance, record): ntffFreqs is empty until resolveFar() or,
+  // for record, until computeFar().
+  bool farPending = false;
 
   // The accumulators; null until allocate() (and for a quantity the board does not have).
   std::unique_ptr<viz::PhasorAccumulator> phasors, volPhasors, currentH, poyntingH, ntffAcc;
@@ -47,6 +53,15 @@ struct FieldRecorder {
   void layout(const board::Snapshot& snap, const Prepared& prepared);
   // Bytes saved/loaded files take for the current layout (the .f16 files and the far-field table).
   std::uint64_t savedBytes() const;
+  // For the mode "resonance": the frequencies from the first solve's S11, before allocate() and attach() of
+  // the second.
+  void resolveFar(const Prepared& prepared, const fdtd::SParam1& s11);
+  // For the mode "record": the file the box fields go to, before attach(). Throws SettingsError when the
+  // recording could grow above the limit (far_field_max_mb) by the step limit.
+  void startRecord(const Prepared& prepared, const std::filesystem::path& fieldsDir);
+  bool recording() const { return farRecord_ != nullptr; }
+  void dropRecording() { farRecord_.reset(); } // deletes an unfinished file
+  std::uint64_t recordBound(const Prepared& prepared, std::size_t steps) const;
   // Creates the accumulators for the layout.
   void allocate();
   // Adds the feeds to opt.onSample/onFinish (earlier callbacks still run first). `refreshed` runs whenever
@@ -56,13 +71,18 @@ struct FieldRecorder {
   // After the solve: the far-field figures from the box phasors (needs the S11 and the source). The caller
   // stores them in `farResults` (under its own lock if a viewer reads them).
   std::vector<FarResult> computeFar(const sim::RunResult& r, double impedanceOhm, int nTheta = 36,
-                                    int nPhi = 72) const;
+                                    int nPhi = 72);
   // fields/ in the run folder; throws on a write error.
   void save(const std::filesystem::path& runDir) const;
 
 private:
   std::vector<std::unique_ptr<PhasorFeed>> feeds_;
   std::unique_ptr<PhasorFeed> farFeed_;
+  std::unique_ptr<FarRecorder> farRecord_;
+  std::filesystem::path recordFile_;
+  std::size_t stepsSeen_ = 0;
+  FarFieldRequest request_;
+  std::array<double, 2> band_{}, sweep_{}, excitation_{};
 };
 
 // The saved-fields size a dry run can report: layout only, no accumulators.

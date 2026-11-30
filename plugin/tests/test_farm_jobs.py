@@ -15,6 +15,7 @@ max_steps                      advanced  400000  [Run] cap
 lateral_growth_ratio           advanced  1.1  [Mesh] growth
 copper_model                   advanced  slab  [Mesh] model
 backend                        common  auto  [Run] backend
+far_field_ghz                  common    GHz  [View] list
 secret_expert_knob             expert  1  [Run] expert only
 """
 
@@ -52,6 +53,11 @@ def _normal_job(ctx):
     ctx["job"] = jobs.validate(_normal(), ctx["tiers"], ctx["limits"])
 
 
+@when(parsers.parse('the job has the far-field list "{text}"'))
+def _far(ctx, text):
+    ctx["job"] = jobs.validate({"sets": {"far_field_ghz": text}}, ctx["tiers"], ctx["limits"])
+
+
 @when(parsers.parse('the job has the net "{net}" and the ground net "{ground}"'))
 def _nets(ctx, net, ground):
     ctx["job"] = jobs.validate({"nets": [net], "ground_nets": [ground]}, ctx["tiers"], ctx["limits"])
@@ -63,6 +69,10 @@ ATTACKS = {
     "an expert-tier setting": {"sets": {"secret_expert_knob": 1}},
     "a setting value that starts with a dash": {"sets": {"copper_model": "--help"}},
     "a setting value with a shell metacharacter": {"sets": {"copper_model": "slab;rm"}},
+    "a far-field list with a letter": {"sets": {"far_field_ghz": "2.4,x"}},
+    "a far-field list with a space": {"sets": {"far_field_ghz": "2.4 ,2.5"}},
+    "a far-field list that starts with a dash": {"sets": {"far_field_ghz": "-1,2"}},
+    "a comma in a setting that is not a list": {"sets": {"copper_model": "slab,sheet"}},
     "a max_steps above the limit": {"sets": {"max_steps": 10**9}},
     "an unknown field named project_dir": {"project_dir": "/etc"},
     "an unknown field named argv": {"argv": ["--open-run", "/"]},

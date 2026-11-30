@@ -17,6 +17,17 @@ static_assert(std::endian::native == std::endian::little, "the phasor file is li
 constexpr char kMagic[4] = {'E', 'M', 'F', 'P'};
 constexpr std::uint32_t kVersion = 1;
 
+template <class T> void put(std::ofstream& out, const T& v) {
+  out.write(reinterpret_cast<const char*>(&v), sizeof v);
+}
+template <class T> void get(std::ifstream& in, T& v, const char* what) {
+  in.read(reinterpret_cast<char*>(&v), sizeof v);
+  if (!in)
+    throw std::runtime_error(std::string("phasor file: truncated at ") + what);
+}
+
+} // namespace
+
 std::uint16_t toHalf(float f) { // round to nearest even; |f| <= 1 here, so no overflow, subnormals handled
   std::uint32_t x = std::bit_cast<std::uint32_t>(f);
   const std::uint32_t sign = (x >> 16) & 0x8000u;
@@ -67,17 +78,6 @@ float fromHalf(std::uint16_t h) {
   }
   return std::bit_cast<float>(bits);
 }
-
-template <class T> void put(std::ofstream& out, const T& v) {
-  out.write(reinterpret_cast<const char*>(&v), sizeof v);
-}
-template <class T> void get(std::ifstream& in, T& v, const char* what) {
-  in.read(reinterpret_cast<char*>(&v), sizeof v);
-  if (!in)
-    throw std::runtime_error(std::string("phasor file: truncated at ") + what);
-}
-
-} // namespace
 
 void savePhasors(const std::filesystem::path& file, const viz::PhasorAccumulator& acc) {
   std::ofstream out(file, std::ios::binary);

@@ -151,7 +151,7 @@ std::string settingsList(const std::string& version, const Settings& settings) {
       s["min"] = d.min;
       s["max"] = d.max;
     } else {
-      s["kind"] = d.kind == Kind::Choice ? "choice" : "colour";
+      s["kind"] = d.kind == Kind::Choice ? "choice" : d.kind == Kind::Text ? "text" : "colour";
       s["value"] = settings.text(d.key);
       if (d.kind == Kind::Choice)
         s["choices"] = settings.choices(d.key);

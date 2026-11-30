@@ -801,3 +801,45 @@ SCENARIO("A run says when the antenna is drawn into the ground pour and no end w
     }
   }
 }
+
+SCENARIO("The far-field settings have their defaults, refuse bad values by name and survive a round trip") {
+  GIVEN("a fresh registry") {
+    app::Settings s(catalog());
+    THEN("the mode is channels, the list empty, 5 points and a 2000 MB limit") {
+      REQUIRE(s.text("far_field_mode") == "channels");
+      REQUIRE(s.text("far_field_ghz").empty());
+      REQUIRE(s.number("far_field_points") == 5);
+      REQUIRE(s.number("far_field_max_mb") == 2000);
+    }
+    THEN("the mode offers the five modes and the list is a text setting") {
+      REQUIRE(s.choices("far_field_mode") ==
+              std::vector<std::string>{"channels", "list", "even", "resonance", "record"});
+      REQUIRE(s.def("far_field_ghz").kind == app::Kind::Text);
+    }
+    THEN("a bad list and a number for it are refused, and name the setting") {
+      for (const app::Value& bad : {app::Value(std::string("2.4,abc")), app::Value(2.4)})
+        REQUIRE_THROWS_WITH(s.set("far_field_ghz", bad), ContainsSubstring("far_field_ghz"));
+      REQUIRE_THROWS_WITH(s.set("far_field_mode", std::string("typo")), ContainsSubstring("far_field_mode"));
+      REQUIRE_THROWS_WITH(s.set("far_field_points", 42.0), ContainsSubstring("far_field_points"));
+    }
+    WHEN("all four are set, saved and read back") {
+      s.set("far_field_mode", std::string("list"));
+      s.set("far_field_ghz", std::string("2.3, 2.45"));
+      s.set("far_field_points", 7.0);
+      s.set("far_field_max_mb", 50.0);
+      app::Settings t(catalog());
+      std::vector<std::string> problems;
+      t.fromJson(s.toJson(), problems);
+      THEN("nothing is lost and the plan carries them") {
+        REQUIRE(problems.empty());
+        const auto p = app::makePlan(t, 4.4);
+        REQUIRE(p.farField.mode == "list");
+        REQUIRE(p.farField.listHz.size() == 2);
+        REQUIRE(p.farField.listHz[1] == Approx(2.45e9).epsilon(1e-12));
+        REQUIRE(p.farField.points == 7);
+        REQUIRE(p.farField.maxBytes == Approx(50e6));
+        REQUIRE(p.farField.channelsHz.size() == 3); // Wi-Fi 2.4 GHz: channels 1, 6, 11
+      }
+    }
+  }
+}

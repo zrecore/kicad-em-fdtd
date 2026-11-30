@@ -14,6 +14,8 @@
 #include <variant>
 #include <vector>
 
+#include "app/far_field.hpp"
+
 namespace app {
 
 struct SettingsError : std::runtime_error {
@@ -102,7 +104,7 @@ private:
 };
 
 enum class Tier { Essential, Common, Advanced, Expert };
-enum class Kind { Number, Choice, Colour }; // Colour: text "#RRGGBB"
+enum class Kind { Number, Choice, Colour, Text }; // Colour: text "#RRGGBB"; Text: free text, checked by key
 enum class Source { Default, Profile, User };
 using Value = std::variant<double, std::string>;
 
@@ -171,6 +173,7 @@ struct RunPlan {
   std::string backend;        // auto, gpu or cpu
   std::string fieldComponent; // ez, ex or ey
   std::size_t animationFrequencies, volumeResolution;
+  FarFieldRequest farField;
 };
 
 // maxEpsilonR sets the shortest wavelength; minDielectricThickness (0 = unknown) bounds the vertical cell.

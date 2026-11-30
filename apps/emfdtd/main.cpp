@@ -29,6 +29,8 @@
 #include "app/build_info.hpp"
 #include "app/checkpoint.hpp"
 #include "app/cli_json.hpp"
+#include "app/far_field.hpp"
+#include "app/far_record.hpp"
 #include "app/field_recorder.hpp"
 #include "app/paths.hpp"
 #include "app/phasor_feed.hpp"
@@ -110,6 +112,12 @@ void usage() {
       "power\n"
       "                           flow, far field) so `--open-run` can show it; costs time and disk (see\n"
       "                           the estimate's field_bytes in --dry-run --json); off unless asked\n"
+      "  --far-field MODE[:GHZ,..] where the far field is recorded: channels, list, even, resonance (solves\n"
+      "                           twice) or record (any frequency afterward); same as the settings\n"
+      "                           far_field_mode and far_field_ghz; with --keep-fields in a headless run\n"
+      "  --far-field-at RUNDIR GHZ,...  (first argument) the far field of a run recorded with mode record, "
+      "at\n"
+      "                           any frequency, without solving\n"
       "  --checkpoint-dir DIR     write checkpoints of the run into DIR (docs/checkpoint.md); a file "
       "DIR/stop or\n"
       "                           SIGTERM writes one and ends the run with exit status 75 (not with --ui, "
@@ -143,6 +151,25 @@ const char* tierName(app::Tier t) {
   default:
     return "expert";
   }
+}
+
+// A number as text with five significant digits, for the messages about far-field frequencies.
+std::string shortNumber(double v) {
+  char b[32];
+  std::snprintf(b, sizeof b, "%.5g", v);
+  return b;
+}
+
+// One line per far field, the same for a run and for --far-field-at: scripts/keep_fields_check.sh compares
+// the two byte for byte, so a change of one is a change of both.
+void printFar(const std::vector<app::FarResult>& far) {
+  for (const auto& f : far)
+    std::printf(
+        "far field at %.5g GHz: directivity %.2f dBi, gain %.2f dBi, realized gain %.2f dBi, radiation "
+        "efficiency %.1f %%, S11 %.2f dB\n",
+        f.frequencyHz * 1e-9, 10 * std::log10(std::max(f.figures.directivity, 1e-6)),
+        10 * std::log10(std::max(f.figures.gain, 1e-6)),
+        10 * std::log10(std::max(f.figures.realisedGain, 1e-6)), 100 * f.figures.efficiency, f.s11Db);
 }
 
 void listSettings(const app::Settings& s) {
@@ -311,6 +338,8 @@ int main(int argc, char** argv) {
   auto fail = [&](int code, const std::string& message) {
     if (jsonMode)
       emitJson(app::clijson::error(FDTD_VERSION, message));
+    else // a refusal without a reason is no refusal a person can act on
+      std::fprintf(stderr, "emfdtd: %s\n", message.c_str());
     return code;
   };
   try {
@@ -330,6 +359,24 @@ int main(int argc, char** argv) {
         emitJson(app::clijson::error(FDTD_VERSION, e.what()));
         return 1;
       }
+    }
+    if (std::string(argv[1]) == "--far-field-at") { // from a recording: no solve, no GPU, no grid
+      if (argc < 4) {
+        usage();
+        return fail(2, "--far-field-at needs a run folder and frequencies in GHz");
+      }
+      const auto hz = app::parseGhzList(argv[3]);
+      if (hz.empty())
+        return fail(2, "--far-field-at needs frequencies in GHz");
+      const app::FarRecording recording(fs::path(argv[2]) / "fields" / "ntff_time.f16");
+      // the sweep and not the excited band: outside it the pulse has little energy and the figures are noise
+      const auto& swept = recording.run().s.frequenciesHz;
+      for (double f : hz)
+        if (swept.empty() || f < swept.front() || f > swept.back())
+          return fail(2, "the far-field frequency " + std::to_string(f * 1e-9) +
+                             " GHz is outside the sweep the run reported");
+      printFar(recording.farField(hz));
+      return 0;
     }
     if (std::string(argv[1]) ==
         "--build-info") { // one line, read by scripts/solver_rev_check.py and the farm
@@ -373,7 +420,7 @@ int main(int argc, char** argv) {
     int frameCount = 0;
     std::string checkpointDir;
     double checkpointEvery = 300;
-    bool resumeRun = false, keepFields = false;
+    bool resumeRun = false, keepFields = false, farFieldFlag = false;
     bool view = false, dryRun = false, uiMode = false, autorun = false;
     std::string shotFile, shotQuery, shotExpand, shotTab;
     bool shotRun = false, showSettings = false, hideControls = false;
@@ -519,7 +566,15 @@ int main(int argc, char** argv) {
         dryRun = true;
       else if (a == "--keep-fields")
         keepFields = true;
-      else if (a == "--checkpoint-dir")
+      else if (a ==
+               "--far-field") { // MODE[:GHZ,...]: shorthand for the two settings, so nothing else knows it
+        const std::string v = next();
+        const auto colon = v.find(':');
+        sets.emplace_back("far_field_mode", v.substr(0, colon));
+        if (colon != std::string::npos)
+          sets.emplace_back("far_field_ghz", v.substr(colon + 1));
+        farFieldFlag = true;
+      } else if (a == "--checkpoint-dir")
         checkpointDir = next();
       else if (a == "--checkpoint-every")
         checkpointEvery = std::atof(next());
@@ -581,6 +636,9 @@ int main(int argc, char** argv) {
     if (keepFields && (uiMode || !shotFile.empty() || !sweepSpec.key.empty() || pruneKeep >= 0))
       return fail(2, "--keep-fields is for a headless run: the window keeps its field data by the setting "
                      "'save_fields', and a sweep does not keep fields");
+    // not implied: the farm worker returns the field files only when it sees --keep-fields itself
+    if (farFieldFlag && !keepFields && !dryRun && !uiMode && shotFile.empty() && sweepSpec.key.empty())
+      return fail(2, "--far-field needs --keep-fields in a headless run (a far field is field data)");
     if (resumeRun && checkpointDir.empty())
       return fail(2, "--resume needs --checkpoint-dir DIR (the folder the checkpoints are in)");
     if (!checkpointDir.empty() && (uiMode || !shotFile.empty() || view || frameCount > 0 ||
@@ -895,7 +953,12 @@ int main(int argc, char** argv) {
         gpu = false;
       }
     }
-    const auto est = app::estimate(prepared, gpu, ctx ? static_cast<double>(ctx->deviceLocalBytes()) : 0.0);
+    auto est = app::estimate(prepared, gpu, ctx ? static_cast<double>(ctx->deviceLocalBytes()) : 0.0);
+    if (keepFields && plan.farField.mode == "resonance") { // two solves
+      est.seconds *= 2;
+      prepared.model.notes.emplace_back(
+          "far field: the mode 'resonance' solves twice; the time includes both");
+    }
 
     const auto& variant = settings.currentVariant();
     std::printf("profile: %s / %s  [%s]\n", catalog.profileName(settings.text("profile")).c_str(),
@@ -921,6 +984,30 @@ int main(int argc, char** argv) {
     try {
       facts.fieldBytes = app::estimateFieldBytes(snap, prepared);
     } catch (const std::exception&) { // an estimate only: the run itself reports what it could not do
+    }
+    if (keepFields || farFieldFlag) { // what will be recorded, or what decides it; a bad list stops here
+      app::FieldRecorder planned;
+      planned.layout(snap, prepared);
+      std::string text;
+      for (double f : planned.ntffFreqs)
+        text += (text.empty() ? "" : ", ") + shortNumber(f * 1e-9);
+      if (!planned.hasNtff)
+        std::printf("far field: %s\n", planned.ntffNote.c_str());
+      else if (planned.farPending)
+        std::printf("far field: %s, at the dips of the S11 and %zu frequencies of the list\n",
+                    plan.farField.mode.c_str(), plan.farField.listHz.size());
+      else
+        std::printf("far field: %s, %s GHz\n", plan.farField.mode.c_str(), text.c_str());
+      for (const std::string& n : planned.farNotes)
+        std::printf("note: %s\n", n.c_str());
+      if (plan.farField.mode == "record" && planned.hasNtff) {
+        const auto expected = planned.recordBound(prepared, est.steps);
+        facts.fieldBytes += expected;
+        std::printf("far-field recording: about %.0f MB, at most %.0f MB by the step limit (limit %.0f MB)\n",
+                    static_cast<double>(expected) * 1e-6,
+                    static_cast<double>(planned.recordBound(prepared, prepared.options.maxSteps)) * 1e-6,
+                    plan.farField.maxBytes * 1e-6);
+      }
     }
     if (keepFields)
       std::printf("field data: about %.0f MB on disk with --keep-fields\n", facts.fieldBytes * 1e-6);
@@ -1061,8 +1148,33 @@ int main(int argc, char** argv) {
                    (loaded ? "the run was resumed from a checkpoint, " : "the run writes checkpoints, ") +
                    "and the field accumulators are not part of a checkpoint (the solver refuses both); run "
                    "without --checkpoint-dir to keep fields";
+    // the S11 of the first of the two solves of "resonance", to check that the second is the same run
+    fdtd::SParam1 firstPass;
     if (recordFields) {
       recorder.layout(snap, prepared);
+      if (recorder.hasNtff && plan.farField.mode == "resonance") {
+        std::printf("far field: first solve, for the resonance\n");
+        // Both solves report progress, the first as 0 to 50 %, in the wording the farm's bar reads
+        // (worker.py, PROGRESS_PERCENT): otherwise the bar and the log stand still for half of the job.
+        sim::RunOptions first = opt;
+        auto lastLine = std::chrono::steady_clock::now();
+        const auto begun = lastLine;
+        first.onProgress = [&](const sim::RunResult& rr) {
+          const auto now = std::chrono::steady_clock::now();
+          if (now - lastLine < std::chrono::seconds(5))
+            return;
+          lastLine = now;
+          std::printf("progress: %zu steps, about %d%%, %.0f s\n", rr.steps,
+                      static_cast<int>(rr.progress * 50.0),
+                      std::chrono::duration<double>(now - begun).count());
+        };
+        firstPass = sim::runOnePort(model, first, factory).s;
+        recorder.resolveFar(prepared, firstPass);
+        for (double f : recorder.ntffFreqs)
+          std::printf("far field: second solve, recording at %.5g GHz\n", f * 1e-9);
+      }
+      if (plan.farField.mode == "record")
+        recorder.startRecord(prepared, runDir / "fields");
       recorder.allocate();
       recorder.attach(opt, g, fieldMutex, nullptr);
     }
@@ -1097,13 +1209,15 @@ int main(int argc, char** argv) {
     // A progress line every few seconds, for people watching a log and for the job farm (which turns it into
     // a progress bar). The percentage is how far the signal has decayed toward the stop level: an estimate.
     auto lastProgress = t0;
+    const double progressBase = firstPass.s11.empty() ? 0.0 : 50.0; // the second solve of two goes on at 50 %
     opt.onProgress = [&](const sim::RunResult& rr) {
       const auto now = std::chrono::steady_clock::now();
       if (now - lastProgress < std::chrono::seconds(5))
         return;
       lastProgress = now;
       std::printf("progress: %zu steps, about %d%%, %.0f s\n", rr.steps,
-                  static_cast<int>(rr.progress * 100.0), std::chrono::duration<double>(now - t0).count());
+                  static_cast<int>(progressBase + rr.progress * (100.0 - progressBase)),
+                  std::chrono::duration<double>(now - t0).count());
     };
     auto work = [&] {
       try {
@@ -1157,8 +1271,8 @@ int main(int argc, char** argv) {
           << "\nprofile: " << settings.text("profile") << " / " << variant.name << " [" << variant.status
           << "]\nsource of the band: " << variant.source << "\ngrid: " << g.cells(fdtd::X) << " x "
           << g.cells(fdtd::Y) << " x " << g.cells(fdtd::Z) << " cells, smallest cell "
-          << est.smallestCell * 1e3 << " mm\nsteps: " << r.steps << ", dt " << r.dt * 1e12 << " ps, backend "
-          << (gpu ? "GPU" : "CPU") << "\n";
+          << est.smallestCell * 1e3 << " mm\nsolver build: " << app::buildInfoLine() << "\nsteps: " << r.steps
+          << ", dt " << r.dt * 1e12 << " ps, backend " << (gpu ? "GPU" : "CPU") << "\n";
       if (r.resumedFromStep)
         sum << "resumed at step " << r.resumedFromStep
             << " from a checkpoint (the earlier part ran on the same "
@@ -1174,10 +1288,22 @@ int main(int argc, char** argv) {
         best = i;
     std::uint64_t fieldsBytes = 0;
     bool fieldsKept = false;
+    std::string farWarning;
     if (recordFields) {
       try {
         recorder.farResults = recorder.computeFar(r, plan.portImpedanceOhm);
         recorder.save(runDir);
+        farWarning = app::farFieldWarning(recorder.ntffFreqs, r.s);
+        double differ = 0; // the two solves of 'resonance' are the same model: their S11 must agree
+        for (std::size_t i = 0; i < firstPass.s11.size() && i < r.s.s11.size(); ++i)
+          differ = std::max(differ, std::abs(firstPass.s11[i] - r.s.s11[i]));
+        if (differ > 1e-6)
+          farWarning += std::string(farWarning.empty() ? "" : "\n") +
+                        "WARNING: the two solves of the mode 'resonance' differ by " + shortNumber(differ) +
+                        " in S11";
+        printFar(recorder.farResults);
+        if (!farWarning.empty())
+          std::printf("%s\n", farWarning.c_str());
         fieldsKept = true;
         fieldsBytes = app::folderBytes(runDir / "fields");
       } catch (const std::exception& e) {
@@ -1201,7 +1327,8 @@ int main(int argc, char** argv) {
       app::writeManifest(runDir, man);
       std::ofstream sum(runDir / "summary.txt", std::ios::app);
       if (fieldsKept)
-        sum << "fields: kept, " << fieldsBytes << " bytes\n";
+        sum << "fields: kept, " << fieldsBytes << " bytes\n"
+            << farWarning << (farWarning.empty() ? "" : "\n");
       else
         sum << "note: " << fieldsNote << "\n";
       std::printf("%s\n", fieldsKept

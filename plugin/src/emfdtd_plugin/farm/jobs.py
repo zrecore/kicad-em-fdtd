@@ -7,6 +7,11 @@ import re
 TIERS = ("essential", "common", "advanced", "expert")
 DENIED_SETTINGS = {"backend"}  # the worker always forces the GPU backend
 SAFE_WORD = re.compile(r"^[A-Za-z0-9_.+:-]{1,64}$")
+# A text setting that is a list of numbers (far_field_ghz): digits, points and commas, nothing else.
+# It has a pattern of its own because SAFE_WORD has no comma, and adding one there would let a comma
+# into every setting of a job.
+NUMBER_LIST = re.compile(r"^[0-9][0-9.,]{0,255}$")
+LIST_SETTINGS = {"far_field_ghz"}
 PROFILE = re.compile(r"^[a-z0-9_]{1,32}(:[a-z0-9_]{1,32})?$")
 REF = re.compile(r"^[A-Za-z0-9_.]{1,32}$")
 GEOM_KEY = re.compile(r"^[A-Za-z0-9_.+/-]{1,64}\.[xy]$")
@@ -88,7 +93,10 @@ def validate(spec, tiers, limits):  # noqa: C901  (complexity ratchet: split whe
                 raise JobError(f"setting {k!r} is not allowed")
             if TIERS.index(tiers[k]) > cap:
                 raise JobError(f"setting {k!r} is above this device's tier")
-        sets[k] = _number(v, "setting " + k) if not isinstance(v, str) else _word(v, "setting " + k)
+        if isinstance(v, str):
+            sets[k] = _word(v, "setting " + k, NUMBER_LIST if k in LIST_SETTINGS else SAFE_WORD)
+        else:
+            sets[k] = _number(v, "setting " + k)
     if (
         "max_steps" in sets
         and not isinstance(sets["max_steps"], str)

@@ -116,3 +116,6 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
 21. **Two spreads were compared with two different formulas (2026-11-29).** 0.57 % was a population std and 1.23 % a sample std; with one
     formula the ratio is 2.0 and borderline at 8 against 8 points. *Rule:* one named estimator per comparison, computed by the same code in
     the same run, and the sample sizes stated with the ratio needed to call it a difference. *Enforced:* `out/validation/*/RULE.md` written before the runs.
+22. **Every exit-2 refusal of the command line was silent (2026-11-29).** `fail()` in `main.cpp` wrote its message only with `--json`;
+    the text user saw nothing but the exit code, and a manual run that printed `rc=2` alone was read as a correct refusal. *Rule:* a test of a refusal checks the
+    message, not only the code, and is run in text and in JSON. *Enforced:* `scripts/keep_fields_check.sh` (messages of three refusals).

@@ -379,6 +379,34 @@ void Settings::build() {
   num("animation_frequencies", "Frequencies kept for the animation",
       "How many frequencies across the sweep the field animation can show. More costs memory and time.",
       "View", "", Tier::Advanced, 3, 41, {"phasor", "slice", "volume", "animation"});
+  // Far field (docs/far-field.md): the mode is a choice and the list is text, so both work with --set, in
+  // saved settings and in the window without a control of their own.
+  choice(
+      "far_field_mode", "Far-field frequencies",
+      "Where the far field (pattern, gain, efficiency) is recorded. channels: the radio profile's channel "
+      "centers (band start, center and end if it has none). list: only the frequencies you type below. "
+      "even: evenly spaced over the reported sweep. resonance: solve twice, the second time at the dips the "
+      "first one found (takes twice as long). record: keep the fields around the board in time, so any "
+      "frequency can be computed afterward (hundreds of megabytes).",
+      "View", Tier::Common, {"far field", "pattern", "gain", "efficiency", "ntff", "radiation"});
+  defs_.push_back(
+      {"far_field_ghz",
+       "Far-field list",
+       "Far-field frequencies of your own in GHz, separated by commas (2.402,2.44,2.48): the whole "
+       "list in the mode 'list', added to the others. Each must be inside the band the source covers.",
+       "View",
+       "GHz",
+       Tier::Common,
+       Kind::Text,
+       0,
+       0,
+       {"far field", "pattern", "frequencies", "list"}});
+  num("far_field_points", "Far-field points",
+      "How many far-field frequencies the mode 'even' spreads over the reported sweep.", "View", "",
+      Tier::Advanced, 1, static_cast<double>(kMaxFarFieldPoints), {"far field", "pattern", "even"});
+  num("far_field_max_mb", "Far-field recording limit",
+      "The mode 'record' refuses to start if the recording could grow above this size.", "View", "MB",
+      Tier::Advanced, 1, 100000, {"far field", "record", "disk", "size"});
   num("volume_resolution", "3D volume resolution",
       "Voxels along the longest side of the volume view. Higher is sharper and uses more memory.", "View",
       "voxels", Tier::Advanced, 16, 160, {"3d", "volume", "detail", "voxel"});
@@ -576,6 +604,14 @@ Value Settings::defaultValue(const std::string& key) const {
     return std::string("proper");
   if (key == "save_fields")
     return std::string("on");
+  if (key == "far_field_mode")
+    return std::string("channels"); // what a product transmits on; even points mostly miss a narrow resonance
+  if (key == "far_field_ghz")
+    return std::string();
+  if (key == "far_field_points")
+    return 5.0;
+  if (key == "far_field_max_mb")
+    return 2000.0;
   if (key == "antenna_keepout_along_mm" || key == "antenna_keepout_depth_mm" ||
       key == "antenna_testboard_length_mm" || key == "antenna_testboard_width_mm")
     return 0.0; // 0: the matching antenna rule's value
@@ -688,6 +724,8 @@ std::vector<std::string> Settings::choices(const std::string& key) const {
     return {"ez", "ex", "ey"};
   if (key == "copper_model")
     return {"sheet", "slab"};
+  if (key == "far_field_mode")
+    return {"channels", "list", "even", "resonance", "record"};
   return {};
 }
 
@@ -700,6 +738,16 @@ void Settings::set(const std::string& key, const Value& v) {
     if (!std::isfinite(x) || x < d.min || x > d.max)
       throw SettingsError("setting '" + key + "' must be between " + std::to_string(d.min) + " and " +
                           std::to_string(d.max));
+  } else if (d.kind ==
+             Kind::Text) { // free text, checked by what the key means: a new text key adds its check here
+    if (!std::holds_alternative<std::string>(v))
+      throw SettingsError("setting '" + key + "' needs text");
+    try {
+      if (key == "far_field_ghz")
+        parseGhzList(std::get<std::string>(v));
+    } catch (const SettingsError& e) {
+      throw SettingsError("setting '" + key + "': " + e.what());
+    }
   } else if (d.kind == Kind::Colour) {
     if (!std::holds_alternative<std::string>(v))
       throw SettingsError("setting '" + key + "' needs a colour like #RRGGBB");
@@ -894,6 +942,13 @@ RunPlan makePlan(const Settings& s, double maxEpsilonR, double minDielectricThic
   p.fieldComponent = s.text("field_component");
   p.animationFrequencies = static_cast<std::size_t>(s.number("animation_frequencies"));
   p.volumeResolution = static_cast<std::size_t>(s.number("volume_resolution"));
+  p.farField.mode = s.text("far_field_mode");
+  p.farField.listHz = parseGhzList(s.text("far_field_ghz"));
+  p.farField.points = static_cast<std::size_t>(s.number("far_field_points"));
+  p.farField.maxBytes = s.number("far_field_max_mb") * 1e6;
+  // every channel of the profile: which of them fit the sweep is decided in chooseFarField, with a note
+  for (const Channel& c : s.currentVariant().channels)
+    p.farField.channelsHz.push_back(c.centerHz);
   return p;
 }
 

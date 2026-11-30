@@ -196,6 +196,9 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
   p.model.notes.insert(p.model.notes.end(), pcbNotes.begin(), pcbNotes.end());
   p.model.notes.insert(p.model.notes.end(), endNotes.begin(), endNotes.end());
 
+  // a far field that cannot work is refused here, where the preview screen and the dry run show it, and not
+  // in the solver thread
+  checkFarField(plan.farField, plan.bandHz, plan.sweepHz, plan.excitationHz);
   p.options.fMinHz = plan.sweepHz[0];
   p.options.fMaxHz = plan.sweepHz[1];
   p.options.excitationMinHz = plan.excitationHz[0];

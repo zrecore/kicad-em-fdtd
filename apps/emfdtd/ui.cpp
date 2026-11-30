@@ -627,6 +627,22 @@ void Ui::runWorker() {
     sim::RunOptions opt = prepared_->options;
     const fdtd::Grid& g = prepared_->model.grid;
     const double impedance = prepared_->plan.portImpedanceOhm;
+    // The mode "resonance" solves twice: the far-field accumulator must exist before a solve starts, and its
+    // frequencies are only known after one. The first solve has no recorder, so it costs a plain solve.
+    fdtd::SParam1 firstPass;
+    if (rec_.hasNtff && prepared_->plan.farField.mode == "resonance") { // solve once for the dips
+      sim::RunOptions first = opt;
+      first.shouldStop = [&] { return stop_.load(); };
+      first.onProgress = [&](const sim::RunResult& r) { steps_ = r.steps; };
+      firstPass = sim::runOnePort(prepared_->model, first, backend_.factory).s;
+      const std::scoped_lock lock(mu_);
+      if (!stop_)
+        rec_.resolveFar(*prepared_, firstPass);
+      liveS11_ = firstPass;
+    }
+    // before attach(), which is what gives the recorder its samples
+    if (rec_.hasNtff && prepared_->plan.farField.mode == "record" && !stop_)
+      rec_.startRecord(*prepared_, runDir_ / "fields");
     rec_.attach(opt, g, mu_, [&] { ++phasorVersion_; });
     std::unique_ptr<app::PhasorFeed> probeFeed;
     if (probeAcc_) {
@@ -670,11 +686,12 @@ void Ui::runWorker() {
     };
     opt.shouldStop = [&] { return stop_.load(); };
     sim::RunResult r = sim::runOnePort(prepared_->model, opt, backend_.factory);
-    if (rec_.ntffAcc &&
+    if ((rec_.ntffAcc || rec_.recording()) &&
         !stop_) { // far field from the box phasors, S11 and the source at the same frequencies
       auto out = rec_.computeFar(r, impedance);
       std::lock_guard<std::mutex> lock(mu_);
       rec_.farResults = std::move(out);
+      rec_.farWarning = app::farFieldWarning(rec_.ntffFreqs, r.s);
     }
     {
       std::lock_guard<std::mutex> lock(mu_);
@@ -709,6 +726,11 @@ void Ui::runWorker() {
         } catch (const std::exception& e) {
           std::fprintf(stderr, "emfdtd: could not save the field data: %s\n", e.what());
         }
+      }
+      rec_.dropRecording(); // a stopped run: its recording is incomplete
+      if (!m.fields) {
+        std::error_code ec;
+        fs::remove_all(runDir_ / "fields", ec); // the recording of a run that keeps no field data
       }
       app::writeManifest(runDir_, m);
     }
@@ -926,6 +948,29 @@ void Ui::drawSetting(const std::string& key) {
         errors.erase(key);
         dirty_ = true;
         lastEdit_ = now_;
+      }
+      if (!d.unit.empty()) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImColor(pal.dim), "%s", d.unit.c_str());
+      }
+    } else if (d.kind == app::Kind::Text) {
+      std::string& buf = buffers[key];
+      if (!ImGui::IsAnyItemActive()) // show the stored value unless the user is typing
+        buf = env_.settings.text(key);
+      char text[512];
+      std::snprintf(text, sizeof text, "%s", buf.c_str());
+      const bool entered = ImGui::InputText(
+          "##v", text, sizeof text, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+      note(viz::access::Role::TextInput, d.label, spoken, d.help, key);
+      if (entered || ImGui::IsItemDeactivatedAfterEdit()) {
+        buf = text; // kept on an error, so the text can be corrected
+        env_.settings.set(key, std::string(text));
+        errors.erase(key);
+        dirty_ = true;
+        lastEdit_ = now_;
+      } else if (ImGui::IsItemActive()) { // half a list is not an error yet: it is checked when the user is
+                                          // done
+        buf = text;
       }
       if (!d.unit.empty()) {
         ImGui::SameLine();
@@ -2066,9 +2111,11 @@ void Ui::drawImpedancePlot(float w, float h) {
 // is the shape alone.
 void Ui::drawFarFieldTab(float w, float h) {
   std::vector<FarResult> results;
+  std::string warning;
   {
     std::lock_guard<std::mutex> lock(mu_);
     results = rec_.farResults;
+    warning = rec_.farWarning;
   }
   if (results.empty()) {
     ImGui::TextColored(ImColor(pal.dim), "%s",
@@ -2078,6 +2125,8 @@ void Ui::drawFarFieldTab(float w, float h) {
                            : "The far-field pattern appears here after a run.");
     return;
   }
+  if (!warning.empty()) // above the numbers it warns about, and read out like them
+    wrapped(warning);
   farFreq_ = std::clamp(farFreq_, 0, static_cast<int>(results.size()) - 1);
   int k = farFreq_;
   ImGui::SetNextItemWidth(fitW(px(220)));

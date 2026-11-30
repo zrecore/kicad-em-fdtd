@@ -81,9 +81,46 @@ RES=$(ls -d "$T"/ck/em-fdtd/results/run-*)
 grep -q '"fields": false' "$RES/run.json" || fail "the resumed run's manifest does not say fields: false"
 grep -q "fields requested but not kept: the run was resumed" "$RES/summary.txt" || fail "no note in summary.txt"
 
-# 5. Refusals: the window and sweeps have their own rules.
+# 5. The far-field modes (docs/far-field.md) on a dipole in air: each records where it says, the solve is the same
+# to the byte, a recorded run answers at a frequency nobody asked for, and the summary names the solver build.
+DIPOLE='--cpu --profile custom --set band_min_ghz=3.5 --set band_max_ghz=5.5 --set mesh_preset=coarse
+  --set sweep_points=201 --set volume_resolution=16 --set animation_frequencies=3 --set refine_copper_edges_mm=0'
+for m in list:4.2 even resonance record:4.5; do
+  d="$T/ff_${m%%:*}"
+  mkdir -p "$d"
+  cat > "$d/snap.json" <<'J'
+{"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"dipole"},
+ "outline":[[0,0],[0.04,0],[0.04,0.01],[0,0.01]],
+ "stackup":[{"name":"F.Cu","kind":"copper"},
+            {"name":"core","kind":"dielectric","thickness":0.0008,"epsilon_r":1.0,"loss_tangent":0.0}],
+ "copper":[{"layer":"F.Cu","owner":"","net":"A","polygon":[[0.005,0.0035],[0.019,0.0035],[0.019,0.0065],[0.005,0.0065]]},
+           {"layer":"F.Cu","owner":"","net":"B","polygon":[[0.021,0.0035],[0.035,0.0035],[0.035,0.0065],[0.021,0.0065]]}],
+ "vias":[],"components":[],
+ "ports":[{"name":"P1","layer":"F.Cu","a":[0.019,0.005],"b":[0.021,0.005],"width":0.003,"impedance":50}]}
+J
+  # shellcheck disable=SC2086
+  "$BIN" "$d/snap.json" $DIPOLE --keep-fields --far-field "$m" > "$d/log" 2>&1 || fail "far field $m: $(tail -3 "$d/log")"
+  cmp "$T"/ff_list/em-fdtd/results/run-*/s11.s1p "$d"/em-fdtd/results/run-*/s11.s1p || fail "far field $m changed the S11"
+  grep -q "^solver build: rev=" "$d"/em-fdtd/results/run-*/summary.txt || fail "summary.txt does not name the solver build"
+done
+# progress never goes back, across both solves of resonance (the farm shows it as one bar)
+sed -n 's/^progress: .* about \([0-9]*\)%.*/\1/p' "$T/ff_resonance/log" | sort -n -c 2>/dev/null || fail "progress went back"
+[ "$(grep -c '^far field at ' "$T/ff_even/log")" = 5 ] || fail "even did not give 5 far fields"
+[ "$(grep -c '^far field at ' "$T/ff_resonance/log")" = 1 ] || fail "resonance did not give the one dip"
+grep '^far field at 4.2 GHz' "$T/ff_list/log" > "$T/want.txt" || fail "list did not give 4.2 GHz"
+"$BIN" --far-field-at "$T"/ff_record/em-fdtd/results/run-* 4.2 > "$T/got.txt" || fail "--far-field-at failed"
+cmp "$T/want.txt" "$T/got.txt" || fail "the recorded far field differs: $(cat "$T/want.txt" "$T/got.txt")"
+"$BIN" "$T/ff_list/snap.json" $DIPOLE --dry-run --far-field list:9 > "$T/ff9.out" 2>&1 && fail "9 GHz was not refused"
+grep -q "outside the band the source covers" "$T/ff9.out" || fail "the refusal does not give the reason"
+"$BIN" "$T/ff_list/snap.json" $DIPOLE --far-field even > "$T/ffk.out" 2>&1 && fail "--far-field without --keep-fields ran"
+grep -q "needs --keep-fields" "$T/ffk.out" || fail "the refusal does not name --keep-fields"
+
+# 6. Refusals: the window and sweeps have their own rules.
 set +e
 "$BIN" "$T/plain/snap.json" $FLAGS --keep-fields --sweep sweep_points=11,21 > "$T/sweep.out" 2>&1
 [ $? = 2 ] || { set -e; fail "--keep-fields with --sweep was not exit 2"; }
 set -e
+grep -q "a sweep does not keep fields" "$T/sweep.out" || fail "the refusal of --sweep says nothing"
+"$BIN" --far-field-at "$T"/ff_record/em-fdtd/results/run-* 9 > "$T/ffat.out" 2>&1 && fail "--far-field-at 9 GHz ran"
+grep -q "outside the sweep the run reported" "$T/ffat.out" || fail "--far-field-at refuses without a reason"
 echo "keep_fields_check: ok (plain run unchanged, same S11 with fields, resumed run keeps none)"

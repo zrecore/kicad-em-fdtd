@@ -3,12 +3,19 @@
 // frequency a float scale and the real and imaginary parts as IEEE half floats of value / scale (solver-unit
 // values are far below half precision's range, so each frequency is scaled to its own peak). Little-endian.
 #pragma once
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 
 #include "viz/phasor.hpp"
 
 namespace app {
+
+// IEEE half floats, round to nearest even; toHalf needs |f| <= 1 (the callers scale by a peak, because a half
+// float holds only 6e-8 to 65504 and solver units are far below that). Public: the far-field recording shares
+// them.
+std::uint16_t toHalf(float f);
+float fromHalf(std::uint16_t h);
 
 void savePhasors(const std::filesystem::path& file, const viz::PhasorAccumulator& acc);
 

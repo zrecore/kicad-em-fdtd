@@ -21,6 +21,10 @@ Feature: A job is validated data and the worker builds the command line
       | an expert-tier setting                       |
       | a setting value that starts with a dash      |
       | a setting value with a shell metacharacter   |
+      | a far-field list with a letter               |
+      | a far-field list with a space                |
+      | a far-field list that starts with a dash     |
+      | a comma in a setting that is not a list      |
       | a max_steps above the limit                  |
       | an unknown field named project_dir           |
       | an unknown field named argv                  |
@@ -43,6 +47,11 @@ Feature: A job is validated data and the worker builds the command line
       | -1         |
       | 99cbe8b6 x |
       | (empty)    |
+
+  Scenario: A far-field list keeps its commas and stays one argument
+    When the job has the far-field list "2.402,2.44,2.48"
+    And the argv is built for device "0" in "/jobs/j1"
+    Then it contains "--set far_field_ghz=2.402,2.44,2.48"
 
   Scenario: Odd but legal net names stay one argument each
     When the job has the net "/RF_OUT(+)" and the ground net "GND"

@@ -182,6 +182,280 @@ board::Snapshot dipoleSnapshot() {
 }
 } // namespace
 
+namespace {
+// The dipole above with the far field asked for by `mode`, at three frequencies of its band.
+struct DipoleRun {
+  board::Snapshot snap = dipoleSnapshot();
+  app::Prepared p;
+  app::FieldRecorder rec;
+  std::mutex mu;
+  sim::RunResult r;
+  // Lays the recorder out but does not solve: a scenario may start the recording, or solve first, in between.
+  explicit DipoleRun(const std::string& mode) : p(prepared(mode)) { rec.layout(snap, p); }
+  // Full ring-down on a small grid (4000 steps): long enough for a physical far field, short enough to run
+  // twice.
+  static app::Prepared prepared(const std::string& mode) {
+    app::RunPlan plan{};
+    sim::RunOptions opt;
+    opt.fMinHz = 3.5e9;
+    opt.fMaxHz = 5.5e9;
+    opt.points = 201; // 10 MHz bins
+    opt.maxSteps = 40000;
+    plan.bandHz = plan.sweepHz = plan.excitationHz = {opt.fMinHz, opt.fMaxHz};
+    plan.animationFrequencies = 3;
+    plan.volumeResolution = 8;
+    plan.fieldComponent = "ez";
+    plan.pmlCells = opt.cpmlCells;
+    plan.portImpedanceOhm = 50;
+    plan.farField.mode = mode;
+    plan.farField.listHz = mode == "even" ? std::vector<double>{} : std::vector<double>{3.5e9, 4.5e9, 5.5e9};
+    plan.farField.points = 3;
+    const board::GridPlan grid{
+        .lateralCell = 1e-3, .maxDielectricCell = 0.4e-3, .airMargin = 12e-3, .airCell = 1e-3};
+    return {plan, board::voxelize(dipoleSnapshot(), board::Selection{}, grid, 5.5e9), opt};
+  }
+  // Attaches the recorder to the options and runs to the end of the decay on the CPU reference.
+  void solve() {
+    rec.allocate();
+    rec.attach(p.options, p.model.grid, mu, nullptr);
+    r = sim::runOnePort(p.model, p.options, sim::makeCpuEngine);
+  }
+};
+} // namespace
+
+SCENARIO("A far field recorded in time gives what the accumulators give", "[slow]") {
+  GIVEN("a dipole run recorded in time and the same run accumulated at 3.5, 4.5 and 5.5 GHz") {
+    DipoleRun acc("list"), rec("record");
+    acc.solve();
+    const fs::path dir = scratch("record") / "fields";
+    rec.rec.startRecord(rec.p, dir);
+    rec.solve();
+    const auto a = acc.rec.computeFar(acc.r, 50, 12, 24);
+    const auto b = rec.rec.computeFar(rec.r, 50, 12, 24);
+    REQUIRE(a.size() == 3);
+    THEN("recording does not touch the solve: the S11 is the same to the bit") {
+      for (std::size_t i = 0; i < acc.r.s.s11.size(); ++i)
+        REQUIRE(acc.r.s.s11[i] == rec.r.s.s11[i]);
+    }
+    THEN("the recorded run also has the dip of its S11, within one 10 MHz bin of the minimum") {
+      REQUIRE(b.size() >= 4);
+      const auto d = app::s11Dips(rec.r.s);
+      bool found = false;
+      for (const auto& f : b)
+        found = found || std::abs(f.frequencyHz - d.front()) <= 10e6;
+      REQUIRE(found);
+    }
+    THEN("every phasor agrees within 1 percent of its kind's peak, and power, efficiency and directivity "
+         "within 1 "
+         "percent") {
+      const app::FarRecording file(dir / "ntff_time.f16");
+      const std::vector<double> hz{3.5e9, 4.5e9, 5.5e9};
+      const auto x = file.phasors(hz);
+      const auto& ch = file.plan().channels;
+      for (std::size_t k = 0; k < hz.size(); ++k) {
+        double peak[2] = {0, 0}, worst[2] = {0, 0};
+        for (std::size_t c = 0; c < ch.size(); ++c) {
+          const int kind = ch[c].kind == fdtd::Kind::E ? 0 : 1;
+          const std::complex<double> y(acc.rec.ntffAcc->phasor(k, c));
+          peak[kind] = std::max(peak[kind], std::abs(y));
+          worst[kind] = std::max(worst[kind], std::abs(x[k * ch.size() + c] - y));
+        }
+        INFO("f " << hz[k] << " E " << worst[0] / peak[0] << " H " << worst[1] / peak[1]);
+        REQUIRE(worst[0] < 0.01 * peak[0]);
+        REQUIRE(worst[1] < 0.01 * peak[1]);
+      }
+      for (const auto& f : a)
+        for (const auto& g : b)
+          if (std::abs(f.frequencyHz - g.frequencyHz) < 1) {
+            REQUIRE(g.field.power == Catch::Approx(f.field.power).epsilon(0.01));
+            REQUIRE(g.figures.efficiency == Catch::Approx(f.figures.efficiency).epsilon(0.01));
+            REQUIRE(g.figures.directivity == Catch::Approx(f.figures.directivity).epsilon(0.01));
+          }
+    }
+    THEN("a frequency nobody asked for is computed afterward from the file alone, within 1 percent of a run "
+         "that "
+         "accumulated it") {
+      DipoleRun other("list");
+      other.rec.ntffFreqs = {4.2e9};
+      other.solve();
+      const auto want = other.rec.computeFar(other.r, 50, 12, 24);
+      const auto got = app::FarRecording(dir / "ntff_time.f16").farField({4.2e9}, 12, 24);
+      REQUIRE(got[0].field.power == Catch::Approx(want[0].field.power).epsilon(0.01));
+      REQUIRE(got[0].figures.efficiency == Catch::Approx(want[0].figures.efficiency).epsilon(0.01));
+    }
+    THEN("the file is within 5 percent plus 64 kB of the size the bound predicts for the steps it took") {
+      const double size = static_cast<double>(fs::file_size(dir / "ntff_time.f16"));
+      REQUIRE(size == Catch::Approx(static_cast<double>(rec.rec.recordBound(rec.p, rec.r.steps)))
+                          .epsilon(0.05)
+                          .margin(65536));
+    }
+    THEN("a truncated file and a foreign file are refused") {
+      fs::copy_file(dir / "ntff_time.f16", dir / "cut.f16");
+      fs::resize_file(dir / "cut.f16", fs::file_size(dir / "cut.f16") / 2);
+      REQUIRE_THROWS_AS(app::FarRecording(dir / "cut.f16"), std::runtime_error);
+      std::ofstream(dir / "foreign.f16") << "this is not a recording at all, not even close";
+      REQUIRE_THROWS_AS(app::FarRecording(dir / "foreign.f16"), std::runtime_error);
+    }
+  }
+}
+
+SCENARIO("The far-field recording samples fast enough, keeps the leapfrog half step and respects its limit") {
+  GIVEN("a synthetic E and H pair: two Gaussian pulses in the 3.5 to 5.5 GHz band, sampled every step") {
+    const double dt = 2e-12, f0 = 4.5e9, tau = 1.1 / 2e9, t0 = 4 * tau;
+    auto wave = [&](double t) {
+      const double u = (t - t0) / tau;
+      return std::exp(-u * u) * std::cos(2 * std::acos(-1.0) * f0 * (t - t0));
+    };
+    const std::vector<fdtd::PhasorChannel> ch{{fdtd::Kind::E, fdtd::X, 0}, {fdtd::Kind::H, fdtd::Y, 0}};
+    const std::vector<double> hz{3.5e9, 4.5e9, 5.5e9};
+    auto record = [&](std::size_t every) {
+      std::vector<std::vector<float>> s;
+      for (std::size_t n = every; n <= 2400; n += every) {
+        const double t = static_cast<double>(n) * dt;
+        s.push_back({static_cast<float>(wave(t)), static_cast<float>(wave(t - 0.5 * dt) / 377)});
+      }
+      return app::recordDft(ch, s, dt, every, hz);
+    };
+    // the reference: the accumulators' own class at every step
+    fdtd::PhasorBank bank;
+    const auto list = bank.add(ch, hz);
+    for (std::size_t n = 1; n <= 2400; ++n) {
+      const double t = static_cast<double>(n) * dt;
+      bank.accumulate(list, dt, t, 0.5 * dt, [&](fdtd::Kind k, fdtd::Axis, std::uint32_t) {
+        return static_cast<double>(
+            static_cast<float>(k == fdtd::Kind::E ? wave(t) : wave(t - 0.5 * dt) / 377));
+      });
+    }
+    auto error = [&](const std::vector<std::complex<double>>& x) {
+      double worst = 0;
+      for (std::size_t k = 0; k < hz.size(); ++k)
+        for (std::size_t c = 0; c < 2; ++c)
+          worst = std::max(worst, std::abs(x[k * 2 + c] - bank.phasor(list, k, c)) /
+                                      std::abs(bank.phasor(list, 1, c)));
+      return worst;
+    };
+    const std::size_t every = app::recordInterval({3.5e9, 5.5e9}, dt, 1);
+    THEN("every step, it is the accumulators' transform to 1e-9") {
+      REQUIRE(error(record(1)) < 1e-9);
+    }
+    THEN("without the half step of H the error is far above that (a check that the check can fail)") {
+      auto x = record(1);
+      for (std::size_t k = 0; k < hz.size(); ++k)
+        x[k * 2 + 1] *= std::polar(1.0, -2 * std::acos(-1.0) * hz[k] * 0.5 * dt);
+      REQUIRE(error(x) > 1e-3);
+    }
+    THEN("at the chosen interval the error is below 1e-4") {
+      INFO("interval " << every);
+      REQUIRE(every > 10);
+      REQUIRE(error(record(every)) < 1e-4);
+    }
+    THEN("at a quarter of the rate it is above 10 percent") {
+      REQUIRE(error(record(app::recordInterval({3.5e9, 5.5e9}, dt, 1, 4))) > 0.1);
+    }
+    THEN("the interval is a multiple of the sampling cadence, and a cadence too coarse for the band is "
+         "refused") {
+      REQUIRE(app::recordInterval({3.5e9, 5.5e9}, dt, 7) % 7 == 0);
+      REQUIRE_THROWS_AS(app::recordInterval({3.5e9, 5.5e9}, dt, 64), std::runtime_error);
+    }
+  }
+  GIVEN("a run in the mode record with a 1 MB limit") {
+    DipoleRun d("record");
+    auto p = d.p;
+    p.plan.farField.maxBytes = 1e6;
+    app::FieldRecorder rec;
+    rec.layout(d.snap, p);
+    const fs::path dir = scratch("limit") / "fields";
+    THEN("it is refused before the solve, names the setting, and leaves no file") {
+      REQUIRE_THROWS_AS(rec.startRecord(p, dir), app::SettingsError);
+      REQUIRE_FALSE(fs::exists(dir / "ntff_time.f16"));
+    }
+    AND_THEN("a recording that is never finished deletes its file") {
+      p.plan.farField.maxBytes = 1e12;
+      {
+        app::FieldRecorder r2;
+        r2.layout(d.snap, p);
+        r2.startRecord(p, dir);
+        REQUIRE(fs::exists(dir / "ntff_time.f16"));
+      }
+      REQUIRE_FALSE(fs::exists(dir / "ntff_time.f16"));
+    }
+  }
+}
+
+namespace {
+// An engine that only holds field values: what the recorder reads.
+struct FieldEngine : sim::Engine {
+  std::array<std::vector<float>, 2> v; // E and H, every component the same
+  void advance(std::uint32_t) override {}
+  const std::vector<double>& edgeVoltage(std::size_t) const override { return none_; }
+  std::span<const float> field(fdtd::Kind kind, fdtd::Axis) const override {
+    return v[kind == fdtd::Kind::E ? 0 : 1];
+  }
+  double time() const override { return 0; }
+  std::size_t addPhasorList(std::vector<fdtd::PhasorChannel>, std::vector<double>) override { return 0; }
+  void accumulate(std::size_t, double) override {}
+  std::complex<double> phasor(std::size_t, std::size_t, std::size_t) const override { return {}; }
+  void copyPhasors(std::size_t, std::span<float>, std::span<float>) const override {}
+  void saveState(core::ByteWriter&) const override {}
+  void restoreState(core::ByteReader&) override {}
+
+private:
+  std::vector<double> none_;
+};
+} // namespace
+
+SCENARIO("A weak H sample keeps its precision next to a strong E in the recording") {
+  GIVEN("one recorded sample: E 1 V/m, H 1/377 A/m, and a second H node a thousand times weaker") {
+    FieldEngine e;
+    e.v = {std::vector<float>{1.0f, 1.0f}, std::vector<float>{1.0f / 377, 1e-3f / 377}};
+    fdtd::NtffPlan plan;
+    plan.channels = {{fdtd::Kind::E, fdtd::X, 0}, {fdtd::Kind::H, fdtd::Y, 0}, {fdtd::Kind::H, fdtd::Y, 1}};
+    const fs::path file = scratch("weak") / "fields" / "ntff_time.f16";
+    {
+      app::FarRecorder rec(file, plan, 10);
+      rec.sample(e, 10);
+      sim::RunResult r;
+      r.dt = 1e-12;
+      rec.finish(r, 50);
+    }
+    THEN("at zero frequency each channel is value x interval to 1e-3 (E's scale on H would be off by 1 "
+         "percent or "
+         "more at the weak node)") {
+      const auto x = app::FarRecording(file).phasors({0.0});
+      REQUIRE(x[0].real() == Catch::Approx(1e-11).epsilon(1e-3));
+      REQUIRE(x[1].real() == Catch::Approx(1e-11 / 377).epsilon(1e-3));
+      REQUIRE(x[2].real() == Catch::Approx(1e-14 / 377).epsilon(1e-3));
+    }
+  }
+}
+
+SCENARIO("The mode resonance records at the dip the first solve found", "[slow]") {
+  GIVEN("a dipole solved once for its S11 and again with the recorder at its dips") {
+    DipoleRun d("resonance");
+    d.p.plan.farField.listHz.clear();
+    d.rec.layout(d.snap, d.p);
+    REQUIRE(d.rec.farPending);
+    const sim::RunResult first = sim::runOnePort(d.p.model, d.p.options, sim::makeCpuEngine);
+    d.rec.resolveFar(d.p, first.s);
+    d.solve();
+    const auto far = d.rec.computeFar(d.r, 50, 12, 24);
+    THEN("the two S11 curves agree to 1e-6") {
+      for (std::size_t i = 0; i < first.s.s11.size(); ++i)
+        REQUIRE(std::abs(first.s.s11[i] - d.r.s.s11[i]) < 1e-6);
+    }
+    THEN("the far field is at the S11 minimum, within one 10 MHz bin, and no warning is due") {
+      std::size_t k = 0;
+      for (std::size_t i = 1; i < d.r.s.s11.size(); ++i)
+        if (std::abs(d.r.s.s11[i]) < std::abs(d.r.s.s11[k]))
+          k = i;
+      REQUIRE(far.size() == 1);
+      REQUIRE(std::abs(far[0].frequencyHz - d.r.s.frequenciesHz[k]) <= 10e6);
+      REQUIRE(app::farFieldWarning(d.rec.ntffFreqs, d.r.s).empty());
+      REQUIRE(far[0].figures.efficiency == Catch::Approx(1.0).epsilon(0.03));
+    }
+  }
+}
+
 SCENARIO("A resonant dipole run to the end of its ring-down radiates what its port accepts", "[slow]") {
   GIVEN("a 30 mm strip dipole in air, solved until the port voltage has decayed, with the recorder") {
     const auto snap = dipoleSnapshot();
