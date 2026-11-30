@@ -119,3 +119,7 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
 22. **Every exit-2 refusal of the command line was silent (2026-11-29).** `fail()` in `main.cpp` wrote its message only with `--json`;
     the text user saw nothing but the exit code, and a manual run that printed `rc=2` alone was read as a correct refusal. *Rule:* a test of a refusal checks the
     message, not only the code, and is run in text and in JSON. *Enforced:* `scripts/keep_fields_check.sh` (messages of three refusals).
+23. **A parameter named `far` broke the Windows build (2026-11-29).** `<windows.h>` (through `core/resources.hpp`) defines `far` and
+    `near` as empty macros; `printFar(... & far)` compiled on the Mac and on CI, and the PC build failed a commit later. *Rule:* a file that includes
+    `core/resources.hpp` does not name anything `far` or `near`; before a commit that changes such a file goes to the PC, compile it with `-Dfar= -Dnear=`
+    (it reproduces the MSVC error at the same line). *Enforced:* not yet automatic: the simulation is a scratch script and no Windows machine is in CI.

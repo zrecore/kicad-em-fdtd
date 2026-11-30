@@ -162,8 +162,9 @@ std::string shortNumber(double v) {
 
 // One line per far field, the same for a run and for --far-field-at: scripts/keep_fields_check.sh compares
 // the two byte for byte, so a change of one is a change of both.
-void printFar(const std::vector<app::FarResult>& far) {
-  for (const auto& f : far)
+// The parameter is not called far: <windows.h> defines that word as an empty macro.
+void printFar(const std::vector<app::FarResult>& results) {
+  for (const auto& f : results)
     std::printf(
         "far field at %.5g GHz: directivity %.2f dBi, gain %.2f dBi, realized gain %.2f dBi, radiation "
         "efficiency %.1f %%, S11 %.2f dB\n",
