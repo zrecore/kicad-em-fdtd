@@ -339,11 +339,16 @@ void Settings::build() {
       "Numerics", "", Tier::Advanced, 2, 32, {"absorbing", "boundary", "cpml", "pml", "reflection"});
   num("courant", "Time step safety", "Fraction of the largest stable time step to use; keep below 1.",
       "Numerics", "", Tier::Expert, 0.1, 0.999, {"courant", "stability", "dt", "cfl"});
-  num("max_steps", "Maximum steps", "Safety limit on the number of time steps.", "Numerics", "",
-      Tier::Advanced, 100, 1e8, {"limit", "duration", "iterations"});
+  num("max_steps", "Maximum steps",
+      "Safety limit on the number of time steps. A run that reaches it is cut short, and says so.",
+      "Numerics", "", Tier::Advanced, 100, 1e8, {"limit", "duration", "iterations"});
   num("decay_threshold", "Stop when signal decays to",
-      "The run ends when the port voltage falls below this fraction of its peak.", "Numerics", "",
-      Tier::Advanced, 1e-9, 0.5, {"stop", "converge", "ringdown", "end"});
+      "The run ends when the port voltage has stayed below this fraction of its peak for three periods of "
+      "the "
+      "slowest signal of interest. What is still ringing then is missing from S11: 1e-3 is quicker, 1e-5 is "
+      "for "
+      "resonances and poles.",
+      "Numerics", "", Tier::Advanced, 1e-9, 0.5, {"stop", "converge", "ringdown", "end"});
   num("sample_every", "Steps per field sample",
       "Steps between field samples for the animation and the S11 record.", "Numerics", "", Tier::Expert, 1,
       256, {"cadence", "snapshot", "animation", "submit"});
@@ -428,8 +433,10 @@ void Settings::build() {
       "How many far-field frequencies the mode 'even' spreads over the reported sweep.", "View", "",
       Tier::Advanced, 1, static_cast<double>(kMaxFarFieldPoints), {"far field", "pattern", "even"});
   num("far_field_max_mb", "Far-field recording limit",
-      "The mode 'record' refuses to start if the recording could grow above this size.", "View", "MB",
-      Tier::Advanced, 1, 100000, {"far field", "record", "disk", "size"});
+      "The mode 'record' refuses to start if one and a half times the run's estimated length would not fit "
+      "into this "
+      "size, and ends a run that reaches it.",
+      "View", "MB", Tier::Advanced, 1, 100000, {"far field", "record", "disk", "size"});
   num("volume_resolution", "3D volume resolution",
       "Voxels along the longest side of the volume view. Higher is sharper and uses more memory.", "View",
       "voxels", Tier::Advanced, 16, 160, {"3d", "volume", "detail", "voxel"});

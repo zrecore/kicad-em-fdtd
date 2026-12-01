@@ -65,6 +65,7 @@ struct RunOutcome {
   bool fieldsRequested = false, fieldsKept = false;
   std::uint64_t fieldsBytes = 0;
   std::string fieldsNote;
+  std::string warning; // app::limitWarning: cut short, or a port that saw nothing; empty: ended by itself
 };
 // `emfdtd SNAPSHOT --json` after a headless run.
 std::string run(const std::string& version, const RunFacts& facts, const RunOutcome& outcome);

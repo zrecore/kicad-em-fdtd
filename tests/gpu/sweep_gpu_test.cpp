@@ -46,7 +46,7 @@ SCENARIO("A sweep of the fine cell size on the GPU gives the load's reflection a
     base.set("mesh_preset", std::string("coarse"));
     base.set("backend", std::string("gpu"));
     app::SweepEnv env{snap,
-                      (dir / "board" / "board.json").string(),
+                      "the text of the board swept",
                       catalog(),
                       paths,
                       selection,

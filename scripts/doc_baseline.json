@@ -107,8 +107,6 @@
   "src/app/prepare.cpp": 1,
   "src/app/prepare.hpp": 4,
   "src/app/probes.hpp": 1,
-  "src/app/results.cpp": 1,
-  "src/app/results.hpp": 1,
   "src/app/run_archive.cpp": 4,
   "src/app/run_archive.hpp": 1,
   "src/app/run_store.cpp": 7,

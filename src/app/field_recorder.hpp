@@ -56,12 +56,18 @@ struct FieldRecorder {
   // For the mode "resonance": the frequencies from the first solve's S11, before allocate() and attach() of
   // the second.
   void resolveFar(const Prepared& prepared, const fdtd::SParam1& s11);
-  // For the mode "record": the file the box fields go to, before attach(). Throws SettingsError when the
-  // recording could grow above the limit (far_field_max_mb) by the step limit.
+  // For the mode "record": the file the box fields go to, before attach(). Throws SettingsError when one
+  // and a half times the run's estimated length would not fit into far_field_max_mb.
   void startRecord(const Prepared& prepared, const std::filesystem::path& fieldsDir);
   bool recording() const { return farRecord_ != nullptr; }
   void dropRecording() { farRecord_.reset(); } // deletes an unfinished file
   std::uint64_t recordBound(const Prepared& prepared, std::size_t steps) const;
+  // A recorded run must not go on for longer than this: the recording would outgrow far_field_max_mb.
+  std::size_t recordStepLimit(const Prepared& prepared) const;
+  // Applies that to a run's options, if this run records (after startRecord).
+  void capRun(sim::RunOptions& opt, const Prepared& prepared) const;
+  // Why the recording cannot be made within far_field_max_mb; empty if it can.
+  std::string recordRefusal(const Prepared& prepared) const;
   // Creates the accumulators for the layout.
   void allocate();
   // Adds the feeds to opt.onSample/onFinish (earlier callbacks still run first). `refreshed` runs whenever

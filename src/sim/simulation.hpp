@@ -26,7 +26,12 @@ struct RunOptions {
   std::size_t points = 101;
   std::size_t cpmlCells = 8;
   double courant = 0.95;
-  std::size_t maxSteps = 200000;
+  // A safety limit, not a way to end a run: one that reaches it is cut short and says so
+  // (RunResult::atLimit).
+  std::size_t maxSteps = 1000000; // the farm's own ceiling
+  // The setting that would have to be raised for a longer run, for the warning of one that maxSteps cuts
+  // short.
+  std::string maxStepsSetting = "max_steps";
   // Steps per advance(), which is also the cadence of onSample (Nyquist: 1/(2*16*dt) is far above the band).
   std::size_t sampleEvery = 16;
   // Called after every advance with the engine, the time of E, and the time covered since the previous call.
@@ -36,8 +41,11 @@ struct RunOptions {
   // Called after every advance with the partial result (steps, aggregated port voltage and source so far).
   std::function<void(const RunResult&)> onProgress;
   std::function<bool()> shouldStop; // polled after every advance; true ends the run early (a closed window)
-  double decay =
-      1e-3; // stop once the port voltage over the last 200 steps is below this fraction of its peak
+  // Stop once the port voltage over the last few periods (sim/ring_down.hpp) is below this fraction of its
+  // peak. 1e-5: on the patch coupon records cut at 1e-3 by the earlier rule (the last 200 steps) moved the
+  // ratio of its poles by up to 0.08 %, twice what its measurement resolves, and at 1e-5 and 1e-6 it agreed
+  // within 0.0002 % (0.24 mm cells; out/validation/stop-rule, docs/trust.md).
+  double decay = 1e-5;
   // Checkpoints. `resume` continues a run from a saved state (the model and options must be the ones it was
   // saved with: the caller checks that). After every advance, once the run's bookkeeping is done and it has
   // not ended, `checkpointDue(steps)` is asked, and `pauseRequested()`; if either says yes the state is
@@ -59,10 +67,8 @@ std::unique_ptr<Engine> makeCpuEngine(fdtd::Solver<float>& solver);
 struct RunResult {
   fdtd::SParam1 s;
   std::size_t steps = 0;
-  // How far the run is, 0 to 1, for a progress display. The run ends when the port voltage has decayed to
-  // `decay` of its peak, so the total step count is not known in advance: 60 % is the pulse being injected
-  // (steps against the pulse length), 40 % the ring-down on a log scale (peak / recent against the stop
-  // level). Never goes backwards. Only an estimate.
+  // How far the run is in time, 0 to 1, for a progress display (sim/ring_down.hpp, runProgress). Never goes
+  // backwards. Only an estimate: how long it rings is not known in advance.
   double progress = 0;
   double dt = 0;
   std::vector<double> portVoltage, portSource; // aggregated, for plots and checks
@@ -72,6 +78,11 @@ struct RunResult {
   // (docs/PLAN.md, the wide-port finding).
   std::vector<std::vector<double>> stripVoltage;
   double stripResistance = 0;
+  double level = 0;                // the signal when the run ended, as a fraction of its peak
+  bool stopped = false;            // ended because it was asked to (a closed window, Stop)
+  std::string limitedBy;           // the setting whose value ended it, if atLimit
+  bool silent = false;             // the port saw no voltage at all: a short, or a port that drives nothing
+  bool atLimit = false;            // ended by maxSteps and not by itself: S11 is cut short
   bool paused = false;             // ended at a pause request after a checkpoint: s is empty
   std::size_t resumedFromStep = 0; // 0: not a resumed run
 };

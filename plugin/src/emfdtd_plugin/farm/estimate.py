@@ -1,18 +1,13 @@
 """How big a job is, before it is sent: the submitting machine asks its own solver for a dry run on the CPU
-(`--cpu --dry-run --json`: no GPU turn, nothing written next to the board) and scales the solver's step count
-to what runs really take, so the scheduler can skip workers whose time ceiling the job would outrun.
+(`--cpu --dry-run --json`: no GPU turn, nothing written next to the board), so the scheduler can skip workers
+whose time ceiling the job would outrun.
 
-The solver's estimate of steps is an upper bound: three times the excitation pulse, capped by max_steps. A run
-stops earlier, when the ring-down has decayed below `decay_threshold`. Measured on the cc2430db antenna model
-(medium preset, 2026-11-25), as a share of that bound:
-
-  decay_threshold 1e-3  : 0.34 to 0.47  (117,952 steps of 278,043; 129,840 of about 274,000; Dk 4.2: 0.47)
-  decay_threshold 3e-4  : 0.66          (182,672 steps)
-  decay_threshold 1e-4  : 0.70          (195,360 steps)
-
-so the share used here is 0.5 at the default threshold or looser, 0.7 down to 3e-4 and 1.0 (the bound itself)
-for anything stricter. The scheduler then adds its own 25 % margin on the time. An estimate is a hint for
-placement only: the worker enforces its own ceilings whatever it says.
+The solver's dry run says how many steps it expects (src/sim/ring_down.hpp: the pulse, the ring-down of a
+matched antenna to `decay_threshold`, and the span that is judged), so its number is sent as it is. Until
+2026-11-30 the dry run gave an upper bound of three pulses and runs ended earlier than they should have,
+and the bound was scaled by measured shares; those measurements do not hold for the present stop rule. The
+scheduler adds its own 25 % margin on the time. An antenna that rings for longer takes longer: the
+estimate is a hint for placement, and the worker enforces its own ceilings whatever it says.
 """
 
 import json
@@ -23,16 +18,6 @@ from pathlib import Path
 from . import config, jobs
 
 DRY_RUN_TIMEOUT_S = 180.0
-DEFAULT_DECAY = 1e-3
-
-
-def step_share(decay_threshold):
-    """The share of the solver's upper bound on steps that a run takes, from the measurements above."""
-    if decay_threshold >= 1e-3:
-        return 0.5
-    if decay_threshold >= 3e-4:
-        return 0.7
-    return 1.0
 
 
 def _model_args(spec):
@@ -85,10 +70,7 @@ def estimate_job(solver, snapshot, spec, timeout=DRY_RUN_TIMEOUT_S):
         return None, "the solver's dry run did not print the expected JSON"
     if not (cells > 0 and bound > 0):
         return None, "the solver's dry run gave an empty estimate"
-    decay = spec.get("sets", {}).get("decay_threshold", DEFAULT_DECAY)
-    if isinstance(decay, bool) or not isinstance(decay, (int, float)) or decay <= 0:
-        decay = DEFAULT_DECAY
-    est = {"cells": cells, "steps": round(bound * step_share(decay)), "bound_steps": round(bound)}
+    est = {"cells": cells, "steps": round(bound), "bound_steps": round(bound)}
     memory = doc["estimate"].get("memory_bytes")  # the solver's own estimate of the device memory it needs
     if isinstance(memory, (int, float)) and not isinstance(memory, bool) and memory > 0:
         est["memory_bytes"] = float(memory)

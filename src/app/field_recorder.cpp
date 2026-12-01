@@ -226,17 +226,56 @@ std::uint64_t FieldRecorder::recordBound(const Prepared& prepared, std::size_t s
                      prepared.model.ports.empty() ? 0 : prepared.model.ports[0].parallel);
 }
 
+// The most steps whose recording stays within far_field_max_mb: the run's own limit if that does, else whole
+// advances. A run that records nothing (another mode, or no room for the box) has only its own limit.
+std::size_t FieldRecorder::recordStepLimit(const Prepared& prepared) const {
+  const std::size_t limit = prepared.options.maxSteps;
+  if (!hasNtff || request_.mode != "record" ||
+      static_cast<double>(recordBound(prepared, limit)) <= request_.maxBytes)
+    return limit;
+  const std::size_t chunk = std::max<std::size_t>(1, prepared.options.sampleEvery);
+  std::size_t low = 0, high = limit / chunk;
+  while (low < high) { // the size only grows with the steps
+    const std::size_t mid = (low + high + 1) / 2;
+    if (static_cast<double>(recordBound(prepared, mid * chunk)) <= request_.maxBytes)
+      low = mid;
+    else
+      high = mid - 1;
+  }
+  return low * chunk;
+}
+
+// Ends a run that records before its recording outgrows far_field_max_mb, and tells why it would end there.
+// Does nothing to a run that does not record.
+void FieldRecorder::capRun(sim::RunOptions& opt, const Prepared& prepared) const {
+  const std::size_t limit = recording() ? recordStepLimit(prepared) : opt.maxSteps;
+  if (limit >= opt.maxSteps)
+    return;
+  opt.maxSteps = limit;
+  opt.maxStepsSetting = "far_field_max_mb";
+}
+
+// Why a run cannot be recorded within far_field_max_mb; empty if it can: the limit must hold one and a half
+// times the run's estimated steps. What may follow after that ends the run (recordStepLimit), which then says
+// so.
+std::string FieldRecorder::recordRefusal(const Prepared& prepared) const {
+  const std::size_t expected = estimate(prepared, true, 0).steps;
+  const std::size_t wanted = std::min(prepared.options.maxSteps, expected + expected / 2);
+  const std::size_t fits = recordStepLimit(prepared);
+  if (!hasNtff || (fits > 0 && fits + prepared.options.sampleEvery > wanted))
+    return {};
+  return "the far-field recording would take about " +
+         std::to_string(recordBound(prepared, expected) / 1000000) + " MB, too near to far_field_max_mb (" +
+         std::to_string(static_cast<std::uint64_t>(request_.maxBytes / 1e6)) +
+         "): raise that limit or record fewer frequencies instead (far_field_mode)";
+}
+
 // Refuses before the solve what could fill the disk after hours of it.
 void FieldRecorder::startRecord(const Prepared& prepared, const std::filesystem::path& fieldsDir) {
   if (!hasNtff)
     return;
-  // the step limit, not the estimate: the estimate of a run's length has been off by a factor of two
-  const std::uint64_t bound = recordBound(prepared, prepared.options.maxSteps);
-  if (static_cast<double>(bound) > request_.maxBytes)
-    throw SettingsError("the far-field recording could grow to " + std::to_string(bound / 1000000) +
-                        " MB by the step limit (max_steps), above far_field_max_mb (" +
-                        std::to_string(static_cast<std::uint64_t>(request_.maxBytes / 1e6)) +
-                        "): raise the limit or lower max_steps");
+  if (const std::string why = recordRefusal(prepared); !why.empty())
+    throw SettingsError(why);
   const double dt = prepared.options.courant * fdtd::maxStableDt(prepared.model.grid);
   recordFile_ = fieldsDir / "ntff_time.f16";
   farRecord_ = std::make_unique<FarRecorder>(recordFile_, ntffPlan,

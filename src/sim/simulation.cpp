@@ -1,5 +1,7 @@
 #include "sim/simulation.hpp"
 
+#include "sim/ring_down.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -78,7 +80,8 @@ std::vector<double> stripVoltagesAt(const board::PortPlan& port, const Engine& e
 }
 
 constexpr std::uint32_t kHostTag = 0x54'53'4F'48; // "HOST"
-constexpr std::uint32_t kHostVersion = 1;
+constexpr std::uint32_t kHostVersion =
+    2; // 2: the stop rule of 2026-11-30 (a run begun under another is refused)
 
 // What runOnePort itself holds between advances (the decay window and the port histories S11 comes from).
 struct HostState {
@@ -172,6 +175,9 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
   const std::uint32_t kChunk = static_cast<std::uint32_t>(opt.sampleEvery);
   double peak = 0;
   std::vector<double> chunkMax;
+  // over a span of time, the same on every mesh (sim/ring_down.hpp)
+  const double span = ringDownSeconds(slowestHz(exMin, opt.fMinHz, exMax));
+  const std::size_t windowChunks = ringDownChunks(span, static_cast<double>(kChunk) * r.dt, 200 / kChunk);
   const HostState host{&r, &peak, &chunkMax};
   if (opt.resume) { // continue where a checkpoint left off: the same model and options, by the caller's check
     core::ByteReader hr(opt.resume->host), er(opt.resume->engine);
@@ -184,6 +190,10 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
         throw std::runtime_error("the checkpoint's port histories do not match its step count");
     r.resumedFromStep = r.steps;
   }
+  const double expectedSteps = expectedSeconds(8.0 * tau, 0.5 * (exMin + exMax), opt.decay, span) / r.dt;
+  bool ended = false;    // by itself
+  if (!chunkMax.empty()) // resumed, perhaps at the last step there is
+    r.level = peak > 0 ? recentMax(chunkMax, windowChunks) / peak : 0;
   while (r.steps < opt.maxSteps) {
     engine->advance(kChunk);
     if (opt.onSample)
@@ -198,28 +208,36 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
       }
       r.portVoltage.push_back(mean / static_cast<double>(port.parallel));
       r.portSource.push_back(pulse((static_cast<double>(n) + 0.5) * r.dt));
+      if (!std::isfinite(
+              r.portVoltage.back())) // std::max would drop a NaN and the run would seem to have decayed
+        throw std::runtime_error("the fields became infinite after " + std::to_string(n) +
+                                 " steps: the run is unstable and has no result");
       recent = std::max(recent, std::abs(r.portVoltage.back()));
     }
     r.steps += kChunk;
     chunkMax.push_back(recent);
     peak = std::max(peak, recent);
-    // decay is judged over the last ~200 steps (an oscillating signal passes through zero within a chunk)
-    const std::size_t windowChunks = std::max<std::size_t>(1, 200 / kChunk);
-    recent = *std::max_element(chunkMax.end() -
-                                   static_cast<std::ptrdiff_t>(std::min(windowChunks, chunkMax.size())),
-                               chunkMax.end());
-    // The pulse is still being injected for pulseSteps (most of a long run), then the signal rings down to
-    // the stop level: 60 % for the first, 40 % for the decay (log scale), so the bar moves from the start.
-    double estimate = 0.6 * std::min(1.0, static_cast<double>(r.steps) / static_cast<double>(pulseSteps));
-    if (r.steps > pulseSteps && peak > 0 && recent > 0 && opt.decay > 0 && opt.decay < 1)
-      estimate = 0.6 + 0.4 * std::clamp(std::log(peak / recent) / std::log(1.0 / opt.decay), 0.0, 1.0);
+    recent = recentMax(chunkMax, windowChunks);
+    r.level = peak > 0 ? recent / peak : 0;
+    const double estimate =
+        runProgress(static_cast<double>(r.steps), static_cast<double>(pulseSteps), span / r.dt,
+                    peak > 0 ? recent / peak : 1.0, opt.decay, expectedSteps);
     r.progress = std::max(r.progress, std::min(estimate, 0.99));
     if (opt.onProgress)
       opt.onProgress(r);
-    if (opt.shouldStop && opt.shouldStop())
+    if (r.steps > pulseSteps && peak == 0 && opt.decay > 0) { // nothing arrived while the pulse was sent
+      r.silent = true;
+      ended = true;
       break;
+    }
     if (r.steps > pulseSteps && recent < opt.decay * peak) {
       r.progress = 1.0;
+      ended = true;
+      break;
+    }
+    // after that: a run that has ended by itself is complete, whoever asks it to stop in the same instant
+    if (opt.shouldStop && opt.shouldStop()) {
+      r.stopped = true;
       break;
     }
     if (opt.onCheckpoint) { // the run goes on: a quiet point, the GPU idle between advances
@@ -240,6 +258,9 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
       }
     }
   }
+  r.atLimit = !ended && !r.stopped && opt.decay > 0 && r.steps >= opt.maxSteps;
+  if (r.atLimit)
+    r.limitedBy = opt.maxStepsSetting;
   if (opt.onFinish)
     opt.onFinish(*engine);
   std::vector<double> freqs(opt.points);

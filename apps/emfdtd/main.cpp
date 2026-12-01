@@ -1,5 +1,6 @@
 // emfdtd: board snapshot -> S11 (Touchstone) and an animated field view. Everything numeric comes from the
 // radio profiles (data/radio_profiles.json) and the settings; nothing about bands or cells is fixed here.
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -35,6 +36,7 @@
 #include "app/paths.hpp"
 #include "app/phasor_feed.hpp"
 #include "app/prepare.hpp"
+#include "app/results.hpp"
 #include "app/settings.hpp"
 #include "app/sweep.hpp"
 #include "board/geometry_override.hpp"
@@ -415,8 +417,8 @@ int main(int argc, char** argv) {
     std::set<std::string> pickedNets, extraGround;
     app::SweepSpec sweepSpec;
     std::string sweepValuesText, probesText;
-    bool exportAfterRun = false, clickWanted = false;
-    float clickX = 0, clickY = 0;
+    bool exportAfterRun = false;
+    std::vector<std::array<float, 2>> clicks; // in the order given
     std::vector<board::GeometryOverride> geomOverrides;
     int frameCount = 0;
     std::string checkpointDir;
@@ -424,6 +426,7 @@ int main(int argc, char** argv) {
     bool resumeRun = false, keepFields = false, farFieldFlag = false;
     bool view = false, dryRun = false, uiMode = false, autorun = false;
     std::string shotFile, shotQuery, shotExpand, shotTab;
+    std::string shotReload;
     bool shotRun = false, showSettings = false, hideControls = false;
     int benchFrames = 0;
     int windowFrames = 0; // --ui-frames: measure this many window frames, then exit
@@ -470,9 +473,9 @@ int main(int argc, char** argv) {
         sweepSpec.values = app::parseSweepValues(sweepValuesText);
       } else if (a == "--probes") { // x,y,z;x,y,z in mm (board coordinates, z above the bottom copper)
         probesText = next();
-      } else if (a == "--ui-click") { // X,Y in window pixels, after the tab is selected
-        std::sscanf(next(), "%f,%f", &clickX, &clickY);
-        clickWanted = true;
+      } else if (a == "--ui-click") { // X,Y in window pixels, after the tab is selected; may be repeated
+        clicks.push_back({0, 0});
+        std::sscanf(next(), "%f,%f", &clicks.back()[0], &clicks.back()[1]);
       } else if (a == "--ui-export") { // after the run: write the 3D volume for ParaView (and the isosurface)
         exportAfterRun = true;
       } else if (a == "--geom") { // NET.x=MM or NET.y=MM: stretch a net's copper (solver side only)
@@ -600,6 +603,8 @@ int main(int argc, char** argv) {
       else if (a ==
                "--open-run") // show a saved run (its folder) without solving; needs --ui or --ui-screenshot
         openRunDir = next();
+      else if (a == "--ui-reload") // as if KiCad exported this board after --ui-run (screenshots)
+        shotReload = next();
       else if (a == "--ui-farm-result") // show the S11 of a fetched farm job (screenshots)
         farmResultDir = next();
       else if (a == "--prune-runs") // delete the field data of all but the newest N saved runs, then exit
@@ -679,7 +684,8 @@ int main(int argc, char** argv) {
     if (!backendFlag.empty())
       settings.set("backend", backendFlag);
 
-    auto snap = board::parseSnapshot(slurp(snapshotPath));
+    const std::string snapshotText = slurp(snapshotPath); // the file may hold another board when the run ends
+    auto snap = board::parseSnapshot(snapshotText);
     std::vector<std::string> geomNotes; // every override is printed and goes into the run summary
     if (!geomOverrides.empty()) {
       geomNotes = board::applyGeometryOverrides(snap, geomOverrides);
@@ -736,7 +742,8 @@ int main(int argc, char** argv) {
         }
         return b;
       };
-      ui::Env env{catalog, settings, snap, snapshotPath.string(), paths, selection, chooseBackend, 1.0f};
+      ui::Env env{catalog,   settings,      snap, snapshotPath.string(), snapshotText, paths,
+                  selection, chooseBackend, 1.0f};
       if (!shotFile.empty()) { // render one screen to an image, no window
         ui::Ui screen(std::move(env));
         screen.setHeadless(shotW, shotH);
@@ -770,9 +777,21 @@ int main(int argc, char** argv) {
           screen.start();
           const auto begin = std::chrono::steady_clock::now();
           double t = 3.0;
-          while (!screen.finished() && std::chrono::steady_clock::now() - begin < std::chrono::minutes(5)) {
+          // until it is done, a dialog asks, or nothing runs and nothing waits to
+          while (!screen.finished() && !screen.asking() && (screen.busy() || screen.waiting()) &&
+                 std::chrono::steady_clock::now() - begin < std::chrono::minutes(5)) {
             screen.frame(t += 0.1, shotW, shotH, rgba);
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (!shotReload.empty() && screen.waiting())
+              break; // the new export comes while the run waits
+          }
+          if (!shotReload.empty()) {
+            screen.frame(t += 0.1, shotW, shotH, rgba);
+            std::string text = slurp(shotReload);
+            auto board = board::parseSnapshot(text);
+            screen.setSnapshot(std::move(board), std::move(text));
+            for (int n = 0; n < 8; ++n)
+              screen.frame(t += 0.1, shotW, shotH, rgba);
           }
         }
         if (!sweepSpec.key.empty()) { // run the sweep to the end, show its overlay in the S11 tab
@@ -796,16 +815,18 @@ int main(int argc, char** argv) {
           screen.exportVolume();
           std::printf("%s\n", screen.statusMessage().c_str());
         }
-        if (clickWanted) { // a left click, then a few frames for the result to settle
-          screen.pressAt(clickX, clickY);
-          screen.frame(120.0, shotW, shotH, rgba);
-          screen.frame(120.1, shotW, shotH, rgba);
+        double clickAt = 120.0;
+        for (const auto& [x, y] : clicks) { // a left click, then a few frames for the result to settle
+          screen.pressAt(x, y);
+          screen.frame(clickAt, shotW, shotH, rgba);
+          screen.frame(clickAt + 0.1, shotW, shotH, rgba);
           screen.releaseMouse();
           for (int n = 0; n < 4; ++n) {
-            screen.frame(120.2 + 0.1 * n, shotW, shotH, rgba);
+            screen.frame(clickAt + 0.2 + 0.1 * n, shotW, shotH, rgba);
             if (shotTab == "Farm") // a button there may start the farm tool: give it time to answer
               std::this_thread::sleep_for(std::chrono::milliseconds(400));
           }
+          clickAt += 1;
         }
         int a11yProblems = 0;
         if (!a11yDump.empty()) { // what a screen reader is told, and which controls have no name
@@ -883,7 +904,9 @@ int main(int argc, char** argv) {
           if (!ec && written != lastWrite) {
             lastWrite = written;
             try {
-              if (screen.setSnapshot(board::parseSnapshot(slurp(snapshotPath)))) {
+              std::string text = slurp(snapshotPath);
+              auto next = board::parseSnapshot(text);
+              if (screen.setSnapshot(std::move(next), std::move(text))) {
                 window.focus();
                 const fs::path request = paths.root / "request.txt";
                 if (fs::exists(request)) { // "run" solves, "farm" opens the Farm tab
@@ -898,6 +921,7 @@ int main(int argc, char** argv) {
             } catch (const std::exception& e) {
               std::fprintf(stderr, "emfdtd: could not reload %s: %s\n", snapshotPath.string().c_str(),
                            e.what());
+              screen.exportUnreadable();
             }
           }
         }
@@ -1002,11 +1026,14 @@ int main(int argc, char** argv) {
       for (const std::string& n : planned.farNotes)
         std::printf("note: %s\n", n.c_str());
       if (plan.farField.mode == "record" && planned.hasNtff) {
+        if (const std::string why = planned.recordRefusal(prepared); !why.empty())
+          throw std::runtime_error(why);
         const auto expected = planned.recordBound(prepared, est.steps);
         facts.fieldBytes += expected;
-        std::printf("far-field recording: about %.0f MB, at most %.0f MB by the step limit (limit %.0f MB)\n",
+        std::printf("far-field recording: about %.0f MB, at most %.0f MB (far_field_max_mb %.0f)\n",
                     static_cast<double>(expected) * 1e-6,
-                    static_cast<double>(planned.recordBound(prepared, prepared.options.maxSteps)) * 1e-6,
+                    static_cast<double>(planned.recordBound(prepared, planned.recordStepLimit(prepared))) *
+                        1e-6,
                     plan.farField.maxBytes * 1e-6);
       }
     }
@@ -1033,8 +1060,8 @@ int main(int argc, char** argv) {
 
     if (!sweepSpec.key
              .empty()) { // one run per value, then a table; S11 curves are in <results>/sweep-*/sweep.json
-      app::SweepEnv senv{snap,    snapshotPath.string(),        catalog, paths, selection,
-                         factory, gpu ? "GPU" : "CPU reference"};
+      app::SweepEnv senv{
+          snap, snapshotText, catalog, paths, selection, factory, gpu ? "GPU" : "CPU reference"};
       senv.notes = geomNotes;
       senv.gpu = gpu;
       senv.deviceBytes = ctx ? static_cast<double>(ctx->deviceLocalBytes()) : 0.0;
@@ -1046,8 +1073,8 @@ int main(int argc, char** argv) {
         else if (!done->error.empty())
           std::printf("  failed: %s\n", done->error.c_str());
         else
-          std::printf("  best %.2f dB at %.4f GHz  -> %s\n", done->bestDb, done->bestHz * 1e-9,
-                      done->dir.string().c_str());
+          std::printf("  best %.2f dB at %.4f GHz  -> %s%s%s\n", done->bestDb, done->bestHz * 1e-9,
+                      done->dir.string().c_str(), done->warning.empty() ? "" : "\n  ", done->warning.c_str());
       };
       app::runSweep(senv, settings, sweepSpec);
       return 0;
@@ -1176,6 +1203,7 @@ int main(int argc, char** argv) {
       }
       if (plan.farField.mode == "record")
         recorder.startRecord(prepared, runDir / "fields");
+      recorder.capRun(opt, prepared);
       recorder.allocate();
       recorder.attach(opt, g, fieldMutex, nullptr);
     }
@@ -1208,7 +1236,7 @@ int main(int argc, char** argv) {
     std::exception_ptr failure;
     const auto t0 = std::chrono::steady_clock::now();
     // A progress line every few seconds, for people watching a log and for the job farm (which turns it into
-    // a progress bar). The percentage is how far the signal has decayed toward the stop level: an estimate.
+    // a progress bar). The percentage is a fraction of the run's time: an estimate.
     auto lastProgress = t0;
     const double progressBase = firstPass.s11.empty() ? 0.0 : 50.0; // the second solve of two goes on at 50 %
     opt.onProgress = [&](const sim::RunResult& rr) {
@@ -1265,7 +1293,7 @@ int main(int argc, char** argv) {
     fdtd::writeTouchstone(
         out, r.s, "kicad-em-fdtd S11, board " + snap.boardName + ", profile " + settings.text("profile"));
     std::ofstream(runDir / "settings.json") << settings.toJson();
-    fs::copy_file(snapshotPath, runDir / "board.json");
+    app::writeText(runDir / "board.json", snapshotText);
     {
       std::ofstream sum(runDir / "summary.txt");
       sum << "kicad-em-fdtd run summary\nboard: " << snap.boardName
@@ -1280,6 +1308,9 @@ int main(int argc, char** argv) {
             << "device)\n";
       for (const auto& key : settings.modifiedKeys())
         sum << "changed from default: " << key << "\n";
+      sum << app::endLine(r) << "\n";
+      if (const std::string w = app::limitWarning(r); !w.empty())
+        std::printf("%s\n", w.c_str());
       for (const auto& n : prepared.model.notes)
         sum << "note: " << n << "\n";
     }
@@ -1373,6 +1404,7 @@ int main(int argc, char** argv) {
       outcome.fieldsKept = fieldsKept;
       outcome.fieldsBytes = fieldsBytes;
       outcome.fieldsNote = fieldsNote;
+      outcome.warning = app::limitWarning(r);
       if (!r.s.s11.empty()) {
         outcome.bestHz = r.s.frequenciesHz[best];
         outcome.bestDb = 20 * std::log10(std::abs(r.s.s11[best]));

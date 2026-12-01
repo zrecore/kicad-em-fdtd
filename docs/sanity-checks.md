@@ -44,3 +44,24 @@ The eight models of the voxelizer's byte-identity test are unchanged. Expected o
 - It does not say whether a fault matters electrically: a short 60 mm from an antenna may be irrelevant; the ranking by angle subtended at the port is a guess at what matters.
 - `layout break` needs net names: a Gerber board gets `CHECK not done`.
 - A net overlap drawn by the designer (an inverted F's leg on ground) is one conductor on the board and therefore neither a break nor a bridge; the separate note `copper of nets ... touch` covers it.
+
+## KiCad's own checks before a run
+All three actions of the plugin start it. The ids of the open board's items were compared with the saved file's in a live PCB editor (2026-11-30, KiCad 10.0.7, StickHub: 1658 of 1658 with the same id and net). The plugin starts `kicad-cli pcb drc` in the background when it exports (a copy of the saved board, project file, rules and sheets in a temporary folder: the tool leaves lock and preference files, and nothing of the
+user's is refilled, saved or written) and puts the result in `<project>/em-fdtd/drc/<key>.json`, one per state of those files, of the open board's net names and of KiCad; the newest five are kept, and a check runs again only when one of these changes. The window reads it, because only the window knows the ports, and every run of the plugin starts there (a run on the command line asks nothing). A check under way is waited for (up to 10 minutes; "Simulate without waiting" skips it and its stops, and the run summary then says `DRC was not waited for`); one that failed, is missing or never ends is named in the notes and stops nothing.
+
+| Found | Then |
+|---|---|
+| a missing connection on a net of a port (either terminal, or on an unknown net), a copper zone KiCad has not filled (one it has filled and that came out empty does not count), an open outline | a dialog: "Back to the board" (default) or "Simulate anyway", which the run summary records |
+| a finding that changes copper (a short, crossing tracks, intersecting zones, isolated copper, a dangling via or track, a starved thermal, a narrow connection, a clearance of 0.001 mm or less), a schematic difference on a port's net | a line in the notes, three places at most |
+| anything else | one line with the count; excluded stops are counted apart |
+| one of these checks switched off in the project | `not checked: ... is switched off in this project` |
+
+Findings are told by type, item and place, never by KiCad's severity (the user's to set) or its text (translated). Findings about footprint libraries are dropped: the copy has none of the project's own.
+`kicad-cli` 10.0.7 lists at most 199 findings of a kind, and 499 missing connections, and does not say that there are more (measured on generated boards). A full list of missing connections stops a run too, because the
+port's may be among those left out; a full list of another copper finding gets a line.
+Tested: `plugin/tests/features/drc.feature`, `tests/cpu/drc_gate_test.cpp`, `scripts/ui_drc_check.sh` (real clicks); with the real `kicad-cli` 10.0.7 on 19 demo boards, all files untouched to the byte and the
+timestamp and the copper findings equal to those of a check in place, and with faults planted in a copy (a removed track, a removed edge of the outline, a switched-off check).
+
+The lines speak of nets in the model or left out of it: the gate knows nets, not a region. A check whose worker has died, or did not start in 30 s, is not waited for (on Windows a dead worker is not noticed: the 30 s and the 10 minutes apply).
+Not tested or not covered: **never started by a click in the PCB editor** (`add_check` itself was run against the live editor, on one board); a translated KiCad (`kicad-cli` answered in English with the language set to German, so only an invented report stands for
+it); unsaved edits (the line says so); Windows and Linux. A run on the farm asks, but the worker's summary does not record the override. A run on the command line asks nothing.

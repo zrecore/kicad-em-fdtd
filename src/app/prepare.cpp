@@ -9,6 +9,7 @@
 
 #include "core/units.hpp"
 #include "fdtd/grid.hpp"
+#include "sim/ring_down.hpp"
 
 namespace app {
 
@@ -233,9 +234,13 @@ Estimate estimate(const Prepared& p, bool gpu, double deviceBytes) {
                                g.nodes(fdtd::X) * g.nodes(fdtd::Z));
   e.memoryBytes = nodes * 28.0 + 8.0 * n * faces * 4.0;
   e.exceedsMemory = deviceBytes > 0 && e.memoryBytes > 0.8 * deviceBytes;
-  const double tau = 1.1 / (p.plan.excitationHz[1] - p.plan.excitationHz[0]);
-  const double pulseSteps = 8.0 * tau / e.timeStep;
-  e.steps = static_cast<std::size_t>(std::min(3.0 * pulseSteps, static_cast<double>(p.plan.maxSteps)));
+  // as runOnePort has them: an excitation that would start below 0 Hz starts where the sweep does
+  const double exMin = p.options.excitationMinHz > 0 ? p.options.excitationMinHz : p.options.fMinHz;
+  const double exMax = p.options.excitationMaxHz > 0 ? p.options.excitationMaxHz : p.options.fMaxHz;
+  const double pulse = 8.0 * 1.1 / (exMax - exMin);
+  const double span = sim::ringDownSeconds(sim::slowestHz(exMin, p.options.fMinHz, exMax));
+  const double seconds = sim::expectedSeconds(pulse, 0.5 * (exMin + exMax), p.options.decay, span);
+  e.steps = static_cast<std::size_t>(std::min(seconds / e.timeStep, static_cast<double>(p.options.maxSteps)));
   const double cellsPerSecond = gpu ? 7.0e8 : 9.0e7; // measured on the M1 Pro, CPML and one port included
   e.seconds = static_cast<double>(e.cells) * static_cast<double>(e.steps) / cellsPerSecond;
   return e;

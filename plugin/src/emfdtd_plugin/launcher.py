@@ -6,6 +6,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from emfdtd_plugin import drc
+
 
 def clean_environment(env=None):
     """The environment for the solver window. KiCAD starts a plugin with PYTHONHOME/PYTHONPATH of its own
@@ -29,11 +31,14 @@ def solver_running(pid_file):
 
 
 def previous_ports(project_dir):
-    """Ports of the last export for this project (so reopening the window does not lose the port)."""
+    """Ports of the last export for this project (so reopening the window does not lose the port), without the
+    names of their nets: these were the pads' then, and a net may have been renamed since. The window finds
+    them again from the copper under the port's ends."""
     try:
-        return json.loads((Path(project_dir) / "em-fdtd" / "snapshot.json").read_text()).get("ports", [])
+        ports = json.loads((Path(project_dir) / "em-fdtd" / "snapshot.json").read_text()).get("ports", [])
     except (OSError, ValueError):
         return []
+    return [{k: v for k, v in port.items() if k not in ("net_a", "net_b")} for port in ports]
 
 
 def find_solver(plugin_dir, env=None):
@@ -64,7 +69,13 @@ def publish(snapshot, project_dir, plugin_dir, spawn=subprocess.Popen, request="
     # the Farm tab (no solve). It is
     # written before the snapshot, which is what an open window watches for.
     (work / "request.txt").write_text(request + "\n")
-    snapshot_file.write_text(json.dumps(snapshot))
+    # in one step: an open window reads it within half a second, and half a file cannot be read
+    try:
+        drc.write(snapshot_file, snapshot)
+    except BaseException:
+        # no new board, no request: the next export would carry it out, and "run" starts a solve
+        (work / "request.txt").unlink(missing_ok=True)
+        raise
     if solver_running(work / "solver.pid"):
         return "reused"
     # Band, mesh and every other value come from the profile and the settings in em-fdtd/settings.json.

@@ -6,8 +6,10 @@
 #include <cmath>
 #include <string>
 
+#include "app/results.hpp"
 #include "board/snapshot.hpp"
 #include "fdtd/sparam.hpp"
+#include "sim/ring_down.hpp"
 #include "sim/simulation.hpp"
 
 using Catch::Approx;
@@ -50,13 +52,47 @@ SCENARIO("A port driving a known resistive load reports the analytic reflection 
         for (const auto& s : r.s.s11)
           REQUIRE(std::abs(s - 1.0 / 3.0) < 0.02);
       }
-      AND_THEN("the run stopped on decay, not on the step limit") {
+      AND_THEN("the run stopped on decay, not on the step limit, with at most the level asked for left") {
         REQUIRE(r.steps < opt.maxSteps);
+        REQUIRE_FALSE(r.atLimit);
+        REQUIRE(r.level < opt.decay);
+        REQUIRE(r.level > 0);
+        REQUIRE(app::limitWarning(r).empty());
       }
       AND_THEN(
-          "the power the port delivers, summed over its strips, is 1 - (1/3)^2 = 8/9 of the available power "
-          "|Vs|^2 / (4 z0) within 0.03 at every frequency (a resistive load accepts what it does not "
-          "reflect)") {
+          "it was judged over three periods of the lowest excited frequency: for all of them the port stayed "
+          "below the level") {
+        double peak = 0, last = 0;
+        const auto span = static_cast<std::size_t>(sim::kRingDownPeriods / opt.fMinHz / r.dt);
+        REQUIRE(r.portVoltage.size() > span);
+        for (const double v : r.portVoltage)
+          peak = std::max(peak, std::abs(v));
+        for (std::size_t n = r.portVoltage.size() - span; n < r.portVoltage.size(); ++n)
+          last = std::max(last, std::abs(r.portVoltage[n]));
+        REQUIRE(last < opt.decay * peak);
+      }
+    }
+    WHEN("the step limit ends it, while the port is still ringing") {
+      opt.maxSteps = 1600;
+      const auto r = sim::runOnePort(model, opt, sim::makeCpuEngine);
+      THEN("the run says so, with the level it was at") {
+        REQUIRE(r.atLimit);
+        REQUIRE(r.level > opt.decay);
+        REQUIRE(app::limitWarning(r).find("cut short by the step limit (1600 steps)") != std::string::npos);
+      }
+    }
+    WHEN("the user stops it") {
+      opt.maxSteps = 1600;
+      opt.shouldStop = [] { return true; };
+      THEN("it is not said to have been ended by the limit") {
+        REQUIRE_FALSE(sim::runOnePort(model, opt, sim::makeCpuEngine).atLimit);
+      }
+    }
+    WHEN("it is run until the port voltage has decayed, once more") {
+      const auto r = sim::runOnePort(model, opt, sim::makeCpuEngine);
+      THEN("the power the port delivers, summed over its strips, is 1 - (1/3)^2 = 8/9 of the available power "
+           "|Vs|^2 / (4 z0) within 0.03 at every frequency (a resistive load accepts what it does not "
+           "reflect)") {
         const auto acc =
             fdtd::acceptedPower(r.stripVoltage, r.portSource, r.dt, r.stripResistance, r.s.frequenciesHz);
         const auto vs = fdtd::sourceSpectrum(r.portSource, r.dt, r.s.frequenciesHz);

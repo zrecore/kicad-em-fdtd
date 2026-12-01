@@ -358,6 +358,59 @@ SCENARIO("The far-field recording samples fast enough, keeps the leapfrog half s
       REQUIRE_THROWS_AS(app::recordInterval({3.5e9, 5.5e9}, dt, 64), std::runtime_error);
     }
   }
+  GIVEN("a run in any other mode, with a limit of 1 MB") {
+    for (const std::string mode : {"channels", "even", "list", "resonance"}) {
+      DipoleRun d(mode);
+      auto p = d.p;
+      p.plan.farField.maxBytes = 1e6;
+      app::FieldRecorder rec;
+      rec.layout(d.snap, p);
+      THEN("mode " + mode + " records nothing, so nothing of the run's steps is taken from it") {
+        sim::RunOptions opt = p.options;
+        rec.capRun(opt, p);
+        REQUIRE(opt.maxSteps == p.options.maxSteps);
+        REQUIRE(opt.maxStepsSetting == "max_steps");
+        REQUIRE(rec.recordStepLimit(p) == p.options.maxSteps);
+      }
+    }
+  }
+  GIVEN("a run in the mode record whose limit holds one and a half times its estimated length, and no more") {
+    DipoleRun d("record");
+    auto p = d.p;
+    p.options.maxSteps = 1'000'000;
+    app::FieldRecorder rec;
+    rec.layout(d.snap, p);
+    const std::size_t expected = app::estimate(p, true, 0).steps;
+    const auto limit = [&](double times) {
+      p.plan.farField.maxBytes = static_cast<double>(
+          rec.recordBound(p, static_cast<std::size_t>(times * static_cast<double>(expected))));
+      app::FieldRecorder r2;
+      r2.layout(d.snap, p);
+      return r2.recordRefusal(p);
+    };
+    THEN("a little more is accepted and a little less refused, with the setting named") {
+      REQUIRE(limit(1.6).empty());
+      REQUIRE(limit(1.4).find("far_field_max_mb") != std::string::npos);
+    }
+    THEN("the run is ended where the recording would outgrow the limit, and the warning will name that "
+         "limit") {
+      REQUIRE(limit(2.0).empty());
+      app::FieldRecorder r2;
+      r2.layout(d.snap, p);
+      r2.startRecord(p, scratch("cap") / "fields");
+      sim::RunOptions opt = p.options;
+      r2.capRun(opt, p);
+      REQUIRE(opt.maxSteps < 1'000'000);
+      REQUIRE(opt.maxSteps + 2 * opt.sampleEvery > 2 * expected);
+      REQUIRE(static_cast<double>(r2.recordBound(p, opt.maxSteps)) <= p.plan.farField.maxBytes);
+      REQUIRE(opt.maxStepsSetting == "far_field_max_mb");
+    }
+    THEN("a limit of steps under one advance is left as it is") {
+      p.options.maxSteps = 7;
+      p.plan.farField.maxBytes = 1e12;
+      REQUIRE(rec.recordStepLimit(p) == 7);
+    }
+  }
   GIVEN("a run in the mode record with a 1 MB limit") {
     DipoleRun d("record");
     auto p = d.p;

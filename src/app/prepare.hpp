@@ -38,8 +38,9 @@ struct Estimate {
   double smallestCell = 0, timeStep = 0;
   bool exceedsMemory = false;
 };
-// Rough, and labelled so in the UI: steps assume the pulse plus about twice its length of ring-down, speed is
-// the throughput measured on the M1 Pro (docs/PLAN.md, Measured so far). `deviceBytes` is the memory budget.
+// Rough, and labelled so in the UI: the steps are sim/ring_down.hpp's expectedSeconds (the pulse, an
+// antenna's ring-down, the span it is judged over), the speed is the throughput measured on the M1 Pro
+// (docs/PLAN.md, Measured so far). `deviceBytes` is the memory budget.
 Estimate estimate(const Prepared& p, bool gpu, double deviceBytes);
 
 } // namespace app

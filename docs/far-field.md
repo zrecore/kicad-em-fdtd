@@ -10,7 +10,7 @@ the run; the resonance is only known after it. Status of each part: see "Status"
 | `far_field_mode` | `channels` (default), `list`, `even`, `resonance`, `record` | how the frequencies are chosen |
 | `far_field_ghz` | text, comma separated GHz, empty (default) | the list for `list`; added to every other mode |
 | `far_field_points` | 1 to 41 (5) | number of points for `even` |
-| `far_field_max_mb` | 1 to 100000 (2000) | `record` refuses to start above this size |
+| `far_field_max_mb` | 1 to 100000 (2000) | `record` refuses to start if 1.5 times the run's estimated length would not fit, and ends a run that reaches it (which then says so) |
 
 Flag: `--far-field MODE[:GHZ,GHZ,...]` sets the first two; a headless run without `--keep-fields` is refused and told to add it
 (the farm worker returns fields only if `--keep-fields` is literally in the arguments, so implying it would lose them there).
@@ -46,7 +46,7 @@ f_top = f0 + BW/2 * sqrt(ln 1e6 / ln 20). The interval is the largest multiple o
 3b. Undecimated, unquantized, in double, the recorded transform equals `PhasorBank` to 1e-9; without the H half step it fails.
 3c. Radiation efficiency of the dipole scenario from the recorded surface within 1 % of the accumulated one.
 4. `resonance`: on the dipole scenario the recorded frequency is within one bin of the S11 minimum, and the passes' S11 agree to 1e-6.
-5. `record` is refused before the solve if the size at `max_steps` is above the limit (the step estimate was off by 2 on nb_bd0.30); the
+5. `record` is refused before the solve if 1.5 times the estimated length would be above the limit, and a run that reaches the limit ends there and says so; the
    expected size is printed, the file is streamed, and a partial file is deleted on failure.
 6. Reopening a recorded run and computing a frequency gives the number the run would have given, within 1 %.
 7. `--list-settings --json` lists the new keys and the text kind; a settings file round-trips.

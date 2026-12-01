@@ -115,6 +115,22 @@ grep -q "outside the band the source covers" "$T/ff9.out" || fail "the refusal d
 "$BIN" "$T/ff_list/snap.json" $DIPOLE --far-field even > "$T/ffk.out" 2>&1 && fail "--far-field without --keep-fields ran"
 grep -q "needs --keep-fields" "$T/ffk.out" || fail "the refusal does not name --keep-fields"
 
+# a recording's size limit is nothing to a run that records nothing: the same S11 to the byte, and complete
+mkdir -p "$T/ff_small"; cp "$T/ff_list/snap.json" "$T/ff_small/snap.json"
+"$BIN" "$T/ff_small/snap.json" $DIPOLE --set far_field_max_mb=1 --keep-fields --far-field list:4.2 > "$T/ff_small/log" 2>&1 || fail "a limit on recordings failed a run that records nothing: $(tail -3 "$T/ff_small/log")"
+cmp "$T"/ff_list/em-fdtd/results/run-*/s11.s1p "$T"/ff_small/em-fdtd/results/run-*/s11.s1p || fail "far_field_max_mb changed the S11 of a run that records nothing"
+grep -q "^ended: complete" "$T"/ff_small/em-fdtd/results/run-*/summary.txt || fail "the summary does not say that the run is complete"
+"$BIN" --run-info "$T"/ff_small/em-fdtd/results/run-* --json > "$T/info.json"
+grep -q '"complete": true' "$T/info.json" || fail "--run-info does not say that the run is complete"
+# and a run that records is refused if it cannot fit, by the dry run too; one that outgrows its limit says which
+"$BIN" "$T/ff_small/snap.json" $DIPOLE --set far_field_max_mb=1 --keep-fields --far-field record:4.5 > "$T/ffr.out" 2>&1 && fail "a recording that cannot fit ran"
+grep -q "far_field_max_mb" "$T/ffr.out" || fail "the refusal does not name far_field_max_mb"
+"$BIN" "$T/ff_small/snap.json" $DIPOLE --set far_field_max_mb=1 --keep-fields --far-field record:4.5 --dry-run > "$T/ffd.out" 2>&1 && fail "the dry run does not refuse a recording that cannot fit"
+mkdir -p "$T/short"; cp "$T/ff_list/snap.json" "$T/short/snap.json"
+"$BIN" "$T/short/snap.json" $DIPOLE --set max_steps=320 --json > "$T/short.json" 2> "$T/short.err" || fail "a short run failed"
+grep -q '"complete": false' "$T/short.json" || fail "--json calls a run complete that the step limit ended"
+"$BIN" --run-info "$T"/short/em-fdtd/results/run-* --json | grep -q '"complete": false' || fail "--run-info calls a cut-short run complete"
+
 # 6. Refusals: the window and sweeps have their own rules.
 set +e
 "$BIN" "$T/plain/snap.json" $FLAGS --keep-fields --sweep sweep_points=11,21 > "$T/sweep.out" 2>&1

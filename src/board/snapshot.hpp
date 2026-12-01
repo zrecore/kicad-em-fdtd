@@ -58,10 +58,20 @@ struct PortDef {
       layerB; // layerB non-empty: a vertical port from `layer` (positive) down/up to layerB
   Point a, b;
   double width = 0, impedance = 50;
+  std::string netA, netB; // the nets of its two terminals if the exporter told them; empty: not told
+};
+
+// A copper zone of the open board that KiCad has not filled (one it has filled and found no room for is not
+// here).
+struct UnfilledZone {
+  std::string name;
+  std::vector<std::string> layers;
 };
 
 struct Snapshot {
   std::string boardName, kicadVersion;
+  std::string
+      drcKey; // which check of KiCad's belongs to this board (app/drc_gate.hpp); empty: none was asked for
   Ring outline;
   std::vector<Ring> cutouts; // holes in the board (routed slots, openings): no dielectric inside
   // Optional: the board without its panel frame (outline and cutouts above are as drawn on Edge.Cuts).
@@ -73,6 +83,7 @@ struct Snapshot {
   std::vector<Via> vias;
   std::vector<Component> components;
   std::vector<PortDef> ports;
+  std::vector<UnfilledZone> unfilledZones;
 };
 
 struct SnapshotError : std::runtime_error {

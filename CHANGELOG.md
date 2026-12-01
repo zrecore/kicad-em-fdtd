@@ -5,6 +5,18 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (when a run ends; **every result and run time changes**)
+- A run ends when the port's voltage has stayed below `decay_threshold` of its peak for three periods of the slowest signal of interest. Until now it was judged over the last 200 steps, 20 to 95 ps on usual meshes against a period of about 400 ps, so a run could end wherever the swing passed through zero, and where that was depended on the mesh. The default level is 1e-5 (was 1e-3), the default `max_steps` 1,000,000 (was 200,000), and runs take longer. A run that the step limit ends says so in its summary, in the window, in `--json` (`complete`, `notes`) and in a sweep; so does a run that was stopped, and a port that saw no voltage, which now ends at once. Fields that become infinite are an error. Checkpoints of earlier builds are refused.
+- A far-field recording (`record`) no longer refuses for the size it could reach at `max_steps`: it is refused if 1.5 times its estimated length does not fit into `far_field_max_mb`, and a run that would outgrow it ends there and says so.
+- The farm takes the solver's own estimate of the steps (it was scaled by shares measured under the old rule).
+
+### Fixed
+- A run's saved `board.json` is the export that was solved (a geometry override is applied on top of it and named in the summary, and is not in `board.json`). It was copied when the run ended, from whatever KiCad had exported by then, so a reopened run could show another board than the one solved.
+- Opening a saved run, or a new export from KiCad, is refused while a sweep runs (its thread reads the board and the model).
+
+### Added (KiCad's own checks before a simulation, 2026-11-30)
+- The plugin runs KiCad's DRC in the background on a copy of the saved board, and the window asks before a run if a connection is missing on a net of the port, a zone has no fill or the outline is open ("Back to the board" or "Simulate anyway", which the run summary records; while the check is under way, "Simulate without waiting"). Findings that change copper are lines in the notes. See `docs/sanity-checks.md`. New optional snapshot fields `drc_key`, `unfilled_zones`, `ports[].net_a`, `net_b`. (A run on the farm asks too, but its summary does not record an override.)
+
 ### Added (sanity checks on the copper, 2026-11-30)
 - The run notes now name, in lines that begin with `CHECK`, a conductor the mesh breaks or has not got at all, a gap it closes, copper of the port's net that the port does not reach (a cut trace: this line is a `WARNING`), and long copper near a port that joins nothing (settings `check_piece_wavelengths`, `check_float_wavelengths`, `check_float_reach_wavelengths`; expert; 0 turns a check off). They never change the model. See `docs/sanity-checks.md`.
 - `scripts/gerber/gerber_to_snapshot.py`: every hole that reaches copper on two or more layers becomes a via (it dropped most holes of TI's board before, which left a ground plate floating); the old rule is kept as `"keep": "ground"`. What is dropped is counted and printed. **Recipes without `keep` now keep more vias: rebuild the models made with the old rule or add `"keep": "ground"` to their recipe.**

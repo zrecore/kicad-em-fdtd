@@ -48,6 +48,7 @@ Snapshot parseSnapshot(std::string_view textIn) {
     const Json& board = require(j, "board");
     s.boardName = text(board, "name");
     s.kicadVersion = text(board, "kicad_version");
+    s.drcKey = text(j, "drc_key");
     s.outline = ring(require(j, "outline"), "outline");
     if (j.contains("cutouts"))
       for (const Json& c : j.at("cutouts"))
@@ -114,6 +115,10 @@ Snapshot parseSnapshot(std::string_view textIn) {
       }
       s.components.push_back(std::move(comp));
     }
+    if (j.contains("unfilled_zones"))
+      for (const Json& z : j.at("unfilled_zones"))
+        s.unfilledZones.push_back(
+            {require(z, "name").get<std::string>(), require(z, "layers").get<std::vector<std::string>>()});
     if (j.contains("ports"))
       for (const Json& p : j.at("ports")) {
         PortDef port;
@@ -124,6 +129,7 @@ Snapshot parseSnapshot(std::string_view textIn) {
         port.b = port.layerB.empty()
                      ? Point{require(p, "b")[0].get<double>(), require(p, "b")[1].get<double>()}
                      : port.a;
+        port.netA = text(p, "net_a"), port.netB = text(p, "net_b");
         port.width = p.value("width", 0.0);
         port.impedance = p.value("impedance", 50.0);
         if (!(port.impedance > 0))

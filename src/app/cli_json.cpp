@@ -1,5 +1,7 @@
 #include "app/cli_json.hpp"
 
+#include "app/results.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -230,6 +232,9 @@ std::string run(const std::string& version, const RunFacts& f, const RunOutcome&
   else
     j["best_match"] = nullptr;
   j["exit_status"] = o.exitStatus;
+  j["complete"] = o.warning.empty();
+  if (!o.warning.empty())
+    j["notes"].push_back(o.warning);
   if (o.gpuBytesAllocated)
     j["gpu_bytes_allocated"] = o.gpuBytesAllocated;
   else
@@ -326,6 +331,8 @@ std::string runInfo(const std::string& version, const fs::path& dir, bool withTa
   }
   j["changed_settings"] = changed;
   j["notes"] = notes;
+  const std::optional<bool> complete = savedComplete(dir);
+  j["complete"] = complete ? Json(*complete) : Json(nullptr); // null: the summary does not say
   j["settings"] = nullptr;
   if (fs::is_regular_file(settingsFile)) {
     const Json s = Json::parse(slurp(settingsFile), nullptr, false);

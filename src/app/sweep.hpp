@@ -32,11 +32,12 @@ struct SweepPoint {
   double bestDb = 0, bestHz = 0; // the best match in the sweep
   std::filesystem::path dir;     // the point's results folder
   std::string error;             // set if this point could not run
+  std::string warning; // app::limitWarning: the point ran and its S11 is not complete, or means nothing
 };
 
 struct SweepEnv {
   const board::Snapshot& snapshot;
-  const std::string snapshotPath;
+  const std::string boardText; // of the snapshot file, for each point's board.json
   const Catalog& catalog;
   const ProjectPaths& paths;
   const board::Selection& selection;

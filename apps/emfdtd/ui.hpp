@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "app/drc_gate.hpp"
 #include "app/farm_client.hpp"
 #include "app/field_recorder.hpp"
 #include "app/paths.hpp"
@@ -62,6 +63,7 @@ struct Env {
   app::Settings& settings;
   const board::Snapshot& snapshot;
   std::string snapshotPath;
+  std::string snapshotText; // what snapshotPath held when `snapshot` was read from it
   app::ProjectPaths paths;
   board::Selection selection;
   std::function<Backend(const std::string& requested)> chooseBackend; // "auto", "gpu" or "cpu"
@@ -106,8 +108,12 @@ public:
   bool openFarmResult(const std::filesystem::path& dir);
   // A new export from KiCAD: replace the board and go back to the preview. Refused (false) while a run is
   // going.
-  bool setSnapshot(board::Snapshot s);
-  bool busy() const { return screen_ == Screen::Running; }
+  bool setSnapshot(board::Snapshot s, std::string text);
+  bool busy() const { return screen_ == Screen::Running || sweepRunning_; } // the board must not be exchanged
+  bool waiting() const { return gateWaiting(); }                            // a start waits for KiCad's check
+  bool asking() const { return gatePopup_ || gateOpen_; } // the dialog on KiCad's checks is up
+  // An export that could not be read: what waits is not dropped for its sake again and again.
+  void exportUnreadable();
   void selectTab(const std::string& name) { pendingTab_ = name; }
 
   // Screen readers. The tree is only built while `on` (an assistive technology has attached, or a check asks
@@ -188,6 +194,40 @@ private:
   bool feedSolveRunning_ = false;
   board::FeedSolve feedSolve_;
   const board::AntennaRule* antennaRule_ = nullptr;
+  // The gate on KiCad's own checks (app/drc_gate.hpp). Every way to start a solve asks passGate first: it
+  // returns true if the solve may start, else it keeps `go` for when the check is done or the user has
+  // answered the dialog.
+  bool passGate(void (Ui::*go)());
+  void readGate();       // reads the check's result for the board shown; marks the model dirty if it changed
+  void pollGate();       // each frame: waits for a check that is under way, then goes on
+  void drawGate();       // the dialog
+  void addGateNotes();   // the gate's lines as the last of the model's notes, in place of earlier ones
+  void drawGateWait();   // what waits for the check, and the way past it, on whatever screen it was asked for
+  void startAfterGate(); // start() once the gate has let it pass
+  // The gate's lines for a run that starts now (app::drc::notes).
+  std::vector<std::string> gateNotes() const;
+  // Something waits to start until KiCad's check is done.
+  bool gateWaiting() const { return gateGo_ && gate_.state == app::drc::State::Running; }
+  bool gateMute_ = false;      // a saved run is being shown: say nothing about today's check
+  bool gateSkip_ = false;      // "simulate without waiting" was pressed: for the one start it was pressed for
+  bool gateOverridden() const; // the user has said "simulate anyway" to these very stops
+  app::drc::Report gate_;
+  app::drc::Verdict gateVerdict_;
+  void (Ui::*gateGo_)() = nullptr; // what waits for the gate
+  bool gatePopup_ = false, gateOpen_ = false;
+  std::string gateAnyway_; // what the user overrode (app::drc::overrideToken)
+  // What the dialog on the screen asks about: a new export may change the board under it.
+  std::vector<std::string> gateAsked_;
+  std::string gateAskedToken_;
+  bool gateClose_ = false;        // close it: the board it asks about is gone
+  std::size_t gateNoteCount_ = 0; // how many of the prepared model's last notes are the gate's
+  // The text of the board shown: a run's board.json and what goes to the farm. And when KiCad's export was
+  // last read: what waits is dropped if a newer one lies there, since it is the newer board that is to be
+  // solved.
+  std::string shownText_;
+  std::filesystem::file_time_type exportRead_;
+  bool exportIsNewer() const;
+  double gateReadAt_ = -1e9;
   void drawOpenRun();
   bool openRunPopup_ = false;
   std::vector<app::RunManifest> runList_;
@@ -274,6 +314,9 @@ private:
   app::FieldRecorder rec_;
   std::atomic<bool> stop_{false}, finished_{false};
   std::atomic<std::size_t> steps_{0};
+  std::atomic<double> progress_{0}; // the run's own estimate of how far it is, 0 to 1
+  std::string runWarning_;          // of the run shown: cut short, or a port that saw nothing
+  int farmBoards_ = 0;              // boards sent to the farm from this window, for their file names
   fdtd::SParam1 liveS11_;
   std::vector<std::uint8_t> mask_;
   sim::RunResult result_;

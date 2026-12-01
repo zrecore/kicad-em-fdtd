@@ -24,7 +24,7 @@ def _solver(ctx, body):
     ctx["calls"] = ctx["tmp"] / "calls.json"
 
 
-@given(parsers.parse("a solver whose dry run says {cells:d} cells and an upper bound of {steps:d} steps"))
+@given(parsers.parse("a solver whose dry run says {cells:d} cells and {steps:d} steps"))
 def _good(ctx, cells, steps):
     _solver(
         ctx,
@@ -46,7 +46,7 @@ def _default(ctx):
 
 @when(parsers.parse("the client estimates a job with the stop threshold {threshold}"))
 def _threshold(ctx, threshold):
-    spec = {"sets": {"decay_threshold": float(threshold)}}
+    spec = {"sets": {} if threshold == "default" else {"decay_threshold": float(threshold)}}
     ctx["result"] = estimate.estimate_job(ctx["solver"], str(ctx["tmp"] / "board.json"), spec)
 
 
@@ -54,12 +54,6 @@ def _threshold(ctx, threshold):
 def _has(ctx, cells, steps):
     got, why = ctx["result"]
     assert got["cells"] == cells and abs(got["steps"] - steps) <= 1000, (got, why)
-
-
-@then(parsers.parse("the estimate has about {steps:d} steps"))
-def _steps(ctx, steps):
-    got, why = ctx["result"]
-    assert got and abs(got["steps"] - steps) <= 1, (got, why)
 
 
 @then(parsers.parse('there is no estimate and the reason mentions "{text}"'))

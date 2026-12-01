@@ -468,6 +468,7 @@ void buildFonts(ImGuiIO& io, float size, float density, bool system) {
 } // namespace
 
 Ui::Ui(Env env) : env_(std::move(env)), snapshot_(env_.snapshot) {
+  shownText_ = env_.snapshotText; // here and not above: it is declared before env_
   ctx_ = ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
   io.IniFilename = nullptr;
@@ -480,6 +481,9 @@ Ui::Ui(Env env) : env_(std::move(env)), snapshot_(env_.snapshot) {
   st.FrameRounding = 3;
   st.ItemSpacing = {8, 6};
   soft_ = std::make_unique<viz::SoftImGui>();
+  std::error_code ec;
+  exportRead_ = fs::last_write_time(env_.snapshotPath, ec);
+  readGate();
 }
 
 Ui::~Ui() {
@@ -493,12 +497,13 @@ Ui::~Ui() {
   ImGui::DestroyContext(ctx_);
 }
 
-bool Ui::setSnapshot(board::Snapshot s) {
-  if (screen_ == Screen::Running)
+bool Ui::setSnapshot(board::Snapshot s, std::string text) {
+  if (screen_ == Screen::Running || sweepRunning_) // a sweep's thread reads the board and the model
     return false;
   if (worker_.joinable())
     worker_.join();
   snapshot_ = std::move(s);
+  shownText_ = std::move(text);
   groundGuessed_ = false; // the nets may have changed: guess again, keep the user's picks
   rec_.phasors.reset();
   rec_.volPhasors.reset();
@@ -518,6 +523,12 @@ bool Ui::setSnapshot(board::Snapshot s) {
   screen_ = Screen::Preview;
   dirty_ = true;
   lastEdit_ = -1;
+  gateGo_ = nullptr; // what waited was for the board before
+  gateClose_ = gateOpen_ || gatePopup_;
+  gatePopup_ = false;
+  std::error_code ec;
+  exportRead_ = fs::last_write_time(env_.snapshotPath, ec);
+  readGate();
   message_ = "Board updated from KiCAD.";
   return true;
 }
@@ -532,21 +543,26 @@ std::string Ui::blockedReason() const {
     return prepareError_.empty() ? "preparing the model..." : prepareError_;
   if (prepared_->model.ports.empty())
     return "No port in the design: select the pad that feeds your antenna in KiCAD and start again.";
+  if (sweepRunning_)
+    return "A sweep is running: wait for it to end.";
   if (estimate_.exceedsMemory)
     return "The model would not fit in memory: choose a coarser mesh quality or reduce the free space.";
   return "";
 }
 
 void Ui::refreshPrepared(double now) {
-  if (!dirty_ || now - lastEdit_ < 0.3 || screen_ != Screen::Preview)
+  // not during a sweep: its thread reads the board, the settings and the backend this would replace
+  if (!dirty_ || now - lastEdit_ < 0.3 || screen_ != Screen::Preview || sweepRunning_)
     return;
   dirty_ = false;
   try {
     loadSelectionOnce();
     prepared_ = std::make_unique<app::Prepared>(app::prepare(snapshot_, env_.settings, env_.selection));
+    gateNoteCount_ = 0;
     prepareError_.clear();
     backend_ = env_.chooseBackend(prepared_->plan.backend);
     estimate_ = app::estimate(*prepared_, backend_.gpu, backend_.deviceBytes);
+    addGateNotes();
   } catch (const std::exception& e) {
     prepared_.reset();
     prepareError_ = e.what();
@@ -600,19 +616,27 @@ void Ui::setupViewer() {
 }
 
 void Ui::start() {
-  if (screen_ != Screen::Preview)
+  if (screen_ != Screen::Preview || sweepRunning_)
     return;
-  farmResult_ = false;
   lastEdit_ = -1;
   dirty_ = true;
   refreshPrepared(now_ + 1);
-  if (!blockedReason().empty())
-    return;
+  // what cannot run is not asked about
+  if (blockedReason().empty() && passGate(&Ui::start))
+    startAfterGate();
+}
+
+// The model is prepared and may be solved; its notes get the gate's lines as they are now.
+void Ui::startAfterGate() {
+  addGateNotes();
+  farmResult_ = false;
   setupViewer();
   runDir_ = env_.paths.newRunDir(app::timestamp());
   stop_ = false;
   finished_ = false;
   steps_ = 0;
+  progress_ = 0;
+  runWarning_.clear();
   liveS11_ = {};
   runError_.clear();
   jumped_ = false;
@@ -620,6 +644,152 @@ void Ui::start() {
   screen_ = Screen::Running;
   pendingTab_ = "S11 plot";
   worker_ = std::thread([this] { runWorker(); });
+}
+
+// ---- the gate on KiCad's checks
+// ----------------------------------------------------------------------------
+
+// The result for the board shown; a change of its state rebuilds the model's notes.
+void Ui::readGate() {
+  const double now =
+      std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+  const app::drc::State before = gate_.state;
+  gate_ = app::drc::readReport(env_.paths.root / "drc", snapshot_.drcKey, now);
+  gateReadAt_ = now_;
+  if (gate_.state != before)
+    dirty_ = true; // its lines are in the model's notes
+}
+
+// Whether the user has said "simulate anyway" to the stops there are now.
+bool Ui::gateOverridden() const {
+  return gateAnyway_ == app::drc::overrideToken(snapshot_, gateVerdict_);
+}
+
+// Whether KiCad has exported again since the board shown was read (the window reloads it within half a
+// second).
+bool Ui::exportIsNewer() const {
+  std::error_code ec;
+  const auto written = fs::last_write_time(env_.snapshotPath, ec);
+  return !ec && written != exportRead_;
+}
+
+void Ui::exportUnreadable() {
+  std::error_code ec;
+  exportRead_ = fs::last_write_time(env_.snapshotPath, ec);
+  message_ = "KiCad's new export could not be read; the board shown is the one before.";
+}
+
+// True if a solve may start now. Read again each time: the file may have changed since the board was shown.
+bool Ui::passGate(void (Ui::*go)()) {
+  readGate();
+  gateVerdict_ = app::drc::judge(gate_, snapshot_, env_.selection);
+  if (gate_.state == app::drc::State::Running) {
+    if (gateSkip_)
+      return true;
+    gateGo_ = go;
+    return false;
+  }
+  if (gateVerdict_.stops.empty() || gateOverridden())
+    return true;
+  gateGo_ = go;
+  gatePopup_ = true;
+  gateAsked_ = gateVerdict_.stops;
+  gateAskedToken_ = app::drc::overrideToken(snapshot_, gateVerdict_);
+  return false;
+}
+
+// Twice a second while KiCad's check is under way; then what waited for it goes on (and may be asked about).
+void Ui::pollGate() {
+  if (gate_.state != app::drc::State::Running || now_ - gateReadAt_ < 0.5)
+    return;
+  readGate();
+  if (gateGo_ && exportIsNewer())
+    gateGo_ = nullptr; // it was asked for the board before; the new export says itself whether to run
+  if (gate_.state != app::drc::State::Running && gateGo_) {
+    const auto go = gateGo_;
+    gateGo_ = nullptr;
+    (this->*go)();
+  }
+}
+
+// The gate's lines for a run that starts now.
+std::vector<std::string> Ui::gateNotes() const {
+  return gateMute_ ? std::vector<std::string>{}
+                   : app::drc::notes(gate_, gateVerdict_, gateOverridden(), gateSkip_);
+}
+
+// In place of the gate's earlier lines: a run may be prepared before the gate has answered.
+void Ui::addGateNotes() {
+  gateVerdict_ = app::drc::judge(gate_, snapshot_, env_.selection);
+  auto& notes = prepared_->model.notes;
+  notes.resize(notes.size() - std::min(gateNoteCount_, notes.size()));
+  const auto lines = gateNotes();
+  gateNoteCount_ = lines.size();
+  notes.insert(notes.end(), lines.begin(), lines.end());
+}
+
+// Modal, so nothing else starts a run meanwhile. Escape and Enter (the focused button) both go back.
+void Ui::drawGate() {
+  const char* title = "Check this board before simulating";
+  // Opening it would close the list of saved runs under the user's hands: wait until that one is done.
+  if (gatePopup_ && !ImGui::IsPopupOpen("Open a saved run")) {
+    ImGui::OpenPopup(title);
+    gatePopup_ = false;
+  }
+  const ImVec2 view = ImGui::GetIO().DisplaySize;
+  const float width = std::min(px(560), view.x - px(16));
+  ImGui::SetNextWindowSize({width, 0}, ImGuiCond_Always);
+  ImGui::SetNextWindowPos({view.x / 2, view.y / 2}, ImGuiCond_Always, {0.5f, 0.5f});
+  gateOpen_ = ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoResize);
+  if (!gateOpen_) {
+    gateClose_ = false;
+    return;
+  }
+  noteText(title, viz::access::Role::Status);
+  // The lines scroll if they do not fit, so that the buttons are always in sight.
+  const ImGuiStyle& st = ImGui::GetStyle();
+  const auto lines = app::drc::dialogLines(gateAsked_);
+  const float inner = width - 2 * st.WindowPadding.x;
+  float need = 0;
+  for (const std::string& line : lines)
+    need += ImGui::CalcTextSize(line.c_str(), nullptr, false, inner - st.ScrollbarSize).y + st.ItemSpacing.y;
+  const float room = view.y - px(16) - 3 * ImGui::GetFrameHeightWithSpacing() - 2 * st.WindowPadding.y;
+  ImGui::BeginChild("##stops", {inner, std::min(need, std::max(room, px(40)))});
+  for (const std::string& line : lines)
+    wrapped(line);
+  ImGui::EndChild();
+  const bool back = button("Back to the board") || ImGui::IsKeyPressed(ImGuiKey_Escape);
+  ImGui::SetItemDefaultFocus();
+  sameLineIfFits("Simulate anyway");
+  const bool anyway = button("Simulate anyway");
+  if (gateClose_) { // the board it asks about is gone; what waits now was asked for the new one
+    gateClose_ = false;
+    ImGui::CloseCurrentPopup();
+  } else if (back || anyway) {
+    const auto go = gateGo_;
+    gateGo_ = nullptr;
+    ImGui::CloseCurrentPopup();
+    if (anyway && !back) {
+      gateAnyway_ = gateAskedToken_;
+      if (go)
+        (this->*go)();
+    }
+  }
+  ImGui::EndPopup();
+}
+
+// The way past a check that is still under way.
+void Ui::drawGateWait() {
+  if (!gateWaiting())
+    return;
+  sameLineIfFits("Simulate without waiting");
+  if (button("Simulate without waiting")) {
+    const auto go = gateGo_;
+    gateGo_ = nullptr;
+    gateSkip_ = true;
+    (this->*go)();
+    gateSkip_ = false; // the next start waits again
+  }
 }
 
 void Ui::runWorker() {
@@ -630,10 +800,15 @@ void Ui::runWorker() {
     // The mode "resonance" solves twice: the far-field accumulator must exist before a solve starts, and its
     // frequencies are only known after one. The first solve has no recorder, so it costs a plain solve.
     fdtd::SParam1 firstPass;
+    int solves = 1;
     if (rec_.hasNtff && prepared_->plan.farField.mode == "resonance") { // solve once for the dips
       sim::RunOptions first = opt;
       first.shouldStop = [&] { return stop_.load(); };
-      first.onProgress = [&](const sim::RunResult& r) { steps_ = r.steps; };
+      first.onProgress = [&](const sim::RunResult& r) {
+        steps_ = r.steps;
+        progress_ = 0.5 * r.progress; // the first of two
+      };
+      solves = 2;
       firstPass = sim::runOnePort(prepared_->model, first, backend_.factory).s;
       const std::scoped_lock lock(mu_);
       if (!stop_)
@@ -643,6 +818,7 @@ void Ui::runWorker() {
     // before attach(), which is what gives the recorder its samples
     if (rec_.hasNtff && prepared_->plan.farField.mode == "record" && !stop_)
       rec_.startRecord(*prepared_, runDir_ / "fields");
+    rec_.capRun(opt, *prepared_);
     rec_.attach(opt, g, mu_, [&] { ++phasorVersion_; });
     std::unique_ptr<app::PhasorFeed> probeFeed;
     if (probeAcc_) {
@@ -669,18 +845,20 @@ void Ui::runWorker() {
         ++phasorVersion_;
       };
     }
-    double lastLive = -10;
+    double nextLive = 0; // the live S11 reads the whole record each time: no more than a tenth of the run
     opt.onProgress = [&](const sim::RunResult& r) {
       steps_ = r.steps;
+      progress_ = solves == 2 ? 0.5 + 0.5 * r.progress : r.progress;
       const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart_).count();
-      if (sec - lastLive < 1.0 || r.portVoltage.size() < 100)
+      if (sec < nextLive || r.portVoltage.size() < 100)
         return;
-      lastLive = sec;
       std::vector<double> f(opt.points);
       for (std::size_t i = 0; i < f.size(); ++i)
         f[i] = opt.fMinHz +
                (opt.fMaxHz - opt.fMinHz) * static_cast<double>(i) / static_cast<double>(f.size() - 1);
       auto s = fdtd::s11FromPort(r.portVoltage, r.portSource, r.dt, f, impedance);
+      const double done = std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart_).count();
+      nextLive = done + std::max(1.0, 10 * (done - sec));
       std::lock_guard<std::mutex> lock(mu_);
       liveS11_ = std::move(s);
     };
@@ -696,13 +874,14 @@ void Ui::runWorker() {
     {
       std::lock_guard<std::mutex> lock(mu_);
       liveS11_ = r.s;
+      runWarning_ = app::limitWarning(r);
       result_ = std::move(r);
     }
     if (pinAfterRun_) {
       std::lock_guard<std::mutex> lock(mu_);
       pinnedS11_ = liveS11_;
     }
-    app::writeResults(runDir_, env_.snapshotPath, snapshot_, env_.settings, *prepared_, estimate_, result_,
+    app::writeResults(runDir_, shownText_, snapshot_, env_.settings, *prepared_, estimate_, result_,
                       backend_.details.empty() ? backend_.name : backend_.name + "; " + backend_.details);
     { // the manifest, and the field data unless the user turned that off (a stopped run is incomplete)
       app::RunManifest m;
@@ -743,6 +922,7 @@ void Ui::runWorker() {
     }
   } catch (const std::exception& e) {
     runError_ = e.what();
+    rec_.dropRecording(); // a run that failed has none
   }
   runSeconds_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart_).count();
   finished_ = true;
@@ -753,8 +933,8 @@ bool Ui::openRun(const fs::path& dir) {
     message_ = "Could not open the run " + dir.filename().string() + ": " + why;
     return false;
   };
-  if (screen_ == Screen::Running)
-    return fail("a run is going; stop it first");
+  if (screen_ == Screen::Running || sweepRunning_)
+    return fail(sweepRunning_ ? "a sweep is running; wait for it to end" : "a run is going; stop it first");
   try {
     auto slurp = [](const fs::path& f) {
       std::ifstream in(f);
@@ -764,7 +944,8 @@ bool Ui::openRun(const fs::path& dir) {
       ss << in.rdbuf();
       return ss.str();
     };
-    board::Snapshot snap = board::parseSnapshot(slurp(dir / "board.json"));
+    std::string text = slurp(dir / "board.json");
+    board::Snapshot snap = board::parseSnapshot(text);
     fdtd::SParam1 s11;
     {
       std::ifstream in(dir / "s11.s1p");
@@ -775,8 +956,10 @@ bool Ui::openRun(const fs::path& dir) {
     env_.settings.resetAll();
     std::vector<std::string> problems;
     env_.settings.fromJson(slurp(dir / "settings.json"), problems);
-    setSnapshot(std::move(snap));
+    setSnapshot(std::move(snap), std::move(text));
+    gateMute_ = true;          // the check there is now is not this run's: its own lines are in its summary
     refreshPrepared(now_ + 1); // dirty_ is set: the model is rebuilt from the saved board and settings
+    gateMute_ = false;         // "Adjust settings and run again" rebuilds it, with the lines
     if (!prepared_)
       return fail("the saved model could not be prepared: " + prepareError_);
     setupViewer();
@@ -802,6 +985,7 @@ bool Ui::openRun(const fs::path& dir) {
       rec_.ntffNote = "The run kept no far field (the board fills the space inside the absorbing layer).";
     result_ = {};
     result_.s = s11;
+    runWarning_ = app::savedWarning(dir);
     liveS11_ = s11;
     app::RunManifest info;
     for (const auto& m : app::scanRuns(dir.parent_path()))
@@ -2242,7 +2426,7 @@ void Ui::drawFarFieldTab(float w, float h) {
 // Sweeps: one run per value of one setting (or "geom.NET.x" for a geometry stretch), each in its own results
 // folder; the S11 curves are drawn over each other as the points finish.
 void Ui::startSweep() {
-  if (sweepRunning_ || screen_ == Screen::Running)
+  if (sweepRunning_ || screen_ == Screen::Running || !passGate(&Ui::startSweep))
     return;
   app::SweepSpec spec;
   try {
@@ -2261,19 +2445,23 @@ void Ui::startSweep() {
     sweepPoints_.clear();
   }
   sweepLabelKey_ = spec.key;
+  stop_ = false; // of a run stopped before
   sweepStatus_ = "Running...";
   sweepRunning_ = true;
   backend_ = env_.chooseBackend(env_.settings.text("backend"));
   const auto stamp = app::timestamp();
-  sweepWorker_ = std::thread([this, spec, stamp] {
+  const std::vector<std::string> notes = gateNotes();
+  const std::string shownText = shownText_;
+  sweepWorker_ = std::thread([this, spec, stamp, notes, shownText] {
     try {
       const board::Snapshot snap = snapshot_;
       const board::Selection selection = env_.selection;
       const app::Settings base = env_.settings;
-      app::SweepEnv senv{snap,      env_.snapshotPath, env_.catalog, env_.paths,
-                         selection, backend_.factory,  backend_.name};
+      app::SweepEnv senv{snap,      shownText,        env_.catalog, env_.paths,
+                         selection, backend_.factory, backend_.name};
       senv.gpu = backend_.gpu;
       senv.deviceBytes = backend_.deviceBytes;
+      senv.notes = notes;
       senv.stamp = stamp;
       senv.shouldStop = [&] { return stop_.load(); };
       senv.progress = [&](std::size_t i, std::size_t n, const app::SweepPoint* done) {
@@ -2318,7 +2506,7 @@ void Ui::drawSweepPanel() {
   note(viz::access::Role::TextInput, "Values to sweep", sweepValues_,
        "A list a,b,c or a range start:stop:count");
   ImGui::SameLine();
-  const bool busy = sweepRunning_ || screen_ == Screen::Running;
+  const bool busy = sweepRunning_ || screen_ == Screen::Running || gateWaiting();
   if (busy)
     ImGui::BeginDisabled();
   if (button("Run sweep"))
@@ -2406,9 +2594,13 @@ void Ui::drawSweepOverlay(float w, float h) {
     }
     dl->AddLine({p1.x + 14, legendY + 7}, {p1.x + 40, legendY + 7}, col, 2.5f);
     dl->AddText({p1.x + 46, legendY}, pal.text,
-                strf("%s: %.1f dB at %.3f GHz", p.value.c_str(), p.bestDb, p.bestHz * 1e-9).c_str());
+                strf("%s: %.1f dB at %.3f GHz%s", p.value.c_str(), p.bestDb, p.bestHz * 1e-9,
+                     p.warning.empty() ? "" : ", not complete")
+                    .c_str());
     spoken += strf("%s = %s: best match %.1f dB at %.3f GHz. ", sweepLabelKey_.c_str(), p.value.c_str(),
                    p.bestDb, p.bestHz * 1e-9);
+    if (!p.warning.empty())
+      spoken += p.warning + " ";
     legendY += 18;
   }
   noteText("Overlay of |S11| in dB for each swept value of " + sweepLabelKey_ + ". " + spoken,
@@ -2742,6 +2934,18 @@ void Ui::pollFarm() {
   }
 }
 
+// Whether a file name is one startFarmRun gives: board-YYYYMMDD-HHMMSS-N.json, digits and nothing else.
+static bool farmBoardFile(const std::string& name) {
+  const std::string head = "board-", tail = ".json";
+  if (name.size() < head.size() + 17 + tail.size() || !name.starts_with(head) || !name.ends_with(tail))
+    return false;
+  const std::string rest = name.substr(head.size(), name.size() - head.size() - tail.size());
+  for (std::size_t n = 0; n < rest.size(); ++n)
+    if ((n == 8 || n == 15) ? rest[n] != '-' : (rest[n] < '0' || rest[n] > '9'))
+      return false;
+  return rest.size() > 16;
+}
+
 // The window's settings and treatments as a farm job. Deviations from the defaults only, as the run summary
 // lists them; settings that are the window's own (View) or that the worker always sets (backend) stay home.
 void Ui::startFarmRun() {
@@ -2750,10 +2954,34 @@ void Ui::startFarmRun() {
     message_ = blocked;
     return;
   }
+  if (!passGate(&Ui::startFarmRun))
+    return;
   ensureFarm();
   farm::RunRequest r;
   std::error_code ec;
-  r.snapshot = fs::absolute(env_.snapshotPath, ec).string();
+  // The board shown, which may be a saved run's, and not what KiCad has exported since. A file of its own
+  // each time: the tool reads it only after a dry run, minutes later perhaps.
+  if (farm_->action().running) {
+    message_ = "The farm tool is still at work; try again when it is done.";
+    return;
+  }
+  const fs::path board =
+      fs::absolute(env_.paths.root / "farm" /
+                       ("board-" + app::timestamp() + "-" + std::to_string(++farmBoards_) + ".json"),
+                   ec);
+  try {
+    fs::create_directories(board.parent_path());
+    // those of earlier days have long been read
+    const auto yesterday = fs::file_time_type::clock::now() - std::chrono::hours(24);
+    for (const auto& f : fs::directory_iterator(board.parent_path(), ec))
+      if (farmBoardFile(f.path().filename().string()) && f.last_write_time(ec) < yesterday && !ec)
+        fs::remove(f.path(), ec);
+    app::writeText(board, shownText_);
+  } catch (const std::exception& e) {
+    message_ = std::string("The run was not sent: ") + e.what();
+    return;
+  }
+  r.snapshot = board.string();
   r.label = snapshot_.boardName.empty() ? fs::path(env_.snapshotPath).stem().string() : snapshot_.boardName;
   r.profile = env_.settings.text("profile");
   r.variant = env_.settings.text("variant");
@@ -2780,8 +3008,8 @@ void Ui::startFarmRun() {
 }
 
 bool Ui::openFarmResult(const fs::path& dir) {
-  if (screen_ == Screen::Running) {
-    message_ = "A run is going; stop it first.";
+  if (screen_ == Screen::Running || sweepRunning_) {
+    message_ = sweepRunning_ ? "A sweep is running; wait for it to end." : "A run is going; stop it first.";
     return false;
   }
   try {
@@ -2796,7 +3024,9 @@ bool Ui::openFarmResult(const fs::path& dir) {
       worker_.join();
     result_ = {};
     result_.s = s11;
+    runWarning_ = app::savedWarning(dir);
     liveS11_ = s11;
+    gateGo_ = nullptr; // what waited would start behind the results shown now
     runDir_ = dir;
     runSeconds_ = 0;
     runError_.clear();
@@ -4015,7 +4245,9 @@ void Ui::drawStatusBar() {
     settingsOpen_ = !settingsOpen_;
   ImGui::SameLine();
   if (screen_ == Screen::Preview) {
-    const std::string reason = blockedReason();
+    std::string reason = blockedReason();
+    if (reason.empty() && gateWaiting())
+      reason = "Waiting for KiCad's checks of the board.";
     ImGui::BeginDisabled(!reason.empty());
     // Where the run goes: this GPU (default) or the farm. Shown only when the client role is on; the
     // choice is kept in the farm folder, never in the board's sidecar file.
@@ -4036,6 +4268,7 @@ void Ui::drawStatusBar() {
     }
     ImGui::EndDisabled();
     if (clientOn_) {
+      ImGui::BeginDisabled(gateWaiting()); // what waits goes where it was asked to go
       sameLineIfFits("Run on: This GPU");
       ImGui::SetNextItemWidth(fitW(px(170)));
       const char* current = runOn_ == "farm" ? "Run on: the farm" : "Run on: This GPU";
@@ -4052,12 +4285,16 @@ void Ui::drawStatusBar() {
       }
       note(viz::access::Role::ComboBox, "Where the run goes", runOn_ == "farm" ? "the farm" : "this GPU",
            "Choose whether Run solves on this machine's GPU or sends the run to the job farm.");
+      ImGui::EndDisabled();
     }
     sameLineIfFits("Open run...");
     if (button("Open run..."))
       openRunPopup_ = true;
+    drawGateWait();
     const char* status = reason.empty() ? "Ready." : reason.c_str();
-    if (fitsOnLine(ImGui::CalcTextSize("Ready.").x))
+    // Beside the buttons only if a fair part of it fits there: what is left of a full line would wrap it into
+    // a column of single words.
+    if (fitsOnLine(std::min(ImGui::CalcTextSize(status).x, px(200))))
       ImGui::SameLine();
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(ImColor(reason.empty() ? pal.good : pal.warn), "%s", status);
@@ -4066,13 +4303,14 @@ void Ui::drawStatusBar() {
   } else if (screen_ == Screen::Running) {
     const double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart_).count();
-    const double frac = std::min(0.99, static_cast<double>(steps_) /
-                                           std::max<double>(1, static_cast<double>(estimate_.steps)));
+    const double frac =
+        std::min(0.99, progress_.load()); // the run's own: it knows how far the signal has fallen
     if (button("Stop", ImVec2(px(100), 0)))
       stop_ = true;
     ImGui::SameLine();
     char label[96];
-    std::snprintf(label, sizeof label, "step %zu of ~%zu", static_cast<std::size_t>(steps_), estimate_.steps);
+    std::snprintf(label, sizeof label, "step %zu, about %.0f %%", static_cast<std::size_t>(steps_),
+                  100 * frac);
     ImGui::ProgressBar(static_cast<float>(frac), ImVec2(px(280), 0), label);
     note(viz::access::Role::ProgressBar, "Simulation progress", label);
     ImGui::SameLine();
@@ -4094,6 +4332,8 @@ void Ui::drawStatusBar() {
         noteText("Finished in " + fmtTime(runSeconds_) + ". Results are in " + runDir_.string(),
                  viz::access::Role::Status);
       }
+      if (!runWarning_.empty())
+        coloured(ImColor(pal.warn), runWarning_);
       coloured(ImColor(pal.accent), "Results: " + runDir_.string());
     }
     if (button("Open results folder"))
@@ -4112,6 +4352,10 @@ void Ui::drawStatusBar() {
       screen_ = Screen::Preview;
       dirty_ = true;
       lastEdit_ = -1;
+    }
+    if (gateWaiting()) { // a sweep asked for from here
+      drawGateWait();
+      coloured(ImColor(pal.warn), "Waiting for KiCad's checks of the board.");
     }
   }
 }
@@ -4287,6 +4531,8 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
   ImGui::BeginChild("##right", ImVec2(0, 0));
   drawStatusBar();
   drawOpenRun();
+  pollGate();
+  drawGate();
   ImGui::Separator();
   if (ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
     if (tabItem("Preview", nullptr, pendingTab_ == "Preview" ? ImGuiTabItemFlags_SetSelected : 0)) {

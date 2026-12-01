@@ -2,6 +2,7 @@
 // the settings actually used, a copy of the board snapshot, and a plain-text summary of every assumption.
 #pragma once
 #include <filesystem>
+#include <optional>
 #include <string>
 
 #include "app/prepare.hpp"
@@ -10,9 +11,26 @@
 
 namespace app {
 
-void writeResults(const std::filesystem::path& runDir, const std::filesystem::path& snapshotFile,
+// `boardText` is the text of the snapshot the run was made of, kept since it was read: the file it came from
+// is KiCad's latest export and may hold another board by the time a run ends.
+void writeResults(const std::filesystem::path& runDir, const std::string& boardText,
                   const board::Snapshot& snapshot, const Settings& settings, const Prepared& prepared,
                   const Estimate& estimate, const sim::RunResult& result, const std::string& backendName);
+
+// The warning of a run that did not end by itself, or that saw nothing, for its summary and its window; empty
+// if there is nothing to warn of.
+std::string limitWarning(const sim::RunResult& result);
+// The line of a run's summary that says how it ended: complete, with the level its signal was at, or the
+// warning.
+std::string endLine(const sim::RunResult& result);
+// Whether a saved run was complete, from its summary: nothing if that does not say (builds before 2026-11-30
+// wrote no such line, and their runs ended too early without knowing it).
+std::optional<bool> savedComplete(const std::filesystem::path& runDir);
+// The same of a saved run, from its summary.
+std::string savedWarning(const std::filesystem::path& runDir);
+
+// Writes a file whole or throws: a board.json that is cut off must not look like a run's board.
+void writeText(const std::filesystem::path& file, const std::string& text);
 
 // Opens a folder in the system file manager (best effort; returns false if the command failed).
 bool openFolder(const std::filesystem::path& dir);

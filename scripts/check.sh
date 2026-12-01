@@ -34,6 +34,7 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" sh -ec '
   cmake --build --preset release
   if [ "$FAST" = 1 ]; then echo "check.sh --fast: the [slow] suite is skipped"; else ctest --preset release -L cpu_slow; fi
   scripts/ui_farm_check.sh # the Farm tab renders against a stand-in tool, every control named
+  scripts/ui_drc_check.sh # the dialog on the DRC result: what it stops, waits for and writes down (no apostrophe here: this block is quoted)
   scripts/ui_font_check.sh # the same tabs with the system font at 100 % and 150 % text size
 '
 if [ "$GPU" = 1 ]; then "$LOCK" nice -n 10 ctest --preset ci -L gpu; fi

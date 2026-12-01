@@ -58,6 +58,29 @@ SCENARIO("A board snapshot is read and validated") {
       REQUIRE(s.components.size() == 1);
     }
   }
+  GIVEN("a snapshot with what the DRC gate needs") {
+    std::string text = fixture();
+    text.insert(text.find("\"outline\""),
+                R"("drc_key":"k1","unfilled_zones":[{"name":"GND","layers":["F.Cu"]}],)");
+    const std::string none = "\"ports\":[]";
+    const auto at = text.find(none);
+    REQUIRE(at != std::string::npos);
+    text.replace(
+        at, none.size(),
+        R"("ports":[{"name":"P","layer":"F.Cu","a":[0,0],"b":[0.001,0],"net_a":"ANT","net_b":"GND"}])");
+    const auto s = board::parseSnapshot(text);
+    THEN("the key, the zones and the port's nets are read") {
+      REQUIRE(s.drcKey == "k1");
+      REQUIRE(s.unfilledZones.size() == 1);
+      REQUIRE(s.unfilledZones[0].layers == std::vector<std::string>{"F.Cu"});
+      REQUIRE(s.ports.size() == 1);
+      REQUIRE((s.ports[0].netA == "ANT" && s.ports[0].netB == "GND"));
+    }
+    THEN("a snapshot without them has none") {
+      REQUIRE(board::parseSnapshot(fixture()).drcKey.empty());
+      REQUIRE(board::parseSnapshot(fixture()).unfilledZones.empty());
+    }
+  }
   GIVEN("a snapshot of an unsupported version") {
     THEN("reading fails and the message names the version") {
       REQUIRE_THROWS_WITH(board::parseSnapshot(fixture(2)), ContainsSubstring("version"));

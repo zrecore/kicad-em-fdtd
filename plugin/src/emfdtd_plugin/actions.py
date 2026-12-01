@@ -1,9 +1,12 @@
 """The two KiCAD actions' logic (the entry scripts are thin): both export the open board, read-only."""
 
+import subprocess
+from pathlib import Path
+
 from kipy import KiCad
 from kipy.board_types import Pad
 
-from emfdtd_plugin import geometry, kicad_reader, launcher
+from emfdtd_plugin import drc, geometry, kicad_reader, launcher
 from emfdtd_plugin.units import nm_to_m
 
 
@@ -26,10 +29,31 @@ def port_from_selection(board, snapshot):
         return None
     refs = {fp.id.value: fp.reference_field.text.value for fp in board.get_footprints()}
     (box_a, layer), (box_b, _) = pad_box(snapshot, pads[0], refs), pad_box(snapshot, pads[1], refs)
-    return geometry.port_between(box_a, box_b, layer)
+    # the nets are the pads': the port's ends are on the pads' bounding boxes and may lie off their copper
+    nets = {"net_a": pads[0].net.name, "net_b": pads[1].net.name}
+    return {**geometry.port_between(box_a, box_b, layer), **nets}
 
 
-def run(plugin_dir, require_port, request=None):
+def add_check(snapshot, kicad, board, project_dir, plugin_dir, spawn=subprocess.Popen):
+    """Starts KiCad's own checks on the saved board in the background and writes into the snapshot which
+    result belongs to it, and the zones without fill, which need no check to be known. Nothing that goes wrong
+    here stops the export: the window then says that there was no check."""
+    project_dir = Path(project_dir)
+    work = project_dir / "em-fdtd"
+    try:
+        nets, snapshot["unfilled_zones"] = kicad_reader.check_inputs(board)
+        try:
+            cli = kicad.get_kicad_binary_path("kicad-cli")
+        except Exception:  # noqa: BLE001 - not installed or not told: the check says so itself
+            cli = ""
+        worker = Path(plugin_dir) / "drc_worker.py"
+        tool = str(snapshot.get("board", {}).get("kicad_version", ""))  # a new KiCad may find other things
+        snapshot["drc_key"] = drc.start(project_dir / board.name, work, cli, nets, worker, spawn, tool)
+    except Exception as e:  # noqa: BLE001 - an older KiCad, a full disk: the simulation is what was asked for
+        snapshot["drc_key"] = drc.failed(work, drc.unexpected(e))
+
+
+def run(plugin_dir, require_port, request=None, spawn=subprocess.Popen):
     """Simulate: needs two pads and starts the run. Open window: shows the preview; uses two pads if selected,
     else keeps the previous port."""
     kicad = KiCad()
@@ -42,6 +66,8 @@ def run(plugin_dir, require_port, request=None):
         )
     project_dir = board.get_project().path  # the folder holding the .kicad_pro
     snapshot["ports"] = [port] if port else launcher.previous_ports(project_dir)
+    # before publish: the window looks for the check's result as soon as it reads the snapshot
+    add_check(snapshot, kicad, board, project_dir, plugin_dir, spawn)
     launcher.publish(
-        snapshot, project_dir, plugin_dir, request=request or ("run" if require_port else "preview")
+        snapshot, project_dir, plugin_dir, spawn, request or ("run" if require_port else "preview")
     )

@@ -108,9 +108,10 @@ std::vector<SweepPoint> runSweep(const SweepEnv& env, const Settings& base, cons
       prepared.options.shouldStop = env.shouldStop;
       const sim::RunResult r = sim::runOnePort(prepared.model, prepared.options, env.factory);
       fs::create_directories(pt.dir);
-      writeResults(pt.dir, env.snapshotPath, geom ? changed : env.snapshot, s, prepared, est, r,
+      writeResults(pt.dir, env.boardText, geom ? changed : env.snapshot, s, prepared, est, r,
                    env.backendName);
       pt.s = r.s;
+      pt.warning = limitWarning(r);
       std::size_t best = 0;
       for (std::size_t i = 1; i < r.s.s11.size(); ++i)
         if (std::abs(r.s.s11[i]) < std::abs(r.s.s11[best]))
@@ -135,7 +136,8 @@ std::vector<SweepPoint> runSweep(const SweepEnv& env, const Settings& base, cons
     if (!p.error.empty())
       out << ", \"error\": \"" << p.error << "\"";
     else {
-      out << ", \"best_db\": " << p.bestDb << ", \"best_ghz\": " << p.bestHz * 1e-9 << ", \"f_hz\": [";
+      out << ", \"complete\": " << (p.warning.empty() ? "true" : "false") << ", \"best_db\": " << p.bestDb
+          << ", \"best_ghz\": " << p.bestHz * 1e-9 << ", \"f_hz\": [";
       for (std::size_t i = 0; i < p.s.frequenciesHz.size(); ++i)
         out << (i ? ", " : "") << p.s.frequenciesHz[i];
       out << "], \"s11_re\": [";

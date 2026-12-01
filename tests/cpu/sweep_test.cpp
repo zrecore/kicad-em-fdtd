@@ -68,10 +68,9 @@ SCENARIO("A sweep runs one point per value, keeps each S11 and each results fold
              0.0); // the test checks the sweep's structure on a cut-short run: keep its small, coarse grid
     base.set("max_steps",
              150.0); // structure only: the physics is checked on the GPU (tests/gpu/sweep_gpu_test.cpp)
-    app::SweepEnv env{snap,           (dir / "board" / "board.json").string(),
-                      catalog(),      paths,
-                      selection,      sim::makeCpuEngine,
-                      "CPU reference"};
+    app::SweepEnv env{
+        snap,           "the text of the board swept", catalog(), paths, selection, sim::makeCpuEngine,
+        "CPU reference"};
     std::size_t started = 0, finished = 0;
     env.progress = [&](std::size_t, std::size_t, const app::SweepPoint* done) {
       (done ? finished : started)++;
@@ -91,6 +90,12 @@ SCENARIO("A sweep runs one point per value, keeps each S11 and each results fold
         REQUIRE(finished == 3);
         REQUIRE(pts[0].s.s11.size() == 11);
         REQUIRE(pts[1].s.s11.size() == 21);
+        // 150 steps are far from the end of the ring-down: the points say so, and so does the combined file
+        REQUIRE(pts[0].warning.find("cut short by the step limit") != std::string::npos);
+        std::ifstream combined(paths.resultsRoot / "sweep-test" / "sweep.json");
+        const std::string all((std::istreambuf_iterator<char>(combined)), {});
+        REQUIRE(all.find("\"complete\": false") != std::string::npos);
+        REQUIRE(all.find("\"complete\": true") == std::string::npos);
       }
       AND_THEN("the good points' S11 values are finite and passive (|S11| below 1.2 even for this cut-short "
                "run)") {
@@ -105,6 +110,9 @@ SCENARIO("A sweep runs one point per value, keeps each S11 and each results fold
                "combined file naming both points") {
         REQUIRE(std::filesystem::exists(pts[0].dir / "s11.s1p"));
         REQUIRE(std::filesystem::exists(pts[0].dir / "summary.txt"));
+        std::ifstream kept(pts[0].dir /
+                           "board.json"); // what was swept, not what the file holds by now ("{}")
+        REQUIRE(std::string((std::istreambuf_iterator<char>(kept)), {}) == "the text of the board swept");
         const auto root = paths.resultsRoot / "sweep-test";
         std::ifstream f(root / "sweep.json");
         const std::string text((std::istreambuf_iterator<char>(f)), {});

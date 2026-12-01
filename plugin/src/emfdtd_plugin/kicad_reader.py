@@ -181,6 +181,24 @@ def read_copper(board, copper_layers, notes):
     return copper
 
 
+def check_inputs(board):
+    """What KiCad's checks need from the open board (drc.py): the net of every copper item by its id, and the
+    copper zones KiCad has not filled. A rule area has no fill by nature, a zone may be silkscreen, and a zone
+    that KiCad has filled may be empty for good reason (no room, an island removed): none of these counts."""
+    nets, unfilled = {}, []
+    for item in [*board.get_pads(), *board.get_tracks(), *board.get_vias(), *board.get_shapes()]:
+        if getattr(item, "net", None) is not None:  # graphics have one only on copper
+            nets[item.id.value] = item.net.name
+    for zone in board.get_zones():
+        layers = [n for n in map(layer_name, zone.layers) if n.endswith(".Cu")]
+        if zone.is_rule_area() or not layers:
+            continue
+        nets[zone.id.value] = zone.net.name
+        if not zone.filled and not any(zone.filled_polygons.values()):
+            unfilled.append({"name": zone.name or zone.net.name, "layers": layers})
+    return nets, unfilled
+
+
 def _via_span(v):
     """The layers a blind or micro via joins as {"from", "to"}; {} for a through via or no span."""
     try:

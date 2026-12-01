@@ -20,7 +20,7 @@ Every document starts with:
 { "settings": [
   { "key": "mesh_preset", "label": "...", "tier": "essential", "group": "Mesh", "unit": "", "help": "...",
     "kind": "choice", "value": "medium", "default": "medium", "choices": ["coarse", "medium", "fine"] },
-  { "key": "decay_threshold", "kind": "number", "value": 0.001, "default": 0.001, "min": 1e-07, "max": 0.1, ... }
+  { "key": "decay_threshold", "kind": "number", "value": 1e-05, "default": 1e-05, "min": 1e-09, "max": 0.5, ... }
 ] }
 ```
 
@@ -59,13 +59,13 @@ The same document with `"mode": "run"` and:
 ```json
 { "results_dir": "/path/em-fdtd/results/run-20261125-231912", "steps": 118000, "time_step_s": 7.75e-14,
   "wall_seconds": 906.2, "mcells_per_second": 1250.0,
-  "best_match": { "freq_hz": 2.3664e9, "db": -33.2 }, "exit_status": 0,
+  "best_match": { "freq_hz": 2.3664e9, "db": -33.2 }, "exit_status": 0, "complete": true,
   "gpu_bytes_allocated": 1.9e9 }
 ```
 
 `fields` (added 2026-11-27, additive) is `null` unless the run was given `--keep-fields`; then it is `{"kept": true|false, "bytes": N, "note": "..."}`: `bytes` is the size of `fields/` and `note` says why nothing was kept (for example a resumed run, `docs/checkpoint.md`), empty otherwise.
 
-`gpu_bytes_allocated` is the most kernel-bound buffer memory (the VRAM copy of every solver and accumulator buffer; staging copies and the driver's own overhead excluded) alive at once during the run, counted in `vkcore`; `null` on the CPU. It is the figure to set against `estimate.memory_bytes` (see `docs/trust.md`). `best_match` is `null` if the run produced no S11. `best_match` is the deepest point of the sweep; it is not a resonance estimate (the sweep resolution limits it; see `--run-info` and `scripts/antenna/subbin.py`).
+`complete` is false if the step limit cut the run short, it was stopped, or the port saw no voltage: S11 is then incomplete or means nothing, and the last of `notes` says which. `--run-info` gives it too, and null for a run whose summary does not say (builds before 2026-11-30, whose runs ended too early without knowing it). `gpu_bytes_allocated` is the most kernel-bound buffer memory (the VRAM copy of every solver and accumulator buffer; staging copies and the driver's own overhead excluded) alive at once during the run, counted in `vkcore`; `null` on the CPU. It is the figure to set against `estimate.memory_bytes` (see `docs/trust.md`). `best_match` is `null` if the run produced no S11. `best_match` is the deepest point of the sweep; it is not a resonance estimate (the sweep resolution limits it; see `--run-info` and `scripts/antenna/subbin.py`).
 
 ## `emfdtd --run-info RUNDIR [--s11] --json`
 
