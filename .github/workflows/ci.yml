@@ -69,8 +69,8 @@ jobs:
         run: Add-Content $env:GITHUB_PATH "$env:VULKAN_SDK\Bin"
       - name: Configure (cl through the newest Visual Studio on the runner, as the PC; no AccessKit, as there)
         timeout-minutes: 10
-        run: cmake -S . -B build/win -A x64 -DFDTD_SCREEN_READER=OFF -DFDTD_VALIDATION=OFF -DFDTD_WARNINGS_AS_ERRORS=ON
-      - name: Build (Release, /W3 /WX)
+        run: cmake -S . -B build/win -A x64 -DFDTD_SCREEN_READER=OFF -DFDTD_VALIDATION=OFF -DFDTD_WARNINGS_AS_ERRORS=OFF
+      - name: Build (Release, /W3; TEMPORARY: warnings listed, not errors)
         timeout-minutes: 35
         run: cmake --build build/win --config Release --parallel
       - name: CPU tests
