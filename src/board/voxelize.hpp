@@ -73,6 +73,7 @@ struct GridPlan {                     // metres
   double airGrowth = 1.3; // air cells grow from the adjacent board cell by this ratio up to airCell (1: even)
   bool copperSlab = false;    // copper layers with a thickness fill z cells of that thickness, not a sheet
   double lateralGrowth = 1.3; // lateral cells grow by at most this ratio from a refinement box outward
+  bool hardCellLimit = false; // a lateral cell never exceeds its box's or the coarse size (gradedEdges)
   ContinuityPlan checks = {}; // sanity checks of the copper, as notes; they never change the model
 };
 

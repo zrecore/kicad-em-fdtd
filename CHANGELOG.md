@@ -14,6 +14,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - A run's saved `board.json` is the export that was solved (a geometry override is applied on top of it and named in the summary, and is not in `board.json`). It was copied when the run ended, from whatever KiCad had exported by then, so a reopened run could show another board than the one solved.
 - Opening a saved run, or a new export from KiCad, is refused while a sweep runs (its thread reads the board and the model).
 
+### Added (hard limit on cell size, off by default, 2026-12-01)
+- Setting `hard_cell_limit` (`off`, `on`). Moving grid lines onto copper edges can leave cells between them larger than their refinement box asks for (measured on the TI board: 41 to 85 per grid, up to 1.7 times). `on` gives such a stretch more cells, so that along the board no cell is larger than asked; lines on copper edges stay. Off, every grid is bit-identical to before.
+
 ### Added (KiCad's own checks before a simulation, 2026-11-30)
 - The plugin runs KiCad's DRC in the background on a copy of the saved board, and the window asks before a run if a connection is missing on a net of the port, a zone has no fill or the outline is open ("Back to the board" or "Simulate anyway", which the run summary records; while the check is under way, "Simulate without waiting"). Findings that change copper are lines in the notes. See `docs/sanity-checks.md`. New optional snapshot fields `drc_key`, `unfilled_zones`, `ports[].net_a`, `net_b`. (A run on the farm asks too, but its summary does not record an override.)
 

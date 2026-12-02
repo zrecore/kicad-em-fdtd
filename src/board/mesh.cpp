@@ -6,8 +6,96 @@
 
 namespace board {
 
+namespace {
+
+// A cell may be this much larger than asked before the hard limit acts: the size field is sampled at a
+// quarter of the finest cell, so a cell that was made to fit exactly can come out a rounding over.
+constexpr double kHardLimitTolerance = 1e-3;
+
+// The size field a line of cells was made from: sample i holds the size from lo + i ds to lo + (i + 1) ds.
+class SizeField {
+public:
+  // Keeps a reference to `size` (one value per sample of length ds, metres), which must outlive it.
+  SizeField(double lo, double ds, const std::vector<double>& size) : lo_(lo), ds_(ds), size_(size) {
+    sum_.reserve(size.size() + 1);
+    sum_.push_back(0);
+    for (double s : size)
+      sum_.push_back(sum_.back() + ds / s);
+  }
+  // How many cells of the asked size fit between lo and x (the integral of dx / size; increases with x).
+  double cellsTo(double x) const {
+    const std::size_t i = sampleOf(x);
+    return sum_[i] + (x - lo_ - static_cast<double>(i) * ds_) / size_[i];
+  }
+  // The inverse of cellsTo.
+  double at(double cells) const {
+    const auto above = std::ranges::upper_bound(sum_, cells);
+    const std::size_t i =
+        std::min(size_.size() - 1, static_cast<std::size_t>(std::max<long>(1, above - sum_.begin()) - 1));
+    return lo_ + static_cast<double>(i) * ds_ + (cells - sum_[i]) * size_[i];
+  }
+
+private:
+  // The sample that holds x; positions outside the line belong to the first or the last one.
+  std::size_t sampleOf(double x) const {
+    return std::min(size_.size() - 1, static_cast<std::size_t>(std::max(0.0, (x - lo_) / ds_)));
+  }
+  double lo_, ds_;
+  const std::vector<double>& size_;
+  std::vector<double> sum_; // cells up to the start of each sample
+};
+
+// Whether the cell from a to b is larger than asked: by the size field (which also holds where the cells grow
+// away from a box), or by the box its middle lies in (a cell across a box's border is not excused).
+bool oversize(double a, double b, const SizeField& field, double hMax, const std::vector<Refinement>& fine) {
+  double limit = hMax;
+  for (const Refinement& r : fine)
+    if (0.5 * (a + b) >= r.lo && 0.5 * (a + b) <= r.hi)
+      limit = std::min(limit, r.cell);
+  return b - a > (1 + kHardLimitTolerance) * limit ||
+         field.cellsTo(b) - field.cellsTo(a) > 1 + kHardLimitTolerance;
+}
+
+// Lays the free lines of every stretch between two kept ones again, if a cell of it is larger than asked: at
+// equal parts of the size field, with as few cells as it takes. `keep` marks the lines that stay (snapped
+// ones and those that lay on a target already); the two ends always stay.
+std::vector<double> limitCells(const std::vector<double>& edges, const std::vector<bool>& keep,
+                               const SizeField& field, double hMax, const std::vector<Refinement>& fine) {
+  std::vector<double> out{edges.front()};
+  for (std::size_t first = 0; first + 1 < edges.size();) {
+    std::size_t last = first + 1;
+    while (last + 1 < edges.size() && !keep[last])
+      ++last;
+    bool over = false;
+    for (std::size_t e = first; e < last; ++e)
+      over = over || oversize(edges[e], edges[e + 1], field, hMax, fine);
+    if (!over) {
+      out.insert(out.end(), edges.begin() + static_cast<long>(first) + 1,
+                 edges.begin() + static_cast<long>(last) + 1);
+    } else {
+      const double a = edges[first], b = edges[last], from = field.cellsTo(a), all = field.cellsTo(b) - from;
+      std::vector<double> laid;
+      for (std::size_t n = static_cast<std::size_t>(std::max(1.0, std::ceil(all - kHardLimitTolerance)));
+           over; ++n) {
+        laid.assign(1, a);
+        for (std::size_t k = 1; k < n; ++k)
+          laid.push_back(field.at(from + all * static_cast<double>(k) / static_cast<double>(n)));
+        laid.push_back(b);
+        over = false;
+        for (std::size_t e = 1; e < laid.size(); ++e)
+          over = over || oversize(laid[e - 1], laid[e], field, hMax, fine);
+      }
+      out.insert(out.end(), laid.begin() + 1, laid.end());
+    }
+    first = last;
+  }
+  return out;
+}
+
+} // namespace
+
 std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::vector<Refinement>& fine,
-                                double ratio, const std::vector<double>& snap) {
+                                double ratio, const std::vector<double>& snap, bool hardLimit) {
   if (!(hi > lo) || !(hMax > 0) || !(ratio > 1))
     throw std::invalid_argument("gradedEdges: need hi > lo, hMax > 0, ratio > 1");
   double hMin = hMax;
@@ -96,7 +184,15 @@ std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::ve
     edges = std::move(trial);
     fixed[i] = true;
   }
-  return edges;
+  if (!hardLimit)
+    return edges;
+  // The lines that stay: those on a target. `fixed` does not do: a line that lay on one was never moved.
+  std::vector<bool> keep(edges.size(), false);
+  for (std::size_t e = 1; e + 1 < edges.size(); ++e)
+    for (double target : targets)
+      if (std::abs(edges[e] - target) < 1e-12)
+        keep[e] = true;
+  return limitCells(edges, keep, SizeField(lo, ds, size), hMax, fine);
 }
 
 } // namespace board

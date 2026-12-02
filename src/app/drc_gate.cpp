@@ -274,8 +274,9 @@ Verdict judge(const Report& r, const board::Snapshot& s, const board::Selection&
   for (const auto& [type, n] : listed)
     if (const std::size_t most = type == "clearance" ? kListedLong : kListed;
         (has(kCopper, type) || type == "net_conflict") && n >= most)
-      v.lines.push_back("KiCad lists only the first " + std::to_string(most) + " of " + inWords(type) +
-                        ": there may be more");
+      v.lines.push_back("KiCad lists at most " + std::to_string(most) +
+                        " findings of one kind, and reached that for: " + inWords(type) +
+                        " (there may be more)");
   for (const auto& [type, found] : inside) {
     std::vector<std::string> places;
     for (const Finding* f : found)

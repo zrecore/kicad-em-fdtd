@@ -309,27 +309,28 @@ SCENARIO(
   GIVEN("as many dangling vias as KiCad lists") {
     THEN("their line says that there may be more") {
       REQUIRE(with(drc::judge(many("via_dangling", 199), fed(), {}).lines,
-                   "KiCad lists only the first 199 of dangling via") == 1);
-      REQUIRE(with(drc::judge(many("via_dangling", 198), fed(), {}).lines, "only the first") == 0);
+                   "KiCad lists at most 199 findings of one kind, and reached that for: dangling via") == 1);
+      REQUIRE(with(drc::judge(many("via_dangling", 198), fed(), {}).lines, "at most") == 0);
     }
   }
   GIVEN("many clearance findings, which KiCad lists more of") {
     THEN("it is said only from 499") {
-      REQUIRE(with(drc::judge(many("clearance", 498), fed(), {}).lines, "only the first") == 0);
-      REQUIRE(with(drc::judge(many("clearance", 499), fed(), {}).lines, "only the first 499 of clearance") ==
-              1);
+      REQUIRE(with(drc::judge(many("clearance", 498), fed(), {}).lines, "at most") == 0);
+      REQUIRE(with(drc::judge(many("clearance", 499), fed(), {}).lines,
+                   "at most 499 findings of one kind, and reached that for: clearance") == 1);
     }
   }
   GIVEN("as many differences from the schematic as KiCad lists, none on the port's nets") {
     THEN("a line says that there may be more: the port's may be among those not listed") {
       REQUIRE(with(drc::judge(many("net_conflict", 199), fed(), {}).lines,
-                   "KiCad lists only the first 199 of difference from the schematic") == 1);
-      REQUIRE(with(drc::judge(many("net_conflict", 198), fed(), {}).lines, "only the first") == 0);
+                   "KiCad lists at most 199 findings of one kind, and reached that for: difference from the "
+                   "schematic") == 1);
+      REQUIRE(with(drc::judge(many("net_conflict", 198), fed(), {}).lines, "at most") == 0);
     }
   }
   GIVEN("a full list of silkscreen findings") {
     THEN("nothing is said: it does not matter here") {
-      REQUIRE(with(drc::judge(many("silk_overlap", 199), fed(), {}).lines, "only the first") == 0);
+      REQUIRE(with(drc::judge(many("silk_overlap", 199), fed(), {}).lines, "at most") == 0);
     }
   }
 }

@@ -187,6 +187,7 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
       .airGrowth = plan.airGrowth,
       .copperSlab = plan.copperSlab,
       .lateralGrowth = plan.lateralGrowth,
+      .hardCellLimit = plan.hardCellLimit,
       .checks = {.minExtent = settings.number("check_piece_wavelengths") * shortest,
                  .floatExtent = settings.number("check_float_wavelengths") * shortest,
                  .floatReach = settings.number("check_float_reach_wavelengths") * shortest}};

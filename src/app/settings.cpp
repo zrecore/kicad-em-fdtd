@@ -322,6 +322,16 @@ void Settings::build() {
       "mm "
       "cells, 1.3 about 1.3 percent.",
       "Mesh", "", Tier::Advanced, 1, 2, {"grading", "smooth", "lateral", "ratio", "refine"});
+  choice(
+      "hard_cell_limit", "Hard limit on cell size",
+      "off (default): grid lines are moved onto copper edges and the cells between them may grow past the "
+      "size "
+      "their refinement box or the coarse mesh asks for (measured: up to 1.7 times). on: such a stretch gets "
+      "more cells, so that along the board no cell is larger than asked; lines on copper edges stay, and "
+      "neighboring cells may still differ by up to 1.9 times. On the TI antenna board it took 10 to 15 "
+      "percent "
+      "more cells and a time step up to 3 percent shorter, and it changes the result.",
+      "Mesh", Tier::Expert, {"snap", "snapping", "cell", "size", "box", "refine", "lateral"});
   num("mesh_growth_ratio", "Mesh growth next to the board",
       "How fast the air cells above and below the board grow from the board's own cell size up to the coarse "
       "size: each cell is at most this much larger than the one before. 1.3 keeps neighbouring cells smooth "
@@ -620,6 +630,8 @@ Value Settings::defaultValue(const std::string& key) const {
     return std::string("ez");
   if (key == "copper_model")
     return std::string("sheet");
+  if (key == "hard_cell_limit")
+    return std::string("off");
   if (key == "animation_frequencies")
     return 13.0;
   if (key == "volume_resolution")
@@ -760,6 +772,8 @@ std::vector<std::string> Settings::choices(const std::string& key) const {
     return {"ez", "ex", "ey"};
   if (key == "copper_model")
     return {"sheet", "slab"};
+  if (key == "hard_cell_limit")
+    return {"off", "on"};
   if (key == "far_field_mode")
     return {"channels", "list", "even", "resonance", "record"};
   return {};
@@ -968,6 +982,7 @@ RunPlan makePlan(const Settings& s, double maxEpsilonR, double minDielectricThic
   p.airNearHeight = s.number("air_near_height_mm") * 1e-3;
   p.airGrowth = s.number("mesh_growth_ratio");
   p.lateralGrowth = s.number("lateral_growth_ratio");
+  p.hardCellLimit = s.text("hard_cell_limit") == "on";
   p.copperSlab = s.text("copper_model") == "slab";
   p.pmlCells = static_cast<std::size_t>(s.number("pml_cells"));
   p.maxSteps = static_cast<std::size_t>(s.number("max_steps"));

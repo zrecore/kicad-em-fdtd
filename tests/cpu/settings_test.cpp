@@ -702,6 +702,62 @@ SCENARIO("The copper model is a setting that keeps sheets unless the user asks f
   }
 }
 
+SCENARIO(
+    "The hard cell limit is a setting, off unless the user turns it on, that reaches both axes of the grid") {
+  GIVEN("the default settings") {
+    app::Settings s(catalog());
+    THEN("it is off, and the plan says so") {
+      REQUIRE(s.text("hard_cell_limit") == "off");
+      REQUIRE_FALSE(app::makePlan(s, 4.4, 0.8e-3).hardCellLimit);
+    }
+    AND_THEN("a typo is refused, and on reaches the plan") {
+      REQUIRE_THROWS(s.set("hard_cell_limit", std::string("yes")));
+      s.set("hard_cell_limit", std::string("on"));
+      REQUIRE(app::makePlan(s, 4.4, 0.8e-3).hardCellLimit);
+    }
+    AND_THEN("it is found by searching for 'snap'") {
+      REQUIRE(contains(s.visible({}, "snap"), "hard_cell_limit"));
+    }
+  }
+  GIVEN("a board whose copper edges leave cells over their box's 0.4 mm along x and along y") {
+    app::Settings s(catalog());
+    auto b = stackupBoard(2);
+    // strips beside each other along x on one layer and along y on the other, their edges 0.2 and 0.35 mm
+    // apart
+    auto strip = [&](const std::string& layer, double from, double to) {
+      const bool alongX = layer == "F.Cu";
+      board::Ring r;
+      for (auto [u, v] : {std::pair{from, 0.001}, {to, 0.001}, {to, 0.009}, {from, 0.009}})
+        r.push_back(alongX ? board::Point{u, v} : board::Point{v, u});
+      b.copper.push_back({layer, "", "", r, {}});
+    };
+    for (double at : {0.0031, 0.0052, 0.0073})
+      for (const std::string layer : {"F.Cu", "c1"}) {
+        strip(layer, at, at + 0.2e-3);
+        strip(layer, at + 0.2e-3, at + 0.55e-3);
+      }
+    // the largest cell of the middle of the board, x 2 to 8 mm or y the same, relative to 0.4 mm
+    auto worst = [&](fdtd::Axis axis) {
+      const auto p = app::prepare(b, s, board::Selection{}, {{0.002, 0.002, 0.008, 0.008, 0.4e-3}});
+      const double origin = axis == fdtd::X ? p.model.originX : p.model.originY;
+      double largest = 0;
+      for (std::size_t i = 0; i < p.model.grid.cells(axis); ++i) {
+        const double middle = p.model.grid.edge(axis, i) + 0.5 * p.model.grid.cellSize(axis, i) + origin;
+        if (middle > 0.002 && middle < 0.008)
+          largest = std::max(largest, p.model.grid.cellSize(axis, i) / 0.4e-3);
+      }
+      return largest;
+    };
+    THEN("off, both axes have a cell over 1.1 times the box's; on, neither has one over") {
+      REQUIRE(worst(fdtd::X) > 1.1);
+      REQUIRE(worst(fdtd::Y) > 1.1);
+      s.set("hard_cell_limit", std::string("on"));
+      REQUIRE(worst(fdtd::X) <= 1.001);
+      REQUIRE(worst(fdtd::Y) <= 1.001);
+    }
+  }
+}
+
 SCENARIO("Open copper ends are refined by default, and switching that off prints the trade-off") {
   GIVEN("a 10 mm square patch fed by a probe port on a 30 mm board") {
     const auto snap =
