@@ -30,8 +30,8 @@ public:
   // The inverse of cellsTo.
   double at(double cells) const {
     const auto above = std::ranges::upper_bound(sum_, cells);
-    const std::size_t i =
-        std::min(size_.size() - 1, static_cast<std::size_t>(std::max<std::ptrdiff_t>(1, above - sum_.begin()) - 1));
+    const std::size_t i = std::min(
+        size_.size() - 1, static_cast<std::size_t>(std::max<std::ptrdiff_t>(1, above - sum_.begin()) - 1));
     return lo_ + static_cast<double>(i) * ds_ + (cells - sum_[i]) * size_[i];
   }
 

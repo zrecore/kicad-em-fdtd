@@ -44,7 +44,7 @@ jobs:
     # with cl (a parameter named `far`, a macro of <windows.h>; a narrowing warning): docs/lessons.md 23.
     # Compile everything and run the CPU suite without [slow]; no GPU on the runner.
     runs-on: windows-2025
-    timeout-minutes: 60 # first measurement pending; the SDK download is cached after the first run
+    timeout-minutes: 30 # measured 2026-12-02: SDK about 1 min, build and tests about 5; three times that, rounded up
     env:
       VULKAN_SDK: C:\VulkanSDK\1.4.363.0 # the version the PC builds with (docs/PLAN.md, Windows tools)
     steps:
@@ -69,8 +69,8 @@ jobs:
         run: Add-Content $env:GITHUB_PATH "$env:VULKAN_SDK\Bin"
       - name: Configure (cl through the newest Visual Studio on the runner, as the PC; no AccessKit, as there)
         timeout-minutes: 10
-        run: cmake -S . -B build/win -A x64 -DFDTD_SCREEN_READER=OFF -DFDTD_VALIDATION=OFF -DFDTD_WARNINGS_AS_ERRORS=OFF
-      - name: "Build (Release, /W3; trial: warnings listed, not errors)"
+        run: cmake -S . -B build/win -A x64 -DFDTD_SCREEN_READER=OFF -DFDTD_VALIDATION=OFF -DFDTD_WARNINGS_AS_ERRORS=ON
+      - name: Build (Release, /W3 /WX)
         timeout-minutes: 35
         run: cmake --build build/win --config Release --parallel
       - name: CPU tests
