@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main]
+    branches: [main, "ci/**"] # ci/*: a branch to try a change of this file before it reaches main
   pull_request:
 
 permissions:
@@ -38,6 +38,48 @@ jobs:
       - name: CPU tests
         timeout-minutes: 15
         run: ctest --preset ci -L '^cpu$' --timeout 600 # the whole CPU suite is one ctest test (about 5 minutes): 10 minutes is the ceiling
+
+  windows:
+    # The farm's Windows worker builds with MSVC; two faults reached it first because nothing here compiled
+    # with cl (a parameter named `far`, a macro of <windows.h>; a narrowing warning): docs/lessons.md 23.
+    # Compile everything and run the CPU suite without [slow]; no GPU on the runner.
+    runs-on: windows-2025
+    timeout-minutes: 60 # first measurement pending; the SDK download is cached after the first run
+    env:
+      VULKAN_SDK: C:\VulkanSDK\1.4.363.0 # the version the PC builds with (docs/PLAN.md, Windows tools)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vulkan SDK (cache)
+        id: sdk
+        uses: actions/cache@v4
+        with:
+          path: C:\VulkanSDK\1.4.363.0
+          key: vulkan-sdk-windows-1.4.363.0
+      - name: Vulkan SDK (install)
+        if: steps.sdk.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $exe = "$env:RUNNER_TEMP\vulkansdk.exe"
+          Invoke-WebRequest -Uri https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/vulkansdk-windows-X64-1.4.363.0.exe -OutFile $exe
+          & $exe --root $env:VULKAN_SDK --accept-licenses --default-answer --confirm-command install | Out-Host
+          if (-not (Test-Path "$env:VULKAN_SDK\Bin\glslc.exe")) { throw "glslc.exe missing after the install" }
+      - name: SDK on PATH
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH "$env:VULKAN_SDK\Bin"
+      - name: Configure (cl, the PC's flags; AccessKit is not fetched there either)
+        timeout-minutes: 10
+        run: cmake -S . -B build/win -G "Visual Studio 17 2022" -A x64 -DFDTD_SCREEN_READER=OFF -DFDTD_VALIDATION=OFF -DFDTD_WARNINGS_AS_ERRORS=ON
+      - name: Build (Release, /W3 /WX)
+        timeout-minutes: 35
+        run: cmake --build build/win --config Release --parallel
+      - name: CPU tests
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:VULKAN_SDK\Bin;$env:PATH"
+          build/win/tests/Release/tests_cpu.exe "~[slow]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   plugin:
     runs-on: ubuntu-22.04 # Python 3.9 (KiCAD's interpreter) is not offered on newer images
