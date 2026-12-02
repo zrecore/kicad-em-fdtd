@@ -67,9 +67,9 @@ jobs:
       - name: SDK on PATH
         shell: pwsh
         run: Add-Content $env:GITHUB_PATH "$env:VULKAN_SDK\Bin"
-      - name: Configure (cl, the PC's flags; AccessKit is not fetched there either)
+      - name: Configure (cl through the newest Visual Studio on the runner, as the PC; no AccessKit, as there)
         timeout-minutes: 10
-        run: cmake -S . -B build/win -G "Visual Studio 17 2022" -A x64 -DFDTD_SCREEN_READER=OFF -DFDTD_VALIDATION=OFF -DFDTD_WARNINGS_AS_ERRORS=ON
+        run: cmake -S . -B build/win -A x64 -DFDTD_SCREEN_READER=OFF -DFDTD_VALIDATION=OFF -DFDTD_WARNINGS_AS_ERRORS=ON
       - name: Build (Release, /W3 /WX)
         timeout-minutes: 35
         run: cmake --build build/win --config Release --parallel
