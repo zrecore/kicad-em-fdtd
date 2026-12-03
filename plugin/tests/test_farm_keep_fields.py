@@ -121,7 +121,7 @@ def _refused(farm):
 def _plain(farm):
     dest = farm.tmp / "got"
     farm.got = farm.call(client.fetch, farm.who, farm.jobs[0], str(dest))
-    assert set(farm.got) == {"s11.s1p", "summary.txt", "settings.json", "run.log"}
+    assert set(farm.got) == {"s11.s1p", "summary.txt", "settings.json", "mesh.json", "run.log"}
     summary = (dest / "summary.txt").read_text()
     assert "fields requested but not kept:" in summary and "over the result limit of" in summary, summary
     assert "fields: kept" not in summary

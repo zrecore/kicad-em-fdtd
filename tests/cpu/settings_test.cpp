@@ -1,11 +1,16 @@
 // BDD scenarios for radio profiles, the settings registry (defaults, overrides, reset, persistence, search)
 // and the debouncer behind the search box. Profile numbers come from data/radio_profiles.json.
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cmath>
+#include <filesystem>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <sstream>
 
+#include "app/mesh_report.hpp"
 #include "app/paths.hpp"
 #include "app/prepare.hpp"
 #include "app/selection_store.hpp"
@@ -896,6 +901,140 @@ SCENARIO("The far-field settings have their defaults, refuse bad values by name 
         REQUIRE(p.farField.maxBytes == Approx(50e6));
         REQUIRE(p.farField.channelsHz.size() == 3); // Wi-Fi 2.4 GHz: channels 1, 6, 11
       }
+    }
+  }
+}
+
+SCENARIO("The mesh report says what every refinement box got, from the grid the run uses") {
+  GIVEN("a 10 mm patch with a probe port and one box of the user's, 0.2 mm cells over x 5 to 8 mm") {
+    const auto snap =
+        board::parseSnapshot(R"({"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"t"},
+      "outline":[[0,0],[0.03,0],[0.03,0.03],[0,0.03]],
+      "stackup":[{"name":"F.Cu","kind":"copper"},
+                 {"name":"core","kind":"dielectric","thickness":0.0016,"epsilon_r":4.5,"loss_tangent":0.02},
+                 {"name":"B.Cu","kind":"copper"}],
+      "copper":[{"layer":"B.Cu","owner":"","net":"G","polygon":[[-0.001,-0.001],[0.031,-0.001],[0.031,0.031],[-0.001,0.031]]},
+                {"layer":"F.Cu","owner":"","net":"S","polygon":[[0.010,0.010],[0.020,0.010],[0.020,0.020],[0.010,0.020]]}],
+      "vias":[],"components":[],
+      "ports":[{"name":"P1","layer":"F.Cu","layer_b":"B.Cu","a":[0.015,0.012],"width":0,"impedance":50}]})");
+    board::Selection sel;
+    sel.refine.push_back({5e-3, 5e-3, 8e-3, 25e-3, 0.2e-3});
+    const auto p = app::prepare(snap, app::Settings(catalog()), sel);
+    const auto j = nlohmann::json::parse(app::meshReport(p));
+    const auto& x = j.at("lines_mm").at("x");
+    // The cells of x whose centre lies in [lo, hi] mm, counted here from the printed lines.
+    auto cellsIn = [&](double lo, double hi) {
+      int n = 0;
+      for (std::size_t i = 0; i + 1 < x.size(); ++i)
+        n += lo <= 0.5 * (x[i].get<double>() + x[i + 1].get<double>()) &&
+             0.5 * (x[i].get<double>() + x[i + 1].get<double>()) <= hi;
+      return n;
+    };
+    THEN("the lines are the grid's, in board coordinates") {
+      REQUIRE(x.size() == p.model.grid.nodes(fdtd::X));
+      REQUIRE(j.at("lines_mm").at("z").size() == p.model.grid.nodes(fdtd::Z));
+      REQUIRE(x.front().get<double>() == Approx(p.model.originX * 1e3).margin(1e-4));
+    }
+    THEN("the regions come in the order the mesh got them, each with what asked for it") {
+      const auto& r = j.at("regions");
+      REQUIRE(r.size() == p.refine.size());
+      REQUIRE(r.front().at("origin") == "port");
+      REQUIRE(r.back().at("origin") == "user");
+      REQUIRE(std::any_of(r.begin(), r.end(), [](const auto& e) { return e.at("origin") == "copper_edge"; }));
+      REQUIRE(r.back().at("cell_mm").get<double>() == Approx(0.2));
+      REQUIRE(r.back().at("x").at("cells").get<int>() == cellsIn(5, 8));
+      REQUIRE(r.back().at("x").at("largest_mm").get<double>() <= 0.2 + 1e-4);
+    }
+    THEN("the port is where its edge is, with that edge's cells") {
+      const auto& port = j.at("ports").at(0);
+      REQUIRE(port.at("name") == "P1");
+      const double at = port.at("at_mm").at(0).get<double>();
+      REQUIRE(at == Approx(15).margin(0.5));
+      const auto line = std::find_if(
+          x.begin(), x.end(), [&](const auto& v) { return std::abs(v.template get<double>() - at) < 1e-6; });
+      REQUIRE(line != x.end()); // the port sits on a printed line, else the next check would check nothing
+      REQUIRE(port.at("cell_mm").at(0).get<double>() ==
+              Approx(std::next(line)->get<double>() - line->get<double>()).margin(1e-4));
+    }
+    THEN("a board without bridges lists none") {
+      REQUIRE(j.at("bridges").empty());
+    }
+  }
+}
+
+SCENARIO("The fine region around a port reaches two coarse cells out unless a reach is set") {
+  GIVEN("a 10 mm patch with a probe port at (15, 12) mm") {
+    const auto snap =
+        board::parseSnapshot(R"({"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"t"},
+      "outline":[[0,0],[0.03,0],[0.03,0.03],[0,0.03]],
+      "stackup":[{"name":"F.Cu","kind":"copper"},
+                 {"name":"core","kind":"dielectric","thickness":0.0016,"epsilon_r":4.5,"loss_tangent":0.02},
+                 {"name":"B.Cu","kind":"copper"}],
+      "copper":[{"layer":"B.Cu","owner":"","net":"G","polygon":[[-0.001,-0.001],[0.031,-0.001],[0.031,0.031],[-0.001,0.031]]},
+                {"layer":"F.Cu","owner":"","net":"S","polygon":[[0.010,0.010],[0.020,0.010],[0.020,0.020],[0.010,0.020]]}],
+      "vias":[],"components":[],
+      "ports":[{"name":"P1","layer":"F.Cu","layer_b":"B.Cu","a":[0.015,0.012],"width":0,"impedance":50}]})");
+    WHEN("the setting is left at 0") {
+      app::Settings s(catalog());
+      const auto p = app::prepare(snap, s, board::Selection{});
+      THEN("the port's box reaches two coarse cells from the port, as before the setting existed") {
+        REQUIRE(s.number("refine_port_reach_mm") == 0);
+        REQUIRE(p.refine.front().origin == "port");
+        REQUIRE(p.refine.front().box.x0 == Approx(15e-3 - 2 * p.plan.coarseCell).margin(1e-12));
+        REQUIRE(p.refine.front().box.x1 == Approx(15e-3 + 2 * p.plan.coarseCell).margin(1e-12));
+      }
+    }
+    WHEN("it is set to 3 mm") {
+      app::Settings s(catalog());
+      s.set("refine_port_reach_mm", 3.0);
+      const auto p = app::prepare(snap, s, board::Selection{});
+      THEN("the box reaches 3 mm, whatever the coarse cell") {
+        REQUIRE(p.refine.front().box.x0 == Approx(12e-3).margin(1e-12));
+        REQUIRE(p.refine.front().box.y1 == Approx(15e-3).margin(1e-12));
+        REQUIRE(std::abs(2 * p.plan.coarseCell - 3e-3) >
+                1e-4); // else the two cases could not differ (5 mm nearly did)
+      }
+    }
+  }
+}
+
+SCENARIO("The mesh edges file lists every grid line and every conductor edge of the model") {
+  GIVEN("a 10 mm patch with a probe port, prepared with the default settings") {
+    const auto snap =
+        board::parseSnapshot(R"({"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"t"},
+      "outline":[[0,0],[0.03,0],[0.03,0.03],[0,0.03]],
+      "stackup":[{"name":"F.Cu","kind":"copper"},
+                 {"name":"core","kind":"dielectric","thickness":0.0016,"epsilon_r":4.5,"loss_tangent":0.02},
+                 {"name":"B.Cu","kind":"copper"}],
+      "copper":[{"layer":"B.Cu","owner":"","net":"G","polygon":[[-0.001,-0.001],[0.031,-0.001],[0.031,0.031],[-0.001,0.031]]},
+                {"layer":"F.Cu","owner":"","net":"S","polygon":[[0.010,0.010],[0.020,0.010],[0.020,0.020],[0.010,0.020]]}],
+      "vias":[],"components":[],
+      "ports":[{"name":"P1","layer":"F.Cu","layer_b":"B.Cu","a":[0.015,0.012],"width":0,"impedance":50}]})");
+    const auto p = app::prepare(snap, app::Settings(catalog()), board::Selection{});
+    const std::filesystem::path file = std::filesystem::path(FDTD_TEST_TMP) / "mesh_edges" / "e.edges";
+    std::filesystem::create_directories(file.parent_path());
+    app::writeMeshEdges(file, snap, board::Selection{}, p);
+    std::ifstream in(file);
+    std::size_t pieces = 0, layers = 0, xs = 0, ys = 0, edges = 0;
+    for (std::string line; std::getline(in, line);)
+      (line.rfind("#piece ", 0) == 0   ? pieces
+       : line.rfind("#layer ", 0) == 0 ? layers
+       : line.rfind("#x ", 0) == 0     ? xs
+       : line.rfind("#y ", 0) == 0     ? ys
+                                       : edges)++;
+    THEN("one line per shape, per copper layer, per x and y grid line and per conductor edge") {
+      REQUIRE(pieces == snap.copper.size());
+      REQUIRE(layers == 2);
+      REQUIRE(xs == p.model.grid.nodes(fdtd::X));
+      REQUIRE(ys == p.model.grid.nodes(fdtd::Y));
+      REQUIRE(edges == p.model.pecEdges.size());
+      REQUIRE(edges > 0);
+    }
+    THEN("a folder that does not exist is an error, not an empty file") {
+      REQUIRE_THROWS_AS(
+          app::writeMeshEdges(std::filesystem::path(FDTD_TEST_TMP) / "no-such-dir" / "x" / "e.edges", snap,
+                              board::Selection{}, p),
+          std::runtime_error);
     }
   }
 }

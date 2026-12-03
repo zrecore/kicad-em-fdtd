@@ -320,11 +320,11 @@ def _then_finishes(farm):
     _finishes(farm)
 
 
-@then("the results hold s11.s1p, summary.txt and settings.json and the run log")
+@then("the results hold s11.s1p, summary.txt, settings.json, mesh.json and the run log")
 def _results(farm):
     dest = farm.tmp / "got"
     farm.got = farm.call(client.fetch, farm.who, farm.jobs[0], str(dest))
-    assert set(farm.got) == {"s11.s1p", "summary.txt", "settings.json", "run.log"}
+    assert set(farm.got) == {"s11.s1p", "summary.txt", "settings.json", "mesh.json", "run.log"}
     assert "2.4e9" in Path(farm.got["s11.s1p"]).read_text()
 
 

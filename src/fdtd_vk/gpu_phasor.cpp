@@ -35,7 +35,7 @@ std::size_t GpuSolver::addPhasorList(std::vector<PhasorChannel> channels, std::v
   if (!accumPipeline_)
     accumPipeline_ = std::make_unique<vkcore::ComputePipeline>(
         ctx_, core::resourceDir("shaders", FDTD_SHADER_DIR) + "/phasor_accum.comp.spv", 9,
-        sizeof(fdtd_gpu::AccumParams));
+        static_cast<std::uint32_t>(sizeof(fdtd_gpu::AccumParams)));
   lists_.push_back(std::move(l));
   return lists_.size() - 1;
 }

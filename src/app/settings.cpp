@@ -283,6 +283,12 @@ void Settings::build() {
       "turns it off, and a run then warns that open ends use the coarse cell. It finds only copper that "
       "is its own shape: an antenna drawn into the ground pour is not found, and the run says so.",
       "Mesh", "mm", Tier::Advanced, 0, 10, {"refine", "edge", "end", "tip", "patch", "open"});
+  num("refine_port_reach_mm", "Fine region around a port",
+      "How far the fine cell reaches out from each port, in mm. 0 (the default) is two coarse cells, so the "
+      "fine region shrinks as the mesh gets finer (on the TI board from 8.5 mm wide at 24 cells per "
+      "wavelength to 3.3 mm at 66): a mesh series then changes the coarse cell and the region around the "
+      "feed together. Set a size to hold the region still while the coarse cell changes.",
+      "Mesh", "mm", Tier::Advanced, 0, 50, {"refine", "port", "feed", "fine", "region", "reach"});
   num("check_piece_wavelengths", "Sanity checks: shortest piece",
       "Compares the copper in the model with the copper on the board and reports, in the run's notes, a "
       "conductor the "
@@ -306,6 +312,12 @@ void Settings::build() {
       "the top of "
       "the band.",
       "Mesh", "wavelengths", Tier::Expert, 0, 10, {"continuity", "floating", "distance", "near", "check"});
+  num("check_lines_per_kind", "Sanity checks: lines per kind",
+      "How many lines of each kind of check the notes show, the most important first; the last one counts "
+      "the "
+      "rest. 0 shows all (long on a real board: 140 to 190 bridges on the TI board). Every bridge is in the "
+      "run's mesh.json whatever this is.",
+      "Mesh", "lines", Tier::Expert, 0, 100000, {"continuity", "check", "lines", "list", "more"});
   num("air_near_cell_mm", "Fine air cell next to the board",
       "Vertical cell size in the air layer next to the board, so a part body thinner than the coarse cells "
       "is modelled (a body smaller than the grid is left out and reported). 0 keeps the coarse cell.",
@@ -597,10 +609,15 @@ Value Settings::defaultValue(const std::string& key) const {
     return 0.0;
   if (key == "refine_copper_edges_mm")
     return 0.12;
+  if (key == "refine_port_reach_mm")
+    return 0.0; // two coarse cells, the expression used before the setting existed (the grids stay as they
+                // were)
   if (key == "check_piece_wavelengths")
     return 0.02; // 2.4 mm at 2.5 GHz: a shorter fragment is far from resonant (a judgment, not a measurement)
   if (key == "check_float_wavelengths")
     return 0.05; // set before the code existed: out/validation/sanity/EXPECTED.md
+  if (key == "check_lines_per_kind")
+    return 3.0; // the notes' length before the setting existed (out/validation/sanity/EXPECTED.md)
   if (key == "check_float_reach_wavelengths")
     return 0.5; // likewise
   if (key == "dielectric_cells_min")
@@ -983,6 +1000,7 @@ RunPlan makePlan(const Settings& s, double maxEpsilonR, double minDielectricThic
   p.airGrowth = s.number("mesh_growth_ratio");
   p.lateralGrowth = s.number("lateral_growth_ratio");
   p.hardCellLimit = s.text("hard_cell_limit") == "on";
+  p.portReach = s.number("refine_port_reach_mm") * 1e-3;
   p.copperSlab = s.text("copper_model") == "slab";
   p.pmlCells = static_cast<std::size_t>(s.number("pml_cells"));
   p.maxSteps = static_cast<std::size_t>(s.number("max_steps"));

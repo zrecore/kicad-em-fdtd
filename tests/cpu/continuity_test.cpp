@@ -2,10 +2,13 @@
 // and vias alone.
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
+#include <set>
 #include <string>
 #include <tuple>
 
 #include "board/continuity.hpp"
+#include "board/parts.hpp"
 #include "board/snapshot.hpp"
 
 namespace {
@@ -387,6 +390,21 @@ SCENARIO("A long list is cut short and says how much was cut") {
               3); // the count of the rest is part of the last line, not a line of its own
       REQUIRE(n[0].find("more)") == std::string::npos);
       REQUIRE(n[2].find("(and 5 more)") != std::string::npos);
+    }
+    THEN("with the limit at 0 (check_lines_per_kind) all eight are named and nothing is counted as more") {
+      auto plan = checkedPlan(0.5);
+      plan.checks.shown = 0;
+      const auto all = checks(s, plan);
+      REQUIRE(count(all, "CHECK floating") == 8);
+      REQUIRE(std::none_of(all.begin(), all.end(),
+                           [](const std::string& l) { return l.find("more)") != std::string::npos; }));
+    }
+    THEN("with the limit at 5, five are named and the fifth counts three more") {
+      auto plan = checkedPlan(0.5);
+      plan.checks.shown = 5;
+      const auto five = checks(s, plan);
+      REQUIRE(count(five, "CHECK floating") == 5);
+      REQUIRE(five[4].find("(and 3 more)") != std::string::npos);
     }
   }
 }
@@ -971,6 +989,162 @@ SCENARIO("A missing track is a layout break even when all that is left beyond it
     s.copper[add(s, "F.Cu", 25, 20, 26, 21)].net = "ANT";
     THEN("it leads nowhere and is under the limit: nothing is said") {
       REQUIRE(checks(s, checkedPlan(0.5)).empty());
+    }
+  }
+}
+
+SCENARIO("The model keeps every bridge, not only the three the notes show") {
+  GIVEN("five strips of five nets, each 0.1 mm beside the feed strip, on a uniform 0.5 mm grid") {
+    auto s = fedStrip();
+    for (int k = 0; k < 5; ++k) // 1 mm apart from each other: those gaps hold cell centers, so stay open
+      s.copper[add(s, "F.Cu", 5 + 3 * k, 22.1, 7 + 3 * k, 24.6)].net = "B" + std::to_string(k);
+    const board::Model m = board::voxelize(s, board::Selection{}, checkedPlan(0.5), 2.45e9);
+    std::vector<std::string> n;
+    for (const auto& note : m.notes)
+      if (note.rfind("CHECK bridge", 0) == 0)
+        n.push_back(note);
+    THEN("the notes show three and count two more; the model lists all five, the shown ones first") {
+      REQUIRE(n.size() == 3);
+      REQUIRE(n[2].find("(and 2 more)") != std::string::npos);
+      REQUIRE(m.bridges.size() == 5);
+      for (std::size_t k = 0; k < 3; ++k)
+        REQUIRE(n[k].rfind("CHECK bridge: " + m.bridges[k].label + " is joined", 0) == 0);
+      std::set<std::string> nets;
+      for (const auto& w : m.bridges) {
+        nets.insert(w.label);
+        REQUIRE(w.joinedLabel == "net 'ANT' on F.Cu");
+        REQUIRE(w.direct);
+        REQUIRE(w.nodes > 0);
+        REQUIRE(std::abs(w.y - 22 * mm) < 1e-9); // the contact is on the line between the strips
+      }
+      REQUIRE(nets.size() == 5);
+    }
+  }
+  GIVEN("the feed strip alone") {
+    THEN("the list is empty, with the checks on and with them off") {
+      auto off = checkedPlan(0.5);
+      off.checks = {};
+      REQUIRE(board::voxelize(fedStrip(), board::Selection{}, checkedPlan(0.5), 2.45e9).bridges.empty());
+      REQUIRE(board::voxelize(fedStrip(), board::Selection{}, off, 2.45e9).bridges.empty());
+    }
+  }
+}
+
+namespace {
+// A planar port between a feed strip (net FEED, F.Cu, y 20 to 21 mm) and a ground plate (net GND, y 0 to 18
+// mm), and a three-pad chip ANT1 standing across them: one pad on the strip, two on the plate, as a chip
+// antenna sits.
+board::Snapshot chipAcrossPort(const std::string& value = "W3008") {
+  auto s = fourLayers();
+  s.copper[add(s, "F.Cu", 5, 20, 20, 21)].net = "FEED";
+  s.copper[add(s, "F.Cu", 5, 0, 20, 18)].net = "GND";
+  board::PortDef p;
+  p.name = "P1", p.layer = "F.Cu";
+  p.a = {10 * mm, 20.5 * mm}, p.b = {10 * mm, 17.5 * mm};
+  s.ports.push_back(p);
+  board::Component c;
+  c.ref = "ANT1", c.value = value, c.layer = "F.Cu", c.x = 18 * mm, c.y = 19 * mm, c.mounting = "smd";
+  c.pads = {
+      {"1", "FEED", 18 * mm, 20.5 * mm}, {"2", "GND", 17 * mm, 17.5 * mm}, {"3", "GND", 19 * mm, 17.5 * mm}};
+  s.components.push_back(c);
+  for (const auto& pad : c.pads)
+    s.copper[add(s, "F.Cu", pad.x / mm - 0.3, pad.y / mm - 0.3, pad.x / mm + 0.3, pad.y / mm + 0.3, "ANT1")]
+        .net = pad.net;
+  return s;
+}
+
+// The "antenna not in the model" lines of a model made with this selection.
+std::vector<std::string> antennaLines(const board::Snapshot& s, const board::Selection& sel = {}) {
+  std::vector<std::string> out;
+  for (const auto& n : board::voxelize(s, sel, checkedPlan(0.5), 2.45e9).notes)
+    if (n.find("CHECK antenna not in the model") != std::string::npos)
+      out.push_back(n);
+  return out;
+}
+} // namespace
+
+SCENARIO("A part whose inside is not modelled, standing across a port, is named as a missing antenna") {
+  GIVEN(
+      "a three-pad chip with one pad on the feed strip and two on the ground plate, its body not modelled") {
+    const auto s = chipAcrossPort();
+    THEN("one warning names it and says that nothing may radiate") {
+      const auto n = antennaLines(s);
+      REQUIRE(n.size() == 1);
+      REQUIRE(n[0].rfind("WARNING: CHECK antenna not in the model: part ANT1 (W3008, 3 pads)", 0) == 0);
+      REQUIRE(n[0].find("port 'P1'") != std::string::npos);
+    }
+    WHEN("the port is drawn the other way round (either pad may feed)") {
+      auto t = s;
+      std::swap(t.ports[0].a, t.ports[0].b);
+      THEN("it is named all the same") {
+        REQUIRE(antennaLines(t).size() == 1);
+      }
+    }
+    WHEN("its body is modelled as metal") {
+      board::Selection sel;
+      sel.bodies["ANT1"].kind = board::BodyKind::Metal;
+      THEN("nothing is said") {
+        REQUIRE(antennaLines(s, sel).empty());
+      }
+    }
+    WHEN("the part is left out of the model") {
+      board::Selection sel;
+      sel.all = false;
+      THEN("nothing is said") {
+        REQUIRE(antennaLines(s, sel).empty());
+      }
+    }
+  }
+  GIVEN("the same chip with its third pad on copper of another net (as an IC's pins are)") {
+    auto s = chipAcrossPort();
+    s.copper[add(s, "F.Cu", 25, 15, 30, 20)].net = "IO";
+    s.components[0].pads[2] = {"3", "IO", 27 * mm, 17.5 * mm};
+    s.copper[add(s, "F.Cu", 26.7, 17.2, 27.3, 17.8, "ANT1")].net = "IO";
+    THEN("nothing is said: it does not stand only across the port") {
+      REQUIRE(antennaLines(s).empty());
+    }
+  }
+  GIVEN("a fitted 1 pF capacitor across the port, and the same two-pad part with a part number for a value") {
+    auto s = chipAcrossPort();
+    s.components.clear();
+    part(s, "C1", "1pF", "FEED", "GND", 12, 20.5, 12, 17.5);
+    THEN("the capacitor is followed, so nothing is said") {
+      REQUIRE(antennaLines(s).empty());
+    }
+    WHEN("its value is a part number the model cannot use") {
+      s.components[0].value = "W3008";
+      THEN("it is named") {
+        REQUIRE(antennaLines(s).size() == 1);
+      }
+    }
+  }
+  GIVEN("a feed strip with no part on it at all (a printed antenna)") {
+    THEN("nothing is said") {
+      REQUIRE(antennaLines(fedStrip()).empty());
+    }
+  }
+}
+
+SCENARIO("A footprint's paste openings are not pads of the part") {
+  GIVEN("a 0402 capacitor exported with two numbered pads and two openings with neither number nor net") {
+    const auto s =
+        board::parseSnapshot(R"({"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"b"},
+      "outline":[[0,0],[0.01,0],[0.01,0.01],[0,0.01]],
+      "stackup":[{"name":"F.Cu","kind":"copper"},{"name":"d","kind":"dielectric","thickness":0.0008,"epsilon_r":4.5,"loss_tangent":0.0},{"name":"B.Cu","kind":"copper"}],
+      "copper":[],"vias":[],"ports":[],
+      "components":[{"ref":"C1","value":"1pF","layer":"F.Cu","x":0.005,"y":0.005,
+        "pads":[{"number":"","net":"","x":0.0049,"y":0.005},{"number":"","net":"","x":0.0051,"y":0.005},
+                {"number":"1","net":"A","x":0.0048,"y":0.005},{"number":"2","net":"B","x":0.0052,"y":0.005},
+                {"number":"","net":"B","x":0.0053,"y":0.005}]}]})");
+    THEN("the openings are dropped and a pad with a net but no number is kept") {
+      REQUIRE(s.components[0].pads.size() == 3);
+      REQUIRE(s.components[0].pads[0].number == "1");
+      REQUIRE(s.components[0].pads[2].net == "B");
+    }
+    THEN("without the kept unnumbered pad it is a two-terminal part, so its value is modelled") {
+      auto c = s.components[0];
+      c.pads.pop_back();
+      REQUIRE(board::isTwoTerminal(c));
     }
   }
 }

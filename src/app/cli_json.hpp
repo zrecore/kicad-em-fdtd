@@ -44,6 +44,7 @@ struct RunFacts {
   std::uint64_t fieldBytes = 0; // size of the saved field data a --keep-fields run would write; 0: not known
   std::string backend, device;  // backend: "gpu" or "cpu"; device: the GPU's name, empty on the CPU
   std::vector<std::string> changedSettings, notes;
+  std::string mesh; // app::meshReport as JSON text; empty: not made (then the document has no "mesh")
 };
 RunFacts runFacts(const Settings& settings, const Prepared& prepared, const Estimate& estimate, bool gpu,
                   const std::string& device, const std::vector<std::string>& extraNotes);
@@ -65,7 +66,8 @@ struct RunOutcome {
   bool fieldsRequested = false, fieldsKept = false;
   std::uint64_t fieldsBytes = 0;
   std::string fieldsNote;
-  std::string warning; // app::limitWarning: cut short, or a port that saw nothing; empty: ended by itself
+  std::string warning;  // app::limitWarning: cut short, or a port that saw nothing; empty: ended by itself
+  std::string s11Check; // app::resonanceCheck: no resonance in the sweep; empty: none (the document has null)
 };
 // `emfdtd SNAPSHOT --json` after a headless run.
 std::string run(const std::string& version, const RunFacts& facts, const RunOutcome& outcome);

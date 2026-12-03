@@ -171,6 +171,7 @@ project = opts["--project-dir"][0]
 run = os.path.join(project, "em-fdtd", "results", "run-20260101-000000")
 os.makedirs(run, exist_ok=True)
 open(os.path.join(run, "s11.s1p"), "w").write("# Hz S RI R 50\n2.4e9 -0.1 0.0\n")
+open(os.path.join(run, "mesh.json"), "w").write('{"lines_mm": {"x": [0, 1], "y": [0, 1], "z": [0, 1]}}\n')
 open(os.path.join(run, "summary.txt"), "w").write(
     "device "
     + opts["--device"][0]

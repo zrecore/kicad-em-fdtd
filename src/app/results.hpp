@@ -8,6 +8,7 @@
 #include "app/prepare.hpp"
 #include "app/settings.hpp"
 #include "board/snapshot.hpp"
+#include "fdtd/sparam.hpp"
 
 namespace app {
 
@@ -23,6 +24,14 @@ std::string limitWarning(const sim::RunResult& result);
 // The line of a run's summary that says how it ended: complete, with the level its signal was at, or the
 // warning.
 std::string endLine(const sim::RunResult& result);
+// A check of the S11 itself, after the run: a line when nothing in the model resonates in the sweep, empty
+// otherwise. It fires when |S11| stays above -1 dB at every point (almost all power returns), or when the
+// reactance never crosses zero and |S11| is deepest at an end of the sweep. Rule chosen by replaying 1715
+// stored runs (out/validation/sanity-radiator-20261202): two runs of the example board with no antenna in the
+// model (-0.09 dB, the chip antenna's interior was not in the board file) passed every other check. Open and
+// shorted controls and line tests fire by design, so it is worded as a check, and it never changes `complete`
+// or the exit status.
+std::string resonanceCheck(const fdtd::SParam1& s);
 // Whether a saved run was complete, from its summary: nothing if that does not say (builds before 2026-11-30
 // wrote no such line, and their runs ended too early without knowing it).
 std::optional<bool> savedComplete(const std::filesystem::path& runDir);

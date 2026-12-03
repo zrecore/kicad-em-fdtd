@@ -13,7 +13,7 @@ namespace fdtd_vk {
 GpuLine2d::GpuLine2d(vkcore::Context& ctx)
     : ctx_(ctx), pipeline_(std::make_unique<vkcore::ComputePipeline>(
                      ctx, core::resourceDir("shaders", FDTD_SHADER_DIR) + "/line2d_rb.comp.spv", 4,
-                     sizeof(fdtd_gpu::Line2dParams))) {}
+                     static_cast<std::uint32_t>(sizeof(fdtd_gpu::Line2dParams)))) {}
 GpuLine2d::~GpuLine2d() = default;
 
 fdtd::line2d::Solution GpuLine2d::solve(const fdtd::line2d::Raster& r,

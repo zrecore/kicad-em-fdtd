@@ -456,7 +456,14 @@ other tools, wrap the solver in your own lock with `--lock-command`, for example
 
 ## Is the solver the right build?
 
-A worker runs whatever solver binary its `agent.json` points at, and that binary does not update itself. Every
+A worker runs whatever solver binary its `agent.json` points at, and that binary does not update itself. A worker
+started with `--from-agent` (the agent) reads the solver path in `agent.json` again at each heartbeat while it has no
+job (since 2026-12-02): when it names another binary that reports a build, the worker uses it and reconnects, and its
+hello reports the new build, as a restart would. It keeps the old binary while it holds a paused job's checkpoint
+(a checkpoint resumes only on the binary that wrote it), and a named binary that reports no build is asked once per
+version of the file; both are said in `agent status` (`last_error`). So after a solver commit, pointing `agent.json` at
+the new build is enough; a change of the farm's own code (the agent bundle) still needs a restart. A result also
+carries `mesh.json` (the solver's mesh report, docs/cli-json.md) when the solver writes one. Every
 build records the git commit it came from: `emfdtd --build-info` prints `rev=<12 hex> dirty=<0|1>` (dirty: tracked
 files under `src apps data shaders cmake CMakeLists.txt VERSION` differed from the commit), and each run's
 `summary.txt` has a `solver build:` line, so a result says which solver made it. A solver is **current** when it was

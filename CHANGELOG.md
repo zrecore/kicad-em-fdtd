@@ -5,6 +5,20 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (troubleshooting tools, 2026-12-02)
+- Every run folder has `mesh.json`, and the dry-run and run JSON a `mesh` member (additive): the grid lines in board coordinates, each refinement box with what asked for it (`port`, `copper_edge`, `user`, `extra`) and the cells it actually got, the cell at each port, and every place the mesh joins copper that is apart on the board (the `CHECK bridge` notes show three). `scripts/mesh_compare.py show|diff` reads it.
+- Setting `refine_port_reach_mm` (Mesh, advanced): how far the port's fine box reaches; 0, the default, keeps two coarse cells (grids unchanged), so the region around the feed no longer has to shrink with the coarse cell.
+- `--run-info --json` lists every zero crossing of the reactance (`s11.resonances`, `s11.series_resonances`), as `scripts/antenna/match.py` finds them.
+- `scripts/series/`: a series from one spec (gate with the real grids and a picture of the copper, freeze, submit with a time estimate, a verdict that refuses until every run is in, made by the frozen build on the gate's grids); `index.py` indexes every run and series under `out/` and searches them with the docs; `scripts/mutate.py` runs mutation checks.
+- Setting `check_lines_per_kind` (default 3, 0 shows all) and `--mesh-edges FILE` (the model's conductor edges): with them `scripts/crosscheck_copper.py`, a check of the copper checks that shares no code with them, runs on the product instead of a scratch build; it reproduced the numbers of 2026-11-30 on the TI board.
+- Two checks for an antenna that is not in the model: before the run `WARNING: CHECK antenna not in the model` names a part whose inside is not modelled standing across a port (a chip antenna's pads), and after it `check: no resonance in the sweep` (summary, `s11_check`, `--run-info`) when |S11| stays near total reflection or never resonates in the sweep.
+- CI compiles with MSVC on Windows (warnings are errors) and runs the CPU suite there.
+
+### Fixed (2026-12-02)
+- **Small parts exported with paste openings were left open.** A footprint's openings with neither number nor net were read as pads, so a 0402 part had four and its value was not modelled: on a real board every such part in an antenna's feed (a 0 ohm link, two 1 pF capacitors) was an open circuit. Such openings are no longer pads.
+- The note "N more pairs of metal bodies touch in the grid" counted three too many.
+- MSVC narrowing warnings in the mesher (`std::max<long>` on an iterator difference) and in three GPU pipelines (push-constant sizes).
+
 ### Changed (when a run ends; **every result and run time changes**)
 - A run ends when the port's voltage has stayed below `decay_threshold` of its peak for three periods of the slowest signal of interest. Until now it was judged over the last 200 steps, 20 to 95 ps on usual meshes against a period of about 400 ps, so a run could end wherever the swing passed through zero, and where that was depended on the mesh. The default level is 1e-5 (was 1e-3), the default `max_steps` 1,000,000 (was 200,000), and runs take longer. A run that the step limit ends says so in its summary, in the window, in `--json` (`complete`, `notes`) and in a sweep; so does a run that was stopped, and a port that saw no voltage, which now ends at once. Fields that become infinite are an error. Checkpoints of earlier builds are refused.
 - A far-field recording (`record`) no longer refuses for the size it could reach at `max_steps`: it is refused if 1.5 times its estimated length does not fit into `far_field_max_mb`, and a run that would outgrow it ends there and says so.

@@ -468,8 +468,8 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
         }
     std::size_t shown = 0;
     for (const auto& [pair, faces] : closed) {
-      if (++shown > 8) {
-        m.notes.push_back(std::to_string(closed.size() - 3) +
+      if (++shown > 8) { // eight shown, the rest counted (the count said "- 3" until 2026-12-02)
+        m.notes.push_back(std::to_string(closed.size() - 8) +
                           " more pairs of metal bodies touch in the grid");
         break;
       }
@@ -1094,7 +1094,7 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     for (const PortEdge& pe : pp.edges)
       copper.opened.push_back(3 * static_cast<std::uint64_t>(g.nodeIndex(pe.edge.i, pe.edge.j, pe.edge.k)) +
                               static_cast<std::uint64_t>(pe.edge.component));
-  const std::vector<std::string> found = continuityNotes(s, sel, plan.checks, copper);
+  const std::vector<std::string> found = continuityNotes(s, sel, plan.checks, copper, &m.bridges);
   m.notes.insert(m.notes.end(), found.begin(), found.end());
   // Port paths: follow the conductor from each port's two terminals (docs/PLAN.md, plugin lessons 2).
   if (!m.ports.empty()) {

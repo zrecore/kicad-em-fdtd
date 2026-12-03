@@ -22,10 +22,19 @@ std::vector<std::string> applyPcbSettings(const Settings& settings, board::Snaps
 // the note, empty when no copper layer has a thickness. The feed-line estimate needs just this.
 std::string applyCopperThickness(const Settings& settings, board::Snapshot& snapshot);
 
+// A refinement box and what asked for it, for the mesh report (app/mesh_report.hpp).
+struct RefineRegion {
+  board::RefineBox box;
+  // "port" (refineAroundPorts), "copper_edge" (refine_copper_edges_mm), "extra" (prepare's extraRefine) or
+  // "user" (the selection's boxes: --refine, --refine-gaps and the ones saved in the window)
+  std::string origin;
+};
+
 struct Prepared {
   RunPlan plan;
   board::Model model;
   sim::RunOptions options;
+  std::vector<RefineRegion> refine; // every box the mesh was given, in the order it was given them
 };
 
 // extraRefine: explicit refinement boxes (board coordinates) added to the automatic ones around ports.

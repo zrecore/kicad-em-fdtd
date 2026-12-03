@@ -188,9 +188,6 @@ Pieces boardPieces(const Snapshot& s, const Selection& sel) {
 
 namespace {
 
-constexpr std::size_t kShown =
-    3; // lines of one kind before "and N more" (out/validation/sanity/EXPECTED.md: 12 in all)
-
 // printf into a string.
 template <class... A> std::string text(const char* format, A... args) {
   char buf[400];
@@ -268,14 +265,15 @@ struct Line {
       text; // made only for the lines that are shown: a distance between two shapes costs thousands of steps
 };
 
-// Adds the lines of one kind, the highest rank first: at most kShown of them, the last of which counts the
-// rest.
-void addRanked(std::vector<std::string>& out, std::vector<Line> lines) {
+// Adds the lines of one kind, the highest rank first: at most `shown` of them (0: all), the last of which
+// counts the rest. 3 by default (out/validation/sanity/EXPECTED.md: 12 lines in all).
+void addRanked(std::vector<std::string>& out, std::vector<Line> lines, std::size_t shown) {
   std::ranges::stable_sort(lines, [](const Line& a, const Line& b) { return a.rank > b.rank; });
-  for (std::size_t n = 0; n < lines.size() && n < kShown; ++n)
+  const std::size_t limit = shown == 0 ? lines.size() : shown;
+  for (std::size_t n = 0; n < lines.size() && n < limit; ++n)
     out.push_back(lines[n].text());
-  if (lines.size() > kShown)
-    out.back() += text(" (and %zu more)", lines.size() - kShown);
+  if (lines.size() > limit)
+    out.back() += text(" (and %zu more)", lines.size() - limit);
 }
 
 // How much a fault matters, about the angle it subtends at the nearest port: its size over its distance.
@@ -353,7 +351,7 @@ Terminal terminalAt(const Snapshot& s, const Pieces& p, const std::string& layer
 } // namespace
 
 std::vector<std::string> continuityNotes(const Snapshot& s, const Selection& sel, const ContinuityPlan& plan,
-                                         const MeshCopper& mesh) {
+                                         const MeshCopper& mesh, std::vector<MeshBridge>* all) {
   std::vector<std::string> out;
   if (plan.minExtent <= 0 && plan.floatExtent <= 0)
     return out;
@@ -626,7 +624,7 @@ std::vector<std::string> continuityNotes(const Snapshot& s, const Selection& sel
                                        most * 1e3);
            }});
     }
-    addRanked(out, std::move(breaks));
+    addRanked(out, std::move(breaks), plan.shown);
     std::vector<Line> found;
     // The chain of contacts follows the mesh, never the pieces: a piece the grid has broken is in several
     // conductors, and joining through it would join what is apart (the TI board at 42 cells per wavelength).
@@ -662,8 +660,12 @@ std::vector<std::string> continuityNotes(const Snapshot& s, const Selection& sel
         continue; // the anchor itself, too short to matter, or vias alone
       const Bridge* w = c.bridge;
       const Spot q = spot(w->node);
+      const double rank = score(extent(b), portDistance(b), plan.floatExtent);
+      if (all) // the record costs no distance between outlines, so every one is kept, not only the shown
+        all->push_back({mine->second, its->second, pieceOf(w->a) == k ? w->b : w->a, label(s, mine->second),
+                        label(s, its->second), q.x, q.y, w->count, extent(b), c.direct, rank});
       found.push_back(
-          {score(extent(b), portDistance(b), plan.floatExtent), [=, &s] {
+          {rank, [=, &s] {
              return text(
                  "CHECK bridge: %s is joined in the model to %s, which it is apart from on the board%s: "
                  "nearest contact with "
@@ -673,7 +675,10 @@ std::vector<std::string> continuityNotes(const Snapshot& s, const Selection& sel
                  itemDistance(s, w->a, w->b) * 1e3, q.x * 1e3, q.y * 1e3, w->count);
            }});
     }
-    addRanked(out, std::move(found));
+    addRanked(out, std::move(found), plan.shown);
+    if (all) // the notes' order (addRanked's stable sort), so the first three are the shown ones
+      std::ranges::stable_sort(*all,
+                               [](const MeshBridge& a, const MeshBridge& b) { return a.rank > b.rank; });
   }
 
   // The port's two conductors, and what of their nets the port does not reach.
@@ -713,6 +718,12 @@ std::vector<std::string> continuityNotes(const Snapshot& s, const Selection& sel
   // one piece with the ground, so it stays "reached" when the trace that feeds it is cut; and every shunt
   // capacitor leads to the ground as well.
   std::set<int> reached, signal;
+  struct Sides {
+    std::string port;
+    std::set<int> one,
+        two; // each terminal's side, followed through the fitted parts up to the other's copper
+  };
+  std::vector<Sides> sides;
   for (const PortDef& port : s.ports) {
     std::set<int> first, second;
     if (const Terminal t = terminalAt(s, p, port.layer, port.a); t.piece >= 0)
@@ -721,11 +732,62 @@ std::vector<std::string> continuityNotes(const Snapshot& s, const Selection& sel
                                                : terminalAt(s, p, port.layerB, port.a);
         t.piece >= 0)
       second.insert(t.piece);
+    if (!first.empty() && !second.empty() && first != second)
+      sides.push_back({port.name, follow(first, second), follow(second, first)});
     signal.merge(follow(first, second));
     reached.insert(first.begin(), first.end());
     reached.insert(second.begin(), second.end());
   }
   reached = follow(reached, {});
+
+  // A part whose inside is not in the model, standing across a port: pads on both of the port's conductors
+  // and on no other copper, no modelled body, and not a fitted R, L or C. That is how a chip antenna sits
+  // (feed and ground; either pad may feed), and the board file has only its pads: the maker's radiator is
+  // inside. Two runs of the example board with such a part showed no antenna and passed every other check
+  // (2026-12-02, out/validation/sanity-radiator-20261202). An IC has pads on many other nets; a fitted part
+  // is followed.
+  {
+    std::vector<Line> found;
+    for (const Component& c : s.components) {
+      if (!sel.includes(c.ref) || c.pads.size() < 2 || sel.bodyOf(c.ref).kind != BodyKind::Ignore)
+        continue;
+      const auto treatment = sel.parts.find(c.ref);
+      if (isTwoTerminal(c) &&
+          modelPart(c, treatment == sel.parts.end() ? PartTreatment{} : treatment->second).kind ==
+              PartModel::Kind::Lumped)
+        continue;
+      std::vector<int> under; // the piece under each pad that stands on copper
+      for (const ComponentPad& pad : c.pads) {
+        int k = -1;
+        for (std::size_t n = 0; n < shapes && k < 0; ++n)
+          if (p.ofShape[n] >= 0 && s.copper[n].layer == c.layer && insideShapeOrOn(s.copper[n], pad.x, pad.y))
+            k = p.ofShape[n];
+        if (k >= 0)
+          under.push_back(k);
+      }
+      for (const Sides& side : sides) {
+        const bool onOne = std::ranges::any_of(under, [&](int k) { return side.one.count(k) > 0; });
+        const bool onTwo = std::ranges::any_of(under, [&](int k) { return side.two.count(k) > 0; });
+        const bool onlyThere =
+            std::ranges::all_of(under, [&](int k) { return side.one.count(k) || side.two.count(k); });
+        if (!onOne || !onTwo || !onlyThere)
+          continue;
+        const std::string ref = c.ref, value = c.value, port = side.port;
+        const std::size_t pads = c.pads.size();
+        found.push_back({1.0, [=] {
+                           return text(
+                               "WARNING: CHECK antenna not in the model: part %s (%s, %zu pads) stands "
+                               "across port '%s' and its inside is not modelled: if it is the antenna, "
+                               "nothing in the model radiates and S11 stays near 0 dB. A chip "
+                               "antenna's radiator is the maker's, not in the board file: model it "
+                               "(--body), or expect no antenna",
+                               ref.c_str(), value.c_str(), pads, port.c_str());
+                         }});
+        break;
+      }
+    }
+    addRanked(out, std::move(found), plan.shown);
+  }
   std::set<std::string> signalNets;
   for (std::size_t n = 0; n < shapes; ++n)
     if (p.ofShape[n] >= 0 && !s.copper[n].net.empty() && signal.count(p.ofShape[n]))
@@ -795,7 +857,7 @@ std::vector<std::string> continuityNotes(const Snapshot& s, const Selection& sel
                                          best < 1e299 ? text(" (%.2f mm away)", best * 1e3).c_str() : "");
                            }});
         }
-      addRanked(out, std::move(found));
+      addRanked(out, std::move(found), plan.shown);
     }
   }
   if (plan.floatExtent > 0 && !s.ports.empty()) {
@@ -839,7 +901,7 @@ std::vector<std::string> continuityNotes(const Snapshot& s, const Selection& sel
                                      (box[i].x0 + box[i].x1) * 5e2, (box[i].y0 + box[i].y1) * 5e2, d * 1e3);
                        }});
     }
-    addRanked(out, std::move(found));
+    addRanked(out, std::move(found), plan.shown);
     if (notJudged > 0)
       out.push_back(text(
           "CHECK not done: floating copper: %zu piece%s near the port %s on an IC, a connector or a part of "

@@ -180,7 +180,7 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init)
   }
   pipeline_ = std::make_unique<vkcore::ComputePipeline>(
       ctx, core::resourceDir("shaders", FDTD_SHADER_DIR) + "/fdtd_step.comp.spv", 11,
-      sizeof(fdtd_gpu::StepParams));
+      static_cast<std::uint32_t>(sizeof(fdtd_gpu::StepParams)));
 }
 
 vkcore::Timing GpuSolver::step(std::uint32_t n) {

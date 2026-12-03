@@ -33,6 +33,7 @@
 #include "app/far_field.hpp"
 #include "app/far_record.hpp"
 #include "app/field_recorder.hpp"
+#include "app/mesh_report.hpp"
 #include "app/paths.hpp"
 #include "app/phasor_feed.hpp"
 #include "app/prepare.hpp"
@@ -110,6 +111,7 @@ void usage() {
       "  --view                   open a window and animate the field while the solve runs\n"
       "  --frames N               write N animation frames into the run folder\n"
       "  --dry-run                prepare and print the plan and estimate, do not solve\n"
+      "  --mesh-edges FILE        write the model's conductor edges (for scripts/crosscheck_copper.py)\n"
       "  --keep-fields            keep the field data of the run (3D and slice views, surface current, "
       "power\n"
       "                           flow, far field) so `--open-run` can show it; costs time and disk (see\n"
@@ -412,6 +414,7 @@ int main(int argc, char** argv) {
     std::string profileArg;
     std::vector<std::pair<std::string, std::string>> sets;
     std::vector<board::RefineBox> refine;
+    std::string meshEdges; // --mesh-edges FILE: the conductor edges for scripts/crosscheck_copper.py
     double refineGaps = 0; // cells across each narrow gap near a port; 0: only list the suggestions
     board::Selection selection;
     std::set<std::string> pickedNets, extraGround;
@@ -568,6 +571,8 @@ int main(int argc, char** argv) {
         frameCount = std::atoi(next());
       else if (a == "--dry-run")
         dryRun = true;
+      else if (a == "--mesh-edges")
+        meshEdges = next();
       else if (a == "--keep-fields")
         keepFields = true;
       else if (a ==
@@ -963,6 +968,8 @@ int main(int argc, char** argv) {
     }
     auto prepared = app::prepare(snap, settings, selection);
     prepared.model.notes.insert(prepared.model.notes.end(), geomNotes.begin(), geomNotes.end());
+    if (!meshEdges.empty())
+      app::writeMeshEdges(meshEdges, snap, selection, prepared);
     const auto& g = prepared.model.grid;
     const auto& plan = prepared.plan;
 
@@ -1294,6 +1301,7 @@ int main(int argc, char** argv) {
         out, r.s, "kicad-em-fdtd S11, board " + snap.boardName + ", profile " + settings.text("profile"));
     std::ofstream(runDir / "settings.json") << settings.toJson();
     app::writeText(runDir / "board.json", snapshotText);
+    app::writeMeshReport(runDir, prepared);
     {
       std::ofstream sum(runDir / "summary.txt");
       sum << "kicad-em-fdtd run summary\nboard: " << snap.boardName
@@ -1311,6 +1319,10 @@ int main(int argc, char** argv) {
       sum << app::endLine(r) << "\n";
       if (const std::string w = app::limitWarning(r); !w.empty())
         std::printf("%s\n", w.c_str());
+      if (const std::string c = app::resonanceCheck(r.s); !c.empty()) {
+        sum << c << "\n";
+        std::printf("%s\n", c.c_str());
+      }
       for (const auto& n : prepared.model.notes)
         sum << "note: " << n << "\n";
     }
@@ -1405,6 +1417,7 @@ int main(int argc, char** argv) {
       outcome.fieldsBytes = fieldsBytes;
       outcome.fieldsNote = fieldsNote;
       outcome.warning = app::limitWarning(r);
+      outcome.s11Check = app::resonanceCheck(r.s);
       if (!r.s.s11.empty()) {
         outcome.bestHz = r.s.frequenciesHz[best];
         outcome.bestDb = 20 * std::log10(std::abs(r.s.s11[best]));

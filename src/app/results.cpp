@@ -1,5 +1,7 @@
 #include "app/results.hpp"
 
+#include "app/mesh_report.hpp"
+
 #include "app/build_info.hpp"
 
 #include <cstdio>
@@ -30,6 +32,7 @@ void writeResults(const fs::path& runDir, const std::string& boardText, const bo
   }
   std::ofstream(runDir / "settings.json") << settings.toJson();
   writeText(runDir / "board.json", boardText);
+  writeMeshReport(runDir, prepared);
 
   std::ofstream sum(runDir / "summary.txt");
   const fdtd::Grid& g = prepared.model.grid;
@@ -49,8 +52,44 @@ void writeResults(const fs::path& runDir, const std::string& boardText, const bo
   for (const std::string& key : settings.modifiedKeys())
     sum << "changed from default: " << key << "\n";
   sum << endLine(result) << "\n";
+  if (const std::string c = resonanceCheck(result.s); !c.empty())
+    sum << c << "\n";
   for (const std::string& n : prepared.model.notes)
     sum << "note: " << n << "\n";
+}
+
+std::string resonanceCheck(const fdtd::SParam1& s) {
+  const std::size_t n = s.s11.size();
+  if (n < 3)
+    return {};
+  std::size_t deepest = 0;
+  bool crosses = false;
+  double prevX = 0;
+  for (std::size_t i = 0; i < n; ++i) {
+    if (std::abs(s.s11[i]) < std::abs(s.s11[deepest]))
+      deepest = i;
+    const std::complex<double> g = s.s11[i];
+    const double x = std::abs(1.0 - g) > 1e-12 ? (s.referenceOhm * (1.0 + g) / (1.0 - g)).imag() : 0.0;
+    if (i > 0 && (prevX == 0 || prevX * x < 0)) // as scripts/antenna/match.py's resonances
+      crosses = true;
+    prevX = x;
+  }
+  const double db = 20 * std::log10(std::max(std::abs(s.s11[deepest]), 1e-30));
+  const bool atEdge = deepest == 0 || deepest + 1 == n;
+  if (db <= -1.0 && (crosses || !atEdge))
+    return {};
+  char buf[480];
+  std::snprintf(
+      buf, sizeof buf,
+      "check: no resonance in the sweep: |S11| is deepest at %.4f GHz (%.2f dB)%s and the reactance "
+      "%s; nothing in the model %s between %.3f and %.3f GHz. Expected for an open or shorted "
+      "control; for an antenna, it is missing from the model (a chip antenna's interior is not in the "
+      "board file) or far off this band",
+      s.frequenciesHz[deepest] * 1e-9, db, atEdge ? ", at an end of the sweep" : "",
+      crosses ? "crosses zero" : "never crosses zero",
+      db > -1.0 ? "radiates or absorbs much (almost all power returns)" : "resonates",
+      s.frequenciesHz.front() * 1e-9, s.frequenciesHz.back() * 1e-9);
+  return buf;
 }
 
 std::string limitWarning(const sim::RunResult& r) {

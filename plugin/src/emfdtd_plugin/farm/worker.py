@@ -134,6 +134,7 @@ class Worker:
         status_file=None,
         checkpoint_wait_s=CHECKPOINT_WAIT_S,
         checkpoint=True,
+        solver_source=None,
     ):
         modes = [bool(lock_command), bool(no_lock), bool(turn_from_coordinator)]
         if sum(modes) != 1:
@@ -186,6 +187,11 @@ class Worker:
         self.checkpoint = bool(checkpoint)  # False behaves like a worker from before checkpoints existed
         self._ckpt_dirs = {}  # job id -> the checkpoint folder of a running job (where its stop file goes)
         self._ctl_writer = None  # the control connection of the current session
+        # A function returning the solver path the agent configuration names now (`worker --from-agent`);
+        # None: the path never changes. Read between jobs, so a new build is picked up without a restart
+        # (before 2026-12-02 the agent read agent.json once; every solver commit needed the user's restart).
+        self.solver_source = solver_source
+        self._declined = None  # (path, stamp) of a named solver that did not report a build: not probed again
 
     @property
     def connected(self):
@@ -616,6 +622,51 @@ class Worker:
             ]
             await self._send(writer, {"type": "heartbeat", "devices": payload})
             self._status()  # the file's "updated" time is the agent's proof of life
+            await self._maybe_switch_solver(writer)
+
+    async def _maybe_switch_solver(self, writer):
+        """Between jobs only: if the agent configuration now names another solver, and it reports a build,
+        use it and end the session; the reconnect's hello then reports the new build, as a restart would.
+        Kept back while this worker holds a paused job's checkpoint: a checkpoint resumes only on the binary
+        that wrote it (docs/checkpoint.md). Returns True when it switched."""
+        if self.solver_source is None or self.tasks or self.running:
+            return False
+        try:
+            new = str(self.solver_source())
+        except Exception as e:  # noqa: BLE001  a bad or half-written agent.json must not stop a working worker
+            self._status(last_error=f"agent configuration not read, solver kept: {e}"[:300])
+            return False
+        if new == self.solver:
+            return False
+        stamp = None
+        with contextlib.suppress(OSError):
+            st = os.stat(new)
+            stamp = (st.st_mtime_ns, st.st_size)
+        if self._declined == (new, stamp):
+            return False
+        if self.checkpoint and self.held_checkpoints():
+            self._status(
+                last_error=f"agent configuration names {new}; {self.solver} is kept while a paused job's "
+                "checkpoint needs it"
+            )
+            return False
+        try:
+            code, text = await self._child(None, [new, "--build-info"], str(self.work_root), 30.0)
+        except (OSError, asyncio.TimeoutError):
+            code, text = 1, ""
+        rev, _ = solver_rev.parse_build_info(text) if code == 0 else (None, None)
+        if not rev:
+            self._declined = (new, stamp)
+            self._status(
+                last_error=f"agent configuration names {new}, which reports no build: {self.solver} kept"
+            )
+            return False
+        if self.tasks or self.running:  # an offer came while the new solver was asked: try at the next beat
+            return False
+        old, self.solver, self._tiers, self._solver_stamp = self.solver, new, None, None
+        self._status(last_error=None, solver=new, previous_solver=old)
+        writer.close()  # the session ends; run_forever reconnects and probes the new build before its hello
+        return True
 
     # --- one job ------------------------------------------------------------------------------
 
@@ -854,7 +905,8 @@ class Worker:
         runs = sorted((work / "run" / "em-fdtd" / "results").glob("run-*"))
         files = {}
         if runs:
-            for name in ("s11.s1p", "summary.txt", "settings.json"):
+            # mesh.json: written by solvers since 2026-12-02 (an older one has none, and none is sent)
+            for name in ("s11.s1p", "summary.txt", "settings.json", "mesh.json"):
                 if (runs[-1] / name).exists():
                     files[name] = runs[-1] / name
             if keep_fields:  # what makes the folder a saved run: the manifest, the board and the field files

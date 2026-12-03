@@ -3,12 +3,15 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cmath>
+#include <complex>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 
 #include <nlohmann/json.hpp>
 
 #include "app/cli_json.hpp"
+#include "app/results.hpp"
 #include "app/settings.hpp"
 #include "core/resources.hpp"
 #include "fdtd/sparam.hpp"
@@ -265,6 +268,101 @@ SCENARIO("A saved run folder is summarized without solving") {
       const Json j = Json::parse(cj::error("9.9.9", "bad thing"));
       requireHeader(j);
       REQUIRE(j.at("error") == "bad thing");
+    }
+  }
+}
+
+SCENARIO("A saved run lists where its reactance crosses zero, and which crossings are series resonances") {
+  GIVEN("an S11 file whose impedance is 50 + j 1e-24 (f - 2.2 GHz)(f - 2.4 GHz)(f - 2.6 GHz) ohm") {
+    const fs::path dir = fs::path(FDTD_TEST_TMP) / "run_info_resonances";
+    fs::create_directories(dir);
+    {
+      std::ofstream s(dir / "s11.s1p");
+      s << "# Hz S RI R 50\n";         // the only option line fdtd::readTouchstone takes
+      for (int i = 0; i <= 100; ++i) { // 2.0 to 3.0 GHz in 10 MHz steps; the zeros fall between points
+        const double f = 2.0e9 + 1e7 * i + 3e6;
+        const std::complex<double> z(50, 1e-24 * (f - 2.2e9) * (f - 2.4e9) * (f - 2.6e9));
+        const std::complex<double> g = (z - 50.0) / (z + 50.0);
+        s << f << " " << g.real() << " " << g.imag() << "\n";
+      }
+    }
+    const Json j = Json::parse(cj::runInfo("9.9.9", dir, false));
+    THEN("three crossings, the first and third rising (series), at the zeros of the reactance") {
+      const auto& r = j.at("s11").at("resonances");
+      REQUIRE(r.size() == 3);
+      REQUIRE(j.at("s11").at("series_resonances") == 2);
+      const double want[3] = {2.2e9, 2.4e9, 2.6e9};
+      for (std::size_t k = 0; k < 3; ++k) {
+        REQUIRE(r[k].at("freq_hz").get<double>() == Approx(want[k]).margin(2e5)); // linear over 10 MHz
+        REQUIRE(r[k].at("series") == (k != 1));
+        REQUIRE(r[k].at("r_ohm").get<double>() == Approx(50).margin(1e-6));
+      }
+    }
+  }
+}
+
+SCENARIO("A run with no resonance in its sweep is told so, and one with a resonance is not") {
+  // S11 of an impedance z(f) at 50 ohm on 2.0 to 3.0 GHz, 101 points.
+  auto sweep = [](const std::function<std::complex<double>(double)>& z) {
+    fdtd::SParam1 s;
+    for (int i = 0; i <= 100; ++i) {
+      const double f = 2.0e9 + 1e7 * i + 3e6;
+      s.frequenciesHz.push_back(f);
+      s.s11.push_back((z(f) - 50.0) / (z(f) + 50.0));
+    }
+    return s;
+  };
+  GIVEN("a series resonance at 2.44 GHz with a 50 ohm resistance (a matched antenna)") {
+    const auto s = sweep([](double f) { return std::complex<double>(50, 1e-7 * (f - 2.44e9)); });
+    THEN("nothing is said") {
+      REQUIRE(app::resonanceCheck(s).empty());
+    }
+  }
+  GIVEN("almost total reflection everywhere, with a shallow dip inside the sweep (no antenna in the model)") {
+    const auto s = sweep([](double f) {
+      return std::complex<double>(0.5 + 0.4 * std::exp(-std::pow((f - 2.5e9) / 5e7, 2)), 300);
+    });
+    const std::string c = app::resonanceCheck(s);
+    THEN("the check says nothing radiates, though the deepest point is inside the sweep") {
+      REQUIRE(c.rfind("check: no resonance in the sweep:", 0) == 0);
+      REQUIRE(c.find("almost all power returns") != std::string::npos);
+      REQUIRE(c.find("at an end of the sweep") == std::string::npos);
+    }
+  }
+  GIVEN("a capacitive load whose match improves toward the top of the sweep and never resonates (-3 dB at "
+        "the end)") {
+    const auto s = sweep([](double f) { return std::complex<double>(50, -2e11 / f + 40); });
+    const std::string c = app::resonanceCheck(s);
+    THEN("the check says the deepest point is at an end and the reactance never crosses zero") {
+      REQUIRE(c.find("at an end of the sweep") != std::string::npos);
+      REQUIRE(c.find("never crosses zero") != std::string::npos);
+    }
+  }
+  GIVEN("a run folder with only such an S11 file") {
+    const fs::path dir = fs::path(FDTD_TEST_TMP) / "run_info_check";
+    fs::create_directories(dir);
+    {
+      std::ofstream out(dir / "s11.s1p");
+      out << "# Hz S RI R 50\n";
+      for (int i = 0; i <= 100; ++i)
+        out << 2.0e9 + 1e7 * i << " 0.99 0.05\n";
+    }
+    THEN("--run-info carries the same line, and a resonant file has null") {
+      const Json j = Json::parse(cj::runInfo("9.9.9", dir, false));
+      REQUIRE(j.at("s11").at("check").get<std::string>().rfind("check: no resonance in the sweep:", 0) == 0);
+      const fs::path res = fs::path(FDTD_TEST_TMP) / "run_info_check_resonant"; // its own folder (lessons 8)
+      fs::create_directories(res);
+      {
+        std::ofstream out(res / "s11.s1p");
+        out << "# Hz S RI R 50\n";
+        for (int i = 0; i <= 100; ++i) { // a series resonance at 2.44 GHz, 50 ohm: matched there
+          const double f = 2.0e9 + 1e7 * i + 3e6;
+          const std::complex<double> z(50, 1e-7 * (f - 2.44e9)), g = (z - 50.0) / (z + 50.0);
+          out << f << " " << g.real() << " " << g.imag() << "\n";
+        }
+      }
+      const Json k = Json::parse(cj::runInfo("9.9.9", res, false));
+      REQUIRE(k.at("s11").at("check").is_null());
     }
   }
 }

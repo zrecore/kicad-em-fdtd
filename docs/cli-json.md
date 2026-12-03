@@ -52,6 +52,19 @@ The plan and the estimate, no solve (no GPU time beyond opening the device to re
 
 `backend` is `gpu` or `cpu`; `device` is empty on the CPU. `estimate` is the same rough figure the text prints (it is labeled rough in the window too). `estimate.field_bytes` (added 2026-11-27, additive) is the size of the saved field data (`fields/`) that a run with `--keep-fields` would write, from the grid and the settings alone (the files hold half-float phasors, so the figure is exact for the `.f16` files and approximate, about 0.6 MB, for the far-field table); it is absent when the solver could not work it out. Without `--keep-fields` a headless run writes none of it.
 
+`mesh` (added 2026-12-02, additive; also in the run document, and written as `mesh.json` into every run folder) is what the mesh really is where a question is asked (`src/app/mesh_report.hpp`), lengths in mm, x and y in board coordinates:
+
+```json
+"mesh": { "lines_mm": { "x": [...], "y": [...], "z": [...] },
+  "regions": [ { "origin": "port", "box_mm": [x0, y0, x1, y1], "cell_mm": 0.12,
+                 "x": { "cells": 72, "largest_mm": 0.159, "smallest_mm": 0.075 }, "y": { ... } } ],
+  "ports": [ { "name": "FEED", "lumped": false, "at_mm": [x, y, z], "cell_mm": [dx, dy, dz], "edges": 22 } ],
+  "bridges": [ { "item": 40, "label": "shape 40 on F.Cu", "joined_to": 225, "joined_label": "...",
+                 "contact": 225, "at_mm": [x, y], "nodes": 16, "extent_mm": 51.9, "direct": true } ] }
+```
+
+`regions` are the refinement boxes in the order the mesh got them; `origin` says what asked for each (`port`: the box around a port, `refine_port_reach_mm`; `copper_edge`: `refine_copper_edges_mm`; `user`: `--refine`, `--refine-gaps` and the window's saved boxes; `extra`: a caller of `app::prepare`). Their `cells`, `largest_mm` and `smallest_mm` count the cells whose centre lies in the box: a box can hold cells larger than it asks for where copper edges were snapped. `bridges` is every bridge the `CHECK bridge` notes count, in their order (the notes show the first three). `scripts/mesh_compare.py show|diff` reads a run folder, a `mesh.json` or this document.
+
 ## `emfdtd SNAPSHOT.json [options] --json` (a headless run)
 
 The same document with `"mode": "run"` and:
@@ -64,6 +77,8 @@ The same document with `"mode": "run"` and:
 ```
 
 `fields` (added 2026-11-27, additive) is `null` unless the run was given `--keep-fields`; then it is `{"kept": true|false, "bytes": N, "note": "..."}`: `bytes` is the size of `fields/` and `note` says why nothing was kept (for example a resumed run, `docs/checkpoint.md`), empty otherwise.
+
+`s11_check` (added 2026-12-02, additive) is `null`, or the line `check: no resonance in the sweep: ...` (docs/sanity-checks.md) when nothing in the model resonates in the sweep; it is never one of `notes` and never changes `complete`.
 
 `complete` is false if the step limit cut the run short, it was stopped, or the port saw no voltage: S11 is then incomplete or means nothing, and the last of `notes` says which. `--run-info` gives it too, and null for a run whose summary does not say (builds before 2026-11-30, whose runs ended too early without knowing it). `gpu_bytes_allocated` is the most kernel-bound buffer memory (the VRAM copy of every solver and accumulator buffer; staging copies and the driver's own overhead excluded) alive at once during the run, counted in `vkcore`; `null` on the CPU. It is the figure to set against `estimate.memory_bytes` (see `docs/trust.md`). `best_match` is `null` if the run produced no S11. `best_match` is the deepest point of the sweep; it is not a resonance estimate (the sweep resolution limits it; see `--run-info` and `scripts/antenna/subbin.py`).
 
@@ -87,6 +102,7 @@ Summarizes a saved run folder without solving, with no GPU and no window. The fo
 
 - Missing pieces are `null`: a folder with only `s11.s1p` still works. A folder with neither `summary.txt` nor `s11.s1p` is an error.
 - `table` appears only with `--s11`.
+- `resonances` (added 2026-12-02, additive) lists every zero crossing of the reactance, Z from S11 at the file's reference, interpolated linearly between points as `scripts/antenna/match.py` does: `{ "freq_hz", "r_ohm", "series" }`, `series` true where the reactance rises from - to + (a series resonance). `series_resonances` counts those: more than one near the band makes "the" resonance ambiguous. `check` is the same post-run line as the run's `s11_check`, computed from the file, or `null`.
 - `best` is the deepest S11 point on the sweep grid. `band_10db` is the stretch around it that stays at or below -10 dB, with edges interpolated linearly in dB (`null` if the dip never reaches -10 dB). For the series resonance to better than one sweep bin use the reactance zero crossing (`scripts/antenna/subbin.py`).
 - Older runs wrote `dt` and no band lines in `summary.txt`; both wordings are read.
 

@@ -168,6 +168,7 @@ struct RunPlan {
   double airGrowth;                                       // air cell growth ratio next to the board, 1: even
   double lateralGrowth;       // lateral cell growth ratio away from refinement boxes
   bool hardCellLimit = false; // no lateral cell larger than its box or the coarse size, snapped or not
+  double portReach = 0;       // metres the fine box reaches out from each port; 0: two coarse cells
   bool copperSlab = false;    // copper layers with a thickness fill cells of it
   std::size_t pmlCells, maxSteps, sampleEvery;
   double courant, decay;

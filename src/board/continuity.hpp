@@ -49,7 +49,8 @@ struct MeshCopper {
 // pads are not followed, so the copper behind an IC counts). At most three lines of a kind, the highest
 // ranked first, the last one counting the rest. A check that cannot run says so: silence means checked and
 // clean.
+// `bridges`, when given, receives every bridge the notes count, highest rank first, not only the shown ones.
 std::vector<std::string> continuityNotes(const Snapshot& s, const Selection& sel, const ContinuityPlan& plan,
-                                         const MeshCopper& mesh);
+                                         const MeshCopper& mesh, std::vector<MeshBridge>* bridges = nullptr);
 
 } // namespace board

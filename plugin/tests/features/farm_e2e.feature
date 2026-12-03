@@ -8,7 +8,7 @@ Feature: Jobs travel from a client through the coordinator to a worker's GPU and
   Scenario: A job runs on the worker and its results come back
     When "alice" submits a job with the setting mesh_preset "medium"
     Then the job finishes
-    And the results hold s11.s1p, summary.txt and settings.json and the run log
+    And the results hold s11.s1p, summary.txt, settings.json, mesh.json and the run log
     And the summary names the worker's device and the settings file shows mesh_preset=medium
     And the worker's job folder is gone
 

@@ -10,7 +10,7 @@ Feature: A job brings back its field data only when asked
   Scenario: A job without the request returns exactly what it always did
     When "alice" submits a job with the setting mesh_preset "medium"
     Then the job finishes
-    And the results hold s11.s1p, summary.txt and settings.json and the run log
+    And the results hold s11.s1p, summary.txt, settings.json, mesh.json and the run log
 
   Scenario: A job that asks for its fields gets them back in a folder that is a saved run
     When "alice" submits a job that asks to keep its fields

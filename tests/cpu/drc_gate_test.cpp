@@ -49,7 +49,7 @@ drc::Report done(const std::vector<drc::Finding>& findings) {
 }
 
 // How many of the lines contain a text.
-long with(const std::vector<std::string>& lines, const std::string& text) {
+std::ptrdiff_t with(const std::vector<std::string>& lines, const std::string& text) {
   return std::ranges::count_if(lines, [&](const auto& l) { return l.find(text) != std::string::npos; });
 }
 

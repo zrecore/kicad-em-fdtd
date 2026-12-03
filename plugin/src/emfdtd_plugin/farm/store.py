@@ -6,7 +6,8 @@ import shutil
 from . import config
 
 JOB_ID = re.compile(r"^[0-9a-f]{32}$")
-RESULT_NAMES = ("s11.s1p", "summary.txt", "settings.json", "run.log")
+# mesh.json: the solver's mesh report (2026-12-02), which a series compares line by line with its gate
+RESULT_NAMES = ("s11.s1p", "summary.txt", "settings.json", "run.log", "mesh.json")
 # a --keep-fields job also returns what makes the folder a saved run: the manifest, the board, and the field
 # files, flattened (a blob name is a plain file name): fields.NAME stands for fields/NAME
 FIELD_RESULT_NAMES = ("run.json", "board.json")

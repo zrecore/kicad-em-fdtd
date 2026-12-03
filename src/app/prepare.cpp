@@ -145,8 +145,8 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
              {}};
   const RunPlan& plan = p.plan;
 
-  std::vector<board::RefineBox> refine =
-      board::refineAroundPorts(snapshot, plan.fineCell, 2 * plan.coarseCell);
+  std::vector<board::RefineBox> refine = board::refineAroundPorts(
+      snapshot, plan.fineCell, plan.portReach > 0 ? plan.portReach : 2 * plan.coarseCell);
   std::vector<std::string> endNotes;
   const double endCell = settings.number("refine_copper_edges_mm");
   const auto ends = board::suggestCopperEnds(snapshot, selection, endCell > 0 ? endCell : 0.12);
@@ -169,9 +169,15 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
                          "refine_copper_edges_mm found no open copper end to refine for it: an antenna drawn "
                          "into the pour keeps the coarse cell at its edges (add a --refine box there if its "
                          "tips matter).");
+  const std::size_t automatic = refine.size(), ported = refine.size() - (endCell > 0 ? ends.size() : 0);
   refine.insert(refine.end(), extraRefine.begin(), extraRefine.end());
   refine.insert(refine.end(), selection.refine.begin(),
                 selection.refine.end()); // the user's switched-on boxes
+  for (std::size_t n = 0; n < refine.size(); ++n)
+    p.refine.push_back({refine[n], n < ported                           ? "port"
+                                   : n < automatic                      ? "copper_edge"
+                                   : n < automatic + extraRefine.size() ? "extra"
+                                                                        : "user"});
   // The absorbing layer sits outside the free space, so the margin is not eaten by it.
   const double shortest =
       fdtd::units::kSpeedOfLight / plan.bandHz[1]; // the wavelength in air at the top of the band
@@ -190,7 +196,8 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
       .hardCellLimit = plan.hardCellLimit,
       .checks = {.minExtent = settings.number("check_piece_wavelengths") * shortest,
                  .floatExtent = settings.number("check_float_wavelengths") * shortest,
-                 .floatReach = settings.number("check_float_reach_wavelengths") * shortest}};
+                 .floatReach = settings.number("check_float_reach_wavelengths") * shortest,
+                 .shown = static_cast<std::size_t>(settings.number("check_lines_per_kind"))}};
   board::Selection withBodies = selection;
   if (withBodies.defaultBody.kind == board::BodyKind::Ignore) { // the settings give the default treatment
     const std::string mode = settings.text("component_bodies");

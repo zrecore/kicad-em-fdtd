@@ -1,5 +1,6 @@
 #include "app/cli_json.hpp"
 
+#include "app/mesh_report.hpp"
 #include "app/results.hpp"
 
 #include <algorithm>
@@ -62,6 +63,8 @@ Json facts(const RunFacts& f) {
   j["device"] = f.device;
   j["changed_settings"] = f.changedSettings;
   j["notes"] = f.notes;
+  if (!f.mesh.empty())
+    j["mesh"] = Json::parse(f.mesh);
   return j;
 }
 
@@ -117,6 +120,31 @@ Json s11Info(const fs::path& file, bool withTable) {
   } else {
     j["band_10db"] = nullptr;
   }
+  // Where the reactance crosses zero, as scripts/antenna/match.py's `resonances` finds them (linear between
+  // points, Z from S11 at the file's reference): a series resonance rises from - to +. More than one series
+  // crossing near the band went unnoticed in a run of the removal series until its numbers were read
+  // (docs/lessons.md; out/validation/removal-20261201, h11_c60).
+  Json res = Json::array();
+  std::size_t series = 0;
+  auto z = [&](std::size_t i) {
+    const std::complex<double> g(p.s11[i].real(), p.s11[i].imag());
+    return p.referenceOhm * (1.0 + g) / (1.0 - g);
+  };
+  for (std::size_t i = 0; i + 1 < n; ++i) {
+    const std::complex<double> a = z(i), b = z(i + 1);
+    if (a.imag() == 0 || a.imag() * b.imag() < 0) {
+      const double t = b.imag() == a.imag() ? 0.0 : -a.imag() / (b.imag() - a.imag());
+      const bool rising = b.imag() > a.imag();
+      series += rising;
+      res.push_back({{"freq_hz", p.frequenciesHz[i] + t * (p.frequenciesHz[i + 1] - p.frequenciesHz[i])},
+                     {"r_ohm", a.real() + t * (b.real() - a.real())},
+                     {"series", rising}});
+    }
+  }
+  j["resonances"] = std::move(res);
+  const std::string check = resonanceCheck(p);
+  j["check"] = check.empty() ? Json(nullptr) : Json(check);
+  j["series_resonances"] = series;
   if (withTable) {
     Json table = Json::array();
     for (std::size_t i = 0; i < n; ++i)
@@ -208,6 +236,7 @@ RunFacts runFacts(const Settings& settings, const Prepared& prepared, const Esti
   f.changedSettings = settings.modifiedKeys();
   f.notes = prepared.model.notes;
   f.notes.insert(f.notes.end(), extraNotes.begin(), extraNotes.end());
+  f.mesh = meshReport(prepared);
   return f;
 }
 
@@ -232,6 +261,7 @@ std::string run(const std::string& version, const RunFacts& f, const RunOutcome&
   else
     j["best_match"] = nullptr;
   j["exit_status"] = o.exitStatus;
+  j["s11_check"] = o.s11Check.empty() ? Json(nullptr) : Json(o.s11Check); // never in `notes` (their contract)
   j["complete"] = o.warning.empty();
   if (!o.warning.empty())
     j["notes"].push_back(o.warning);

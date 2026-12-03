@@ -29,7 +29,7 @@ for d in plain kept ck js; do mkdir -p "$T/$d"; write_board "$T/$d"; done
 # 1. Without the flag: the files a headless run has always written, and nothing else.
 "$BIN" "$T/plain/snap.json" $FLAGS > "$T/plain.out" 2>&1 || fail "the plain run failed: $(tail -3 "$T/plain.out")"
 PLAIN=$(ls -d "$T"/plain/em-fdtd/results/run-*)
-[ "$(ls "$PLAIN" | tr '\n' ' ')" = "board.json s11.s1p settings.json summary.txt " ] ||
+[ "$(ls "$PLAIN" | tr '\n' ' ')" = "board.json mesh.json s11.s1p settings.json summary.txt " ] ||
   fail "a run without --keep-fields wrote: $(ls "$PLAIN" | tr '\n' ' ')"
 grep -q "fields" "$PLAIN/summary.txt" && fail "a run without --keep-fields mentions fields in summary.txt"
 

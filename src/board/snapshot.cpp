@@ -105,10 +105,15 @@ Snapshot parseSnapshot(std::string_view textIn) {
         if (comp.bodyHeight < 0)
           throw SnapshotError("component '" + comp.ref + "': body height must not be negative");
       }
+      // A pad with neither a number nor a net is a paste or aperture opening of the footprint: KiCad cannot
+      // connect it. Kept, it made every 0402 part of a real board a four-pad part, so its value was not
+      // modelled and the part stood open, a 0 ohm link in an antenna feed among them (2026-12-02,
+      // out/validation/sanity-radiator-20261202).
       if (c.contains("pads"))
         for (const Json& p : c.at("pads"))
-          comp.pads.push_back({text(p, "number"), text(p, "net"), require(p, "x").get<double>(),
-                               require(p, "y").get<double>()});
+          if (!text(p, "number").empty() || !text(p, "net").empty())
+            comp.pads.push_back({text(p, "number"), text(p, "net"), require(p, "x").get<double>(),
+                                 require(p, "y").get<double>()});
       if (c.contains("attributes")) {
         comp.dnp = c.at("attributes").value("dnp", false);
         comp.mounting = text(c.at("attributes"), "mounting");

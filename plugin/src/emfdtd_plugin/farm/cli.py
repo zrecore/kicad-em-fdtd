@@ -440,6 +440,14 @@ def _args_from_agent(args):
     return ns
 
 
+def _agent_solver():
+    """The solver path agent.json names now (validated as `agent configure` does); raises if unreadable."""
+    cfg = agent.load()
+    if cfg is None:
+        raise RuntimeError("no agent configuration")
+    return agent.validate(cfg)["solver"]
+
+
 def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when next touched)
     cmd = args.cmd
     if cmd in ("init", "invite", "serve", "members", "revoke"):
@@ -611,6 +619,7 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             Path(args.work) if args.work else config.home() / "work", args.device, args.lock_command,
             caps=caps, no_lock=args.no_lock, turn_from_coordinator=args.turn_from_coordinator,
             watchdog_s=args.watchdog, status_file=agent.status_file(),
+            solver_source=_agent_solver if args.from_agent else None,
         )  # fmt: skip
         try:
             w.recorded_devices()  # fail now, with the way to fix it, not as a traceback after connecting

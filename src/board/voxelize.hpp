@@ -59,6 +59,7 @@ struct ContinuityPlan {
       0; // breaks, bridges and layout breaks: pieces at least this long (0: those checks are off)
   double floatExtent = 0; // floating copper: pieces at least this long (0: off)
   double floatReach = 0;  // floating copper: within this distance of a port
+  std::size_t shown = 3;  // lines of one kind before "and N more"; 0: all (the cross-check reads them all)
 };
 
 struct GridPlan {                     // metres
@@ -98,6 +99,21 @@ struct PortPlan {
   bool lumped = false; // a resistor or capacitor part across a gap: a passive load, never the driven port
 };
 
+// One place where the mesh joins copper that is apart on the board: every one the "CHECK bridge" notes
+// count, of which the notes show only the first three (docs/lessons.md 30: a cut list read as whole). Items
+// are numbered as CopperTag::item: shapes first, then vias.
+struct MeshBridge {
+  std::size_t item = 0;           // the largest shape of the copper that the mesh joins to another conductor
+  std::size_t joinedTo = 0;       // the largest shape of the conductor it is joined to
+  std::size_t contact = 0;        // the item it touches at the contact nearest to a port
+  std::string label, joinedLabel; // the net and layer of each, or "shape N" on a board without nets
+  double x = 0, y = 0;            // the contact, board coordinates, metres
+  std::size_t nodes = 0;          // grid nodes where the two touch
+  double extent = 0;              // metres: how far the joined copper reaches
+  bool direct = true;             // false: joined through other copper
+  double rank = 0;                // the notes' order: size over distance to the nearest port
+};
+
 struct Model {
   fdtd::Grid grid;
   std::vector<fdtd::Material> materials; // id 0 is air
@@ -107,6 +123,7 @@ struct Model {
   std::vector<std::string> notes;           // what was left out or simplified, for the run summary
   std::vector<std::size_t> copperPlaneNode; // z node index of each stackup entry (copper only, else 0)
   double originX = 0, originY = 0;          // board coordinates of grid node (0, 0)
+  std::vector<MeshBridge> bridges;          // all of them, highest rank first (empty: checks off or none)
 };
 
 // centreFrequencyHz sets the conductivity that represents dielectric loss tangent.
