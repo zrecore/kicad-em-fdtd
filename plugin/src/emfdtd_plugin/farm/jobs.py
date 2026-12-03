@@ -4,6 +4,8 @@ a fixed binary, allow-listed settings, nothing that reaches outside the job dire
 import math
 import re
 
+from . import preflight
+
 TIERS = ("essential", "common", "advanced", "expert")
 DENIED_SETTINGS = {"backend"}  # the worker always forces the GPU backend
 SAFE_WORD = re.compile(r"^[A-Za-z0-9_.+:-]{1,64}$")
@@ -76,6 +78,7 @@ def validate(spec, tiers, limits):  # noqa: C901  (complexity ratchet: split whe
     if not isinstance(spec, dict):
         raise JobError("a job must be an object")
     known = {"profile", "sets", "geoms", "refine", "parts", "bodies", "nets", "ground_nets", "keep_fields"}
+    known.add("fingerprint")  # the submitter's dry-run grid, for a worker that checks it (preflight.py)
     known |= set(SCHEDULING_HINTS)
     extra = set(spec) - known
     if extra:
@@ -129,6 +132,11 @@ def validate(spec, tiers, limits):  # noqa: C901  (complexity ratchet: split whe
             raise JobError("keep_fields must be true or false")
         if spec["keep_fields"]:  # false is the default and is not recorded: a job without it is unchanged
             out["keep_fields"] = True
+    if "fingerprint" in spec:
+        try:
+            out["fingerprint"] = preflight.validate(spec["fingerprint"])
+        except ValueError as e:
+            raise JobError(str(e)) from None
     if "estimate" in spec:
         out["estimate"] = _estimate(spec["estimate"])
     if "pin" in spec:
@@ -176,17 +184,20 @@ def _estimate(value):
     return out
 
 
-def worker_spec(spec):
-    """The job as the worker gets it: without the hints only the scheduler reads."""
-    return {k: v for k, v in spec.items() if k not in SCHEDULING_HINTS}
+def worker_spec(spec, features=()):
+    """The job as the worker gets it: without the hints only the scheduler reads, and without the fingerprint
+    unless the worker said it checks one (`features: ["fingerprint"]`: an older worker refuses a field it
+    does not
+    know)."""
+    drop = set(SCHEDULING_HINTS) | (set() if "fingerprint" in features else {"fingerprint"})
+    return {k: v for k, v in spec.items() if k not in drop}
 
 
-def build_argv(solver, snapshot, job, project_dir, device, checkpoint=None):
-    """The full command line. Every element is its own argv entry (no shell). The job is validated first.
-    `checkpoint` is (folder, seconds between checkpoints, resume?) chosen by the worker, never by the job."""
-    if not DEVICE.match(str(device)):
-        raise JobError("the device selector is not allowed")
-    argv = [solver, str(snapshot)]
+def model_args(job):
+    """The model's flags of a validated job: the one list both the submitter's dry run and the worker's run
+    use,
+    so the two build the same model (the GPU, project and checkpoint flags are each caller's own)."""
+    argv = []
     if "profile" in job:
         argv += ["--profile", job["profile"]]
     for k, v in sorted(job["sets"].items()):
@@ -203,6 +214,15 @@ def build_argv(solver, snapshot, job, project_dir, device, checkpoint=None):
         argv += ["--nets", ",".join(job["nets"])]
     if job["ground_nets"]:
         argv += ["--ground-nets", ",".join(job["ground_nets"])]
+    return argv
+
+
+def build_argv(solver, snapshot, job, project_dir, device, checkpoint=None):
+    """The full command line. Every element is its own argv entry (no shell). The job is validated first.
+    `checkpoint` is (folder, seconds between checkpoints, resume?) chosen by the worker, never by the job."""
+    if not DEVICE.match(str(device)):
+        raise JobError("the device selector is not allowed")
+    argv = [solver, str(snapshot)] + model_args(job)
     if job.get("keep_fields"):
         argv.append("--keep-fields")
     argv += ["--gpu", "--device", str(device), "--project-dir", str(project_dir)]

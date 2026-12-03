@@ -52,7 +52,7 @@ The plan and the estimate, no solve (no GPU time beyond opening the device to re
 
 `backend` is `gpu` or `cpu`; `device` is empty on the CPU. `estimate` is the same rough figure the text prints (it is labeled rough in the window too). `estimate.field_bytes` (added 2026-11-27, additive) is the size of the saved field data (`fields/`) that a run with `--keep-fields` would write, from the grid and the settings alone (the files hold half-float phasors, so the figure is exact for the `.f16` files and approximate, about 0.6 MB, for the far-field table); it is absent when the solver could not work it out. Without `--keep-fields` a headless run writes none of it.
 
-`mesh` (added 2026-12-02, additive; also in the run document, and written as `mesh.json` into every run folder) is what the mesh really is where a question is asked (`src/app/mesh_report.hpp`), lengths in mm, x and y in board coordinates:
+`mesh` (added 2026-12-02, additive; also in the run document, and written as `mesh.json` into every run folder, before the solve and before the `results:` line, so a farm worker can compare it with the submitter's dry run, docs/farm.md) is what the mesh really is where a question is asked (`src/app/mesh_report.hpp`), lengths in mm, x and y in board coordinates:
 
 ```json
 "mesh": { "lines_mm": { "x": [...], "y": [...], "z": [...] },

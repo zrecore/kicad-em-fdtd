@@ -5,6 +5,12 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (farm preflight, 2026-12-03)
+- `emfdtd-farm submit` prints the local dry run's notes on stderr (the findings `--strict` refuses marked), warns when that dry run's solver is not the current clean build, and `--strict` refuses such a job before sending it; `--json` adds `notes` and `strict` (additive).
+- A job carries its dry run's grid (`fingerprint`); a worker that says it checks one compares the real run's grid line and mesh report with it as soon as the solver has made them, and stops and fails a run whose model differs before it solves (docs/farm.md, "Before a job runs").
+- The solver writes `mesh.json` before the solve (it was written at the end), so the worker can read it.
+- A component body's `offset` may be negative: it reaches below the board surface into cutouts and past the board edge, never into the board (a connector block in an edge notch); a coax made of bodies can leave the grid through the CPML, which terminates it.
+
 ### Added (troubleshooting tools, 2026-12-02)
 - Every run folder has `mesh.json`, and the dry-run and run JSON a `mesh` member (additive): the grid lines in board coordinates, each refinement box with what asked for it (`port`, `copper_edge`, `user`, `extra`) and the cells it actually got, the cell at each port, and every place the mesh joins copper that is apart on the board (the `CHECK bridge` notes show three). `scripts/mesh_compare.py show|diff` reads it.
 - Setting `refine_port_reach_mm` (Mesh, advanced): how far the port's fine box reaches; 0, the default, keeps two coarse cells (grids unchanged), so the region around the feed no longer has to shrink with the coarse cell.

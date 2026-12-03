@@ -96,6 +96,25 @@ if stub.get("reject"):
     print("emfdtd: unknown setting", file=sys.stderr, flush=True)
     sys.exit(7)
 print("backend: GPU (Stub)", flush=True)
+# The real solver's preamble (apps/emfdtd/main.cpp): the grid line, then the mesh report in the run folder, then
+# "results: DIR", then the solve. stub "grid": [nx, ny, nz] and "dt_ps" set the grid line ("no_grid": none),
+# "mesh_lines": {"x": [...], ...} the mesh report; "preamble_wait" s pass before the solve, which first touches
+# "solve_marker" (a file), so a test can tell whether the solve was reached.
+project = opts["--project-dir"][0]
+run = os.path.join(project, "em-fdtd", "results", "run-20260101-000000")
+os.makedirs(run, exist_ok=True)
+if not stub.get("no_grid"):
+    g = stub.get("grid", [2, 1, 1])
+    print(
+        f"grid {g[0]} x {g[1]} x {g[2]} = 0.00 M cells, smallest cell 1 mm, time step {stub.get('dt_ps', 1.03)} ps",
+        flush=True,
+    )
+    lines = stub.get("mesh_lines", {"x": [0, 1, 2], "y": [0, 1], "z": [0, 1]})
+    open(os.path.join(run, "mesh.json"), "w").write(json.dumps({"lines_mm": lines}) + "\n")
+print(f"results: {run}", flush=True)
+time.sleep(float(stub.get("preamble_wait", 0.0)))
+if stub.get("solve_marker"):
+    open(stub["solve_marker"], "w").write("reached\n")
 pid_file = stub.get("pid_file")
 if pid_file:
     open(pid_file, "w").write(str(os.getpid()))
@@ -167,11 +186,7 @@ if stub.get("crash"):
     sys.exit(3)
 if stub.get("hang"):
     time.sleep(600)
-project = opts["--project-dir"][0]
-run = os.path.join(project, "em-fdtd", "results", "run-20260101-000000")
-os.makedirs(run, exist_ok=True)
 open(os.path.join(run, "s11.s1p"), "w").write("# Hz S RI R 50\n2.4e9 -0.1 0.0\n")
-open(os.path.join(run, "mesh.json"), "w").write('{"lines_mm": {"x": [0, 1], "y": [0, 1], "z": [0, 1]}}\n')
 open(os.path.join(run, "summary.txt"), "w").write(
     "device "
     + opts["--device"][0]

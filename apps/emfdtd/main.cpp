@@ -1122,6 +1122,9 @@ int main(int argc, char** argv) {
     }
     if (runDir.empty())
       runDir = paths.newRunDir(app::timestamp());
+    // The mesh report goes in before the solve, and before the results line: a farm worker reads it when that
+    // line appears and stops a run whose grid is not the one the submitter's dry run gave (docs/farm.md).
+    app::writeMeshReport(runDir, prepared);
     std::printf("results: %s\n", runDir.string().c_str());
 
     // Animation: accumulate Ez on a plane mid-way between the outer copper layers at 25 frequencies in the
@@ -1301,7 +1304,6 @@ int main(int argc, char** argv) {
         out, r.s, "kicad-em-fdtd S11, board " + snap.boardName + ", profile " + settings.text("profile"));
     std::ofstream(runDir / "settings.json") << settings.toJson();
     app::writeText(runDir / "board.json", snapshotText);
-    app::writeMeshReport(runDir, prepared);
     {
       std::ofstream sum(runDir / "summary.txt");
       sum << "kicad-em-fdtd run summary\nboard: " << snap.boardName

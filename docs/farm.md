@@ -406,11 +406,46 @@ paused at step 91200 on mac-m1 (ceiling reached); resume with: emfdtd-farm resum
 
 Not covered: moving a checkpoint to another machine or device, jobs with animation views (those are not farmed), sweeps (each point is its own job and pauses on its own).
 
+## Before a job runs: the submitter's dry run and the worker's model check
+
+**The submitter (its own CPU).** `submit` already asks the local solver for a dry run (`--cpu --dry-run --json`,
+for the estimate below). It now also prints that dry run's notes on stderr, the ones `--strict` refuses marked `!`,
+and warns when the local solver is not the current clean build (`warning: the dry run's solver is not the current
+clean build: ...`: a dirty build always, a stale one where this checkout can tell). `--strict` refuses the job,
+sending nothing, when there is such a finding or such a solver. The findings it refuses are one list,
+`STRICT` in `plugin/src/emfdtd_plugin/farm/preflight.py`: a body that covers no cell, copper of two nets the grid
+joins, a via that lands on another net, `CHECK bridge`, `CHECK break`, `CHECK floating`, `WARNING: CHECK layout
+break`, and a port whose terminals are joined by copper. Not on it: `WARNING: CHECK antenna not in the model`
+(every board fed through a connector gets it, since the connector stands across the port), `CHECK not done`, and
+refinement notes. The list is tested on the real solver's dry runs of two generic boards
+(`plugin/tests/data/`). `--strict` needs the dry run, so it refuses `--no-estimate`. stdout is unchanged (a job id
+per line; with `--json` one document, which now also has `notes` and `strict`).
+
+**The fingerprint.** A single job (not a sweep, whose points each have their own grid; not one sent with
+`--allow-old-solver` or `--no-estimate`) carries the dry run's model: the cell counts, the time step and every grid
+line (job field `fingerprint`, about 6 KB for a 7 M cell grid). The coordinator passes it only to a worker that
+says `features: ["fingerprint"]` in its hello; an older worker gets the job without it (it would refuse a field it
+does not know).
+
+**The worker (no extra preparation).** A worker does not run a dry run of its own: a model's preparation is CPU
+work but long (230 s of a 737 s job on the Windows box), and a worker whose GPU turn the coordinator holds would
+hold it through a second preparation. It reads the real run instead. The solver prints `grid NX x NY x NZ ...
+time step T ps` once the model is made, then writes the run's `mesh.json` and prints `results: DIR`, and only then
+solves. The worker compares the grid line with the fingerprint (cell counts exactly, the time step to the printed
+3 digits) and the mesh report line by line (to 0.15 um: the report rounds to 0.1 um and two builds may round a
+line either way). A difference stops the solver at once and fails the job, not to be retried, with the reason:
+`the model here differs from the submitter's dry run: grid 250 x 135 x 55 (submitter) against 250 x 135 x 56
+(here)`, or the first line that differs. A run that matches gets a line in its `run.log` saying what was compared;
+one whose solver printed no grid line is not failed and its `run.log` says `not compared`. What it catches: a
+worker's solver that builds a different model from the submitter's (another build, settings it does not know, a
+different snapshot reader). What it does not: a difference in the solve itself (the kernels, the stop rule): that
+is what `Is the solver the right build?` below is for.
+
 ## Jobs that would not fit
 
 Every worker has a longest-job ceiling (its agent's `--max-minutes`, lowered further by the coordinator's policy and gates). A job that outruns it is killed and fails, and the time already spent is lost: there is no checkpoint to resume from. To avoid that, `submit` sizes the job first and the scheduler places it only where it fits.
 
-- **The estimate.** `submit` runs the local solver's dry run on the CPU (`emfdtd --cpu --dry-run --json`, in a scratch folder of its own, no GPU turn) for the cell count and the number of steps the solver expects (`src/sim/ring_down.hpp`), and sends `estimate: {cells, steps}` with the job. A sweep uses its first point. `--no-estimate` skips the dry run; if the dry run cannot run, the job goes without an estimate (a note on stderr) and is placed as before.
+- **The estimate.** (The same dry run gives the notes and the fingerprint: "Before a job runs" above.) `submit` runs the local solver's dry run on the CPU (`emfdtd --cpu --dry-run --json`, in a scratch folder of its own, no GPU turn) for the cell count and the number of steps the solver expects (`src/sim/ring_down.hpp`), and sends `estimate: {cells, steps}` with the job. A sweep uses its first point. `--no-estimate` skips the dry run; if the dry run cannot run, the job goes without an estimate (a note on stderr) and is placed as before.
 - **The ceilings.** A worker tells the coordinator its own ceiling when it connects; the coordinator takes the smallest of that, the policy's `max_minutes` for the worker and a gate's cap. An older worker that does not say is judged by the last two and, after its first time-limit failure, by the limit it hit.
 - **Placement.** Expected seconds on a device are cells x steps / measured speed x 1.25. A device is skipped when that exceeds its worker's ceiling; a device with no measured speed is judged at the slowest speed measured anywhere (if none is measured, nothing is skipped). Among devices that fit, the fastest idle one is chosen as before.
 - **Waiting.** A job that fits nowhere right now stays queued and says why in `queue`: `waiting for mac-m1 (busy)`, or `needs about 49 min; the online workers allow 45 (win-egpu) and 45 (mac-m1)` when every online ceiling is too low (raise one with `emfdtd-farm agent configure --max-minutes N` on that machine, or connect a worker that allows more; the reason updates by itself).

@@ -694,7 +694,8 @@ class Coordinator:
                 "job": job.id,
                 "lease": job.lease,
                 "expires": job.deadline,
-                "spec": jobs.worker_spec(job.spec),  # an older worker refuses fields it does not know
+                # an older worker refuses fields it does not know: the fingerprint only to one that checks it
+                "spec": jobs.worker_spec(job.spec, sess.features),
                 "device": device,
                 "input_sha256": job.input_sha256,
                 "input_bytes": job.input_bytes,

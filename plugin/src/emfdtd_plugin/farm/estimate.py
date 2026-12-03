@@ -21,30 +21,14 @@ DRY_RUN_TIMEOUT_S = 180.0
 
 
 def _model_args(spec):
-    """The model's flags from a job spec (what the worker builds too, minus the GPU and project flags)."""
-    argv = []
-    if "profile" in spec:
-        argv += ["--profile", spec["profile"]]
-    for k, v in sorted(spec.get("sets", {}).items()):
-        argv += ["--set", f"{k}={v}"]
-    for k, v in sorted(spec.get("geoms", {}).items()):
-        argv += ["--geom", f"{k}={v}"]
-    for box in spec.get("refine", []):
-        argv += ["--refine"] + [f"{x:g}" for x in box]
-    for r, t in sorted(spec.get("parts", {}).items()):
-        argv += ["--part", f"{r}={t}"]
-    for r, t in sorted(spec.get("bodies", {}).items()):
-        argv += ["--body", f"{r}={t}"]
-    if spec.get("nets"):
-        argv += ["--nets", ",".join(spec["nets"])]
-    if spec.get("ground_nets"):
-        argv += ["--ground-nets", ",".join(spec["ground_nets"])]
-    return argv
+    """The model's flags from a job spec: jobs.model_args of the validated job, the worker's own list."""
+    return jobs.model_args(jobs.validate(spec, None, {"max_steps": 10**9, "max_tier": "expert"}))
 
 
-def estimate_job(solver, snapshot, spec, timeout=DRY_RUN_TIMEOUT_S):
-    """(estimate, why): {"cells", "steps", "bound_steps", "memory_bytes"} for the job, or (None, why not).
-    Never raises: a job with no estimate is simply placed as before."""
+def dry_run(solver, snapshot, spec, timeout=DRY_RUN_TIMEOUT_S):
+    """(document, why): the solver's dry run of the job as a dict (`--cpu --dry-run --json`, in a scratch
+    project
+    folder), or (None, why not). Never raises."""
     try:
         jobs.validate(spec, None, {"max_steps": 10**9, "max_tier": "expert"})
     except jobs.JobError as e:
@@ -64,6 +48,17 @@ def estimate_job(solver, snapshot, spec, timeout=DRY_RUN_TIMEOUT_S):
         return None, f"the solver's dry run failed: {tail[0][:160]}"
     try:
         doc = json.loads(done.stdout)
+    except ValueError:
+        return None, "the solver's dry run did not print the expected JSON"
+    if not isinstance(doc, dict):
+        return None, "the solver's dry run did not print the expected JSON"
+    return doc, ""
+
+
+def estimate_from(doc):
+    """(estimate, why): {"cells", "steps", "bound_steps", "memory_bytes"?, "field_bytes"?} from a dry run's
+    document, or (None, why not)."""
+    try:
         cells = float(doc["grid"]["cell_count"])
         bound = float(doc["estimate"]["steps"])
     except (ValueError, KeyError, TypeError):
@@ -78,6 +73,14 @@ def estimate_job(solver, snapshot, spec, timeout=DRY_RUN_TIMEOUT_S):
     if isinstance(fields, (int, float)) and not isinstance(fields, bool) and fields > 0:
         est["field_bytes"] = float(fields)
     return est, ""
+
+
+def estimate_job(solver, snapshot, spec, timeout=DRY_RUN_TIMEOUT_S):
+    """(estimate, why) for the job, or (None, why not). Never raises: a job with no estimate is simply placed
+    as
+    before."""
+    doc, why = dry_run(solver, snapshot, spec, timeout)
+    return estimate_from(doc) if doc is not None else (None, why)
 
 
 def default_solver():

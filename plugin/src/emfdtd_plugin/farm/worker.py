@@ -17,7 +17,7 @@ import statistics
 import time
 from pathlib import Path
 
-from . import jobs, pki, policy, procs, protocol, solver_rev, store
+from . import jobs, pki, policy, preflight, procs, protocol, solver_rev, store
 
 DEVICE_LINE = re.compile(
     r"^(?P<index>\d+|-)\s{2}(?P<name>.+?)\s{2}uuid (?P<uuid>[0-9a-f]*)\s{2}(?P<kind>\S+)\s{2}"
@@ -134,6 +134,7 @@ class Worker:
         status_file=None,
         checkpoint_wait_s=CHECKPOINT_WAIT_S,
         checkpoint=True,
+        fingerprint_check=True,
         solver_source=None,
     ):
         modes = [bool(lock_command), bool(no_lock), bool(turn_from_coordinator)]
@@ -185,6 +186,8 @@ class Worker:
         self.checkpoint_wait_s = float(checkpoint_wait_s)
         self._probed = False
         self.checkpoint = bool(checkpoint)  # False behaves like a worker from before checkpoints existed
+        # False behaves like a worker from before fingerprints existed: it never says it checks one
+        self.fingerprint_check = bool(fingerprint_check)
         self._ckpt_dirs = {}  # job id -> the checkpoint folder of a running job (where its stop file goes)
         self._ctl_writer = None  # the control connection of the current session
         # A function returning the solver path the agent configuration names now (`worker --from-agent`);
@@ -575,7 +578,9 @@ class Worker:
                 "agent_rev": self.agent[0],
                 "agent_dirty": self.agent[1],
                 # this worker can pause a job at a checkpoint and resume it (an older worker says nothing)
-                "features": ["checkpoint"] if self.checkpoint else [],
+                # and it compares the real run's grid with a job's fingerprint (preflight.py)
+                "features": (["checkpoint"] if self.checkpoint else [])
+                + (["fingerprint"] if self.fingerprint_check else []),
                 "checkpoints": self.held_checkpoints() if self.checkpoint else [],
             }
             await self._send(writer, hello)
@@ -725,7 +730,8 @@ class Worker:
             self._check_cancelled(job)
             if ckpt:
                 self._ckpt_dirs[job] = work / "ckpt"
-            keep = await self._solve(job, lease, argv, work, device, limits, ctl, ckpt) == "paused"
+            check = preflight.ModelCheck(spec["fingerprint"], work / "run") if "fingerprint" in spec else None
+            keep = await self._solve(job, lease, argv, work, device, limits, ctl, ckpt, check) == "paused"
         except jobs.JobError as e:
             await self._send(ctl, {**fail, "reason": str(e)[:300]})
         except DeviceGone as e:
@@ -806,8 +812,34 @@ class Worker:
         finally:
             writer.close()
 
-    async def _solve(self, job, lease, argv, work, device, limits, ctl, ckpt=None):
-        """Run the solver and report. Returns "paused" when it left a checkpoint (the folder is kept)."""
+    @staticmethod
+    def _watch_model(check, state, running, line):
+        """Feeds one line of the run to the model check; stops the solver at once when the model differs (the
+        reason goes in state["differs"]). Nothing to do without a check or once it has spoken."""
+        if check is None or state["differs"] is not None:
+            return
+        state["differs"] = check.feed(line)
+        if state["differs"]:
+            running.kill_tree()  # before the solve: nothing of a different model is worth running
+
+    async def _model_verdict(self, check, state, log, ctl, job, lease):
+        """After the run: True when the job was failed (sent, not to be retried) because its model differs
+        from the submitter's; otherwise the run's log gets one line saying what was compared."""
+        if check is None:
+            return False
+        if state["differs"]:
+            reason = state["differs"][:300]
+            fail = {"type": "fail", "job": job, "lease": lease, "retry": False, "reason": reason}
+            await self._send(ctl, fail)
+            return True
+        with contextlib.suppress(OSError), open(log, "a") as f:
+            f.write(check.summary() + "\n")
+        return False
+
+    async def _solve(self, job, lease, argv, work, device, limits, ctl, ckpt=None, check=None):
+        """Run the solver and report. Returns "paused" when it left a checkpoint (the folder is kept). `check`
+        (preflight.ModelCheck) compares the run's grid with the submitter's as the solver prints it, and stops
+        a run whose model differs before it solves."""
         self._check_cancelled(job)
         if not self._fresh():
             raise ConnectionError("the coordinator has gone quiet: not starting the solver")
@@ -817,11 +849,12 @@ class Worker:
         self.running[job] = running
         self._status(solver_pids=sorted({*self._pids(), running.proc.pid}))
         loop = asyncio.get_running_loop()
-        state = {"last": 0.0, "speed": None, "seconds": None, "ckpt_step": None}
+        state = {"last": 0.0, "speed": None, "seconds": None, "ckpt_step": None, "differs": None}
         resumed = bool(ckpt and ckpt["resume"])
         stop_file = work / "ckpt" / "stop"
 
         def on_line(line):
+            self._watch_model(check, state, running, line)
             c = CKPT_LINE.match(line)
             if c:
                 state["ckpt_step"] = int(c.group(1))
@@ -855,6 +888,8 @@ class Worker:
             soft_stop=(lambda: stop_file.write_text("stop\n")) if ckpt else None,
             soft_wait=self.checkpoint_wait_s,
         )
+        if await self._model_verdict(check, state, log, ctl, job, lease):
+            return
         if ckpt and code == EXIT_PAUSED:
             paused = next((PAUSED_LINE.match(x) for x in reversed(last) if PAUSED_LINE.match(x)), None)
             step = int(paused.group(1)) if paused else state["ckpt_step"] or 0
@@ -888,7 +923,15 @@ class Worker:
                 ctl, {**fail, "reason": f"the solver exited with {code}: " + " | ".join(last[-3:])[:200]}
             )
             return
-        files = self._collect(work, "--keep-fields" in argv)
+        await self._deliver(job, lease, ctl, work, "--keep-fields" in argv, limits)
+        if state["speed"]:
+            self._note_speed(device, state["speed"], state["seconds"], resumed)
+
+    async def _deliver(self, job, lease, ctl, work, keep_fields, limits):
+        """A run that ended well: upload its results, or fail the job (not to be retried) when there are none
+        or they are over this worker's size limit."""
+        fail = {"type": "fail", "job": job, "lease": lease, "retry": False}
+        files = self._collect(work, keep_fields)
         if not files:
             await self._send(ctl, {**fail, "reason": "the solver finished but wrote no results"})
             return
@@ -897,8 +940,6 @@ class Worker:
             await self._send(ctl, {**fail, "reason": "the results are over this worker's size limit"})
             return
         await self._upload(job, lease, files, ctl)
-        if state["speed"]:
-            self._note_speed(device, state["speed"], state["seconds"], resumed)
 
     @staticmethod
     def _collect(work, keep_fields=False):

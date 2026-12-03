@@ -11,7 +11,7 @@ import ssl
 import sys
 from pathlib import Path
 
-from . import agent, client, config, enroll, estimate, jobs, local_worker, pki, policy, solver_rev
+from . import agent, client, config, enroll, estimate, jobs, local_worker, pki, policy, preflight, solver_rev
 
 CONSEQUENCE = {
     "client": (
@@ -226,6 +226,14 @@ def _parser():
         "whose time ceiling it would outrun)",
     )
     s.add_argument(
+        "--strict",
+        action="store_true",
+        help="refuse the job when the local dry run finds the model is not the board (a break, a bridge, "
+        "a short, "
+        "a part that covers no cell; not the antenna warning) or was made with a solver that is not the "
+        "current clean build",
+    )
+    s.add_argument(
         "--keep-fields",
         action="store_true",
         help="also bring back the field data (3D view, slice, current, power, far field) so "
@@ -299,6 +307,48 @@ def _spec(args):
     if getattr(args, "keep_fields", False):
         spec["keep_fields"] = True
     return spec
+
+
+def _local_build_problem(solver):
+    """Why the solver that made the dry run is not the current clean build, or "" (a dirty build always
+    counts;
+    a stale one only where this checkout can tell)."""
+    rev, dirty = solver_rev.solver_build(solver)
+    if rev is None:
+        return f"{solver} has no build info"
+    if dirty:
+        return f"{solver} was built with uncommitted edits (rev {rev})"
+    repo = solver_rev.default_repo()
+    latest = solver_rev.latest_solver_commit(repo) if repo else None
+    if latest is None:
+        return ""
+    judged = solver_rev.assess(rev, dirty, latest, repo=str(repo), where=str(solver))
+    return "" if judged.ok else judged.reason
+
+
+def _show_dry_run(doc, solver, args):
+    """Prints the dry run's notes on stderr, the --strict findings marked, and says when the dry run came
+    from a
+    solver that is not the current clean build. Returns (notes, strict notes, refused under --strict)."""
+    notes = [n for n in doc.get("notes") or [] if isinstance(n, str)]
+    found = preflight.strict_findings(notes)
+    marked = {n for _, n in found}
+    if notes:
+        print(
+            f"the local dry run's notes on this job ({len(notes)}; {len(found)} that --strict refuses, "
+            "marked !):",
+            file=sys.stderr,
+        )
+        for n in notes:
+            print(("  ! " if n in marked else "  - ") + n, file=sys.stderr)
+    problem = _local_build_problem(solver) if solver else ""
+    if problem:
+        print(f"warning: the dry run's solver is not the current clean build: {problem}", file=sys.stderr)
+    refused = args.strict and bool(found or problem)
+    if refused:
+        whys = sorted({what for what, _ in found}) + (["not the current clean build"] if problem else [])
+        print("error: not sent (--strict): " + "; ".join(whys), file=sys.stderr)
+    return notes, [n for _, n in found], refused
 
 
 def _solver_gate(bundle, host, port, args):
@@ -756,11 +806,20 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
         key, _, values = args.sweep.partition("=")
         specs = jobs.expand_sweep(spec, key, [_num(v) for v in values.split(",")])
         group = "sweep-" + Path(args.snapshot).stem[:20]
+    if args.strict and args.no_estimate:
+        print("error: --strict needs the local dry run: leave out --no-estimate", file=sys.stderr)
+        return 1
+    notes, strict = [], []
     if not args.no_estimate:
         try:
-            est, why = estimate.estimate_job(estimate.default_solver(), args.snapshot, specs[0])
+            solver = estimate.default_solver()
+            doc, why = estimate.dry_run(solver, args.snapshot, specs[0])
         except RuntimeError as e:
-            est, why = None, str(e)
+            solver, doc, why = None, None, str(e)
+        if doc is None and args.strict:
+            print(f"error: not sent (--strict): the local dry run could not be made: {why}", file=sys.stderr)
+            return 1
+        est, why = estimate.estimate_from(doc) if doc is not None else (None, why)
         if est:  # the first point stands for a sweep: its points differ little in size
             for sp in specs:
                 sp["estimate"] = est
@@ -768,13 +827,22 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             print(f"no time estimate for the job ({why}); it is placed without one", file=sys.stderr)
             if spec.get("keep_fields"):
                 print("the size of the field data was not checked against the result limit", file=sys.stderr)
+        if doc is not None:
+            notes, strict, refused = _show_dry_run(doc, solver, args)
+            if refused:
+                if args.json:
+                    say(json.dumps({"jobs": [], "notes": notes, "strict": strict, "refused": True}))
+                return 1
+            fp = preflight.fingerprint(doc)
+            if fp and len(specs) == 1 and not args.allow_old_solver:  # a sweep point has its own grid
+                specs[0]["fingerprint"] = fp
     ids = []
     for sp in specs:
         ids.append(_run(client.submit(bundle, host, port, sp, args.snapshot, args.label, group)))
         if not args.json:
             say(ids[-1])
     if args.json:
-        say(json.dumps({"jobs": ids}))
+        say(json.dumps({"jobs": ids, "notes": notes, "strict": strict}))
     if args.wait:
         import time
 
