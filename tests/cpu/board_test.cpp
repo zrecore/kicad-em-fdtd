@@ -459,6 +459,68 @@ SCENARIO("A body can float off the board, like a metal strip on top of a part") 
   }
 }
 
+SCENARIO("A body can reach below the board surface into a cutout, like a connector block in an edge notch") {
+  GIVEN(
+      "the fixture board with a 2 mm square hole, and a metal body over exactly that hole whose near face is "
+      "1.8 mm below the top surface (1.0 mm below the 0.8 mm board) and whose far face is 0.6 mm above it") {
+    std::string text = fixture(1, "",
+                               R"(,{"ref":"J1","value":"jack","x":0.005,"y":0.005,"layer":"F.Cu",
+          "body":{"polygon":[[0.004,0.004],[0.006,0.004],[0.006,0.006],[0.004,0.006]],"height":0.0024,"offset":-0.0018}})");
+    text.replace(text.find("\"stackup\""), 9,
+                 R"("cutouts":[[[0.004,0.004],[0.006,0.004],[0.006,0.006],[0.004,0.006]]],"stackup")");
+    const auto snap = board::parseSnapshot(text);
+    REQUIRE(snap.components.at(1).bodyOffset == Approx(-0.0018));
+    board::GridPlan plan = kPlan;
+    plan.airNearCell = 0.25e-3;
+    plan.airNearHeight = 1e-3;
+    board::Selection metal;
+    metal.bodies["J1"] = {board::BodyKind::Metal, 1.0};
+    board::Selection ignored;
+    ignored.bodies["J1"] = {board::BodyKind::Ignore, 1.0};
+    const auto model = board::voxelize(snap, metal, plan, kF0);
+    const auto bare = board::voxelize(snap, ignored, plan, kF0);
+    const auto& g = model.grid;
+    // the board's z extent, read from a column of solid board (lateral cell (3, 3): 1 to 2 mm in from a
+    // corner)
+    std::size_t kFirst = g.cells(fdtd::Z), kLast = 0;
+    for (std::size_t k = 0; k < g.cells(fdtd::Z); ++k)
+      if (model.cellMaterial[g.cellIndex(3, 3, k)] == 1) {
+        kFirst = std::min(kFirst, k);
+        kLast = k;
+      }
+    REQUIRE(kFirst < kLast);
+    const double bottom = g.edge(fdtd::Z, kFirst), top = g.edge(fdtd::Z, kLast + 1);
+    REQUIRE(top - bottom == Approx(0.8e-3).margin(1e-9));
+    THEN("in each of the hole's four columns, every cell from 1.0 mm below the board to 0.6 mm above it is "
+         "metal, through the board's thickness too, and no cell outside that span is") {
+      const std::uint8_t id = static_cast<std::uint8_t>(model.materials.size() - 1);
+      REQUIRE(model.materials.back().pec);
+      std::size_t below = 0;
+      for (std::size_t i : {6u, 7u})
+        for (std::size_t j : {6u, 7u})
+          for (std::size_t k = 0; k < g.cells(fdtd::Z); ++k) {
+            const double cz = g.edge(fdtd::Z, k) + 0.5 * g.cellSize(fdtd::Z, k);
+            const bool inside = cz > bottom - 1.0e-3 && cz < top + 0.6e-3;
+            INFO("cell " << i << "," << j << "," << k << " at " << cz * 1e3 << " mm");
+            REQUIRE((model.cellMaterial[g.cellIndex(i, j, k)] == id) == inside);
+            below += inside && cz < bottom;
+          }
+      REQUIRE(below >= 4); // at least one cell per column hangs below the board
+    }
+    AND_THEN("it never takes a cell of the board: the board's cells are the same with and without it") {
+      REQUIRE(cellsWith(model, 1) == cellsWith(bare, 1));
+    }
+    AND_THEN("the run notes say the body reaches below the surface and fills only air there") {
+      bool said = false;
+      for (const auto& n : model.notes)
+        said = said || (n.find("component J1") != std::string::npos &&
+                        n.find("1.80 mm below the board surface") != std::string::npos &&
+                        n.find("only air") != std::string::npos);
+      REQUIRE(said);
+    }
+  }
+}
+
 SCENARIO("A component's pads and do-not-populate flag are read from the snapshot") {
   GIVEN("a part R5 with two pads on two nets, marked DNP and surface-mounted") {
     const auto snap =

@@ -1,5 +1,7 @@
 #include "board/snapshot.hpp"
 
+#include <cmath>
+
 #include <nlohmann/json.hpp>
 
 namespace board {
@@ -100,8 +102,10 @@ Snapshot parseSnapshot(std::string_view textIn) {
         comp.body = ring(require(c.at("body"), "polygon"), "component body");
         comp.bodyHeight = c.at("body").value("height", 0.0); // 0: the run's default height applies
         comp.bodyOffset = c.at("body").value("offset", 0.0);
-        if (comp.bodyOffset < 0)
-          throw SnapshotError("component '" + comp.ref + "': body offset must not be negative");
+        // A negative offset puts the near face below the surface: a connector block hanging through an edge
+        // notch. The voxelizer fills only air there (cutouts, beyond the board edge), never the board.
+        if (!std::isfinite(comp.bodyOffset))
+          throw SnapshotError("component '" + comp.ref + "': body offset must be a number");
         if (comp.bodyHeight < 0)
           throw SnapshotError("component '" + comp.ref + "': body height must not be negative");
       }

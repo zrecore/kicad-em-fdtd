@@ -9,6 +9,8 @@
 #include "fdtd_vk/gpu_solver.hpp"
 #include "sim/simulation.hpp"
 
+#include "../line_into_boundary.hpp"
+
 namespace {
 
 #ifdef FDTD_VALIDATION
@@ -518,6 +520,37 @@ SCENARIO("Staged device memory (discrete-GPU path) gives the same result as the 
           peak = std::max(peak, std::abs(double(v)));
         REQUIRE(peak > 0);
         REQUIRE(staged.validationErrors() == 0);
+      }
+    }
+  }
+}
+
+SCENARIO(
+    "The GPU engine gives the CPU's S11 on a line with metal and dielectric bodies that runs through the "
+    "absorbing boundary, with a passive load",
+    "[gpu][bodies]") {
+  GIVEN("the PTFE-filled line of the CPU scenario (bodies through the CPML, a body hanging below the "
+        "surface) with "
+        "a passive 100 ohm load at the strip's start") {
+    vkcore::Context ctx({.validation = kValidation});
+    const auto model = line_test::model(line_test::ptfeFill(), 10e-3, true);
+    REQUIRE(model.ports.size() == 2);
+    WHEN("the same run is made on the CPU and on the GPU engine") {
+      const auto cpu = sim::runOnePort(model, line_test::options(), sim::makeCpuEngine);
+      const auto gpu = sim::runOnePort(model, line_test::options(), [&](fdtd::Solver<float>& s) {
+        return std::make_unique<fdtd_vk::GpuEngine>(ctx, s);
+      });
+      THEN("S11 agrees within 2e-3 at every frequency (float operation order only) and both stop on decay") {
+        REQUIRE(cpu.s.s11.size() == gpu.s.s11.size());
+        for (std::size_t i = 0; i < cpu.s.s11.size(); ++i) {
+          INFO("point " << i << ": cpu " << std::abs(cpu.s.s11[i]) << ", gpu " << std::abs(gpu.s.s11[i]));
+          REQUIRE(std::abs(cpu.s.s11[i] - gpu.s.s11[i]) < 2e-3);
+        }
+        REQUIRE_FALSE(cpu.atLimit);
+        REQUIRE_FALSE(gpu.atLimit);
+      }
+      AND_THEN("the validation layer reported no errors") {
+        REQUIRE(ctx.validationErrors() == 0);
       }
     }
   }

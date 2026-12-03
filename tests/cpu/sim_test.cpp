@@ -12,6 +12,8 @@
 #include "sim/ring_down.hpp"
 #include "sim/simulation.hpp"
 
+#include "../line_into_boundary.hpp"
+
 using Catch::Approx;
 
 SCENARIO("A port driving a known resistive load reports the analytic reflection coefficient", "[slow]") {
@@ -203,6 +205,60 @@ SCENARIO(
         }
         REQUIRE(1 - std::norm(s11.back()) > 0.15);
       }
+    }
+  }
+}
+
+SCENARIO("A line that runs out of the grid through the absorbing boundary is terminated, not reflected",
+         "[slow]") {
+  // If the boundary reflected a wave on a line that enters it (Gamma_b), S11 would carry a term
+  // Gamma_b exp(-2j beta L), L the line length to the boundary. Moving the boundary 15 mm out turns that term
+  // by 2 beta 15 mm (1.26 rad at 2 GHz, 1.88 rad at 3 GHz in air), so |S11(inner) - S11(outer)| is at least
+  // 1.18 |Gamma_b| over 2 to 3 GHz. Every other reflection (port, board edge, step to air) stays put.
+  // Measured when written (2026-12-03, release build): |S11| 0.33 to 0.42 (the air line is not 50 ohm), the
+  // two boundary positions agreeing within 0.0003 (0.0009 with the PTFE fill); the control moved by 1.94.
+  auto s11 = [](const std::string& extra, double margin) {
+    return sim::runOnePort(line_test::model(extra, margin), line_test::options(), sim::makeCpuEngine).s.s11;
+  };
+  GIVEN("the line with the boundary 10 mm and then 25 mm beyond the board edge") {
+    const auto inner = s11("", 10e-3), outer = s11("", 25e-3);
+    THEN("S11 is the same within 0.03 at every frequency: the boundary reflects under 0.03 / 1.18 (-32 dB)") {
+      REQUIRE(inner.size() == outer.size());
+      for (std::size_t i = 0; i < inner.size(); ++i) {
+        INFO("point " << i << ": |S11| inner " << std::abs(inner[i]) << ", outer " << std::abs(outer[i]));
+        REQUIRE(std::abs(inner[i] - outer[i]) < 0.03);
+      }
+    }
+  }
+  GIVEN(
+      "the same line with PTFE (er 2.05, a dielectric body) filling the gap between strip and plate past the "
+      "board edge: a dielectric-filled line, as in a connector") {
+    const auto inner = s11(line_test::ptfeFill(), 10e-3), outer = s11(line_test::ptfeFill(), 25e-3);
+    THEN("S11 is the same within 0.03 at every frequency (the boundary turns the term by about 1.8 to 2.7 "
+         "rad here)") {
+      for (std::size_t i = 0; i < inner.size(); ++i) {
+        INFO("point " << i << ": |S11| inner " << std::abs(inner[i]) << ", outer " << std::abs(outer[i]));
+        REQUIRE(std::abs(inner[i] - outer[i]) < 0.03);
+      }
+    }
+  }
+  GIVEN("the control: the same line shorted by a metal plate 1 mm before the boundary's inner face, which "
+        "moves "
+        "with the boundary (a known full reflection where the boundary is)") {
+    // The plate is a top-side body hanging from the strip down to the ground plate's top face: offset -0.8
+    // mm, so it fills the 0.8 mm of air between them, past the board edge. The 1 mm cells put the boundary's
+    // inner face 6 cells (6 mm) in from the grid edge at x = 10 mm + margin.
+    auto cap = [](double margin) {
+      const double x1 = 0.01 + margin - 6e-3 - 1e-3, x0 = x1 - 1e-3;
+      return R"(,{"ref":"CAP","value":"","x":)" + std::to_string(x0) + R"(,"y":0.005,"layer":"F.Cu",
+       "body":{"polygon":[[)" +
+             std::to_string(x0) + R"(,0.004],[)" + std::to_string(x1) + R"(,0.004],[)" + std::to_string(x1) +
+             R"(,0.006],[)" + std::to_string(x0) + R"(,0.006]],"height":0.0008,"offset":-0.0008}})";
+    };
+    const auto inner = s11(cap(10e-3), 10e-3), outer = s11(cap(25e-3), 25e-3);
+    THEN("S11 moves by more than 0.3 at the top of the band: the comparison above can see a reflection "
+         "there") {
+      REQUIRE(std::abs(inner.back() - outer.back()) > 0.3);
     }
   }
 }

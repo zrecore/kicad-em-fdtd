@@ -47,8 +47,9 @@ struct Component {
   std::string mounting;           // "smd", "through_hole" or empty
   double bodyHeight = 0; // metres above (top side) or below (bottom side) the board surface; 0: not given,
                          // the run's default height applies
-  double bodyOffset =
-      0; // metres from the board surface to the body's near face: a metal strip on top of a part
+  double bodyOffset = 0; // metres from the board surface to the body's near face: a metal strip on top of a
+                         // part; negative: the near face is below the surface (a connector block hanging
+                         // through an edge notch), where the body fills only air, never the board
 };
 
 // A lumped port across a gap in one copper layer: from point a (positive) to point b (negative), along x or

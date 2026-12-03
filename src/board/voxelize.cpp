@@ -397,6 +397,13 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
       }
       const double surface = top ? z.interfaceZ.back() + zShift : z.interfaceZ.front() + zShift;
       const double off = c.bodyOffset; // the body's near face floats this far off the board
+      if (off < 0) {
+        char depth[32];
+        std::snprintf(depth, sizeof depth, "%.2f", -off * 1e3);
+        m.notes.push_back("component " + c.ref + ": body reaches " + depth +
+                          " mm below the board surface; there it fills only air (cutouts, beyond the board "
+                          "edge), never the board");
+      }
       const double zLo = top ? surface + off : surface - off - height,
                    zHi = top ? surface + off + height : surface - off;
       std::size_t cells = 0;
