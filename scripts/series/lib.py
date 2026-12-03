@@ -151,7 +151,8 @@ def cells(run):
 
 def ended(run):
     """What the summary says about how the run ended (docs/lessons.md 32)."""
-    found = re.findall(r"^ended: .*$|^WARNING: the run was .*$", summary(run), re.M)
+    # the warning is written as "note: WARNING: ..." (app::endLine); found anywhere in a line, as app::savedWarning does
+    found = re.findall(r"^ended: .*$|WARNING: the (?:run was cut short|port saw no voltage).*$", summary(run), re.M)
     return found[0] if found else "(no line about the end)"
 
 
