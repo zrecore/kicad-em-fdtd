@@ -826,6 +826,9 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
         best = j;
     return best;
   };
+  // The PEC edges each expansion removed (by port or part name): a strip the part-strips check drops gets its
+  // edges back as they were before the part (below).
+  std::map<std::string, std::vector<fdtd::PecEdge>> erasedPec;
   auto expandGap = [&](const PortDef& def) {
     const bool vertical = !def.layerB.empty();
     Axis d, t, f;          // along the gap, across it (parallel strips), and the fixed third axis
@@ -890,11 +893,12 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
                                dl / length,
                                b0 >= a0 ? 1.0 : -1.0});
         const fdtd::PecEdge port{d, g.nodeIndex(idx[0], idx[1], idx[2])};
-        m.pecEdges.erase(std::remove_if(m.pecEdges.begin(), m.pecEdges.end(),
-                                        [&](const fdtd::PecEdge& e) {
-                                          return e.axis == port.axis && e.node == port.node;
-                                        }),
-                         m.pecEdges.end());
+        const auto gone = std::remove_if(m.pecEdges.begin(), m.pecEdges.end(), [&](const fdtd::PecEdge& e) {
+          return e.axis == port.axis && e.node == port.node;
+        });
+        if (gone != m.pecEdges.end())
+          erasedPec[def.name].push_back(port);
+        m.pecEdges.erase(gone, m.pecEdges.end());
       }
     return plan2;
   };
@@ -1087,8 +1091,9 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   // and the model holds R n / n_live (L the same, C the inverse). A strip is live when its first node is in
   // the conductor piece of the pad before the gap and its last node in that of the pad after it (a flood fill
   // over the PEC edges of the part's plane, within the pads' box and two nodes around it). It only reports.
+  bool restoredPec = false; // a dropped strip gave PEC edges back: the list is sorted again below
   for (const StripCheck& ck : stripChecks) {
-    const PortPlan& pp = m.ports[ck.port];
+    PortPlan& pp = m.ports[ck.port];
     if (pp.edges.empty() || pp.edges.front().edge.component == fdtd::Z)
       continue;
     const std::size_t k = pp.edges.front().edge.k;
@@ -1152,6 +1157,7 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
       across[pe.strip] = {pe.edge.i, pe.edge.j};
     }
     std::size_t live = 0;
+    std::vector<char> isLive(pp.parallel, 0);
     for (std::size_t st = 0; st < pp.parallel; ++st) {
       const auto& e = ends[st];
       if (e[0] == std::numeric_limits<std::size_t>::max())
@@ -1159,7 +1165,8 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
       const std::size_t ai = d == fdtd::X ? e[0] : across[st][0], aj = d == fdtd::X ? across[st][1] : e[0];
       const std::size_t bi = d == fdtd::X ? e[2] + 1 : across[st][0],
                         bj = d == fdtd::X ? across[st][1] : e[2] + 1;
-      live += inPiece(p1, ai, aj) && inPiece(p2, bi, bj);
+      isLive[st] = static_cast<char>(inPiece(p1, ai, aj) && inPiece(p2, bi, bj));
+      live += isLive[st] != 0;
     }
     const std::size_t all = pp.parallel;
     m.partStrips[ck.ref] = {live, all};
@@ -1170,47 +1177,65 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
                         " strips reaches both of its pads in the mesh: the part is open in the model");
       continue;
     }
-    const double f = static_cast<double>(all) / static_cast<double>(live);
-    std::string held, nominal;
-    auto add = [](std::string& to, double v, const char* unit) {
-      char buf[40];
-      std::snprintf(buf, sizeof buf, "%.4g %s", v, unit);
-      to += (to.empty() ? "" : " || ") + std::string(buf);
-    };
-    if (ck.r) {
-      add(held, *ck.r * f, "ohm");
-      add(nominal, *ck.r, "ohm");
+    // The fix (docs/trust.md, Established 2026-12-05; the user: "include the fixes"): keep the live strips
+    // only, renumbered, and spread the part over them, so the model holds its value. Each edge's share of a
+    // strip is unchanged; the strips in parallel go from all to live, so R and L per edge scale by live / all
+    // and C by all / live (expandGap's R_edge = R n dl / length, L likewise, C = C length / (n dl)). A
+    // dropped strip's edges go back to what they were before the part (PEC where expandGap removed PEC).
+    const double scale = static_cast<double>(live) / static_cast<double>(all);
+    std::vector<std::size_t> renumber(all, std::numeric_limits<std::size_t>::max());
+    for (std::size_t st = 0, n = 0; st < all; ++st)
+      if (isLive[st])
+        renumber[st] = n++;
+    const auto& erased = erasedPec[ck.ref];
+    std::vector<PortEdge> kept;
+    kept.reserve(pp.series * live);
+    for (const PortEdge& pe : pp.edges) {
+      if (!isLive[pe.strip]) {
+        const fdtd::PecEdge back{pe.edge.component, g.nodeIndex(pe.edge.i, pe.edge.j, pe.edge.k)};
+        if (std::ranges::any_of(
+                erased, [&](const fdtd::PecEdge& e) { return e.axis == back.axis && e.node == back.node; })) {
+          m.pecEdges.push_back(back);
+          restoredPec = true;
+        }
+        continue;
+      }
+      PortEdge q = pe;
+      q.strip = renumber[pe.strip];
+      if (std::isfinite(q.edge.resistance))
+        q.edge.resistance *= scale;
+      q.edge.inductance *= scale;
+      q.edge.capacitance /= scale;
+      kept.push_back(q);
     }
-    if (ck.l) {
-      add(held, *ck.l * f * 1e9, "nH");
-      add(nominal, *ck.l * 1e9, "nH");
-    }
-    if (ck.c) {
-      add(held, *ck.c / f * 1e12, "pF");
-      add(nominal, *ck.c * 1e12, "pF");
-    }
-    char fx[24];
-    std::snprintf(fx, sizeof fx, "%.3g", f);
-    std::string note = "WARNING: CHECK part strips: ";
+    pp.edges = std::move(kept);
+    pp.parallel = live;
+    // the part's own note gives the strips the model now has
+    const std::string was = ", " + std::to_string(all) + " strip(s);";
+    for (std::string& n : m.notes)
+      if (n.starts_with("component " + ck.ref + ": ") && n.find(was) != std::string::npos) {
+        n.replace(n.find(was), was.size(), ", " + std::to_string(live) + " strip(s);");
+        break;
+      }
+    std::string note = "CHECK part strips: ";
     note += ck.ref;
     note += ": ";
-    note += std::to_string(live);
-    note += " of ";
+    note += std::to_string(all - live);
+    note += " of its ";
     note += std::to_string(all);
-    note += " strips reach both of its pads (the others start or end on a pad corner or edge the mesh leaves "
-            "off the "
-            "copper, as at a rounded corner), so the model holds ";
-    note += held;
-    note += ", not ";
-    note += nominal;
-    note += " (R and L x";
-    note += fx;
-    note += ", C / ";
-    note += fx;
-    note += "): an error of the model, not the part's tolerance; the fix (strips only where both pads' "
-            "copper is) "
-            "is pending";
+    note +=
+        " strips start or end off its pads' copper (a rounded pad corner, as the mesh resolves it) and were "
+        "left out; its value is spread over the ";
+    note += std::to_string(live);
+    note += " that reach both pads";
     m.notes.push_back(std::move(note));
+  }
+  if (restoredPec) { // sorted and unique, as the solver and the checks above expect
+    std::ranges::sort(m.pecEdges, pecLess);
+    const auto dup = std::ranges::unique(m.pecEdges, [](const fdtd::PecEdge& a, const fdtd::PecEdge& b) {
+      return a.axis == b.axis && a.node == b.node;
+    });
+    m.pecEdges.erase(dup.begin(), dup.end());
   }
 
   for (const std::string& n : sel.netNotes)

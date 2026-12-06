@@ -145,12 +145,6 @@ std::vector<PartEffect> PartSensitivity::effects() const {
   for (const Part& part : parts_) {
     const board::PortPlan& plan = model_.ports[part.plan];
     PartEffect e{plan.name, part.kind, {}};
-    // the part-strips check: dead strips make the model hold R and L times all / live, C times live / all
-    if (const auto ps = model_.partStrips.find(plan.name);
-        ps != model_.partStrips.end() && ps->second.first > 0 && ps->second.first < ps->second.second) {
-      const double f = static_cast<double>(ps->second.second) / static_cast<double>(ps->second.first);
-      e.held = part.kind == 'C' ? 1.0 / f : f;
-    }
     for (std::size_t k = 0; k < f_.size(); ++k) {
       const double w = 2 * std::numbers::pi * f_[k];
       std::vector<std::complex<double>> v, dy;

@@ -44,6 +44,21 @@ def _clean(ctx):
     ctx["doc"] = _dry("clean")
 
 
+@given("the real dry run of the board with an open part")
+def _open_part(ctx):
+    ctx["doc"] = _dry("open_part")
+
+
+@given("the real dry run of the board with a cut-corner pad")
+def _cut_pad(ctx):
+    ctx["doc"] = _dry("cut_pad")
+
+
+@then("the strict findings name a part open in the model")
+def _open_named(ctx):
+    assert "a part open in the model" in {w for w, _ in ctx["found"]}, (ctx["found"], ctx["notes"])
+
+
 @when("its notes are judged")
 def _judge(ctx):
     ctx["notes"] = ctx["doc"]["notes"]

@@ -8,12 +8,12 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 ### Added (part tolerance and farm CPU work, 2026-12-05)
 - Part tolerances in the sanity checks: each fitted R, L and C gets a `CHECK part tolerance` line with its tolerance (a footprint field, the value text, or a maker default from `data/part_tolerances.json`, marked assumed) and the exact `--part` commands for its two corners; a `WARNING` when a large tolerance sits where the part's impedance is near the port's.
 - After a run, `check: part tolerance effect` per part: what its tolerance corners do to the band's worst match and to the best-match frequency, first order by reciprocity from the run's own fields (no extra solve, S11 unchanged), and one line bounding every part at its worst at once. Not in a run that writes checkpoints (it says so).
-- `WARNING: CHECK part strips` in every run and dry run: a fitted part whose strips do not all reach its pads (a rounded pad corner), with the value the model really holds; the tolerance effect line names it too.
 - The farm runs CPU work: a worker can offer its CPU as a slot (`cpu_slot`, `cpu_lock_command`), `submit --cpu` runs a CPU solve there, `submit --dry-run [--mesh-edges]` returns a dry run's JSON, notes and mesh edges. GPU jobs never go to a CPU slot; older workers are never offered a CPU job and GPU job records are unchanged.
 - Farm placement: a job with an estimate goes to the device where it finishes soonest, waiting for a busy faster device when that is sooner; within one owner's share, jobs expected to take at most 15 minutes go first (`serve --quick-minutes`, `--long-wait-minutes`; no long job waits forever).
 - The window's Farm tab lists CPU slots and CPU and dry-run jobs, the Agent section says when this computer's CPU is offered, and "Run on" offers "The farm, on a CPU".
 
 ### Fixed (2026-12-05)
+- **A fitted part on rounded pads was not at its value in the model** (coupon C's 50 ohm R2 read 57.5 ohm, a box with the same pads 72): its strips span the pads' bounding boxes, and those starting on a rounded corner carried no current but counted in the per-edge share. The voxelizer now leaves them out and spreads the part over the live ones; a note says how many. **Results of boards with fitted parts on rounded pads change.** A part with no live strip is a `WARNING` (open in the model) that `submit --strict` refuses.
 - The part-tolerance estimate printed NaN as numbers ("-200 dB"): `std::polar` was given a negative magnitude; a line whose estimate is not finite now says "not computed".
 
 ### Added (farm preflight, 2026-12-03)

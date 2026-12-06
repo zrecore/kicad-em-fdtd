@@ -126,8 +126,8 @@ struct Model {
   std::vector<std::size_t> copperPlaneNode; // z node index of each stackup entry (copper only, else 0)
   double originX = 0, originY = 0;          // board coordinates of grid node (0, 0)
   std::vector<MeshBridge> bridges;          // all of them, highest rank first (empty: checks off or none)
-  // The part-strips check: per lumped part (in-plane), its strips that reach both pads and all of its strips;
-  // the model holds R and L times all / live and C times live / all (docs/sanity-checks.md).
+  // The part-strips check: per lumped part (in-plane), its strips that reach both pads and all that the gap
+  // spans; the plan keeps only the live ones and holds the part's value over them (docs/sanity-checks.md).
   std::map<std::string, std::pair<std::size_t, std::size_t>> partStrips;
 };
 

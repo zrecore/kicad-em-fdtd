@@ -27,6 +27,9 @@ STRICT = (
     ("a break", re.compile(r"^CHECK break")),
     ("floating copper", re.compile(r"^CHECK floating")),
     ("a layout break", re.compile(r"^WARNING: CHECK layout break")),
+    # a fitted part none of whose strips reaches both pads is open in the model (2026-12-05); one whose
+    # dead strips were left out holds its value and is only noted
+    ("a part open in the model", re.compile(r"^WARNING: CHECK part strips: .*: none of its \d+ strips")),
     ("a port whose terminals are joined", re.compile(r"^port '.*': its two terminals are joined by copper")),
 )
 

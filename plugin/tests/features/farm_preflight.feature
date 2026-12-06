@@ -16,6 +16,17 @@ Feature: Before a job runs, its model is checked: by the submitter's dry run, an
     Then its notes include "WARNING: CHECK antenna not in the model"
     And there are no strict findings
 
+  Scenario: A fitted part that is open in the model is a strict finding
+    Given the real dry run of the board with an open part
+    When its notes are judged
+    Then the strict findings name a part open in the model
+
+  Scenario: A part whose dead strips were left out is shown but is not a strict finding
+    Given the real dry run of the board with a cut-corner pad
+    When its notes are judged
+    Then its notes include "CHECK part strips: R1: "
+    And there are no strict findings
+
   Scenario: Submit shows the dry run's notes on stderr and sends the job
     Given a local solver whose dry run is the one of the board with planted faults
     When a job is submitted
