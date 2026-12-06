@@ -25,10 +25,25 @@ struct ToleranceDefault {
   std::string source; // the maker's document it comes from
 };
 
-// The data file's contents: which footprint fields hold a tolerance, and the defaults.
+// The series inductance a 0 ohm part of one package may add that its flat short in the model leaves out:
+// up to `lMax` (henry) for a part whose pad centres are at most `upToPitchMm` apart (0: no limit). The
+// snapshot carries no footprint name, so the package is read from the pad spacing; the first row that fits
+// applies.
+struct ZeroOhmRange {
+  std::string package; // "0402"
+  double upToPitchMm = 0;
+  double lMax = 0;
+};
+
+// The data file's contents: which footprint fields hold a tolerance, the defaults, and the 0 ohm ranges
+// (`zeroOhmWhat` says where the numbers come from; `resonanceFactor` is how many times the matched-load
+// |S11| change a measured case near a resonance moved, 0 if none is given).
 struct ToleranceRules {
   std::vector<std::string> fields;
   std::vector<ToleranceDefault> defaults;
+  std::vector<ZeroOhmRange> zeroOhm;
+  std::string zeroOhmWhat;
+  double resonanceFactor = 0;
 };
 
 // A part's tolerance: relative (always set: an absolute amount over the value) and absolute (0 unless the
@@ -54,8 +69,13 @@ PartTolerance toleranceOf(const Component& c, char kind, double nominal, const T
 // voxelizer: board/parts.hpp modelPart): its value, tolerance and source, its resistance or reactance at
 // `hz` and the band across the tolerance, and the two `--part` commands that run its corners. A line is a
 // "WARNING: CHECK part tolerance" when the relative tolerance is at least `warnRelative`, else "CHECK part
-// tolerance"; a 0 ohm link says that its series inductance is not modelled. Largest relative tolerance
-// first; `shown` lines at most (0: all), the last counting the rest. A warning also needs the part's
+// tolerance". A 0 ohm part read from its value says that its series inductance is not modelled, how large
+// it may be for its package (rules.zeroOhm, assumed), its reactance at `hz` and the |S11| change that alone
+// makes against a matched port, that a resonance makes it several times more, and the remedies (copper,
+// BOM, bench, then --part REF=l..n); it warns like any part, its upper reactance standing for its impedance,
+// and comes first when it warns (its relative tolerance has no bound). A short the user set (--part
+// REF=short or r0) is named as such, plainly. Largest relative tolerance first; `shown` lines at most
+// (0: all), the last counting the rest. A warning also needs the part's
 // impedance magnitude at `hz` within a factor `ratio` of the port's `portOhm`: a part far from it (a DC block
 // of under an ohm, a bias resistor of kilohms) is listed with that reason and not warned about, since its
 // tolerance hardly moves the match (a judgment: a series coupling part far above the port's impedance is the

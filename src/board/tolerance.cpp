@@ -73,6 +73,61 @@ double ohms(char kind, double v, double w) {
   return v;
 }
 
+// The note for a 0 ohm part read from its value, with its sort key (infinite when it is near the port's
+// impedance: it then comes first, since its relative tolerance has no bound). The model joins the pads with
+// a flat short; the real part's body adds a series inductance, whose size the data file gives per package
+// (read from the pad spacing: the snapshot has no footprint name) as an assumed upper end; the lower end is
+// 0, because the model's short already carries the pad-to-pad copper. The note states the reactance at `hz`
+// and |S11| of that reactance in series with a matched port, |jX / (2 Z0 + jX)|: a closed form, because
+// app::PartSensitivity cannot take this part (it reads the voltage across a part's lumped edges, and a short
+// is PEC edges with no voltage). Near a resonance S11 moves several times more than that (one measured case,
+// a calibration coupon: about 3x, docs/lessons.md 42), so the note says so and gives the remedies. It warns
+// by the same rule as any part (a tolerance at or above `warnRelative`, here unbounded, and an impedance
+// within `ratio` of the port's) with the upper reactance as its impedance: the part is then large enough to
+// move the match, and the coupon's 0402 at 2.4 GHz is warned about; a part far below the port's impedance
+// (the same 0402 at 100 MHz) is listed with its range and not warned about. The ranges are for chip parts: a
+// through-hole link (a wire, whose L grows with its length and height) gets no range, so a chip number does
+// not understate it.
+std::pair<double, std::string> zeroOhmNote(const Component& c, double hz, const ToleranceRules& rules,
+                                           double warnRelative, double portOhm, double ratio) {
+  const std::string remedies =
+      "; in a measured or calibrated path, make the board and the model agree: copper (a trace or a net tie "
+      "in its place), BOM (a part with a characterized series L: a measured model), or bench (measure it); "
+      "once L is known, run with --part " +
+      c.ref + "=l<nH>n";
+  const std::string head = "CHECK part tolerance: " + c.ref +
+                           " 0 ohm is modelled as a flat short, but a real part has a series inductance the "
+                           "model leaves out";
+  if (c.mounting == "through_hole")
+    return {1e-6, head +
+                      "; it is a through-hole part, and data/part_tolerances.json gives ranges for chip "
+                      "parts only" +
+                      remedies};
+  const double pitchMm = 1e3 * std::hypot(c.pads[1].x - c.pads[0].x, c.pads[1].y - c.pads[0].y);
+  const auto row = std::ranges::find_if(rules.zeroOhm, [&](const ZeroOhmRange& z) {
+    return z.upToPitchMm <= 0 || pitchMm <= z.upToPitchMm * (1 + 1e-9);
+  });
+  if (row == rules.zeroOhm.end() || !(row->lMax > 0))
+    return {1e-6, head + "; data/part_tolerances.json gives no range for it" + remedies};
+  const double x = ohms('L', row->lMax, 2 * std::numbers::pi * hz);
+  const bool near = portOhm > 0 && ratio > 0 && x >= portOhm / ratio && x <= portOhm * ratio;
+  std::string line = std::string(near && warnRelative > 0 ? "WARNING: " : "") + head + ": 0 to " +
+                     withUnit('L', row->lMax) + " for package " + row->package + " by its pad spacing (" +
+                     g3(pitchMm) + " mm; assumed: " + rules.zeroOhmWhat +
+                     ", data/part_tolerances.json), 0 to " + g3(x) + " ohm of reactance at " + g3(hz * 1e-9) +
+                     " GHz";
+  if (portOhm > 0) {
+    line += "; in series with a matched " + g3(portOhm) + " ohm port that alone moves |S11| by up to " +
+            g3(x / std::hypot(2 * portOhm, x)) + ", and near a resonance several times more";
+    if (rules.resonanceFactor > 0)
+      line += " (" + g3(rules.resonanceFactor) + "x in one measured case)";
+    if (!near)
+      line += "; at " + g3(x) + " ohm it is far from the port's " + g3(portOhm) + " ohm here";
+  }
+  line += remedies + " (the upper end: --part " + c.ref + "=" + partToken('L', row->lMax) + ")";
+  return {near ? std::numeric_limits<double>::infinity() : 1e-6, std::move(line)};
+}
+
 } // namespace
 
 std::optional<PartTolerance> parseTolerance(const std::string& text, char kind, bool inValue) {
@@ -190,10 +245,14 @@ std::vector<std::string> partToleranceNotes(const Snapshot& s, const Selection& 
                                    " has values set by the user: no tolerance is applied to them");
       continue;
     }
+    if (pm.shortIt && found != sel.parts.end() && found->second.state != PartTreatment::State::Auto) {
+      // --part REF=short or r0: a control the user chose on purpose (fdtd-control-check), not a part to size
+      lines.emplace_back(-1.0, "CHECK part tolerance: " + c.ref +
+                                   " is a short set by the user: no series inductance is modelled for it");
+      continue;
+    }
     if (pm.shortIt) {
-      lines.emplace_back(-1.0,
-                         "CHECK part tolerance: " + c.ref +
-                             " 0 ohm is modelled as a flat short: its series inductance is not modelled");
+      lines.push_back(zeroOhmNote(c, hz, rules, warnRelative, portOhm, ratio));
       continue;
     }
     // read by value (modelPart's Auto path): exactly one of r, l, c is set

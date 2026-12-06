@@ -34,5 +34,20 @@
       "what": "a chip inductor above 6.2 nH (code J, +-5 %)",
       "source": "Murata LQG15HS reference specification JELF243B_0010V-01: 6.8 nH and up offered at G +-2 %, H +-3 %, J +-5 %"
     }
-  ]
+  ],
+  "zero_ohm": {
+    "_comment": "A 0 ohm part is modelled as a flat short across its pad gap; the real part's body adds a series inductance the model leaves out. No published inductance of a 0 ohm jumper was found in web searches on 2026-12-06 (KOA RK73Z, Yageo RC jumper and Murata S-parameter/SimSurfing pages, distributor listings; Vishay tech note VSE-TN0004 fits models to thin-film resistors of 50 ohm and up, not jumpers; Vasjanov and Barzdenas, Sensors 23(9) 4472, 2023, doi:10.3390/s23094472 (Crossref checked), report that surface-mount jumpers read inductive on a 50 ohm line but give no inductance), so these upper ends are ASSUMED: the nearest published figures found, the typical series inductance of KOA's RK73 thick-film flat chip resistors per size (the family its RK73Z jumper belongs to; the note says the inductance hardly depends on the value), fitted to impedance-analyzer measurements. It is a part's whole inductance as KOA measured it, not the excess over the model's flat short, which already carries the pad-to-pad copper. The lower end is 0. The package is read from the pad-centre spacing, since a snapshot carries no footprint name: `up_to_pitch_mm` are midpoints between the KiCad 10.0 Resistor_SMD footprints' spacings (01005 0.50, 0201 0.64, 0402 1.02, 0603 1.65, 0805 1.825, 1206 and 1210 2.925 mm); a hand-solder footprint reads one size up at most (0603 HandSolder is 1.825 mm, as 0805), which only raises the range. `resonance_factor`: near a resonance one measured case (a calibration coupon in this project, 2026-12: an 0402 0 ohm jumper in the measured path) moved the de-embedded |S11| by about 3 times the matched-load estimate (docs/lessons.md 42); one case, not a bound.",
+    "what": "the typical series L of a thick-film chip resistor of that size; no published L of a 0 ohm jumper was found",
+    "source": "KOA technical note KDST_TN-010_v0100-EN, High-frequency characteristics of resistors, Table 1 (RK73 series, Ls per inch size code: 01005 0.37 nH, 0201 0.6, 0402 0.7, 0603 1.1, 0805 1.1, 1206 1.67, 1210 1.3, 2012 2.1, 2512 2.3); read 2026-12-06",
+    "resonance_factor": 3,
+    "packages": [
+      { "package": "01005", "up_to_pitch_mm": 0.57, "l_max": 0.37e-9 },
+      { "package": "0201", "up_to_pitch_mm": 0.83, "l_max": 0.6e-9 },
+      { "package": "0402", "up_to_pitch_mm": 1.33, "l_max": 0.7e-9 },
+      { "package": "0603", "up_to_pitch_mm": 1.74, "l_max": 1.1e-9 },
+      { "package": "0805", "up_to_pitch_mm": 2.4, "l_max": 1.1e-9 },
+      { "package": "1206 or 1210", "up_to_pitch_mm": 3.6, "l_max": 1.67e-9 },
+      { "package": "larger than 1210", "l_max": 2.3e-9 }
+    ]
+  }
 }

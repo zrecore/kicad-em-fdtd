@@ -4,9 +4,11 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <set>
 #include <string>
 
+#include "app/settings.hpp"
 #include "board/tolerance.hpp"
 
 using Catch::Approx;
@@ -22,13 +24,18 @@ board::ToleranceRules rules() {
                 {'C', 0, 0.10, 0, "a capacitor above 10 pF (K)", "maker C"},
                 {'L', 6.2e-9, 0, 0.3e-9, "an inductor of 6.2 nH or less (S)", "maker L"},
                 {'L', 0, 0.05, 0, "an inductor above 6.2 nH (J)", "maker L"}};
+  // a 0 ohm part's series L by its pad spacing (mm), as in the data file: 0402 up to 1.33 mm, 0.7 nH
+  r.zeroOhm = {
+      {"0201", 0.83, 0.6e-9}, {"0402", 1.33, 0.7e-9}, {"0603", 1.74, 1.1e-9}, {"over 1206", 0, 2.3e-9}};
+  r.zeroOhmWhat = "maker ESL table";
+  r.resonanceFactor = 3;
   return r;
 }
 
-// A two-terminal part between nets A and B with pads 1 mm apart.
-board::Component part(const std::string& ref, const std::string& value) {
+// A two-terminal part between nets A and B with pads `pitchMm` apart (1 mm: an 0402 by its pad spacing).
+board::Component part(const std::string& ref, const std::string& value, double pitchMm = 1.0) {
   board::Component c{ref, value, "F.Cu", 0, 0};
-  c.pads = {{"1", "A", 0, 0}, {"2", "B", 0.001, 0}};
+  c.pads = {{"1", "A", 0, 0}, {"2", "B", pitchMm * 1e-3, 0}};
   return c;
 }
 
@@ -146,16 +153,19 @@ SCENARIO("The sanity check names every fitted part's tolerance and warns when it
       REQUIRE(l.rfind("CHECK part tolerance", 0) == 0);
       REQUIRE(has(l, "0.1 %"));
     }
-    THEN("R1 (0 ohm, a short) says its series inductance is not modelled") {
-      REQUIRE(has(line("R1"), "inductance is not modelled"));
+    THEN("R1 (0 ohm, a short) says its series inductance is not modelled, and how large it may be") {
+      REQUIRE(has(line("R1"), "series inductance the model leaves out"));
+      REQUIRE(has(line("R1"), "0.7 nH"));
     }
     THEN("a part that is not modelled (U1) or not fitted (C9, DNP) has no line") {
       REQUIRE(line("U1").empty());
       REQUIRE(line("C9").empty());
     }
-    THEN("the largest relative tolerance comes first") {
-      REQUIRE(!notes.empty());
-      REQUIRE(has(notes.front(), " C1 "));
+    THEN(
+        "a warned 0 ohm part comes first (its tolerance is unbounded), then the largest relative tolerance") {
+      REQUIRE(notes.size() == 3);
+      REQUIRE(has(notes[0], " R1 "));
+      REQUIRE(has(notes[1], " C1 "));
     }
   }
   WHEN("only one line per kind is shown") {
@@ -231,6 +241,148 @@ SCENARIO("Only parts the model really fits are named, and values the user set ar
         REQUIRE(!has(notes[0], "--part"));
         REQUIRE(notes[0].rfind("CHECK", 0) == 0);
       }
+    }
+  }
+}
+
+SCENARIO("A 0 ohm part says how large its unmodelled series inductance may be and how to fix it") {
+  board::Snapshot s;
+  s.components = {part("R7", "0R", 1.02), part("R8", "0R", 1.65), part("C1", "1pF")};
+  auto line = [](const std::vector<std::string>& notes, const std::string& ref) {
+    for (const auto& n : notes)
+      if (has(n, " " + ref + " "))
+        return n;
+    return std::string();
+  };
+  WHEN("the notes are made at 2.45 GHz, port 50 ohm, within a factor of 10, warning at 5 %") {
+    const auto notes = board::partToleranceNotes(s, board::Selection{}, 2.45e9, rules(), 0.05, 50, 10, 0);
+    const std::string r7 = line(notes, "R7");
+    THEN("R7 (pads 1.02 mm apart) is a WARNING that names its package and an L range marked assumed") {
+      REQUIRE(r7.rfind("WARNING: CHECK part tolerance: R7 0 ohm", 0) == 0);
+      REQUIRE(has(r7, "0402"));
+      REQUIRE(has(r7, "1.02 mm"));
+      REQUIRE(has(r7, "0 to 0.7 nH"));
+      REQUIRE(has(r7, "assumed"));
+    }
+    THEN("it gives the reactance at 2.45 GHz: 2 pi 2.45 GHz 0.7 nH = 10.776 ohm, to 3 significant digits") {
+      REQUIRE(has(r7, "0 to 10.8 ohm"));
+    }
+    THEN("it gives the matched-load |S11| of that reactance, 10.776 / |100 + j10.776| = 0.10714 to 3 "
+         "significant digits, and says a resonance moves S11 several times more (3x in the data)") {
+      REQUIRE(has(r7, "|S11| by up to 0.107"));
+      REQUIRE(has(r7, "resonance"));
+      REQUIRE(has(r7, "3x"));
+    }
+    THEN("it names the remedies: copper, BOM, bench, and the --part command once L is known") {
+      REQUIRE(has(r7, "a trace or a net tie"));
+      REQUIRE(has(r7, "BOM"));
+      REQUIRE(has(r7, "measure"));
+      REQUIRE(has(r7, "--part R7=l0.7n"));
+    }
+    THEN("R8 (pads 1.65 mm apart) reads as an 0603: 1.1 nH, 2 pi 2.45 GHz 1.1 nH = 16.93 ohm (3 digits)") {
+      const std::string r8 = line(notes, "R8");
+      REQUIRE(has(r8, "0603"));
+      REQUIRE(has(r8, "0 to 1.1 nH"));
+      REQUIRE(has(r8, "0 to 16.9 ohm"));
+    }
+  }
+  WHEN("only one line per kind is shown") {
+    const auto notes = board::partToleranceNotes(s, board::Selection{}, 2.45e9, rules(), 0.05, 50, 10, 1);
+    THEN("a 0 ohm warning is the line shown, not one of those counted") {
+      REQUIRE(notes.size() == 2);
+      REQUIRE(has(notes.front(), " 0 ohm "));
+    }
+  }
+  WHEN("the notes are made at 100 MHz, where 0.7 nH is 0.44 ohm, far below 50 / 10 = 5 ohm") {
+    const auto notes = board::partToleranceNotes(s, board::Selection{}, 100e6, rules(), 0.05, 50, 10, 0);
+    THEN("R7 is listed with its range and remedies but is not a warning") {
+      const std::string r7 = line(notes, "R7");
+      REQUIRE(r7.rfind("CHECK part tolerance: R7 0 ohm", 0) == 0);
+      REQUIRE(has(r7, "0 to 0.44 ohm"));
+      REQUIRE(has(r7, "far from the port's 50 ohm"));
+      REQUIRE(has(r7, "a trace or a net tie"));
+    }
+  }
+  WHEN("the warning threshold is 0 (the setting's 'warns about none')") {
+    const auto notes = board::partToleranceNotes(s, board::Selection{}, 2.45e9, rules(), 0, 50, 10, 0);
+    THEN("R7 is not a warning") {
+      REQUIRE(line(notes, "R7").rfind("CHECK", 0) == 0);
+    }
+  }
+  WHEN("the user has set R7 to the inductance the note suggests (--part R7=l0.7n)") {
+    board::Selection sel;
+    board::PartTreatment t;
+    t.state = board::PartTreatment::State::Values;
+    t.l = 0.7e-9;
+    sel.parts["R7"] = t;
+    const auto notes = board::partToleranceNotes(s, sel, 2.45e9, rules(), 0.05, 50, 10, 0);
+    THEN("its line says the values are the user's, with no 0 ohm range") {
+      const std::string r7 = line(notes, "R7");
+      REQUIRE(has(r7, "set by the user"));
+      REQUIRE(!has(r7, "0 ohm"));
+    }
+  }
+  WHEN("the user made R7 a short on purpose (--part R7=short, or r0: a control)") {
+    THEN("its line says so, plainly: no package range and no warning") {
+      for (const bool asShort : {true, false}) {
+        board::Selection sel;
+        board::PartTreatment t;
+        t.state = asShort ? board::PartTreatment::State::Short : board::PartTreatment::State::Values;
+        if (!asShort)
+          t.r = 0;
+        sel.parts["R7"] = t;
+        const auto notes = board::partToleranceNotes(s, sel, 2.45e9, rules(), 0.05, 50, 10, 0);
+        const std::string r7 = line(notes, "R7");
+        REQUIRE(r7.rfind("CHECK part tolerance: R7 ", 0) == 0);
+        REQUIRE(has(r7, "short set by the user"));
+        REQUIRE(!has(r7, "nH"));
+      }
+    }
+  }
+  WHEN("R7 is a through-hole link (a wire, not a chip)") {
+    board::Snapshot th = s;
+    th.components[0].mounting = "through_hole";
+    const auto notes = board::partToleranceNotes(th, board::Selection{}, 2.45e9, rules(), 0.05, 50, 10, 0);
+    THEN("it gets no chip range, which would understate it, but still the remedies") {
+      const std::string r7 = line(notes, "R7");
+      REQUIRE(r7.rfind("CHECK part tolerance: R7 0 ohm", 0) == 0);
+      REQUIRE(has(r7, "through-hole"));
+      REQUIRE(!has(r7, "ohm of reactance"));
+      REQUIRE(has(r7, "a trace or a net tie"));
+    }
+  }
+  WHEN("the rules are read from data/part_tolerances.json, as a run reads them") {
+    const app::Catalog cat = app::Catalog::load(std::string(FDTD_DATA_DIR) + "/radio_profiles.json");
+    const auto notes =
+        board::partToleranceNotes(s, board::Selection{}, 2.45e9, cat.toleranceRules(), 0.05, 50, 10, 0);
+    const std::string r7 = line(notes, "R7");
+    THEN("pads 1.02 mm apart pick its 0402 row: 0.7 nH (to 1e-15 H), 10.8 ohm, a warning marked assumed") {
+      const auto& z = cat.toleranceRules().zeroOhm;
+      const auto row =
+          std::ranges::find_if(z, [](const board::ZeroOhmRange& x) { return 1.02 <= x.upToPitchMm; });
+      REQUIRE(row != z.end());
+      REQUIRE(row->package == "0402");
+      REQUIRE(row->lMax == Approx(0.7e-9).margin(1e-15));
+      REQUIRE(cat.toleranceRules().resonanceFactor == Approx(3).margin(1e-12));
+      REQUIRE(r7.rfind("WARNING: CHECK part tolerance: R7 0 ohm", 0) == 0);
+      REQUIRE(has(r7, "package 0402"));
+      REQUIRE(has(r7, "0 to 10.8 ohm"));
+      REQUIRE(has(r7, "assumed: the typical series L of a thick-film chip resistor"));
+    }
+  }
+  WHEN("the data file gives no range for 0 ohm parts") {
+    auto r = rules();
+    r.zeroOhm.clear();
+    const auto notes = board::partToleranceNotes(s, board::Selection{}, 2.45e9, r, 0.05, 50, 10, 0);
+    THEN("R7 still says its series inductance is left out and names the remedies, with no numbers and no "
+         "warning") {
+      const std::string r7 = line(notes, "R7");
+      REQUIRE(r7.rfind("CHECK part tolerance: R7 0 ohm", 0) == 0);
+      REQUIRE(has(r7, "series inductance"));
+      REQUIRE(has(r7, "a trace or a net tie"));
+      REQUIRE(has(r7, "gives no range"));
+      REQUIRE(!has(r7, "ohm of reactance"));
+      REQUIRE(r7.rfind("WARNING", 0) != 0);
     }
   }
 }

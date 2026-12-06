@@ -161,6 +161,20 @@ Catalog Catalog::load(const std::string& path) {
         td.source = d.at("source").get<std::string>();
         c.tolerance_.defaults.push_back(std::move(td));
       }
+      if (const auto z = j.find("zero_ohm"); z != j.end()) { // optional: a 0 ohm part's series L by package
+        c.tolerance_.zeroOhmWhat = z->at("what").get<std::string>();
+        z->at("source").get<std::string>(); // required, so every range says where it comes from
+        c.tolerance_.resonanceFactor = z->value("resonance_factor", 0.0);
+        for (const Json& p : z->at("packages")) {
+          board::ZeroOhmRange zr;
+          zr.package = p.at("package").get<std::string>();
+          zr.upToPitchMm = p.value("up_to_pitch_mm", 0.0);
+          zr.lMax = p.at("l_max").get<double>();
+          if (!(zr.lMax > 0) || !(zr.upToPitchMm >= 0))
+            throw SettingsError("zero_ohm package " + zr.package + ": l_max must be positive");
+          c.tolerance_.zeroOhm.push_back(std::move(zr));
+        }
+      }
     } catch (const std::exception& e) {
       throw SettingsError("part_tolerances.json: " + std::string(e.what()));
     }

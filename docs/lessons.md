@@ -253,3 +253,17 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     coordinator does not treat its closing connections as lost workers, and `restore` does not charge a restart
     to a job that holds a checkpoint (`farm_checkpoint.feature`: a job survives three restarts and finishes);
     a job without a checkpoint still counts the attempt (`farm_restart.feature`).
+42. **A 0 ohm part in a measured path spent a whole error budget (2026-12-06).** A calibration coupon had an 0402
+    0 ohm jumper in the path its S11 was measured and de-embedded through. The model joins a 0 ohm part's pads with
+    a flat short, and the notes said only "its series inductance is not modelled": no size, no remedy, so it was
+    read past. An unknown 0.1 to 0.3 nH of series L (a guess: no published inductance of a jumper was found) moved the
+    de-embedded |S11| by up to 0.13 near a resonance, about 3 times what the same reactance in series with a matched
+    port gives, and the only fix was a copper change (a trace in the part's place). *Rule:* a part the model
+    simplifies inside a calibrated or measured path is sized at the run's frequency before the path is trusted, and
+    the remedy is decided then (copper, BOM, bench), not after the measurement. *Enforced:* the `CHECK part
+    tolerance` line of every 0 ohm part read from its value now gives the package (from its pad spacing), an
+    assumed L range from `data/part_tolerances.json` (`zero_ohm`), its reactance, the matched-port |S11| change
+    and the warning that a resonance multiplies it, the remedies and the `--part REF=l..n` command; it is a WARNING
+    by the same impedance rule as any part and comes first (`tests/cpu/tolerance_test.cpp`, "A 0 ohm part says
+    how large its unmodelled series inductance may be and how to fix it"). The range is assumed: its upper ends
+    are a thick-film resistor's typical series L (KOA), a proxy, until a jumper's own L is measured or published.
