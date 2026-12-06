@@ -81,6 +81,21 @@ Feature: A job that reaches its time ceiling pauses at a checkpoint and can be r
     Then the job finishes
     And the summary says the run was resumed at the checkpoint step
 
+  # 2026-12-06: two coordinator restarts (each right after a checkpoint) failed a READY coupon run with "worker
+  # disconnected; gave up after 2 attempts" and dropped its checkpoint: the shutdown treated its own closing
+  # connections as lost workers and charged the job an attempt each time
+  Scenario: A job holding a checkpoint survives coordinator restarts and finishes
+    Given the worker "w1" has no time limit
+    When "alice" submits a job that runs for twenty seconds and writes checkpoints
+    And the job has written its first checkpoint
+    And the coordinator is restarted
+    And the job is running again with a later checkpoint
+    And the coordinator is restarted
+    And the job is running again with a later checkpoint
+    And the coordinator is restarted
+    Then the job finishes
+    And the summary says the run was resumed at the checkpoint step
+
   Scenario: A job whose worker was lost waits for it instead of starting elsewhere
     Given the worker "w1" has no time limit
     When "alice" submits a job that runs for a few seconds and writes checkpoints

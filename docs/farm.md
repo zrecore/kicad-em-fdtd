@@ -199,7 +199,7 @@ Details: "Pausing and resuming" below.
 - `warning: the coordinator runs older code than its files on disk`: its farm package changed after it started (a pull, a
   commit, an edit), so it still runs the code it loaded then (`docs/lessons.md` 11). Restart it when nothing runs, or right after the
   running jobs' next checkpoint.
-- Restart the coordinator when nothing runs if you can. A job that has a checkpoint waits for its worker and continues from the last checkpoint (at most one checkpoint interval is lost, 5 minutes by default); one without a checkpoint (a worker that is too old to checkpoint, or a job that had not written one yet) starts again from step 0.
+- Restart the coordinator when nothing runs if you can. A job that has a checkpoint waits for its worker and continues from the last checkpoint (at most one checkpoint interval is lost, 5 minutes by default), and since 2026-12-06 a restart is not counted as one of its attempts, however many there are (before, the second restart failed it and dropped its checkpoint: `docs/lessons.md` 41); one without a checkpoint (a worker that is too old to checkpoint, or a job that had not written one yet) starts again from step 0 and the restart counts as an attempt.
 
 ## Setting up a worker on another machine
 

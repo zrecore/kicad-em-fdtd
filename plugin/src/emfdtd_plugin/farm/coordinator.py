@@ -88,6 +88,7 @@ class Coordinator:
         # Called before every dispatch, so a change to gates.json applies to the next job without a restart.
         self.gates_loader = gates_loader
         self._saved = None  # the text last written to jobs.json
+        self._stopping = False  # set by stop(): closing connections are then not lost workers
         self.turns = {}  # job id -> the held turn (see _gated_offer)
         self.locks = gpulock.GpuLocks()  # the farm's own turn manager: a gate with a "lock" name uses it
         self.ping_every = ping_every
@@ -131,6 +132,10 @@ class Coordinator:
         self._expirer = asyncio.ensure_future(self._expire_loop())
 
     async def stop(self):
+        """Stop serving. The queue stays as last saved: connections that close because of this stop are not
+        lost workers (2026-12-06: they were, so each restart charged a running job an attempt, and the second
+        failed a READY coupon run and dropped its checkpoint); the next start's restore() requeues them."""
+        self._stopping = True
         if self._expirer:
             self._expirer.cancel()
         for job_id in list(self.turns):
@@ -390,10 +395,12 @@ class Coordinator:
         finally:
             if self.sessions.get(name) is sess:
                 del self.sessions[name]
-                self.sched.worker_lost(name, self.clock())
-                audit.record(ident, "worker_gone", True)
+                if not self._stopping:  # a stopping coordinator closed it: the job is not lost (see stop)
+                    self.sched.worker_lost(name, self.clock())
+                    audit.record(ident, "worker_gone", True)
             sess.close()
-            self._dispatch()
+            if not self._stopping:
+                self._dispatch()
 
     @staticmethod
     def _clean_checkpoints(raw):

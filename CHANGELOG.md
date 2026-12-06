@@ -24,6 +24,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - Three locks on it: the policy grant `task` (in no role's defaults), the worker's opt-in (`task_jobs`), and the worker's allow-list of programs (`task_commands`), checked by the worker itself; no shell anywhere.
 - Fix for every farm job: a child's output line over 64 KiB stalled the worker's reader until the job's ceiling; output is now read in chunks.
 
+### Fixed (farm coordinator, 2026-12-06)
+- A coordinator restart failed a running job that held a checkpoint once its attempts were used up, and dropped the checkpoint: each restart counted as an attempt, because the stopping coordinator treated its own closing connections as lost workers. A restart is no longer charged to a job with a checkpoint; it continues from it.
+
 ### Fixed (2026-12-05)
 - **A fitted part on rounded pads was not at its value in the model** (coupon C's 50 ohm R2 read 57.5 ohm, a box with the same pads 72): its strips span the pads' bounding boxes, and those starting on a rounded corner carried no current but counted in the per-edge share. The voxelizer now leaves them out and spreads the part over the live ones; a note says how many. **Results of boards with fitted parts on rounded pads change.** A part with no live strip is a `WARNING` (open in the model) that `submit --strict` refuses.
 - The part-tolerance estimate printed NaN as numbers ("-200 dB"): `std::polar` was given a negative magnitude; a line whose estimate is not finite now says "not computed".

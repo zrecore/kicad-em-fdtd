@@ -240,3 +240,16 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     worker's time ceiling at the latest (`plugin/tests/features/farm_placement.feature`). Since the same day a job
     with an estimate over every ceiling runs to its checkpoint and pauses when it can, so long series need no
     `--no-estimate` (`farm_checkpoint.feature`).
+41. **Two coordinator restarts failed a coupon run (2026-12-06).** Deploying farm fixes, I restarted the coordinator
+    twice, each time right after the running RTX job wrote a checkpoint, trusting `docs/farm.md`: "a job that has
+    a checkpoint waits for its worker and continues from the last checkpoint". The second restart failed it
+    ("worker disconnected; gave up after 2 attempts") and dropped its checkpoint: on stop, the coordinator's own
+    closing connections went through the lost-worker path, which charged the job an attempt each time, and at the
+    limit failed it. A scenario pinned that rule ("a job that has used all its attempts fails when the
+    coordinator restarts"), written for jobs that start over; nobody had asked what it does to a job that
+    continues from a checkpoint. About an hour of RTX time is run again. *Rule:* before relying on a documented
+    promise in a live operation, find the scenario that proves it under the same conditions (here: more than one
+    restart); a limit meant for crash loops must not count what is not the job's failure. *Enforced:* a stopping
+    coordinator does not treat its closing connections as lost workers, and `restore` does not charge a restart
+    to a job that holds a checkpoint (`farm_checkpoint.feature`: a job survives three restarts and finishes);
+    a job without a checkpoint still counts the attempt (`farm_restart.feature`).

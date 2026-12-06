@@ -993,7 +993,11 @@ class Scheduler:
 
     def restore(self, rows, now):
         """Load jobs saved by snapshot(). A job that was running has lost its worker (its watchdog killed
-        the solver): it goes back to the queue with its attempt counted, or fails when attempts are used up.
+        the solver). One that holds a checkpoint waits for that worker and continues from it, and the
+        restart is not counted as one of its attempts (as a worker's polite stop is not): it keeps its
+        progress, and a coordinator restart is not the job's failure (2026-12-06, two restarts failed a
+        coupon run). One without a checkpoint goes back to the queue with its attempt counted, or fails when
+        attempts are used up: it starts over, and a job that kept bringing the coordinator down must end.
         Fair-share counters start again from zero."""
 
         def created(row):
@@ -1038,6 +1042,7 @@ class Scheduler:
                     job.worker = job.ckpt[
                         "worker"
                     ]  # so _requeue can hold the job for the worker's checkpoint
+                    job.attempts = max(0, job.attempts - 1)  # the restart is not the job's attempt
                 self._requeue(job, now, "the coordinator restarted")
             self.jobs[job.id] = job
 

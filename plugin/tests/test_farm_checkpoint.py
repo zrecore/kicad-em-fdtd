@@ -15,6 +15,7 @@ TWO_RUNS = {
     "sleep": 0.05,
     "checkpoint_lines": 5,
 }  # about 3 s: one pause at a 2.4 s ceiling, then done
+TWENTY_SECONDS = {"lines": 200, "sleep": 0.1, "checkpoint_lines": 5}  # outlives three restarts
 SEVERAL_SECONDS = {"lines": 80, "sleep": 0.1, "checkpoint_lines": 5}
 
 
@@ -93,6 +94,32 @@ def _two_estimated(farm, who, m):
 @when(parsers.parse('"{who}" submits a job that runs for a few seconds and writes checkpoints'))
 def _few(farm, who):
     submit(farm, who, SEVERAL_SECONDS)
+
+
+@when(parsers.parse('"{who}" submits a job that runs for twenty seconds and writes checkpoints'))
+def _twenty(farm, who):
+    """A stub run of about twenty seconds with a checkpoint every five lines."""
+    submit(farm, who, TWENTY_SECONDS)
+
+
+@when("the coordinator is restarted")
+def _coord_restart(farm):
+    """Stop the coordinator and start a new one on the same port and folder, as `serve` run again would; the
+    checkpoint step seen before is kept, to wait for a later one."""
+    farm.ckpt_seen = (farm.job_info(farm.who, farm.jobs[0]) or {}).get("checkpoint_step") or 0
+    farm.restart_coordinator()
+
+
+@when("the job is running again with a later checkpoint")
+def _later(farm):
+    """The new coordinator gave the job back to its worker, which wrote a checkpoint past the one before."""
+    wait(
+        lambda: (
+            lambda i: i and i["state"] == "running" and (i.get("checkpoint_step") or 0) > farm.ckpt_seen
+        )(farm.job_info(farm.who, farm.jobs[0])),
+        seconds=20.0,
+        what=f"the job to run again past checkpoint step {farm.ckpt_seen}",
+    )
 
 
 @when("the job is paused with a checkpoint step")
