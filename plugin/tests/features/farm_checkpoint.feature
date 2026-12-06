@@ -20,6 +20,15 @@ Feature: A job that reaches its time ceiling pauses at a checkpoint and can be r
     Then the job finishes
     And the summary says the run was resumed at the checkpoint step
 
+  Scenario: A job whose estimate is over the ceiling is sent, pauses there and finishes when resumed
+    Given the worker "w1" has a measured speed of 1 Mcells/s
+    And the coordinator knows the ceiling of "w1" as 0.04 minutes
+    When "alice" submits a job that needs two runs with an estimate of 60 minutes
+    And the job is paused with a checkpoint step
+    And "alice" resumes it
+    Then the job finishes
+    And the summary says the run was resumed at the checkpoint step
+
   Scenario: Only the owner may resume a paused job
     When "alice" submits a long job that writes checkpoints
     And the job is paused with a checkpoint step

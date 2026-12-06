@@ -29,6 +29,9 @@ DRY_RUN_EDGES = "mesh.edges"  # the file name a dry-run job's --mesh-edges write
 PIN = re.compile(r"^[A-Za-z0-9_.-]{1,40}(:[A-Za-z0-9 _.+-]{1,60})?$")
 # Fields the scheduler uses and the worker never sees (an older worker would refuse an unknown field)
 SCHEDULING_HINTS = ("estimate", "pin", "solver_revs")
+# The solver's default max_steps (src/sim/simulation.hpp, RunOptions::maxSteps): a dry run caps its step
+# estimate there; submit refuses a run whose floor is over it (estimate.cannot_end)
+SOLVER_MAX_STEPS = 1_000_000
 REV = re.compile(r"^[0-9a-f]{4,40}$")
 MAX_SOLVER_REVS = 16
 MAX_CELLS = 5e9
@@ -208,6 +211,25 @@ def wants_cpu(spec):
 def is_task(spec):
     """True for a task job (docs/farm.md, "Task jobs"): a command list, not a solver run."""
     return isinstance((spec or {}).get("task"), dict)
+
+
+def can_pause(spec):
+    """True when the job's run writes checkpoints on a worker that offers them, so at the worker's time
+    ceiling it pauses (and its owner resumes it) instead of failing. The worker's own rule
+    (Worker._checkpoint_plan): not a job that keeps its fields (the accumulators are not in a checkpoint),
+    not a dry run, not a task; a test keeps the two in step."""
+    spec = spec or {}
+    return not (spec.get("keep_fields") is True or spec.get("dry_run") is True or is_task(spec))
+
+
+def why_no_pause(spec):
+    """Why the job's run cannot pause at a checkpoint (can_pause is False), in words, or ""."""
+    spec = spec or {}
+    if spec.get("keep_fields") is True:
+        return "it keeps its fields, which a checkpoint does not hold"
+    if spec.get("dry_run") is True or is_task(spec):
+        return "a dry run or a task has no checkpoint"
+    return ""
 
 
 def input_name(spec):

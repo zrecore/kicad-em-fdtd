@@ -65,6 +65,31 @@ def _two(farm, who):
     submit(farm, who, TWO_RUNS)
 
 
+@given(parsers.parse('the worker "{name}" has a measured speed of {s:d} Mcells/s'))
+def _speed(farm, name, s):
+    """The worker's measured GPU speed, as it reports it in its heartbeats (a stub run measures none)."""
+    w = farm.workers[name]
+    for uuid_ in farm.coord.sched.workers[name]["devices"]:
+        w._speed[uuid_] = float(s)
+    wait(
+        lambda: all(d.get("mcells_per_s") == s for d in farm.coord.sched.workers[name]["devices"].values()),
+        what="the coordinator to hear the speed",
+    )
+
+
+@given(parsers.parse('the coordinator knows the ceiling of "{name}" as {m:f} minutes'))
+def _known_ceiling(farm, name, m):
+    """The scheduler's record of the worker's ceiling (a real worker states it in its hello)."""
+    farm.coord.sched.workers[name]["ceiling"] = m
+
+
+@when(parsers.parse('"{who}" submits a job that needs two runs with an estimate of {m:d} minutes'))
+def _two_estimated(farm, who, m):
+    """TWO_RUNS with an estimate of m minutes at 1 Mcells/s: over the 0.04 minute ceiling."""
+    farm.who = who
+    farm.submit(who, {**spec(), "estimate": {"cells": 1e6, "steps": m * 60.0}}, **TWO_RUNS)
+
+
 @when(parsers.parse('"{who}" submits a job that runs for a few seconds and writes checkpoints'))
 def _few(farm, who):
     submit(farm, who, SEVERAL_SECONDS)

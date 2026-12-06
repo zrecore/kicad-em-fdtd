@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (farm coordinator, lessons 36 and 40, 2026-12-06)
+- A farm solve without an estimate (dry runs and task jobs aside) no longer takes an idle device far slower than one it may use: it waits for the faster one when that is more than `serve --max-slowdown` times faster (default 4; 0 restores the old rule), and says why and how to avoid it (send the estimate, or pin). A busy device is now expected to free by its worker's time ceiling at the latest.
+- `submit` does not send a job whose stop rule cannot be met within `max_steps` (its dry run's floor: the pulse or three periods of the slowest signal), so it would be cut short with S11 incomplete, unless the job sets `max_steps` itself.
+- A job whose estimate is over every worker's time ceiling is no longer kept off the farm when it can pause at a checkpoint: it runs to the ceiling and pauses, and its reason says so. Send long jobs with their estimate; `--no-estimate` is no longer needed for them.
+
 ### Added (part tolerance and farm CPU work, 2026-12-05)
 - Part tolerances in the sanity checks: each fitted R, L and C gets a `CHECK part tolerance` line with its tolerance (a footprint field, the value text, or a maker default from `data/part_tolerances.json`, marked assumed) and the exact `--part` commands for its two corners; a `WARNING` when a large tolerance sits where the part's impedance is near the port's.
 - After a run, `check: part tolerance effect` per part: what its tolerance corners do to the band's worst match and to the best-match frequency, first order by reciprocity from the run's own fields (no extra solve, S11 unchanged), and one line bounding every part at its worst at once. Not in a run that writes checkpoints (it says so).

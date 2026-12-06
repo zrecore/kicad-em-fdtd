@@ -75,6 +75,56 @@ def estimate_from(doc):
     return est, ""
 
 
+# The stop rule's constants (src/sim/simulation.cpp runOnePort, src/sim/ring_down.hpp): the pulse lasts 8 tau
+# with tau = 1.1 / (excitation width), and the decay is judged over kRingDownPeriods periods of the slowest
+# signal. Copied here because the dry run's JSON does not print the floor (a solver change, kept apart).
+PULSE_TAUS, TAU_WIDTHS, RING_DOWN_PERIODS = 8.0, 1.1, 3.0
+
+
+def floor_steps(doc):
+    """(steps, slowest Hz, span s): the fewest steps a run of this dry run can end at, or None when the
+    document does not say. A run ends once it is past the pulse and the largest port voltage over the last
+    span is under the decay level; that span starts after the voltage's peak, so no run ends before
+    max(pulse, span), however fast it decays. The step estimate adds a guessed ring-down to this (runs on the
+    coupons ended 2.7 times sooner than it), so only the floor says a run cannot end."""
+    try:
+        dt = float(doc["time_step_s"])
+        ex_min, ex_max = (float(v) for v in doc["excitation_hz"])
+        sweep_min = float(doc["sweep_hz"][0])
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
+    if not (dt > 0 and ex_max > ex_min):
+        return None
+    slowest = max(ex_min, 0.5 * sweep_min)  # sim::slowestHz
+    if slowest <= 0:
+        slowest = 0.1 * ex_max
+    span = RING_DOWN_PERIODS / slowest
+    pulse = PULSE_TAUS * TAU_WIDTHS / (ex_max - ex_min)
+    return max(pulse, span) / dt, slowest, span
+
+
+def cannot_end(doc, spec):
+    """The reason `submit` does not send a job whose run cannot end by itself (docs/lessons.md 36), or "": its
+    floor (floor_steps) is over max_steps, so it would be cut short with S11 incomplete. A job that sets
+    max_steps itself goes as sent: the submitter chose where it stops."""
+    if "max_steps" in (spec.get("sets") or {}):
+        return ""
+    got = floor_steps(doc) if doc else None
+    if got is None:
+        return ""
+    steps, slowest, span = got
+    cap = jobs.SOLVER_MAX_STEPS
+    if steps <= cap:
+        return ""
+    return (
+        f"this run cannot end by itself: its stop rule judges the last {span * 1e9:.0f} ns (3 periods of "
+        f"{slowest / 1e9:g} GHz, the slowest signal), so it needs at least {round(steps)} steps of "
+        f"{float(doc['time_step_s']) * 1e12:.4g} ps, over max_steps {cap}; it would be cut short with S11 "
+        "incomplete (docs/lessons.md 36). Raise band_min_ghz (the span is 3 / max(excitation start, half the "
+        "sweep start)), or set max_steps yourself to send a run that stops there"
+    )
+
+
 def estimate_job(solver, snapshot, spec, timeout=DRY_RUN_TIMEOUT_S):
     """(estimate, why) for the job, or (None, why not). Never raises: a job with no estimate is simply placed
     as

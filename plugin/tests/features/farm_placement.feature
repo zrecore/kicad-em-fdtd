@@ -25,17 +25,79 @@ Feature: A job with an estimate goes where it finishes soonest, and a quick chec
     And offers are made
     Then 3 jobs wait for the RTX and the last one runs on the Radeon
 
-  Scenario: A job without an estimate takes the fastest idle device as before
+  # Without an estimate (2026-12-06: seven unpinned coupon runs sent with --no-estimate went to the idle
+  # Radeon, ten times slower than the busy RTX; docs/lessons.md 40)
+
+  Scenario: A job without an estimate waits for a busy device rather than take one far slower
     Given the RTX runs a job that needs about 5 more minutes
     When "client:alice" submits a job without an estimate and its input arrives
     And offers are made
+    Then the job is queued with a reason saying "no estimate"
+    And its reason names the RTX, the Radeon and both ways out
+    And the Radeon is idle
+
+  Scenario: A job without an estimate takes a slower device within the allowed slowdown
+    Given a job without an estimate may take a device up to 20 times slower
+    And the RTX runs a job that needs about 5 more minutes
+    When "client:alice" submits a job without an estimate and its input arrives
+    And offers are made
     Then the job runs on the Radeon
+
+  Scenario: The slowdown rule can be switched off
+    Given a job without an estimate may take a device up to 0 times slower
+    And the RTX runs a job that needs about 5 more minutes
+    When "client:alice" submits a job without an estimate and its input arrives
+    And offers are made
+    Then the job runs on the Radeon
+
+  Scenario: A job without an estimate pinned to the Radeon runs there
+    Given the RTX runs a job that needs about 5 more minutes
+    When "client:alice" submits a job without an estimate pinned to "win:Radeon" and its input arrives
+    And offers are made
+    Then the job runs on the Radeon
+
+  Scenario: A job without an estimate takes the Radeon when it is the only device left
+    Given the RTX is gone
+    When "client:alice" submits a job without an estimate and its input arrives
+    And offers are made
+    Then the job runs on the Radeon
+
+  Scenario: A job without an estimate takes the RTX when both are idle
+    When "client:alice" submits a job without an estimate and its input arrives
+    And offers are made
+    Then the job runs on the RTX
+
+  Scenario: A dry run takes the idle slower CPU slot: it has no steps to weigh
+    Given CPU slots on "mac" at 50 Mcells/s, busy, and on "pc" at 5 Mcells/s, idle
+    When "client:alice" submits a dry-run job and its input arrives
+    And offers are made
+    Then the job runs on the CPU slot of "pc"
+
+  Scenario: A task job takes the idle slower CPU slot: Mcells/s says nothing about a build
+    Given CPU slots on "mac" at 50 Mcells/s, busy, and on "pc" at 5 Mcells/s, idle
+    When "client:alice" submits a task job and its input arrives
+    And offers are made
+    Then the job runs on the CPU slot of "pc"
+
+  Scenario: A CPU solve without an estimate waits for the much faster CPU slot
+    Given CPU slots on "mac" at 50 Mcells/s, busy, and on "pc" at 5 Mcells/s, idle
+    When "client:alice" submits a CPU job without an estimate and its input arrives
+    And offers are made
+    Then the job is queued with a reason saying "no estimate"
 
   Scenario: A running job without an estimate is not counted on to free its device soon
     Given the RTX runs a job without an estimate
     When "client:alice" submits a job of 4.8e11 cell-steps and its input arrives
     And offers are made
     Then the job runs on the Radeon
+
+  Scenario: A running job without an estimate frees its device at the worker's time ceiling
+    Given the worker "win" allows jobs of at most 60 minutes
+    And the RTX runs a job without an estimate that started 55 minutes ago
+    When "client:alice" submits a job of 4.8e11 cell-steps and its input arrives
+    And offers are made
+    Then the job is queued with a reason saying "frees in about 5 min"
+    And the Radeon is idle
 
   Scenario: A job held by its checkpoint never moves to another device
     Given the RTX runs a job that needs about 60 more minutes
@@ -80,5 +142,49 @@ Feature: A job with an estimate goes where it finishes soonest, and a quick chec
     And the job finishes
     Then its reason is empty
 
-  Scenario: The coordinator takes the two settings from serve
-    Then serve's --quick-minutes and --long-wait-minutes reach the scheduler
+  Scenario: The coordinator takes its placement settings from serve
+    Then serve's --quick-minutes, --long-wait-minutes and --max-slowdown reach the scheduler
+
+  Scenario: A running job that outran its estimate still frees its device at the worker's time ceiling
+    Given the worker "win" allows jobs of at most 60 minutes
+    And the RTX runs a job estimated at 45 minutes that started 55 minutes ago
+    When "client:alice" submits a job of 4.8e11 cell-steps and its input arrives
+    And offers are made
+    Then the job is queued with a reason saying "frees in about 5 min"
+
+  Scenario: The job that waited for the ceiling gets the RTX when the running job pauses there
+    Given the worker "win" allows jobs of at most 60 minutes
+    And the RTX runs a job without an estimate that started 55 minutes ago
+    When "client:alice" submits a job of 4.8e11 cell-steps and its input arrives
+    And offers are made
+    And 5 minutes later the RTX job pauses at its ceiling and its owner resumes it
+    And offers are made
+    Then the job runs on the RTX
+    And the resumed job waits for the RTX
+
+  # Over the ceiling (2026-12-06, the user: "build it"): a job that can pause at a checkpoint keeps its estimate
+  # and runs to the ceiling; only one that cannot pause is kept off
+
+  Scenario: A job over every ceiling that can pause runs and says it will pause
+    Given the worker "win" allows jobs of at most 60 minutes
+    And the worker "win" writes checkpoints
+    When "client:alice" submits a job of 2e13 cell-steps and its input arrives
+    And offers are made
+    Then the job runs on the RTX
+    And its reason says "pauses at a checkpoint"
+
+  Scenario: A job over every ceiling that keeps its fields cannot pause and waits with the reason
+    Given the worker "win" allows jobs of at most 60 minutes
+    And the worker "win" writes checkpoints
+    When "client:alice" submits a job of 2e13 cell-steps that keeps its fields and its input arrives
+    And offers are made
+    Then the job is queued with a reason saying "cannot pause"
+
+  Scenario: A job over every ceiling on a worker that writes no checkpoints waits as before
+    Given the worker "win" allows jobs of at most 60 minutes
+    When "client:alice" submits a job of 2e13 cell-steps and its input arrives
+    And offers are made
+    Then the job is queued with a reason saying "the online workers allow 60"
+
+  Scenario: The scheduler's rule for which jobs pause is the worker's own
+    Then for a plain job, one that keeps its fields, a dry run and a task, can_pause agrees with the worker's checkpoint plan

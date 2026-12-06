@@ -29,7 +29,7 @@ Feature: A job is not sent to a worker whose time ceiling it would outrun
     Given the worker "mac" is gone
     When "client:alice" submits a job that needs about 49 minutes on the fast device and its input arrives
     And offers are made
-    Then the job is queued with the reason "needs about 49 min; the online workers allow 45 (win)"
+    Then the job is queued with the reason "needs about 49 min; the online workers allow 45 (win), and it cannot pause at a checkpoint (no online worker that allows it writes checkpoints)"
     When a worker "big" that allows 90 minutes connects with a device at 1000 Mcells/s
     And offers are made
     Then the job is running on "big"
@@ -59,7 +59,7 @@ Feature: A job is not sent to a worker whose time ceiling it would outrun
     Then the job's reason is "over the time limit of 30.0 minutes on old (its ceiling). Raise the ceiling on that machine (emfdtd-farm agent configure --max-minutes N) or send the job to a faster/longer-allowed worker with --device."
     When "client:alice" submits a job that needs about 49 minutes on the fast device and its input arrives
     And offers are made
-    Then the job is queued with the reason "needs about 49 min; the online workers allow 30 (old)"
+    Then the job is queued with the reason "needs about 49 min; the online workers allow 30 (old), and it cannot pause at a checkpoint (no online worker that allows it writes checkpoints)"
 
   Scenario: A pinned job goes only to that worker, even when another is faster
     When "client:alice" submits a job pinned to "mac" and its input arrives

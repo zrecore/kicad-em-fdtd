@@ -60,6 +60,7 @@ class Coordinator:
         hold_s=None,
         quick_minutes=None,
         long_wait_minutes=None,
+        max_slowdown=None,
     ):
         self.bundle = bundle
         self.host, self.requested_port = host, port
@@ -70,6 +71,8 @@ class Coordinator:
             self.sched.quick_s = float(quick_minutes) * 60
         if long_wait_minutes is not None:  # ... unless a longer job has waited this long: it keeps its place
             self.sched.long_wait_s = float(long_wait_minutes) * 60
+        if max_slowdown is not None:  # a job without an estimate waits rather than take a far slower device
+            self.sched.max_slowdown = float(max_slowdown)
         self.checkpoint_every_s = float(checkpoint_every_s)
         self.clock = clock
         self.data_hash = data_hash

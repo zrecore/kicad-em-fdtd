@@ -12,7 +12,7 @@ import itertools
 import re
 import uuid
 
-from .jobs import CPU_DEVICE, is_task, task_needs, wants_cpu
+from .jobs import CPU_DEVICE, can_pause, is_task, task_needs, wants_cpu, why_no_pause
 
 MAX_ATTEMPTS = 2
 HEARTBEAT_TIMEOUT = 45.0  # seconds without a heartbeat before a worker's leases are lost
@@ -37,6 +37,12 @@ QUICK_SECONDS = 15 * 60.0
 # ... unless a longer job of that owner has waited more than this: it then keeps its place (serve
 # --long-wait-minutes), so quick checks can never starve it
 LONG_WAIT_SECONDS = 2 * 3600.0
+# A job without an estimate waits for a busy device rather than take an idle one more than this many times
+# slower (serve --max-slowdown; 0: it takes the fastest idle device). 2026-12-06: seven unpinned coupon runs
+# sent with --no-estimate took the idle Radeon while the RTX was busy; the same Radeon measured 96 and 226
+# Mcells/s against 1200-2660 for the RTX (docs/PLAN.md), so the RTX is 5 to 28 times faster, the M1 about 2
+# times slower than the RTX: 4 keeps the Radeon out and the M1 in, without fitting either figure (lesson 15)
+MAX_SLOWDOWN = 4.0
 
 
 class SchedulerError(Exception):
@@ -102,9 +108,10 @@ class Scheduler:
 
     def __init__(
         self, max_attempts=MAX_ATTEMPTS, heartbeat_timeout=HEARTBEAT_TIMEOUT, hold_s=HOLD_SECONDS,
-        quick_s=QUICK_SECONDS, long_wait_s=LONG_WAIT_SECONDS,
+        quick_s=QUICK_SECONDS, long_wait_s=LONG_WAIT_SECONDS, max_slowdown=MAX_SLOWDOWN,
     ):  # fmt: skip
         self.quick_s = float(quick_s)  # see QUICK_SECONDS
+        self.max_slowdown = float(max_slowdown)  # see MAX_SLOWDOWN
         self.long_wait_s = float(long_wait_s)  # see LONG_WAIT_SECONDS
         self._held_back = {}  # job id -> why it waits for a busy device that finishes it sooner (this pass)
         # (worker, uuid) -> seconds of the jobs already waiting for that busy device in this pass: a later job
@@ -541,7 +548,12 @@ class Scheduler:
             if self._ceiling(online[n], ds[0])
         ]
         if need and allow:
-            return f"needs about {round(need / 60)} min; the online workers allow " + " and ".join(allow)
+            why = why_no_pause(job.spec) or "no online worker that allows it writes checkpoints"
+            return (
+                f"needs about {round(need / 60)} min; the online workers allow "
+                + " and ".join(allow)
+                + f", and it cannot pause at a checkpoint ({why})"
+            )
         return ""
 
     def _pinned_reason(self, job, pin_worker, pin_device):
@@ -693,13 +705,27 @@ class Scheduler:
         have = dev.get("memory_bytes") or 0
         return not (need and have and need * self.MEMORY_MARGIN > self.MEMORY_BUDGET * have)
 
-    def _fits(self, job, w, dev):
-        """True when `dev` of worker `w` can take the job: its backend, its memory and its time ceiling."""
-        if not self._backend_ok(job, dev):
-            return False
+    @staticmethod
+    def _can_pause(job, w):
+        """True when the job pauses at a checkpoint on worker `w` when it reaches the ceiling: the worker
+        writes checkpoints (its hello said so) and the job is one that has them (jobs.can_pause)."""
+        return "checkpoint" in w.get("features", ()) and can_pause(job.spec)
+
+    def _over_ceiling(self, job, w, dev):
+        """The ceiling in minutes when the job's estimate on `dev` is over it, else None."""
         ceiling = self._ceiling(w, dev)
         need = self._need_seconds(job, dev)
-        return self._fits_memory(job, dev) and (ceiling is None or need is None or need <= ceiling * 60)
+        return ceiling if ceiling is not None and need is not None and need > ceiling * 60 else None
+
+    def _fits(self, job, w, dev):
+        """True when `dev` of worker `w` can take the job: its backend, its memory and its time ceiling. A
+        job over the ceiling fits when it can pause there at a checkpoint (2026-12-06, the user: "build it";
+        before, such a job was kept off the farm, so long series went with --no-estimate and placement went
+        blind)."""
+        if not self._backend_ok(job, dev):
+            return False
+        over = self._over_ceiling(job, w, dev) is not None
+        return self._fits_memory(job, dev) and (not over or self._can_pause(job, w))
 
     @staticmethod
     def _pin_parts(job):
@@ -748,35 +774,74 @@ class Scheduler:
         slots.sort(key=lambda s: (-s[0], s[1], s[2]))  # fastest first, then by name for a stable order
         return [(n, u) for _, n, u in slots]
 
-    def _free_at(self, dev, now):
-        """When a busy device is expected to be free: its job's start plus that job's expected seconds there
-        (from its estimate and the device's speed). None when that job has no estimate, the device's speed is
-        unknown or the job has outrun its estimate: the device is then not counted on to free soon."""
+    def _free_at(self, w, dev, now):
+        """When busy device `dev` of worker `w` is expected to be free: the sooner of its job's start plus
+        that job's expected seconds there (from its estimate and the device's speed) and its start plus the
+        worker's time ceiling (the job pauses at its checkpoint or ends there: 2026-12-06, a job without an
+        estimate otherwise counted as busy forever). None when neither is known or both have passed (the
+        estimate was wrong, or the job is stopping): the device is then not counted on to free soon."""
         running = self.jobs.get(dev.get("busy"))
         if running is None or running.state != "running" or running.started is None:
             return None
+        ends = []
         need = self._need_seconds(running, dev)
-        if need is None or running.started + need < now:  # overdue: its estimate was wrong, so do not wait
-            return None
-        return running.started + need
+        if need is not None and running.started + need >= now:  # overdue: its estimate was wrong
+            ends.append(running.started + need)
+        ceiling = self._ceiling(w, dev)
+        if ceiling and running.started + ceiling * 60 >= now:
+            ends.append(running.started + ceiling * 60)
+        return min(ends) if ends else None
+
+    def _too_slow(self, allowed, slot):
+        """Why a solve without an estimate waits instead of taking idle `slot` (worker, uuid): a device it
+        may use (busy or not) is more than max_slowdown times faster (dry runs and tasks never reach here).
+        "" when it may take the slot: the rule is off, a speed is unknown, or no allowed device is that much
+        faster (a pin or a checkpoint already leaves only its own device; a slow device that is the only one
+        online is taken)."""
+        if self.max_slowdown <= 0:
+            return ""
+        idle = self.workers[slot[0]]["devices"][slot[1]]
+        speed = idle.get("mcells_per_s", 0.0)
+        fast_w, _, fast = max(allowed, key=lambda a: a[2].get("mcells_per_s", 0.0))
+        top = fast.get("mcells_per_s", 0.0)
+        if speed <= 0 or top <= self.max_slowdown * speed:
+            return ""
+        # the pin that reaches the slow device: a CPU slot by its uuid, a GPU by the first word of its name
+        word = "cpu" if self._is_cpu(idle) else (idle.get("name", "").split() or [slot[1]])[0]
+        return (
+            f"no estimate: waiting for {fast_w} ({fast.get('name', '')}) rather than take {slot[0]} "
+            f"({idle.get('name', '')}), {top / speed:.0f} times slower; send it with an estimate (no "
+            f"--no-estimate, and a local dry run that works) so the farm can weigh the two, or pin it with "
+            f"--device {slot[0]}:{word}"
+        )
 
     def _place(self, job, now):
         """(slot, note) for the job now, or (None, "") when it waits. A job with an estimate goes to the idle
         device where it would finish soonest, and waits instead when a busy device it may use would free up
         and finish it sooner still (the reason is kept in _held_back). A job without an estimate (or on
-        devices whose speed nobody has measured) takes the fastest idle device, as before soonest-finish."""
+        devices whose speed nobody has measured) takes the fastest idle device, as before soonest-finish,
+        unless a device it may use is more than max_slowdown times faster: it then waits (_too_slow)."""
         allowed = self._allowed(job)
         idle = [(n, u, d) for n, u, d in allowed if d.get("busy") is None]
         if not idle:
             return None, ""
         need = {u + "@" + n: self._need_seconds(job, d) for n, u, d in allowed}
         if any(need[u + "@" + n] is None for n, u, _ in idle):
-            return self._idle_slots(job)[0], ""
+            slot = self._idle_slots(job)[0]
+            # an estimate but no speed measured, a dry run (no steps) or a task (a build or a script, whose
+            # time Mcells/s says nothing about): the fastest idle device, as before
+            if job.spec.get("estimate") or job.spec.get("dry_run") or is_task(job.spec):
+                return slot, ""
+            why = self._too_slow(allowed, slot)
+            if why:
+                self._held_back[job.id] = why
+                return None, ""
+            return slot, ""
         finish = sorted((now + need[u + "@" + n], -d.get("mcells_per_s", 0.0), n, u, d) for n, u, d in idle)
         best_at, _, best_w, best_u, best_d = finish[0]
         sooner = None
         for n, u, d in allowed:
-            free = self._free_at(d, now) if d.get("busy") is not None else None
+            free = self._free_at(self.workers[n], d, now) if d.get("busy") is not None else None
             if free is not None and need[u + "@" + n] is not None:
                 free += self._behind.get((n, u), 0.0)  # after the jobs already waiting for it
                 done = free + need[u + "@" + n]
@@ -793,13 +858,20 @@ class Scheduler:
             )
             return None, ""
         busy = [d for _, _, d in allowed if d.get("busy") is not None]
-        note = ""
+        notes = []
         if busy and any(d.get("mcells_per_s", 0.0) > best_d.get("mcells_per_s", 0.0) for d in busy):
-            note = (
+            notes.append(
                 f"on {best_w} ({best_d.get('name', '')}): finishes soonest, in about "
                 f"{self._minutes(best_at - now)} min (a faster device is busy for longer)"
             )
-        return (best_w, best_u), note
+        ceiling = self._over_ceiling(job, self.workers[best_w], best_d)
+        if ceiling is not None:  # it fits only because it can pause (_fits)
+            minutes = self._minutes(need[best_u + "@" + best_w])
+            notes.append(
+                f"needs about {minutes} min, over the ceiling of {ceiling:g} min on {best_w}: it pauses at a "
+                f"checkpoint there; continue it with emfdtd-farm resume {job.id}"
+            )
+        return (best_w, best_u), "; ".join(notes)
 
     @staticmethod
     def _minutes(seconds):

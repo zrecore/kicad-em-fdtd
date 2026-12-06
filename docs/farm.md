@@ -158,10 +158,16 @@ your jobs:
 
 **3b. A job too big for a GPU's memory.** The submitting machine's dry run also reports the device memory the job needs (the solver's own estimate: six field arrays, the material word and the CPML slabs per node). The scheduler keeps the job off any GPU whose memory it would exceed: 1.5 times the estimate against 80 percent of the GPU's memory (the solver's own budget rule, plus a margin because the estimate leaves out the animation accumulators and the logs). A job that fits no online GPU waits with the reason (`needs about 5.0 GiB of GPU memory (the farm adds 50%); the largest online GPU has 3.8 GiB, of which a job may use 80%`); a pinned job gets the same reason for its GPU. A GPU that did not report its memory, and a job without the estimate (`--no-estimate`), are not refused. The worker's own solver still refuses a run that does not fit.
 
+**3c. A run that cannot end by itself (2026-12-06).** The solver ends a run once it is past the pulse and the port voltage has stayed under the decay level for three periods of the slowest signal (`src/sim/simulation.cpp`, `src/sim/ring_down.hpp`), so no run ends before max(pulse, that span), however fast it decays. `submit` computes that floor from its own dry run and does not send a job whose floor is over `max_steps` (1 000 000, the solver's default and the policy's limit): `error: not sent: this run cannot end by itself: its stop rule judges the last 60 ns (3 periods of 0.05 GHz, the slowest signal), so it needs at least 1500000 steps of 0.04 ps, over max_steps 1000000; it would be cut short with S11 incomplete (docs/lessons.md 36). Raise band_min_ghz ..., or set max_steps yourself to send a run that stops there`. It is not judged on the step estimate: that adds a guessed ring-down and ran 2.6 to 2.7 times high on the coupon runs (M60: estimate 927 254, floor 302 351, ended at 340 432), so an estimate at the cap does not mean a run cannot end. A job that sets `max_steps` itself goes as sent; a job with `--no-estimate` makes no dry run and is not checked.
+
 **4. A job that outruns a worker's ceiling.** Every worker has a time ceiling per run (the worker's own setting; the coordinator can only
 lower it; the `queue` device listing shows it as `ceiling_minutes` in `--json`). The scheduler keeps a job off a worker whose ceiling it
-would exceed. If you send it anyway (`--device WORKER --no-estimate`), the worker writes a checkpoint at the ceiling and the job is
-`paused`. Continue it with:
+would exceed, unless the job can pause there (2026-12-06): a job that writes checkpoints (not `--keep-fields`, not a dry run or a task)
+on a worker that offers them is placed with its estimate as usual, runs to the ceiling, writes a checkpoint and is `paused`; its
+reason says so when it starts (`needs about 300 min, over the ceiling of 45 min on win-egpu: it pauses at a checkpoint there; continue
+it with emfdtd-farm resume JOB`). A job that cannot pause still waits, and its reason says why (`..., and it cannot pause at a
+checkpoint (it keeps its fields, which a checkpoint does not hold)`). So send long jobs **with** their estimate: placement then weighs
+them (`--no-estimate` hides the size, see "Soonest finish"). Continue a paused job with:
 
 ```
 emfdtd-farm resume JOB --max-minutes 45
@@ -186,8 +192,9 @@ Details: "Pausing and resuming" below.
   coordinator's view of X is stale. Run `emfdtd-farm agent restart` on X. A job that holds a checkpoint on X resumes from it. (Seen once,
   after a job's second pause in a row on the same worker; being investigated.)
 - `queue` shows a worker `busy` and no job anywhere: same cure.
-- `needs about N min; the online workers allow M`: the job is bigger than a ceiling. Pin it to a longer-ceiling worker, split it, or send it
-  with `--no-estimate` and resume it at each ceiling.
+- `needs about N min; the online workers allow M, and it cannot pause at a checkpoint (...)`: the job is bigger than every ceiling and
+  cannot pause (it keeps its fields, or no worker writes checkpoints). Pin it to a longer-ceiling worker, split it, or send it without
+  `--keep-fields`; a job that can pause is never held back for its size.
 - A step count that moves but a percent that does not: normal at the end of a run (see the table).
 - Restart the coordinator when nothing runs if you can. A job that has a checkpoint waits for its worker and continues from the last checkpoint (at most one checkpoint interval is lost, 5 minutes by default); one without a checkpoint (a worker that is too old to checkpoint, or a job that had not written one yet) starts again from step 0.
 
@@ -652,7 +659,7 @@ Every worker has a longest-job ceiling (its agent's `--max-minutes`, lowered fur
 - **The estimate.** (The same dry run gives the notes and the fingerprint: "Before a job runs" above.) `submit` runs the local solver's dry run on the CPU (`emfdtd --cpu --dry-run --json`, in a scratch folder of its own, no GPU turn) for the cell count and the number of steps the solver expects (`src/sim/ring_down.hpp`), and sends `estimate: {cells, steps}` with the job. A sweep uses its first point. `--no-estimate` skips the dry run; if the dry run cannot run, the job goes without an estimate (a note on stderr) and is placed as before.
 - **The ceilings.** A worker tells the coordinator its own ceiling when it connects; the coordinator takes the smallest of that, the policy's `max_minutes` for the worker and a gate's cap. An older worker that does not say is judged by the last two and, after its first time-limit failure, by the limit it hit.
 - **Placement.** Expected seconds on a device are cells x steps / measured speed x 1.25. A device is skipped when that exceeds its worker's ceiling; a device with no measured speed is judged at the slowest speed measured anywhere among devices of its kind, GPU or CPU slot (if none is measured, nothing is skipped).
-- **Soonest finish (2026-12-05).** Among the devices a job with an estimate may use (its kind, pin or checkpoint, sweep class, memory, ceiling, solver), it goes to the idle one where it would finish soonest, and it waits instead when a busy one would free up and still finish it sooner: a busy device is free at its running job's start plus that job's expected seconds there; a running job with no estimate, or one that has outrun its estimate, is not counted on to free its device soon. So a small check takes the idle Radeon while the RTX is busy for an hour (`on win-egpu (Radeon Pro 555X): finishes soonest, in about 1 min (a faster device is busy for longer)`), and a large job waits for the RTX that frees in 5 minutes rather than take the Radeon for 50 (`waiting for win-egpu (RTX 4060 Ti), which frees in about 5 min and finishes it sooner than win-egpu (Radeon Pro 555X) would, in about 50 min`). A job without an estimate takes the fastest idle device as before; a job held by its checkpoint never moves.
+- **Soonest finish (2026-12-05).** Among the devices a job with an estimate may use (its kind, pin or checkpoint, sweep class, memory, ceiling, solver), it goes to the idle one where it would finish soonest, and it waits instead when a busy one would free up and still finish it sooner: a busy device is free at its running job's start plus that job's expected seconds there; a running job with no estimate, or one that has outrun its estimate, is counted on to free its device at its worker's time ceiling at the latest, and not at all when the worker states none. So a small check takes the idle Radeon while the RTX is busy for an hour (`on win-egpu (Radeon Pro 555X): finishes soonest, in about 1 min (a faster device is busy for longer)`), and a large job waits for the RTX that frees in 5 minutes rather than take the Radeon for 50 (`waiting for win-egpu (RTX 4060 Ti), which frees in about 5 min and finishes it sooner than win-egpu (Radeon Pro 555X) would, in about 50 min`). A job without an estimate takes the fastest idle device, unless a device it may use (busy or not) is more than `serve --max-slowdown` times faster (default 4; 0 turns the rule off): it then waits for that one, with the reason (`no estimate: waiting for win-egpu (NVIDIA GeForce RTX 4060 Ti) rather than take win-egpu (Radeon Pro 555X), 9 times slower; send it with an estimate (no --no-estimate, and a local dry run that works) so the farm can weigh the two, or pin it with --device win-egpu:Radeon`). A pin, a checkpoint or a slow device that is the only one online still places it; a dry run and a task job are not held (Mcells/s says nothing about their time). 2026-12-06: the READY coupon runs went unpinned with `--no-estimate`, one landed on the Radeon and seven larger ones would have whenever it was idle while the RTX was busy (`docs/lessons.md` 40). A job held by its checkpoint never moves.
 - **Sanity checks and control boxes:** send them **without** `--device` and **with** the estimate (the default; not `--no-estimate`), so the farm can place them on whatever is idle and run them as quick checks (below). A series whose results must be compared on one kind of device stays on one class: a `--sweep` does that by itself (all its points run on one device class), otherwise pin it with `--device`. (There is no `--group` flag on `submit`; the device-class rule applies to the points of one sweep.)
 - **Waiting.** A job that fits nowhere right now stays queued and says why in `queue`: `waiting for mac-m1 (busy)`, or `needs about 49 min; the online workers allow 45 (win-egpu) and 45 (mac-m1)` when every online ceiling is too low (raise one with `emfdtd-farm agent configure --max-minutes N` on that machine, or connect a worker that allows more; the reason updates by itself).
 - **Pinning.** `submit --device mac-m1` (or `mac-m1:Apple`, a GPU whose name contains the text) sends the job only there; it waits for that worker if it is busy or away (`waiting for mac-m1 (not connected)`) and the submission is refused if no enrolled worker has that name.
@@ -675,16 +682,18 @@ the fastest device it may use (a dry-run job always counts) goes ahead of that p
 keep the order they were sent in. A longer job that has waited more than 2 hours keeps its place, so quick checks
 cannot starve it. `queue` shows it in the job's reason: `quick check: ahead of 2 longer jobs`. Both are coordinator
 settings: `serve --quick-minutes N` (default 15; 0 turns it off) and `serve --long-wait-minutes N` (default 120).
+`serve --max-slowdown K` (default 4; 0 off) is the third placement setting, for jobs without an estimate (above).
 Nothing in the protocol changed: only the coordinator decides.
 
 Several people can share a coordinator. Jobs are served round-robin by how many each person has already had
 started, so one person's long sweep does not starve everyone else. Each device runs one job at a time and the
 device is chosen by the job's estimate (see "Soonest finish" under "Jobs that would not fit"): the idle device where
 it finishes soonest, or a wait for a busy faster one that would still finish it sooner, counting the jobs already
-waiting for it. A job without an estimate takes the fastest idle device, as before (speed is measured from completed
+waiting for it. A job without an estimate takes the fastest idle device (speed is measured from completed
 jobs; a device with no measurement yet ranks after measured ones but still gets a job when it is the only one idle,
-which is how a new worker records its first speed; equal speeds go by worker name) and is never held back for a
-busy device. There is no switch to turn soonest-finish off; `submit --no-estimate` gives a job the old rule. A
+which is how a new worker records its first speed; equal speeds go by worker name), and waits only when a device
+it may use is more than `serve --max-slowdown` times faster than that one (default 4; 0 gives the old rule). There
+is no switch to turn soonest-finish off. A
 never-measured device is judged at the slowest measured speed of its kind, so run one short pinned job on a new GPU
 first; a job that still waits for its turn (a coordinator-held turn or the worker's CPU queue) counts as started, so
 the time its device frees is then optimistic. On a worker that shares its GPU with

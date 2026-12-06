@@ -157,6 +157,11 @@ def _parser():
         help="a longer job that has waited this long keeps its place ahead of later quick checks "
         "(default 120)",
     )  # fmt: skip
+    s.add_argument(
+        "--max-slowdown", type=float, default=4.0,
+        help="a job without an estimate waits for a busy device rather than take an idle one more than this "
+        "many times slower (default 4; 0: the fastest idle device, the old rule)",
+    )  # fmt: skip
     sub.add_parser("members", help="coordinator: list enrolled devices").add_argument(
         "--json", action="store_true"
     )
@@ -869,6 +874,7 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
                 bundle, args.listen, args.port, gates=_load_gates(), gates_loader=read_gates,
                 checkpoint_every_s=args.checkpoint_every, hold_s=args.hold_minutes * 60,
                 quick_minutes=args.quick_minutes, long_wait_minutes=args.long_wait_minutes,
+                max_slowdown=args.max_slowdown,
             )  # fmt: skip
             await c.start()
             say(f"farm coordinator listening on {args.listen}:{c.port} (Ctrl-C or SIGTERM to stop)")
@@ -1140,6 +1146,10 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
                 print("the size of the field data was not checked against the result limit", file=sys.stderr)
         if doc is not None:
             notes, strict, refused = _show_dry_run(doc, solver, args)
+            why = estimate.cannot_end(doc, specs[0])
+            if why and not refused:  # docs/lessons.md 36: refused whatever --strict says
+                print("error: not sent: " + why, file=sys.stderr)
+                refused = True
             if refused:
                 if args.json:
                     say(json.dumps({"jobs": [], "notes": notes, "strict": strict, "refused": True}))

@@ -182,7 +182,11 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     1 M steps anyway, so raising `max_steps` was refused at submit. *Rule:* before a long run, compare the dry run's
     estimate with `max_steps` and with the farm's step ceiling (docs/farm.md, worker ceilings); an estimate equal to
     either means the run cannot end by itself. Lowering the sweep's bottom lengthens every run by about
-    3 / (0.5 f_min). *Enforced:* habit. Not yet: the dry run prints a capped estimate without a warning.
+    3 / (0.5 f_min). *Enforced:* since 2026-12-06 `submit` does not send a job whose stop rule cannot be met within
+    `max_steps` (the floor max(pulse, 3 periods of the slowest signal) from its own dry run, `estimate.cannot_end`;
+    not the step estimate, which runs 2.7 times high), unless the job sets `max_steps` itself
+    (`plugin/tests/features/farm_step_cap.feature`). A job with an estimate over every ceiling now runs and pauses,
+    so series need no `--no-estimate`. Still habit: a job sent with `--no-estimate`, and a local run.
 37. **A "DC" control read through a lossy line measured the line (2026-12-05).** A 50 ohm load at the end of a 28 mm
     line was read at 0.05 GHz to get its DC value (55.3 ohm on the fine grid, 51.4 on the old one), and a verdict, a
     ledger row and a budget note were written on those numbers ("the excess is ~+5 ohm; the 57.8 is ~55 at DC plus a
@@ -216,3 +220,17 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     computed" when it is not; expensive work in a scenario is made once (a function-local static) and read by each
     THEN. *Enforced:* the "not finite" scenario in `tests/cpu/part_sensitivity_test.cpp`; `cornerRuns()` there; habit
     for `std::polar`.
+40. **Unpinned jobs without an estimate went to a device ten times slower (2026-12-06).** The READY coupon series
+    was sent with `--no-estimate` (so a job over a worker's ceiling pauses there instead of being kept off it) and
+    unpinned. Without an estimate the scheduler gave a job the fastest *idle* device, so while the RTX was busy the
+    first job to find the Radeon idle (M8, small: about 2.6 h) went there, and the seven larger ones still queued
+    (up to 24 M cells: about a day each on the Radeon, then tied to it by their checkpoints) would have followed.
+    They were cancelled and sent again pinned to the RTX before any started; M8 stayed. The soonest-finish rule of
+    the day before covered only jobs with an estimate, and its documentation said `--no-estimate` "gives a job the
+    old rule" as if that were harmless. *Rule:* a placement rule is checked for the jobs it does not cover too; a
+    solve with nothing to weigh waits for a much faster device rather than gamble. *Enforced:* the scheduler keeps a
+    solve without an estimate off an idle device more than `serve --max-slowdown` times (default 4) slower than one
+    it may use, with the reason and the two ways out (dry runs and task jobs are exempt); a busy device frees at its
+    worker's time ceiling at the latest (`plugin/tests/features/farm_placement.feature`). Since the same day a job
+    with an estimate over every ceiling runs to its checkpoint and pauses when it can, so long series need no
+    `--no-estimate` (`farm_checkpoint.feature`).
