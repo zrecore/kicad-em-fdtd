@@ -260,6 +260,15 @@ class Coordinator:
                 why = self._fields_too_big(spec, limits)
                 if why:
                     return {"type": "refused", "reason": why}
+                if jobs.is_task(spec):  # commands, not the solver: a grant of its own, in no role's defaults
+                    ok, why = self._allowed(ident, der, "task")
+                    if not ok:
+                        return {
+                            "type": "refused",
+                            "reason": f"{why}: task jobs need the 'task' grant, which no device has unless "
+                            'the user adds it to its "may" list in the coordinator\'s policy.json '
+                            "(docs/farm.md, Task jobs)",
+                        }
                 pin = spec.get("pin")
                 if pin and f"worker:{pin.partition(':')[0]}" not in policy.load()["devices"]:
                     return {
@@ -350,6 +359,7 @@ class Coordinator:
         discard = self.sched.worker_hello(
             name, devices, self.clock(), max_minutes=sess.advertised_minutes,
             features=features, checkpoints=self._clean_checkpoints(hello.get("checkpoints")),
+            capabilities=self._clean_capabilities(hello.get("capabilities")),
         )  # fmt: skip
         for job_id in discard:  # checkpoints of jobs that were cancelled, finished, or restart from step 0
             sess.outbox.put_nowait({"type": "discard", "job": job_id})
@@ -390,6 +400,16 @@ class Coordinator:
             dev = c.get("device")
             out.append({"job": c["job"], "step": step, "device": dev if isinstance(dev, str) else None})
         return out
+
+    @staticmethod
+    def _clean_capabilities(raw):
+        """What a worker that takes task jobs says it has: up to 64 short lowercase names (os:windows, cmake,
+        msvc); anything else is dropped. An older worker sends nothing: an empty list."""
+        if not isinstance(raw, list):
+            return []
+        return sorted(
+            {c.lower() for c in raw[:64] if isinstance(c, str) and jobs.CAPABILITY.match(c.lower())}
+        )
 
     @staticmethod
     def _clean_agent(hello):
@@ -492,9 +512,10 @@ class Coordinator:
         try:
             if job is None:
                 raise ValueError("no such job")
+            task = jobs.is_task(job.spec)
             for fname, info in msg["files"].items():
                 protocol.safe_name(fname)
-                if not store.is_result_name(fname):
+                if not store.is_result_name(fname, task):
                     raise ValueError(f"unexpected result file {fname}")
                 path = store.result_dir(job.id) / fname
                 if (
@@ -505,7 +526,7 @@ class Coordinator:
                     raise ValueError(f"{fname} did not arrive intact")
                 total += path.stat().st_size
                 files[fname] = {"bytes": info["bytes"], "sha256": info["sha256"]}
-            needed = "dry_run.json" if job.spec.get("dry_run") else "s11.s1p"
+            needed = "task.json" if task else "dry_run.json" if job.spec.get("dry_run") else "s11.s1p"
             if needed not in files:
                 raise ValueError(f"the result has no {needed}")
             if total > limits["max_result_bytes"]:
@@ -517,6 +538,10 @@ class Coordinator:
             return
         if self.sched.finish(msg["job"], msg["lease"], files, now):
             audit.record(ident, "job_done", True, msg["job"])
+            code = msg.get("exit_status")
+            if task and isinstance(code, int) and not isinstance(code, bool) and code != 0:
+                # done (its log and outputs can be fetched), but the commands did not succeed: the row says so
+                job.reason = f"the commands exited with {code} (see task.log)"
         else:
             audit.record(ident, "stale_result", False, msg["job"], "lease no longer current")
         self._dispatch()
@@ -768,8 +793,9 @@ class Coordinator:
                 if job.owner != owner or job.state != "receiving":
                     raise protocol.ProtocolError("not your job, or its input already arrived")
                 name, size, sha = await protocol.recv_blob(
-                    reader, store.input_dir(job.id), limits["max_input_bytes"], expect_name="input.json"
-                )
+                    reader, store.input_dir(job.id), limits["max_input_bytes"],
+                    expect_name=jobs.input_name(job.spec),
+                )  # fmt: skip
                 if size != job.input_bytes or sha != job.input_sha256:
                     raise protocol.ProtocolError("the input does not match what was announced")
                 self.sched.input_received(job.id)
@@ -778,7 +804,8 @@ class Coordinator:
             elif what == "input_out":
                 if job.state != "running" or job.worker != ident[1]:
                     raise protocol.ProtocolError("that job is not running on you")
-                await protocol.send_blob(writer, "input.json", store.input_dir(job.id) / "input.json")
+                name = jobs.input_name(job.spec)
+                await protocol.send_blob(writer, name, store.input_dir(job.id) / name)
                 await asyncio.wait_for(protocol.read_message(reader), READ_TIMEOUT)
             elif what == "result_in":
                 if job.state != "running" or job.worker != ident[1]:
@@ -788,7 +815,9 @@ class Coordinator:
                     m = await asyncio.wait_for(protocol.read_message(reader), READ_TIMEOUT)
                     if m is None or m["type"] == "blob_end":
                         break
-                    if m["type"] != "blob_header" or not store.is_result_name(m["name"]):
+                    if m["type"] != "blob_header" or not store.is_result_name(
+                        m["name"], jobs.is_task(job.spec)
+                    ):
                         raise protocol.ProtocolError("unexpected result file")
                     _, size, _ = await protocol.recv_blob(
                         reader, store.result_dir(job.id), remaining, header=m

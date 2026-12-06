@@ -271,6 +271,8 @@ class Settings:
     # rewrites the whole agent.json (it would otherwise switch the slot off without a word)
     cpu_slot: bool = False
     cpu_lock_command: list = field(default_factory=list)
+    # Task jobs (docs/farm.md, "Task jobs"): no control here either; every task_* key is kept through a Save
+    task: dict = field(default_factory=dict)
 
     def to_json(self):
         """The document `agent configure --json-in` takes (the agent's own shape; it refuses unknown keys):
@@ -292,6 +294,7 @@ class Settings:
         if self.cpu_slot:
             d["cpu_slot"] = True
             d["cpu_lock_command"] = list(self.cpu_lock_command)
+        d.update(self.task)
         return d
 
     @classmethod
@@ -321,6 +324,7 @@ class Settings:
             work=s("work"),
             cpu_slot=d.get("cpu_slot") is True,
             cpu_lock_command=[str(x) for x in d.get("cpu_lock_command") or [] if isinstance(x, str)],
+            task={k: v for k, v in d.items() if k.startswith("task_")},
         )
 
 

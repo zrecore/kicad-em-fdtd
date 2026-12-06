@@ -100,6 +100,35 @@ async def _wait_for_start(running, started, wait_s):
     return started.is_set() or running.proc.returncode is not None
 
 
+LINE_CAP = 1 << 20  # a longer line reaches on_line in pieces of this size (the log still gets every byte)
+
+
+async def _lines(stream):
+    """The child's output as lines (bytes, each with its newline), from reads of up to 64 KiB. A stream
+    reader's own line iteration raises on a line over its 64 KiB limit and stops reading, which leaves the
+    child blocked on a full pipe; a build's or a script's output can have such a line (a one-line JSON
+    document, a long link command). A line over LINE_CAP comes in pieces of LINE_CAP."""
+    buf = b""
+    while True:
+        chunk = await stream.read(1 << 16)
+        if not chunk:
+            if buf:
+                yield buf
+            return
+        buf += chunk
+        start = 0
+        while True:
+            cut = buf.find(b"\n", start)
+            if cut < 0:
+                break
+            yield buf[start : cut + 1]
+            start = cut + 1
+        buf = buf[start:]
+        while len(buf) > LINE_CAP:
+            yield buf[:LINE_CAP]
+            buf = buf[LINE_CAP:]
+
+
 async def pump(  # noqa: C901  (complexity ratchet: split when next touched)
     running, log_path, on_line, max_bytes, timeout, soft_stop=None, soft_wait=60.0,
     start_marker=None, start_wait=None, on_start=None,
@@ -120,7 +149,7 @@ async def pump(  # noqa: C901  (complexity ratchet: split when next touched)
     async def read():
         nonlocal written
         with open(log_path, "ab") as log:
-            async for raw in running.stream:
+            async for raw in _lines(running.stream):
                 line = raw.decode("utf-8", "replace").rstrip()
                 if started is not None and not started.is_set():
                     if line == start_marker:

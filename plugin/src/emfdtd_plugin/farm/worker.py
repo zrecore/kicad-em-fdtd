@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import jobs, pki, policy, preflight, procs, protocol, solver_rev, store
+from . import jobs, pki, policy, preflight, procs, protocol, solver_rev, store, tasks
 
 DEVICE_LINE = re.compile(
     r"^(?P<index>\d+|-)\s{2}(?P<name>.+?)\s{2}uuid (?P<uuid>[0-9a-f]*)\s{2}(?P<kind>\S+)\s{2}"
@@ -33,6 +33,9 @@ ESTIMATE_MB = re.compile(r"estimate:.*?(\d+(?:\.\d+)?) (MB|GB)")
 CKPT_LINE = re.compile(r"^checkpoint: step (\d+) written")  # the solver's line after each checkpoint
 PAUSED_LINE = re.compile(r"^paused: checkpoint at step (\d+)")
 MAX_LOG_BYTES = 5 * 1024 * 1024
+MAX_TASK_LOG_BYTES = (
+    16 * 1024 * 1024
+)  # a task job's log (a whole build's output); task.json says if it was cut
 PROGRESS_EVERY = 2.0
 CHECKPOINT_WAIT_S = 60.0  # how long a solver asked to pause gets to write its checkpoint before it is killed
 CHECKPOINT_EVERY_RANGE = (10.0, 3600.0)  # seconds between checkpoints: the offer's value is clamped to this
@@ -71,6 +74,38 @@ def clamp_limits(offered, caps):
             if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < cap:
                 out[key] = value
     return out
+
+
+def task_settings_problem(on, cpu_slot, commands, capabilities=(), wrapper=(), env=None):
+    """Why a worker's task-job settings do not go together, or "" (the agent's settings and the worker use
+    this one check): task jobs run on the CPU slot, need a non-empty allow-list of bare program names, and
+    nothing of it may be set while task jobs are off."""
+    lists = (list, tuple)
+    if not isinstance(commands, lists) or not all(
+        isinstance(c, str) and jobs.COMMAND.match(c) for c in commands
+    ):
+        return "task_commands must list bare program names (cmake, ctest, python3), no folders"
+    if not isinstance(capabilities, lists) or not all(
+        isinstance(c, str) and jobs.CAPABILITY.match(c.lower()) for c in capabilities
+    ):
+        return "task_capabilities must list short names (msvc, openems, os:windows)"
+    if not isinstance(wrapper, lists) or not all(isinstance(a, str) and a for a in wrapper):
+        return "task_wrapper must be a list of words (a command that runs what follows it)"
+    if env is not None and not (
+        isinstance(env, dict) and all(isinstance(k, str) and k and isinstance(v, str) for k, v in env.items())
+    ):
+        return "task_env must map variable names to text"
+    if not on:
+        return (
+            "task_commands, task_capabilities, task_wrapper and task_env are for a worker with task_jobs on"
+            if (commands or capabilities or wrapper or env)
+            else ""
+        )
+    if not cpu_slot:
+        return "task jobs run on the CPU slot: turn on cpu_slot too"
+    if not commands:
+        return "task jobs need task_commands: the programs a job may start (an empty list would allow none)"
+    return ""
 
 
 CHECKPOINT_REFUSED = (
@@ -153,6 +188,11 @@ class Worker:
         cpu_slot=False,
         cpu_lock_command=(),
         cpu_wait_s=None,
+        task_jobs=False,
+        task_commands=(),
+        task_capabilities=(),
+        task_wrapper=(),
+        task_env=None,
     ):
         modes = [bool(lock_command), bool(no_lock), bool(turn_from_coordinator)]
         if sum(modes) != 1:
@@ -222,6 +262,26 @@ class Worker:
         if self.cpu_lock_command and not self.cpu_slot:
             raise ValueError("a CPU lock command needs the CPU slot (cpu_slot)")
         self.cpu_wait_s = self.lock_wait_s if cpu_wait_s is None else float(cpu_wait_s)
+        # Task jobs (docs/farm.md, "Task jobs"): commands from the submitter's tree on the CPU slot. Off
+        # unless the owner turns them on; only programs named in task_commands start (bare names, checked here
+        # for every job whatever the coordinator offers). task_wrapper (the owner's, never the job's) goes in
+        # front of the commands, e.g. a script that enters an MSVC developer shell; task_env sets variables.
+        self.task_jobs = bool(task_jobs)
+        self.task_commands = [str(c) for c in task_commands or []]
+        self.task_extra = [str(c).lower() for c in task_capabilities or []]
+        self.task_wrapper = [str(a) for a in task_wrapper or []]
+        self.task_env = dict(task_env or {})
+        problem = task_settings_problem(
+            self.task_jobs,
+            self.cpu_slot,
+            self.task_commands,
+            self.task_extra,
+            self.task_wrapper,
+            self.task_env,
+        )
+        if problem:
+            raise ValueError(problem)
+        self._build_locks = {}  # build name -> asyncio.Lock: one job at a time in a build's tree
 
     @property
     def connected(self):
@@ -610,6 +670,12 @@ class Worker:
                 keep = now - float(written) < RETENTION_S
             if not keep:
                 shutil.rmtree(str(folder), ignore_errors=True)
+        for src in list((self.work_root / "builds").glob("*/src")):  # a task job cut off by a crash
+            lock = self._build_locks.get(src.parent.name)
+            if lock is not None and lock.locked():
+                continue
+            build_dir, _ = tasks.read_manifest(src.parent)
+            tasks.clear_tree(src, build_dir or jobs.DEFAULT_BUILD_DIR)
 
     def _discard(self, job):
         """The coordinator does not need this job's checkpoint any more (cancelled, restarted, abandoned)."""
@@ -627,25 +693,7 @@ class Worker:
             await self.probe_build()
             devs = await self.devices_for_hello()
             self.sweep_jobs()  # before the hello lists what is held: nothing past its retention is reported
-            hello = {
-                "type": "hello",
-                "protocol": protocol.PROTOCOL_VERSION,
-                "name": "worker",
-                "devices": self._wire_devices(devs),
-                "solver_version": solver_version,
-                "data_hash": data_hash,
-                "watchdog_s": self.watchdog_s,
-                # the longest job this worker will run: lets the coordinator keep a longer job away from it
-                "limits": {"max_minutes": self.caps["max_minutes"]},
-                "agent_rev": self.agent[0],
-                "agent_dirty": self.agent[1],
-                # this worker can pause a job at a checkpoint and resume it (an older worker says nothing)
-                # and it compares the real run's grid with a job's fingerprint (preflight.py)
-                "features": (["checkpoint"] if self.checkpoint else [])
-                + (["fingerprint"] if self.fingerprint_check else []),
-                "checkpoints": self.held_checkpoints() if self.checkpoint else [],
-            }
-            await self._send(writer, hello)
+            await self._send(writer, self.hello(devs, data_hash, solver_version))
             self._heard = asyncio.get_running_loop().time()
             self.connected.set()
             self._status(connected=True, last_error=None, device=devs[0]["name"] if devs else None)
@@ -676,6 +724,57 @@ class Worker:
                 t.cancel()
             with contextlib.suppress(Exception):
                 writer.close()
+
+    def hello(self, devs, data_hash="", solver_version=""):
+        """The hello this worker sends when it connects. A worker with task jobs on also says "task" in its
+        features and lists its capabilities; any other worker's hello is exactly what it was before."""
+        hello = {
+            "type": "hello",
+            "protocol": protocol.PROTOCOL_VERSION,
+            "name": "worker",
+            "devices": self._wire_devices(devs),
+            "solver_version": solver_version,
+            "data_hash": data_hash,
+            "watchdog_s": self.watchdog_s,
+            # the longest job this worker will run: lets the coordinator keep a longer job away from it
+            "limits": {"max_minutes": self.caps["max_minutes"]},
+            "agent_rev": self.agent[0],
+            "agent_dirty": self.agent[1],
+            # this worker can pause a job at a checkpoint and resume it (an older worker says nothing)
+            # and it compares the real run's grid with a job's fingerprint (preflight.py)
+            "features": (["checkpoint"] if self.checkpoint else [])
+            + (["fingerprint"] if self.fingerprint_check else [])
+            + (["task"] if self.task_jobs else []),
+            "checkpoints": self.held_checkpoints() if self.checkpoint else [],
+        }
+        if self.task_jobs:
+            hello["capabilities"] = self.task_capabilities()
+        return hello
+
+    def task_capabilities(self):
+        """What this worker offers task jobs: its operating system (os:macos, os:windows, os:linux), every
+        program on its task_commands, and what its owner added (task_capabilities: msvc, openems), lowercase.
+        The owner vouches for them: nothing is probed (on the PC, cmake is only on PATH inside the developer
+        shell its task_wrapper enters)."""
+        return sorted({tasks.os_capability(), *(c.lower() for c in self.task_commands), *self.task_extra})
+
+    def task_refusal(self, spec):
+        """Why this worker will not run the task job `spec`, or "": task jobs off, a command whose program is
+        not on task_commands, or a need it does not have. Checked by the worker itself for every offer: the
+        coordinator's routing is not trusted to have done it."""
+        if not self.task_jobs:
+            return "this worker does not take task jobs (task_jobs is off in its agent settings)"
+        allowed = {c.lower() for c in self.task_commands}
+        for argv in spec["task"]["steps"]:
+            if argv[0].lower() not in allowed:
+                return (
+                    f"{argv[0]!r} is not on this worker's task_commands ({', '.join(self.task_commands)}): "
+                    "it starts only the programs its owner listed"
+                )
+        missing = sorted(set(jobs.task_needs(spec)) - set(self.task_capabilities()))
+        if missing:
+            return "this worker does not have: " + ", ".join(missing)
+        return ""
 
     async def _beat(self, writer):
         """Liveness only. No Vulkan call (that would be GPU use outside a turn): device health is what
@@ -760,6 +859,9 @@ class Worker:
             if not cpu and self.mode == "coordinator" and offer.get("turn") is not True:
                 raise jobs.JobError("this worker only runs jobs while the coordinator holds the GPU turn")
             await self._send(ctl, {"type": "accept", "job": job, "lease": lease})
+            if jobs.is_task(offer.get("spec")):  # commands, not the solver: before anything asks the solver
+                await self._run_task(job, lease, offer, work, ctl)
+                return
             await self._phase(ctl, job, lease, "fetching the input")
             if ckpt and ckpt["resume"]:
                 if not (work / "ckpt").is_dir() or not (work / "run").is_dir():
@@ -846,6 +948,8 @@ class Worker:
             return None  # field accumulators are not in a checkpoint: the solver refuses the two together
         if (offer.get("spec") or {}).get("dry_run") is True:
             return None  # the solver refuses checkpoint flags with --dry-run; a dry run never pauses
+        if jobs.is_task(offer.get("spec")):
+            return None  # a task job's commands have no checkpoint: it runs to the end or its ceiling
         every = plan.get("every")
         if isinstance(every, bool) or not isinstance(every, (int, float)):
             every = 300.0
@@ -873,12 +977,12 @@ class Worker:
             c.kill_tree()
         task.cancel()
 
-    async def _fetch_input(self, job, dest, offer, limits):
+    async def _fetch_input(self, job, dest, offer, limits, name=jobs.SOLVER_INPUT):
+        """Fetch the job's input blob (`name`: the snapshot, or a task job's source archive) into `dest` and
+        check it is the one the offer announced (size and SHA-256)."""
         reader, writer = await self._transfer(job, "input_out")
         try:
-            _, size, sha = await protocol.recv_blob(
-                reader, str(dest), limits["max_input_bytes"], "input.json"
-            )
+            _, size, sha = await protocol.recv_blob(reader, str(dest), limits["max_input_bytes"], name)
             if sha != offer["input_sha256"] or size != offer["input_bytes"]:
                 raise protocol.ProtocolError("the input is not the one that was announced")
             writer.write(protocol.encode({"type": "blob_ack", "ok": True, "reason": ""}))
@@ -1031,16 +1135,17 @@ class Worker:
 
         return {"start_marker": marker, "start_wait": self.cpu_wait_s, "on_start": on_start}
 
-    async def _turn_never_came(self, running, ctl, job, lease, marker=None, code=None, last=()):
+    async def _turn_never_came(self, running, ctl, job, lease, marker=None, code=None, last=(), what=None):
         """True when the job was failed because the CPU queue never let the solver start: within its allowance
         it did not (the job goes back to the farm's queue: retry), or the queue command itself ended first
-        (a broken cpu_lock_command: not retried, the reason names it with its last words)."""
+        (a broken cpu_lock_command: not retried, the reason names it with its last words). `what` names the
+        program that ended first when there is no queue command (a task job's runner or wrapper)."""
         if marker and not running.turn_timed_out and not running.turn_started and not running.killed:
             name = os.path.basename(self.cpu_lock_command[0]) if self.cpu_lock_command else "?"
-            reason = (
-                f"this machine's CPU queue command ({name}) exited with {code} before the solver started: "
-                + " | ".join(last[-3:])
-            )[:300]
+            head = f"this machine's CPU queue command ({name}) exited with {code} before the solver started: "
+            if what:
+                head = f"{what} exited with {code} before the commands started: "
+            reason = (head + " | ".join(last[-3:]))[:300]
             await self._send(
                 ctl, {"type": "fail", "job": job, "lease": lease, "retry": False, "reason": reason}
             )
@@ -1170,7 +1275,9 @@ class Worker:
                 )
         return kept
 
-    async def _upload(self, job, lease, files, ctl):
+    async def _upload(self, job, lease, files, ctl, extra=None):
+        """Send the result files on their own connection, then the result message (with `extra` fields, e.g. a
+        task job's exit_status, which an older coordinator ignores)."""
         reader, writer = await self._transfer(job, "result_in")
         try:
             for name, path in files.items():
@@ -1186,4 +1293,171 @@ class Worker:
             n: {"bytes": Path(p).stat().st_size, "sha256": protocol.file_sha256(str(p))}
             for n, p in files.items()
         }
-        await self._send(ctl, {"type": "result", "job": job, "lease": lease, "files": info})
+        await self._send(ctl, {"type": "result", "job": job, "lease": lease, "files": info, **(extra or {})})
+
+    # --- task jobs (docs/farm.md, "Task jobs") ------------------------------------------------------------
+
+    def _build_lock(self, name):
+        """The lock that keeps one job at a time in a build's tree (a result is sent before the tree is
+        cleaned, so the next job of that build could otherwise start while it is)."""
+        if name not in self._build_locks:
+            self._build_locks[name] = asyncio.Lock()
+        return self._build_locks[name]
+
+    @staticmethod
+    async def _in_thread(fn, *args):
+        """Run file work (unpacking, packing) in a thread. A cancel waits for the thread to finish before it
+        goes on, so the tree is never cleaned while the thread still writes into it."""
+        fut = asyncio.get_running_loop().run_in_executor(None, fn, *args)
+        try:
+            return await asyncio.shield(fut)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                await fut
+            raise
+
+    def _task_env(self):
+        """The environment of a task job's commands: the solver's scrubbed one (no tokens or credentials),
+        then the owner's task_env. On Windows, cmd.exe and shutil.which must not look for a program in the
+        job's tree first (NoDefaultCurrentDirectoryInExePath)."""
+        env = procs.scrubbed_env()
+        env.update(self.task_env)
+        if sys.platform == "win32":
+            env["NoDefaultCurrentDirectoryInExePath"] = "1"
+        return env
+
+    def _task_command(self, job, work):
+        """The command line of a task job: this machine's CPU queue (cpu_lock_command), the owner's
+        task_wrapper (its program found now, as a path: a queue that execs what follows does not search PATH),
+        then the runner with the start marker and the commands file. No shell anywhere; the job's words are
+        only in that file."""
+        queue = [a.replace("{job}", job[:12]) for a in self.cpu_lock_command]  # replace, not format: braces
+        wrapper = list(self.task_wrapper)
+        if wrapper:
+            exe = (
+                wrapper[0]
+                if os.path.isabs(wrapper[0])
+                else shutil.which(wrapper[0], path=self._task_env().get("PATH"))
+            )
+            if not exe or not os.path.exists(exe):
+                raise jobs.JobError(f"this worker's task_wrapper program {wrapper[0]!r} was not found")
+            wrapper[0] = exe
+        runner = [sys.executable, "-I", str(work / "runner.py"), CPU_TURN_MARKER, str(work / "steps.json")]
+        return queue + wrapper + runner
+
+    async def _run_task(self, job, lease, offer, work, ctl):
+        """A task job: check it against this worker's own settings (whatever the coordinator offered), fetch
+        the source, run the commands in the job's tree, send back task.json, task.log and the declared
+        outputs. A job with a build name runs in that build's tree (a fixed path, its build folder kept);
+        everything else of the tree is removed afterwards, whatever happened (untracked files may be
+        private)."""
+        limits = clamp_limits(offer.get("limits") or {}, self.caps)
+        spec = jobs.validate(offer["spec"], None, limits)
+        refusal = self.task_refusal(spec)
+        if refusal:
+            raise jobs.JobError(refusal)
+        task = spec["task"]
+        shutil.rmtree(str(work), ignore_errors=True)
+        (work / "in").mkdir(parents=True)
+        await self._phase(ctl, job, lease, "fetching the source")
+        await self._fetch_input(job, work / "in", offer, limits, jobs.TASK_INPUT)
+        build = task.get("build")
+        keep = task.get("build_dir") if build else None
+        tree = self.work_root / "builds" / build / "src" if build else work / "src"
+        async with self._build_lock(build) if build else contextlib.AsyncExitStack():
+            try:
+                await self._task_in_tree(job, lease, task, work, tree, keep, limits, ctl)
+            finally:
+                tasks.clear_tree(tree, keep)
+
+    async def _task_in_tree(self, job, lease, task, work, tree, keep, limits, ctl):  # noqa: C901  (one job's steps, in order)
+        """Unpack the source into `tree` (time stamps of unchanged files restored from the build's manifest),
+        run the commands through the runner (behind this machine's CPU queue; the ceiling counts from the
+        runner's start marker), and deliver. A nonzero exit is a result, not a failure: the log is what the
+        submitter needs. The ceiling fails the job (not retried), a cancel says the commands are dead."""
+        self._check_cancelled(job)
+        tree.mkdir(parents=True, exist_ok=True)
+        tasks.clear_tree(tree, keep)  # a crash may have left the previous job's files
+        folder = tree.parent
+        old_dir, manifest = tasks.read_manifest(folder) if keep else (None, {})
+        await self._phase(ctl, job, lease, "unpacking the source")
+        loop = asyncio.get_running_loop()
+        try:
+            files = await self._in_thread(
+                tasks.extract_source,
+                work / "in" / jobs.TASK_INPUT,
+                tree,
+                keep,
+                manifest if old_dir == keep else {},
+            )
+        except (tasks.SourceError, OSError) as e:
+            raise jobs.JobError(f"the source could not be unpacked: {e}") from None
+        if keep:
+            tasks.write_manifest(folder, keep, files)
+        (work / "runner.py").write_text(tasks.RUNNER)
+        (work / "steps.json").write_text(json.dumps(task["steps"]))
+        cmd = self._task_command(job, work)
+        if not self._fresh():
+            raise ConnectionError("the coordinator has gone quiet: not starting the commands")
+        self._check_cancelled(job)
+        await self._phase(
+            ctl, job, lease,
+            "waiting for this machine's CPU queue, then running the commands"
+            if self.cpu_lock_command else "running the commands",
+        )  # fmt: skip
+        running = await procs.start(cmd, cwd=str(tree), env=self._task_env())
+        self.running[job] = running
+        self._status(solver_pids=sorted({*self._pids(), running.proc.pid}))
+        state = {"started": None, "last": 0.0}
+
+        def on_start():
+            state["started"] = time.time()
+            asyncio.ensure_future(self._phase(ctl, job, lease, "running the commands"))
+
+        def on_line(line):
+            now = loop.time()
+            if line.startswith(tasks.STEP_LINE) or now - state["last"] >= PROGRESS_EVERY:
+                state["last"] = now
+                if job in self._jobs:
+                    self._job_status(job, phase=line[:120])
+                asyncio.ensure_future(
+                    self._send(ctl, {"type": "progress", "job": job, "lease": lease, "line": line[:200]})
+                )
+
+        log = work / "task.log"
+        code, timed_out, last = await procs.pump(
+            running, str(log), on_line, MAX_TASK_LOG_BYTES, limits["max_minutes"] * 60,
+            start_marker=CPU_TURN_MARKER, start_wait=self.cpu_wait_s, on_start=on_start,
+        )  # fmt: skip
+        what = None if self.cpu_lock_command else "the task runner"
+        if await self._turn_never_came(running, ctl, job, lease, CPU_TURN_MARKER, code, last, what):
+            return
+        if running.killed and not timed_out:
+            with contextlib.suppress(Exception):
+                await self._send(ctl, {"type": "stopped", "job": job, "lease": lease})
+            return
+        if timed_out:
+            reason = f"over the time limit of {limits['max_minutes']} minutes: " + " | ".join(last[-2:])
+            await self._send(
+                ctl, {"type": "fail", "job": job, "lease": lease, "retry": False, "reason": reason[:300]}
+            )
+            return
+        await self._phase(ctl, job, lease, "packing the outputs")
+        room = limits["max_result_bytes"] - log.stat().st_size - (1 << 16)
+        info = await self._in_thread(
+            tasks.collect_outputs, tree, task["outputs"], work / "outputs.tar.gz", max(0, room)
+        )
+        record = {
+            "job": job, "exit_status": code, "failed_step": tasks.failed_step(last) if code else None,
+            "steps": task["steps"], "base": task["base"], "tree": task["tree"],
+            "patch_sha256": task["patch_sha256"], "build": task.get("build"), "build_dir": keep,
+            "capabilities": self.task_capabilities(),
+            "seconds": round(time.time() - state["started"], 1) if state["started"] else None,
+            "outputs": info["outputs"], "missing": info["missing"], "refused": info["refused"],
+            "outputs_dropped": info["dropped"], "log_truncated": log.stat().st_size >= MAX_TASK_LOG_BYTES,
+        }  # fmt: skip
+        (work / "task.json").write_text(json.dumps(record, indent=2))
+        files = {"task.json": work / "task.json", "task.log": log}
+        if (work / "outputs.tar.gz").exists():
+            files["outputs.tar.gz"] = work / "outputs.tar.gz"
+        await self._upload(job, lease, files, ctl, {"exit_status": code})

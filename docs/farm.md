@@ -287,7 +287,9 @@ recorded with `devices --save` and the configured names match them), `workdir` (
 `agent doctor --json`: `{"ok": bool, "checks": [{"id", "title", "ok", "detail", "fix"}]}`.
 `agent configure --show --json`: `{"solver", "devices": [..], "turn": {"mode": "lock"|"coordinator"|"none", "lock_command": [..]},
 "max_minutes", "max_steps", "max_input_mb", "max_tier", "watchdog", "work", "log"}` (unset limits are null), plus
-`"cpu_slot": true, "cpu_lock_command": [..]` only when the CPU slot is on ("CPU jobs" below).
+`"cpu_slot": true, "cpu_lock_command": [..]` only when the CPU slot is on ("CPU jobs" below), and
+`"task_jobs": true, "task_commands": [..], "task_capabilities": [..], "task_wrapper": [..], "task_env": {..}` only
+when task jobs are on ("Task jobs" below).
 `agent stop --json`: `{"was_running": bool, "stopped": bool, "forced": bool}`.
 `agent autostart status --json`: `{"enabled": bool, "mechanism": "launchd"|"systemd"|"schtasks", "detail": str}`.
 **Exit codes:** 0 success; 1 an expected failure (the message goes to stderr, or with `--json` to stdout as `{"error": "..."}`;
@@ -307,7 +309,9 @@ been run on a Windows machine.
   invitation is open.
 - **Policy is checked on every request.** A worker may only run jobs, a client may only submit, list, cancel
   and fetch its own work. Nothing is allowed that is not granted.
-- **A job is data, not a command.** The worker builds the solver's command line itself from a validated record:
+- **A job is data, not a command, with one exception that is off by default.** A *task job* ("Task jobs" below)
+  runs commands from the submitter's source tree; it needs a grant no device has unless you add it, a worker that
+  opted in, and a program on that worker's own allow-list. Every other job: the worker builds the solver's command line itself from a validated record:
   only settings that exist in the worker's own solver and are not `expert`-tier, never `backend`, a step limit,
   no values that look like options, no paths, no shell. `--gpu`, `--device` and the job folder are set by the
   worker (`--cpu` instead on a CPU slot, below). The job runs in its own folder, with a time limit, a scrubbed environment and a process group the
@@ -469,6 +473,121 @@ the same machine and skews the GPU's measured speed (the Mac's GPU lost about 18
 for the slot yet (it keeps the settings when it saves); the emfdtd window's Farm tab shows the slot as a device row,
 but its "Solved on" line names a worker's last device row (being changed to use the job's `device`), so a CPU job
 may be shown with the worker's GPU name (the CPU row is listed first so GPU jobs are named right).
+
+## Task jobs (builds, test suites and scripts from your source tree)
+
+*Built 2026-12-06, not deployed (docs/PLAN.md, GPU farm, "CPU work on the farm", phase 2).* A task job runs a few
+commands (argv lists, never a shell) in a copy of the submitter's checkout on a worker's CPU slot and brings back
+their log, their exit status and the files the job names. The use it is made for: build and test a tree with
+uncommitted edits on the Windows PC (`cmake --build --preset release`, `ctest -L cpu`) while this Mac's CPU does
+something else.
+
+**What this changes, plainly.** Every other job is "the pinned solver with validated arguments". A task job is code
+from the submitter's tree, run on the worker with the rights of the worker's user: `cmake` runs whatever the tree's
+`CMakeLists.txt` says, `python3` runs whatever script it is given, `ctest` runs the tests the tree defines. The
+allow-list below limits **which program starts, not what it does**. So task jobs are for devices you own, and all
+three of these must be true before one runs (turning any of them on is the user's decision):
+
+1. **The submitter has the `task` grant.** It is in no role's defaults: enrolling a device never gives it. Add it by
+   hand to that device's `may` list in the coordinator's `policy.json` (read at every request, no restart):
+   `"client:mac": {"may": ["submit", "cancel", "status", "results", "lock", "task"], ...}`. Without it the submit is
+   refused (`client:NAME may not task ...`) and the refusal is in `audit.log`.
+2. **The worker opted in:** `"task_jobs": true` in its `agent.json` (off by default; it needs `"cpu_slot": true`).
+   Only then does its hello say `task`, and the coordinator never offers a task job to a worker that did not say it
+   (an older worker never does).
+3. **The program is on the worker's own allow-list:** `"task_commands": ["cmake", "ctest", "python3"]`, bare names;
+   an empty list is refused. The worker checks every command of every offer itself, whatever the coordinator sent,
+   and fails the job with the reason (`'rm' is not on this worker's task_commands (cmake, ctest, python3)`).
+
+**Send one:**
+
+```
+emfdtd-farm task [--device WORKER] [--needs msvc,os:windows] [--output PATH ...] [--build NAME [--build-dir DIR]]
+                 [--step 'PROGRAM ARGS' ...] [--source DIR] [--exclude PATH ...] [--max-file-mb N]
+                 [--label TEXT] [--json] [--wait DEST] [-- PROGRAM ARGS...]
+emfdtd-farm task --list-files [--source DIR] [--exclude PATH ...]      # what would be sent; sends nothing
+```
+
+Everything after `--` is one command, options and all; `--step` adds one more before it (split into words as a POSIX
+shell would, never run by one). Commands run in order in the top folder of the tree and the job stops at the first
+that fails (at most 8). `python3` and `python` are always the worker's own Python (the agent's: 3.9 or later; a PATH
+`python3` may be missing on Windows or a stub on macOS). With `--wait` the command waits, saves the results in
+`DEST/JOB/` and exits with the commands' own exit status (1 for a job that failed or was cancelled). A build and its
+tests, for example, on the PC:
+
+```
+emfdtd-farm task --device win-egpu --needs msvc --build main \
+    --step 'cmake --preset release' --step 'cmake --build --preset release' \
+    --output 'build/release/Testing/**' --wait out/farm-tasks -- ctest --preset release -L cpu
+```
+
+**What is sent.** The checkout that holds `--source` (default: the current folder): its `HEAD`, every change in the
+working tree, and every untracked file git does not ignore (a bare `git diff` would miss new files). Never sent:
+anything git ignores; the exclude list, which is always `scripts/antenna/portgap_controls.py`,
+`.claude/settings.local.json` and `.claude/worktrees/`, plus the farm folder's `task.json` `{"exclude": [...]}`, plus
+`--exclude` (a trailing `/` is a folder, globs allowed; it applies to tracked files too); nested repositories and
+submodules (another checkout inside this one); files deleted in the working tree. A single file over 16 MB
+(`--max-file-mb`) refuses the whole submit, naming it; so does an archive over the input limit (64 MB). The submit
+prints what is sent and what was kept out. It is built in a temporary git index (your index, working tree, branches
+and stash are untouched; `git add` writes blob objects into the repository's object store, as any `git add` does) and
+sent as one compressed archive of that tree. The job records, and `task.json` in the result repeats: `base` (the
+`HEAD` commit), `tree` (git's id of exactly the tree that was sent: `git diff BASE TREE` shows the edits) and
+`patch_sha256` (the SHA-256 of `git diff --binary --full-index --no-renames BASE TREE`; the hash of nothing,
+`e3b0c442...`, means no local changes). The worker needs no git.
+
+**What comes back.** `task.json` (exit status, the failed command, the commands, the three source hashes, the build,
+what the worker offers, the seconds from start to end, the outputs packed, the patterns that matched nothing, what was
+refused, and why outputs were dropped if they were), `task.log` (every command's stdout and stderr, at most 16 MB;
+`log_truncated` says if it was cut) and the outputs, unpacked into `DEST/JOB/outputs/` with their paths. An output
+is a path or glob relative to the top of the tree (a folder brings everything under it); `..`, absolute paths,
+drives, colons and backslashes are refused at submit, and a file reached through a link that leads out of the tree
+is refused at collection. Outputs over the result limit (256 MB) are dropped with a note; the log still comes back.
+**A command that fails is a result, not a failure:** the job is `done`, its row says `the commands exited with N
+(see task.log)`, and the log is there to read. The job *fails* only when it cannot run (refused, the source cannot be
+unpacked) or reaches its time ceiling; a failed job returns no log (the ceiling's reason quotes its last two lines),
+so give a long build a ceiling it fits in.
+
+**Builds keep their build folder.** Without `--build` the job runs in a fresh folder that is removed afterwards. With
+`--build NAME` it runs in that build's tree on the worker, `work/builds/NAME/src`, always the same path (CMake records
+the source path in its cache and refuses a different one), and the folder `build/` at its top (`--build-dir` names
+another) is kept between jobs of that name; this project's presets put their binary folders there
+(`binaryDir: ${sourceDir}/build/${presetName}`). The rest of the tree is unpacked fresh for every job and removed
+after it, whatever happened (untracked files may be private), and again when the agent reconnects after a crash.
+That is the worker's copy: the coordinator keeps the job's source archive, like any job's input, until the job's
+record is forgotten (7 days after it ended).
+Files whose content did not change since the last job of that build get back their old time stamp (a manifest of
+hashes next to the tree), so Ninja or MSBuild rebuilds only what changed: tested with a real CMake and Ninja project,
+whose second build through the farm reports `no work to do`. The build folder itself (objects, binaries, generated
+files) stays on the worker until you remove `work/builds/NAME`; one job at a time uses a build's tree.
+
+**Where it runs, and its turn.** A task job is a CPU job: it goes only to a CPU slot of a worker with task jobs on,
+takes the farm lock `cpu:WORKER` like any CPU job, and runs behind the worker's `cpu_lock_command` (the machine's own
+CPU queue) once for all its commands; the time ceiling counts from the moment the commands start, not from the wait.
+A worker offers task jobs `os:macos`/`os:windows`/`os:linux`, every program on its `task_commands`, and what its
+owner adds in `task_capabilities` (`msvc`, `openems`); nothing is probed. A job needs its `--needs` plus every
+command's program; with no online worker that has all of it, the job waits and says why
+(`needs cmake, msvc: no online worker that takes task jobs has all of it (mac-m1 lacks msvc)`, or
+`no online worker takes task jobs`). `queue` lists what a worker offers on its CPU row (`task jobs: cmake, ...`), and
+`queue --json` marks the row `"task": true` with its `capabilities`; a job row has `"task": true` (and `"cpu": true`).
+Cancel stops the commands' whole process tree. Task jobs never pause (no checkpoint); they go back to the queue
+only as any job does (the worker was lost or reported a worker error, up to 2 attempts), never because a command
+failed or the ceiling was reached.
+
+**The worker's settings** (`agent.json`, or `agent configure --task-jobs --task-commands LIST [--task-capabilities
+LIST] [--task-wrapper "CMD"]`, or `worker --task-jobs --task-commands LIST ...`): `task_jobs`, `task_commands`,
+`task_capabilities`, `task_wrapper` (a command put in front of the commands, the owner's and never a job's; on the PC
+one that enters the MSVC developer shell and runs what follows it, docs/farm-setup.md 6c) and `task_env` (variables
+set for the commands, e.g. a `PATH` with Homebrew for an agent started at login; no flag sets it, and `agent
+configure --task-jobs ...` keeps the saved one). The commands get the solver's
+scrubbed environment (no tokens or credentials), then `task_env`; on Windows also `NoDefaultCurrentDirectoryInExePath`,
+and a program that resolves inside the job's tree is refused, so a `cmake.exe` in the tree is never the one that
+runs. An agent older than this version refuses an `agent.json` with these keys; the agent window keeps them when it
+saves but has no control for them.
+
+**Limits of this version.** Not run on Windows yet (the wrapper, `cmd.exe` quoting and the developer shell are
+written to the documented commands and tested only on macOS); links in the source are not supported (the job is
+refused); one command list per job, no shell features (pipes, `&&`); the farm does not order jobs: send a build's
+jobs one after the other, or as `--step`s of one job.
 
 ## Pausing and resuming
 

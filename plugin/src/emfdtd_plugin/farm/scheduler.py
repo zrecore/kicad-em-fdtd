@@ -12,7 +12,7 @@ import itertools
 import re
 import uuid
 
-from .jobs import CPU_DEVICE, wants_cpu
+from .jobs import CPU_DEVICE, is_task, task_needs, wants_cpu
 
 MAX_ATTEMPTS = 2
 HEARTBEAT_TIMEOUT = 45.0  # seconds without a heartbeat before a worker's leases are lost
@@ -93,6 +93,7 @@ class Job:
             # only when true (absent: false), so the window can label CPU and dry-run jobs (docs/farm.md)
             **({"cpu": True} if self.spec.get("cpu") else {}),
             **({"dry_run": True} if self.spec.get("dry_run") else {}),
+            **({"task": True} if is_task(self.spec) else {}),  # a task job (docs/farm.md, "Task jobs")
         }
 
 
@@ -164,9 +165,12 @@ class Scheduler:
 
     # --- workers ------------------------------------------------------------------------------
 
-    def worker_hello(self, name, devices, now, max_minutes=None, features=(), checkpoints=()):
+    def worker_hello(
+        self, name, devices, now, max_minutes=None, features=(), checkpoints=(), capabilities=()
+    ):
         """Register (or re-register) a worker. Jobs it held before are lost: a reconnect starts clean (a job
-        with a checkpoint on this worker waits for it instead, see _requeue).
+        with a checkpoint on this worker waits for it instead, see _requeue). `capabilities` is what a worker
+        that takes task jobs says it has (os:NAME, its task_commands, what its owner added).
         `max_minutes` is the longest job the worker will run (None: it did not say, and nothing is skipped
         on its account until a time-limit failure teaches us). `checkpoints` is what the worker holds,
         [{"job", "step", "device"}]. Returns the ids of jobs whose checkpoint the worker should delete."""
@@ -179,6 +183,7 @@ class Scheduler:
             "ceiling": max_minutes,
             "learned": learned,
             "features": set(features),
+            "capabilities": set(capabilities),
         }
         return self._reconcile_checkpoints(name, checkpoints, now)
 
@@ -516,6 +521,11 @@ class Scheduler:
         cands = {n: ds for n, ds in cands.items() if ds}
         if not cands:
             return self._no_backend_reason(job)
+        if is_task(job.spec):
+            why = self._task_reason(job, {n: online[n] for n in cands})
+            if why:
+                return why
+            cands = {n: ds for n, ds in cands.items() if self._task_ok(job, online[n])}
         if not any(self._solver_ok(job, d) for ds in cands.values() for d in ds):
             return self._solver_reason(job)
         fitting = [n for n, ds in cands.items() if any(self._fits(job, online[n], d) for d in ds)]
@@ -546,6 +556,10 @@ class Scheduler:
             if wants_cpu(job.spec):
                 return f"{pin_worker} offers no CPU slot"
             return f"{pin_worker} has no GPU matching '{pin_device or pin_worker}'"
+        if is_task(job.spec):
+            why = self._task_reason(job, {pin_worker: w})
+            if why:
+                return why
         if not any(self._solver_ok(job, d) for d in devs):
             return self._solver_reason(job)
         ok = [d for d in devs if self._fits(job, w, d)]
@@ -571,8 +585,40 @@ class Scheduler:
         return wants_cpu(job.spec) == cls._is_cpu(dev)
 
     @staticmethod
+    def _task_ok(job, w):
+        """The worker-level rule for task jobs (docs/farm.md, "Task jobs"): only a worker that said "task" in
+        its hello (it opted in; an older worker never says it) and has everything the job needs (its stated
+        needs and every command's program). Every other job: True."""
+        if not is_task(job.spec):
+            return True
+        return "task" in w.get("features", ()) and set(task_needs(job.spec)) <= w.get("capabilities", set())
+
+    @staticmethod
+    def _task_reason(job, workers):
+        """Why a task job waits among `workers` (name -> worker), or "" when one of them can take it."""
+        takers = {n: w for n, w in workers.items() if "task" in w.get("features", ())}
+        if not takers:
+            names = " or ".join(sorted(workers)) if len(workers) <= 3 else "the online workers"
+            return (
+                f"no online worker takes task jobs ({names}: a worker opts in with task_jobs in its agent "
+                "settings: docs/farm.md, Task jobs)"
+            )
+        need = set(task_needs(job.spec))
+        short = {n: sorted(need - w.get("capabilities", set())) for n, w in takers.items()}
+        if all(short.values()):
+            lacks = "; ".join(f"{n} lacks {', '.join(m)}" for n, m in sorted(short.items()))
+            need_text = ", ".join(sorted(need))
+            return f"needs {need_text}: no online worker that takes task jobs has all of it ({lacks})"
+        return ""
+
+    @staticmethod
     def _no_backend_reason(job):
         """Why a job waits when no online worker has a device of its backend."""
+        if is_task(job.spec):
+            return (
+                "no online worker takes task jobs (they run on the CPU slot of a worker with task_jobs on: "
+                "docs/farm.md, Task jobs)"
+            )
         if wants_cpu(job.spec):
             return (
                 "no online worker offers a CPU slot (a worker offers one with cpu_slot in its agent "
@@ -680,7 +726,7 @@ class Scheduler:
         pinned = self._groups.get(job.group) if job.group else None
         pin_worker, pin_device = self._pin_parts(job)
         for name, w in self.workers.items():
-            if not w["online"] or (pin_worker and name != pin_worker):
+            if not w["online"] or (pin_worker and name != pin_worker) or not self._task_ok(job, w):
                 continue
             for uuid_, d in w["devices"].items():
                 if not d.get("ok", True) or not self._backend_ok(job, d):  # also for a resume: never crosses
@@ -967,4 +1013,9 @@ class Scheduler:
                         "ok": d.get("ok", True),
                     }
                 )
+                if self._is_cpu(d) and "task" in w.get(
+                    "features", ()
+                ):  # only then: every other row unchanged
+                    out[-1]["task"] = True
+                    out[-1]["capabilities"] = sorted(w.get("capabilities", ()))
         return out

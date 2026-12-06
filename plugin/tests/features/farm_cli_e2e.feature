@@ -32,3 +32,17 @@ Feature: A person sets up a farm with the command line alone
     And the client submits a dry run with mesh edges and waits for the result
     Then the client has the dry run's JSON, its notes and the edges file
     And the queue lists the worker's CPU slot next to its GPU
+
+  Scenario: A task job sent from the command line runs in a copy of the checkout on a worker's CPU slot and comes back
+    Given three machines with their own farm folders
+    When the coordinator machine enables its role, initialises and opens an invitation for a worker
+    And the worker machine enrols with that code and fingerprint
+    And the coordinator opens an invitation for a client and the client machine enrols
+    And the coordinator serves and the worker connects out taking task jobs running "python3"
+    And the client has a checkout with a commit, an untracked input file and an ignored file
+    Then the client's task is refused because it has no task grant
+    And listing the files of a task sends nothing and shows the untracked file but not the ignored one
+    When the coordinator grants the client task jobs in its policy file
+    And the client sends a task from the checkout that reads the untracked file and waits for the result
+    Then the client has the task's output, its log and its record with the checkout's base revision
+    And the queue lists the worker's CPU slot with what it offers task jobs

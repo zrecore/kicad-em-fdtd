@@ -257,3 +257,118 @@ def _queue_cpu(m):
     assert any("CPU (" in x for x in rows) and any("Stub GPU A" in x for x in rows), rows
     devices = json.loads(m.run("client", "queue", "--json"))["devices"]
     assert sorted(d["kind"] for d in devices) == ["cpu", "gpu"], devices
+
+
+# --- a task job from the command line (docs/farm.md, "Task jobs") -------------------------------------------
+
+# git without the person's own configuration (signing, hooks), for the checkout the scenario makes
+GIT_ENV = {
+    **os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+}  # fmt: skip
+TASK_CODE = (
+    "import os; os.makedirs('out', exist_ok=True); "
+    "open('out/result.txt', 'w').write(open('data/in.txt').read().upper())"
+)
+
+
+def _git(repo, *args):
+    """Run git in `repo` without the person's configuration; returns stdout."""
+    return subprocess.run(
+        ["git", *args], cwd=str(repo), env=GIT_ENV, capture_output=True, check=True
+    ).stdout.decode()
+
+
+@when(
+    parsers.parse('the coordinator serves and the worker connects out taking task jobs running "{commands}"')
+)
+def _serve_tasks(m, commands):
+    p = m.spawn("coord", "serve", "--listen", "127.0.0.1", "--port", str(m.serve_port))
+    _read_until(p, r"listening on")
+    m.run("worker", "devices", "--solver", STUB, "--save", "--device", "stub gpu a", "--no-lock")
+    m.spawn(
+        "worker", "worker", "--solver", STUB, "--device", "stub gpu a", "--no-lock", "--cpu-slot",
+        "--task-jobs", "--task-commands", commands,
+    )  # fmt: skip
+    time.sleep(1.5)
+
+
+@when("the client has a checkout with a commit, an untracked input file and an ignored file")
+def _checkout(m):
+    repo = m.tmp / "checkout"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / ".gitignore").write_text("secret.txt\nout/\n")
+    (repo / "README").write_text("a checkout\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "start")
+    (repo / "data").mkdir()
+    (repo / "data" / "in.txt").write_text("not committed yet\n")
+    (repo / "secret.txt").write_text("ignored, never sent\n")
+    m.repo = repo
+
+
+def _run_status(m, who, *args):
+    """Run the tool on machine `who` and return (exit code, stdout, stderr) without asserting success."""
+    env = {**os.environ, "EMFDTD_FARM_HOME": str(m.homes[who])}
+    r = subprocess.run([sys.executable, TOOL, *args], env=env, capture_output=True, text=True, timeout=120)
+    return r.returncode, r.stdout, r.stderr
+
+
+@then("the client's task is refused because it has no task grant")
+def _no_grant(m):
+    code, out, err = _run_status(
+        m, "client", "task", "--source", str(m.repo), "--", "python3", "-c", TASK_CODE
+    )
+    assert code != 0 and "may not task" in err and "policy.json" in err, (code, out, err)
+
+
+@then("listing the files of a task sends nothing and shows the untracked file but not the ignored one")
+def _list_files(m):
+    out = m.run("client", "task", "--list-files", "--source", str(m.repo))
+    assert out.split() == [".gitignore", "README", "data/in.txt"], out
+    assert json.loads(m.run("client", "queue", "--json"))["jobs"] == []
+
+
+@when("the coordinator grants the client task jobs in its policy file")
+def _grant(m):
+    path = m.homes["coord"] / "policy.json"
+    data = json.loads(path.read_text())
+    data["devices"]["client:alice"]["may"].append("task")
+    path.write_text(json.dumps(data))  # read again at every request: no restart
+
+
+@when("the client sends a task from the checkout that reads the untracked file and waits for the result")
+def _send_task(m):
+    m.dest = m.tmp / "task-results"
+    m.out["task"] = m.run(
+        "client", "task", "--source", str(m.repo), "--output", "out/result.txt", "--json", "--wait",
+        str(m.dest), "--", "python3", "-c", TASK_CODE, timeout=120,
+    )  # fmt: skip
+
+
+@then("the client has the task's output, its log and its record with the checkout's base revision")
+def _task_results(m):
+    lines = m.out["task"].splitlines()
+    sent = json.loads(lines[0])
+    job = sent["jobs"][0]
+    assert sent["base"] == _git(m.repo, "rev-parse", "HEAD").strip()
+    assert "done: exit status 0" in lines[-1], lines
+    got = m.dest / job
+    assert (got / "outputs" / "out" / "result.txt").read_text() == "NOT COMMITTED YET\n"
+    record = json.loads((got / "task.json").read_text())
+    assert (record["base"], record["tree"], record["patch_sha256"]) == (
+        sent["base"], sent["tree"], sent["patch_sha256"]
+    )  # fmt: skip
+    assert record["exit_status"] == 0 and "step 1 of 1: python3 -c" in (got / "task.log").read_text()
+
+
+@then("the queue lists the worker's CPU slot with what it offers task jobs")
+def _queue_tasks(m):
+    rows = [x for x in m.run("client", "queue").splitlines() if "CPU (" in x]
+    assert rows and "task jobs: " in rows[0] and "python3" in rows[0], rows
+    cpu = next(d for d in json.loads(m.run("client", "queue", "--json"))["devices"] if d["kind"] == "cpu")
+    assert cpu["task"] is True and "python3" in cpu["capabilities"], cpu
+    jobs_ = json.loads(m.run("client", "queue", "--json"))["jobs"]
+    assert jobs_ and jobs_[-1]["task"] is True and jobs_[-1]["label"].startswith("task: python3 -c"), jobs_

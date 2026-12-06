@@ -6,7 +6,10 @@ import os
 
 from . import config
 
-ACTIONS = ("submit", "cancel", "status", "results", "run", "lock")
+# "task": submit a task job (docs/farm.md, "Task jobs"): commands from the submitter's own source tree run on
+# a worker's CPU. It is in NO role's defaults: the user adds it by hand to a device's "may" list in
+# policy.json.
+ACTIONS = ("submit", "cancel", "status", "results", "run", "lock", "task")
 DEFAULT_GRANTS = {
     "worker": ("run", "lock"),
     "client": ("submit", "cancel", "status", "results", "lock"),

@@ -43,6 +43,13 @@ CONFIG_KEYS = (
     "log",
     "cpu_slot",  # offer this machine's CPU as one more job slot (docs/farm.md, "CPU jobs"); off by default
     "cpu_lock_command",  # this machine's own CPU queue for those jobs, e.g. with_cpu_lock.sh -l farm_{job}
+    # task jobs (docs/farm.md, "Task jobs"): off unless task_jobs is true; then only the programs on
+    # task_commands start; task_capabilities, task_wrapper and task_env are the owner's, never a job's
+    "task_jobs",
+    "task_commands",
+    "task_capabilities",
+    "task_wrapper",
+    "task_env",
 )
 CHECK_TITLES = {
     "tls13": "Python has TLS 1.3",
@@ -161,6 +168,7 @@ def validate(cfg):
         if cfg.get(key) is not None and not (isinstance(cfg[key], str) and cfg[key]):
             raise AgentError(f"{key} must be a path")
     cpu = _cpu_settings(cfg)
+    task = _task_settings(cfg, bool(cpu))
     return {
         "solver": str(Path(solver)),
         "devices": list(devices),
@@ -173,6 +181,34 @@ def validate(cfg):
         "work": cfg.get("work"),
         "log": cfg.get("log"),
         **cpu,
+        **task,
+    }
+
+
+def _task_settings(cfg, cpu_slot):
+    """{"task_jobs": True, "task_commands": [...], "task_capabilities": [...], "task_wrapper": [...],
+    "task_env": {...}} when task jobs are on, else {} (the keys are left out, so a configuration without them
+    reads exactly as before task jobs existed). AgentError when they do not go together (worker.py's one
+    check: the CPU slot, a non-empty allow-list of bare names)."""
+    from .worker import task_settings_problem  # the worker module is heavier; only needed here
+
+    on = cfg.get("task_jobs")
+    if on is not None and not isinstance(on, bool):
+        raise AgentError("task_jobs must be true or false")
+    values = {
+        "task_commands": cfg.get("task_commands") or [],
+        "task_capabilities": cfg.get("task_capabilities") or [],
+        "task_wrapper": cfg.get("task_wrapper") or [],
+        "task_env": cfg.get("task_env") or {},
+    }
+    problem = task_settings_problem(bool(on), cpu_slot, *values.values())
+    if problem:
+        raise AgentError(problem)
+    if not on:
+        return {}
+    return {
+        "task_jobs": True,
+        **{k: (dict(v) if isinstance(v, dict) else list(v)) for k, v in values.items()},
     }
 
 
@@ -222,8 +258,23 @@ def config_from_args(args):
             "cpu_slot": bool(getattr(args, "cpu_slot", False)),
             "cpu_lock_command": shlex.split(cpu_lock, posix=os.name != "nt") if cpu_lock else [],
         }
+    task = {}
+    if getattr(args, "task_jobs", False) or getattr(args, "task_commands", None):
+        names = [x.strip() for x in (getattr(args, "task_commands", None) or "").split(",") if x.strip()]
+        caps = [x.strip() for x in (getattr(args, "task_capabilities", None) or "").split(",") if x.strip()]
+        wrapper = getattr(args, "task_wrapper", None)
+        task = {
+            "task_jobs": bool(getattr(args, "task_jobs", False)),
+            "task_commands": names,
+            "task_capabilities": caps,
+            "task_wrapper": shlex.split(wrapper, posix=os.name != "nt") if wrapper else [],
+        }
+        saved_env = (load() or {}).get("task_env")  # no flag sets it: kept from agent.json, not dropped
+        if task["task_jobs"] and isinstance(saved_env, dict) and saved_env:
+            task["task_env"] = saved_env
     return {
         **cpu,
+        **task,
         "solver": args.solver,
         "devices": args.device,
         "turn": turn,
@@ -774,6 +825,21 @@ def add_parsers(sub):
         "--cpu-lock-command",
         help="with --cpu-slot: this machine's own CPU queue for CPU jobs, as one quoted string ({job} is "
         "replaced by the job id)",
+    )
+    s.add_argument(
+        "--task-jobs",
+        action="store_true",
+        help="with --cpu-slot: also run task jobs (commands from a submitter's source tree: docs/farm.md, "
+        "Task jobs); off unless given",
+    )
+    s.add_argument(
+        "--task-commands", metavar="LIST", help="the programs a task job may start: cmake,ctest,python3"
+    )
+    s.add_argument("--task-capabilities", metavar="LIST", help="more this worker offers: msvc,openems")
+    s.add_argument(
+        "--task-wrapper",
+        help="a command put in front of every task job's commands, as one quoted string (e.g. one that "
+        "enters an MSVC developer shell and runs what follows it)",
     )
     s.add_argument("--show", action="store_true", help="print the saved configuration")
     s.add_argument("--json-in", action="store_true", help="read the new configuration as JSON on stdin")

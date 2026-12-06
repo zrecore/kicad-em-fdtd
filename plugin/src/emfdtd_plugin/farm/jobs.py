@@ -34,6 +34,29 @@ MAX_SOLVER_REVS = 16
 MAX_CELLS = 5e9
 MAX_ESTIMATE_STEPS = 1e8
 
+# --- task jobs (docs/farm.md, "Task jobs") ---------------------------------------------------------------
+# A task job is a list of commands (argv lists, no shell) run one after the other in the job's own copy of the
+# submitter's source tree, on a worker's CPU slot. It is the one kind of job that is not "the pinned solver
+# with validated arguments", so it needs the submitter's "task" grant (policy.py: in no role's defaults), a
+# worker that opted in (agent.json task_jobs, which makes it say "task" in its hello) and a first word that is
+# on that worker's own task_commands. The record carries cpu: true, so it takes the CPU slot's turn.
+SOLVER_INPUT = "input.json"  # the input blob of every other job: the board snapshot
+TASK_INPUT = "source.tar.gz"  # the input blob of a task job: the submitter's tree (farm/tasks.py)
+COMMAND = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,63}$")  # a bare program name: no folder, no option
+CAPABILITY = re.compile(r"^[a-z0-9_][a-z0-9_.+:-]{0,39}$")  # "cmake", "msvc", "os:windows", "openems"
+BUILD_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,39}$")  # a persistent build folder on the worker
+SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+GIT_ID = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")  # a commit or tree id (SHA-1 or SHA-256 repository)
+TASK_FIELDS = ("steps", "outputs", "needs", "build", "build_dir", "base", "tree", "patch_sha256")
+MAX_TASK_STEPS = 8
+MAX_TASK_ARGS = 128  # words per command
+MAX_TASK_ARG_CHARS = 4096
+MAX_TASK_OUTPUTS = 64
+MAX_TASK_NEEDS = 16
+DEFAULT_BUILD_DIR = (
+    "build"  # the tree-relative folder kept between jobs of one build (CMakePresets binaryDir)
+)
+
 
 class JobError(Exception):
     pass
@@ -80,9 +103,12 @@ def _net(value):
 
 
 def validate(spec, tiers, limits):  # noqa: C901  (complexity ratchet: split when next touched)
-    """The normalised job, or JobError. `tiers` is parse_list_settings() of the worker's solver."""
+    """The normalised job, or JobError. `tiers` is parse_list_settings() of the worker's solver. A task job
+    (it has "task") has its own record and never reaches the solver's checks (validate_task)."""
     if not isinstance(spec, dict):
         raise JobError("a job must be an object")
+    if "task" in spec:
+        return validate_task(spec)
     known = {"profile", "sets", "geoms", "refine", "parts", "bodies", "nets", "ground_nets", "keep_fields"}
     known.add("fingerprint")  # the submitter's dry-run grid, for a worker that checks it (preflight.py)
     known |= set(CPU_FIELDS)
@@ -179,6 +205,112 @@ def wants_cpu(spec):
     return bool((spec or {}).get("cpu"))
 
 
+def is_task(spec):
+    """True for a task job (docs/farm.md, "Task jobs"): a command list, not a solver run."""
+    return isinstance((spec or {}).get("task"), dict)
+
+
+def input_name(spec):
+    """The file name of the job's input blob: the source archive of a task job, the snapshot otherwise."""
+    return TASK_INPUT if is_task(spec) else SOLVER_INPUT
+
+
+def safe_relative(path, what="a path"):
+    """`path` as a relative path inside the job's tree ("a/b/c", forward slashes), or JobError: no absolute
+    path, no drive or colon (C:, NTFS streams), no backslash, no "." or ".." part, no empty part, no control
+    character, at most 256 characters. Glob characters (* ? [ ]) are allowed: the worker matches them inside
+    the tree only."""
+    if not isinstance(path, str) or not 1 <= len(path) <= 256:
+        raise JobError(f"{what} must be a relative path of 1 to 256 characters")
+    if "\\" in path or ":" in path or any(ord(c) < 32 or ord(c) == 127 for c in path):
+        raise JobError(f"{what} {path!r} is not allowed (no backslash, colon or control character)")
+    parts = path.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise JobError(f"{what} {path!r} must stay inside the job's tree (no leading /, no . or .. parts)")
+    return path
+
+
+def _task_steps(value):
+    """The commands of a task job: 1 to 8 argv lists whose first word is a bare program name."""
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_TASK_STEPS:
+        raise JobError(f"a task job has 1 to {MAX_TASK_STEPS} commands")
+    steps = []
+    for argv in value:
+        if not isinstance(argv, list) or not 1 <= len(argv) <= MAX_TASK_ARGS:
+            raise JobError(f"a command is a list of 1 to {MAX_TASK_ARGS} words")
+        for word in argv:
+            if not isinstance(word, str) or not 0 < len(word) <= MAX_TASK_ARG_CHARS or "\0" in word:
+                raise JobError("a command word must be text of 1 to 4096 characters without NUL")
+        if not COMMAND.match(argv[0]):
+            raise JobError(
+                f"a command starts with a bare program name (no folder, no option), not {argv[0][:60]!r}"
+            )
+        steps.append(list(argv))
+    return steps
+
+
+def _task_names(value, what, pattern, limit):
+    """A list of short names (needs), each matching `pattern`, at most `limit` of them, lowercased."""
+    if not isinstance(value, list) or len(value) > limit:
+        raise JobError(f"{what} is a list of at most {limit} names")
+    out = []
+    for v in value:
+        if not isinstance(v, str) or not pattern.match(v.lower()):
+            raise JobError(f"{what} holds a name that is not allowed: {str(v)[:40]!r}")
+        if v.lower() not in out:
+            out.append(v.lower())
+    return out
+
+
+def validate_task(spec):
+    """The normalised task job, or JobError: {"task": {steps, outputs, needs, base, tree, patch_sha256[,
+    build, build_dir]}, "cpu": True[, "pin"]}. The base revision, the tree id and the patch hash say exactly
+    which source the job ran (farm/tasks.py makes them); every output is a relative path inside the tree."""
+    extra = set(spec) - {"task", "cpu", "pin"}
+    if extra:
+        raise JobError("unknown field(s) in a task job: {}".format(", ".join(sorted(extra))))
+    task = spec["task"]
+    if not isinstance(task, dict):
+        raise JobError("task must be an object")
+    extra = set(task) - set(TASK_FIELDS)
+    if extra:
+        raise JobError("unknown task field(s): {}".format(", ".join(sorted(extra))))
+    if "cpu" in spec and spec["cpu"] is not True:
+        raise JobError("a task job runs on a CPU slot: cpu must be true")
+    out = {"steps": _task_steps(task.get("steps"))}
+    outputs = task.get("outputs") or []
+    if not isinstance(outputs, list) or len(outputs) > MAX_TASK_OUTPUTS:
+        raise JobError(f"outputs is a list of at most {MAX_TASK_OUTPUTS} paths")
+    out["outputs"] = [safe_relative(p, "an output") for p in outputs]
+    out["needs"] = _task_names(task.get("needs") or [], "needs", CAPABILITY, MAX_TASK_NEEDS)
+    for key, pattern in (("base", GIT_ID), ("tree", GIT_ID), ("patch_sha256", SHA256_HEX)):
+        if not isinstance(task.get(key), str) or not pattern.match(task[key]):
+            raise JobError(f"a task job records its source: {key} is missing or not a hash")
+        out[key] = task[key]
+    if "build" in task:
+        if not isinstance(task["build"], str) or not BUILD_NAME.match(task["build"]):
+            raise JobError("build is a name of letters, digits, _ . - (at most 40, not starting with .)")
+        out["build"] = task["build"]
+        out["build_dir"] = task.get("build_dir", DEFAULT_BUILD_DIR)
+        if not isinstance(out["build_dir"], str) or not BUILD_NAME.match(out["build_dir"]):
+            raise JobError("build_dir is one folder name at the top of the tree (e.g. build)")
+    elif "build_dir" in task:
+        raise JobError("build_dir belongs to a job with a build name")
+    result = {"task": out, "cpu": True}
+    if "pin" in spec:
+        result["pin"] = _word(spec["pin"], "pin", PIN)
+    return result
+
+
+def task_needs(spec):
+    """What a worker must have for this task job: its stated needs plus every command's program name (a
+    worker offers what is on its task_commands), sorted. Empty for any other job."""
+    if not is_task(spec):
+        return []
+    task = spec["task"]
+    return sorted(set(task.get("needs") or []) | {argv[0].lower() for argv in task["steps"]})
+
+
 def is_cpu_device(device):
     """True for the id of a worker's CPU slot."""
     return device == CPU_DEVICE
@@ -260,6 +392,8 @@ def build_argv(solver, snapshot, job, project_dir, device, checkpoint=None):
     `checkpoint` is (folder, seconds between checkpoints, resume?) chosen by the worker, never by the job.
     On the CPU slot (`device` "cpu") the solver gets --cpu and no GPU flags; JobError when the job and the
     device disagree on the backend, or for a dry-run job (build_dry_run_argv)."""
+    if is_task(job):
+        raise JobError("a task job has no solver command line")
     cpu = is_cpu_device(device)
     if not cpu and not DEVICE.match(str(device)):
         raise JobError("the device selector is not allowed")

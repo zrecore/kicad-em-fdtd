@@ -6,12 +6,27 @@ import argparse
 import asyncio
 import contextlib
 import json
+import shlex
 import signal
 import ssl
 import sys
+import tempfile
 from pathlib import Path
 
-from . import agent, client, config, enroll, estimate, jobs, local_worker, pki, policy, preflight, solver_rev
+from . import (
+    agent,
+    client,
+    config,
+    enroll,
+    estimate,
+    jobs,
+    local_worker,
+    pki,
+    policy,
+    preflight,
+    solver_rev,
+    tasks,
+)
 
 CONSEQUENCE = {
     "client": (
@@ -217,6 +232,86 @@ def _parser():
         default=[],
         help="with --cpu-slot: a command that waits for this machine's CPU queue and runs what follows it "
         "({job} is replaced by the job id); the wait does not count against a job's ceiling",
+    )
+    s.add_argument(
+        "--task-jobs",
+        action="store_true",
+        help="with --cpu-slot: also run task jobs (commands from a submitter's source tree; docs/farm.md, "
+        "Task jobs); off unless given",
+    )
+    s.add_argument(
+        "--task-commands",
+        default="",
+        metavar="LIST",
+        help="with --task-jobs: the programs a task job may start, comma-separated bare names (cmake,ctest,"
+        "python3)",
+    )
+    s.add_argument(
+        "--task-capabilities",
+        default="",
+        metavar="LIST",
+        help="with --task-jobs: more to offer (msvc,openems)",
+    )
+    s.add_argument(
+        "--task-wrapper",
+        nargs="+",
+        default=[],
+        help="with --task-jobs: a command put in front of a task job's commands (e.g. one that enters MSVC's "
+        "developer shell and runs what follows it)",
+    )
+
+    s = sub.add_parser(
+        "task",
+        help="client: run commands in a copy of this checkout (HEAD, your edits and new files) on a worker's "
+        "CPU slot and bring back their log and outputs (needs the 'task' grant; docs/farm.md, Task jobs)",
+    )
+    s.add_argument("--device", metavar="WORKER", help="send the job only to this worker")
+    s.add_argument(
+        "--needs",
+        default="",
+        metavar="LIST",
+        help="what the worker must have, comma-separated (msvc,os:windows)",
+    )
+    s.add_argument(
+        "--output",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="a file, folder or glob (relative to the checkout's top) to bring back; repeatable",
+    )
+    s.add_argument(
+        "--build",
+        metavar="NAME",
+        help="run in this build's tree on the worker, whose build/ folder is kept between jobs of the same "
+        "name (incremental builds)",
+    )
+    s.add_argument(
+        "--build-dir", metavar="DIR", help="with --build: the top-level folder kept instead of build/"
+    )
+    s.add_argument(
+        "--step",
+        action="append",
+        default=[],
+        metavar="'PROGRAM ARGS'",
+        help="one command, split into words like a POSIX shell would (never run by one); repeatable: run in "
+        "order, stopping at the first that fails; the command after -- runs last",
+    )
+    s.add_argument("--source", default=".", help="a folder inside the checkout to send (default: here)")
+    s.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="never send this path (a trailing / means a folder; globs allowed), on top of the defaults",
+    )
+    s.add_argument("--max-file-mb", type=float, default=tasks.MAX_FILE_BYTES / (1 << 20))
+    s.add_argument("--label", default="")
+    s.add_argument(
+        "--list-files", action="store_true", help="print the files that would be sent, and send nothing"
+    )
+    s.add_argument("--json", action="store_true")
+    s.add_argument(
+        "--wait", metavar="DEST", help="wait for the job and save its log, record and outputs in DEST"
     )
 
     s = sub.add_parser("submit", help="client: send a snapshot to the farm")
@@ -453,17 +548,19 @@ def _run(coro):
 
 
 def _split_command(argv):
-    """(arguments, command): for `lock`, everything after the first -- is the command, options and all."""
-    if "lock" in argv and "--" in argv:
+    """(arguments, command): for `lock` and `task`, everything after the first -- is the command, options and
+    all (argparse's REMAINDER would swallow them: docs/lessons.md, 6)."""
+    if argv[:1] in (["lock"], ["task"]) and "--" in argv:
         cut = argv.index("--")
         return argv[:cut], argv[cut + 1 :]
     return argv, []
 
 
 def _parse_args(argv):
+    """The parsed command line; `lock` and `task` get the words after -- as `command`."""
     argv, command = _split_command(argv)
     args = _parser().parse_args(argv)
-    if args.cmd == "lock":
+    if args.cmd in ("lock", "task"):
         args.command = command
     return args
 
@@ -549,7 +646,17 @@ def _args_from_agent(args):
     ns.watchdog, ns.work = cfg["watchdog"], cfg["work"]
     ns.cpu_slot = bool(cfg.get("cpu_slot"))
     ns.cpu_lock_command = list(cfg.get("cpu_lock_command") or [])
+    ns.task_jobs = bool(cfg.get("task_jobs"))  # task jobs: docs/farm.md, "Task jobs" (absent: off)
+    ns.task_commands = ",".join(cfg.get("task_commands") or [])
+    ns.task_capabilities = ",".join(cfg.get("task_capabilities") or [])
+    ns.task_wrapper = list(cfg.get("task_wrapper") or [])
+    ns.task_env = dict(cfg.get("task_env") or {})
     return ns
+
+
+def _names(text):
+    """A comma-separated list as a list of words (blanks dropped)."""
+    return [x.strip() for x in (text or "").split(",") if x.strip()]
 
 
 def _agent_solver():
@@ -560,8 +667,131 @@ def _agent_solver():
     return agent.validate(cfg)["solver"]
 
 
+def _task_steps(args):
+    """The task job's commands: each --step split into words as a POSIX shell would (never run by one), then
+    the command after --. SystemExit when there is none or a --step cannot be split."""
+    steps = []
+    for text in args.step:
+        try:
+            words = shlex.split(text)
+        except ValueError as e:
+            raise SystemExit(f"error: --step {text!r}: {e}") from None
+        if words:
+            steps.append(words)
+    if args.command:
+        steps.append(list(args.command))
+    if not steps:
+        raise SystemExit("error: give the command after --, or --step 'PROGRAM ARGS'")
+    return steps
+
+
+def _task_spec(args, steps, info):
+    """The task job's record from the command line and the packed source's hashes (validated here, so a bad
+    output path or command is refused before anything is sent)."""
+    task = {
+        "steps": steps, "outputs": list(args.output), "needs": _names(args.needs),
+        "base": info["base"], "tree": info["tree"], "patch_sha256": info["patch_sha256"],
+    }  # fmt: skip
+    if args.build_dir and not args.build:
+        raise SystemExit("error: --build-dir needs --build")
+    if args.build:
+        task["build"] = args.build
+        if args.build_dir:
+            task["build_dir"] = args.build_dir
+    spec = {"task": task, "cpu": True}
+    if args.device:
+        spec["pin"] = args.device
+    try:
+        jobs.validate_task(spec)
+    except jobs.JobError as e:
+        raise SystemExit(f"error: {e}") from None
+    return spec
+
+
+def _pack_task_source(args, dest):
+    """(checkout, info) after writing the source archive to `dest` (tasks.pack_source), or SystemExit with
+    what is wrong (a file over the size limit, no commit, not a checkout). The source summary goes to
+    stderr: what is sent, its hashes, and what the exclude list kept out."""
+    try:
+        repo = tasks.find_repo(args.source)
+        info = tasks.pack_source(
+            repo, dest, tasks.excludes(args.exclude), int(args.max_file_mb * (1 << 20)),
+            policy.DEFAULT_LIMITS["max_input_bytes"],
+        )  # fmt: skip
+    except tasks.SourceError as e:
+        raise SystemExit(f"error: {e}") from None
+    clean = info["patch_sha256"] == tasks.EMPTY_SHA256
+    print(
+        f"source: {repo} at {info['base'][:12]} + patch {info['patch_sha256'][:12]}"
+        f"{' (no local changes)' if clean else ''}: {info['files']} files, "
+        f"{info['bytes'] / (1 << 20):.1f} MB ({Path(dest).stat().st_size / (1 << 20):.1f} MB compressed)",
+        file=sys.stderr,
+    )
+    if info["excluded"]:
+        print("not sent (excluded): " + ", ".join(info["excluded"]), file=sys.stderr)
+    return repo, info
+
+
+def _task(args, say, bundle, host, port):
+    """`task`: pack the checkout, send the job, and with --wait bring its results back. The exit code is the
+    commands' own exit status under --wait (1 for a job that failed or was cancelled), else 0."""
+    steps = _task_steps(args)
+    config.ensure_home()  # the archive is private until it is sent: it is made in the farm folder (mode 0700)
+    with tempfile.TemporaryDirectory(prefix="task-", dir=str(config.home())) as tmp:
+        archive = Path(tmp) / jobs.TASK_INPUT
+        _, info = _pack_task_source(args, archive)
+        spec = _task_spec(args, steps, info)
+        label = (args.label or "task: " + " ".join(steps[-1]))[:80]
+        job = _run(client.submit(bundle, host, port, spec, str(archive), label, input_name=jobs.TASK_INPUT))
+    if args.json:
+        say(json.dumps({"jobs": [job], **{k: info[k] for k in ("base", "tree", "patch_sha256")}}))
+    else:
+        say(job)
+    if not args.wait:
+        return 0
+    return _wait_task(bundle, host, port, job, Path(args.wait) / job, say)
+
+
+def _wait_task(bundle, host, port, job, dest, say):
+    """Wait for a task job, fetch its results into `dest` and print one line about it. Returns the commands'
+    exit status (1 when it is not a small non-negative number, or the job failed or was cancelled)."""
+    import time
+
+    while True:
+        info = next((j for j in _run(client.status(bundle, host, port))["jobs"] if j["job"] == job), None)
+        if info is None:
+            say(f"{job} is no longer known to the coordinator")
+            return 1
+        if info["state"] in ("done", "failed", "cancelled"):
+            break
+        time.sleep(2)
+    if info["state"] != "done":
+        say(f"{job} {info['state']} {info['reason']}")
+        return 1
+    _run(client.fetch(bundle, host, port, job, str(dest)))
+    try:
+        record = json.loads((dest / "task.json").read_text())
+    except (OSError, ValueError):
+        record = {}
+    say(f"{job} done: {tasks.summary_text(record)}; results in {dest}")
+    code = record.get("exit_status")
+    return code if isinstance(code, int) and not isinstance(code, bool) and 0 <= code <= 255 else 1
+
+
+def _task_list_files(args, say):
+    """`task --list-files`: pack the source exactly as a submit would and print the files it holds; nothing
+    is sent and no farm is needed."""
+    with tempfile.TemporaryDirectory(prefix="task-list-") as tmp:
+        _, info = _pack_task_source(args, Path(tmp) / jobs.TASK_INPUT)
+    for path in info["paths"]:
+        say(path)
+    return 0
+
+
 def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when next touched)
     cmd = args.cmd
+    if cmd == "task" and args.list_files:  # local only: what would be sent
+        return _task_list_files(args, say)
     if cmd in ("init", "invite", "serve", "members", "revoke"):
         _need("coordinator")
     elif cmd == "enroll":
@@ -727,16 +957,22 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             if value is not None:
                 caps[key] = value
         host, port = _connection()
-        w = Worker(
-            pki.load_identity("worker"), host, port, args.solver,
-            Path(args.work) if args.work else config.home() / "work", args.device, args.lock_command,
-            caps=caps, no_lock=args.no_lock, turn_from_coordinator=args.turn_from_coordinator,
-            watchdog_s=args.watchdog, status_file=agent.status_file(),
-            solver_source=_agent_solver if args.from_agent else None,
-            cpu_slot=args.cpu_slot, cpu_lock_command=args.cpu_lock_command,
-        )  # fmt: skip
         if args.cpu_lock_command and not args.cpu_slot:
             raise SystemExit("--cpu-lock-command is for a worker with --cpu-slot")
+        try:
+            w = Worker(
+                pki.load_identity("worker"), host, port, args.solver,
+                Path(args.work) if args.work else config.home() / "work", args.device, args.lock_command,
+                caps=caps, no_lock=args.no_lock, turn_from_coordinator=args.turn_from_coordinator,
+                watchdog_s=args.watchdog, status_file=agent.status_file(),
+                solver_source=_agent_solver if args.from_agent else None,
+                cpu_slot=args.cpu_slot, cpu_lock_command=args.cpu_lock_command,
+                task_jobs=args.task_jobs, task_commands=_names(args.task_commands),
+                task_capabilities=_names(args.task_capabilities), task_wrapper=args.task_wrapper,
+                task_env=getattr(args, "task_env", None),
+            )  # fmt: skip
+        except ValueError as e:
+            raise SystemExit(f"error: {e}") from None
         try:
             w.recorded_devices()  # fail now, with the way to fix it, not as a traceback after connecting
         except RuntimeError as e:
@@ -798,9 +1034,10 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
         say("devices:")
         for d in st["devices"]:
             build = solver_rev.label(d.get("solver_rev"), d.get("solver_dirty"))
+            tasks_note = ("  task jobs: " + ", ".join(d.get("capabilities") or [])) if d.get("task") else ""
             say(  # a CPU slot's name says so: "CPU (10 cores)"
                 f"  {d['worker']:<14} {d['name']:<28} {d['state']:<8} {d['mcells_per_s']:.0f} Mcells/s"
-                f"  {build}  {solver_rev.agent_label(d.get('agent_rev'), d.get('agent_dirty'))}"
+                f"  {build}  {solver_rev.agent_label(d.get('agent_rev'), d.get('agent_dirty'))}{tasks_note}"
             )
         for lk in st.get("locks", []):
             waiting = f", {len(lk['waiting'])} waiting" if lk["waiting"] else ""
@@ -860,6 +1097,8 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
         for _, path in sorted(got.items()):
             say(path)
         return 0
+    if cmd == "task":
+        return _task(args, say, bundle, host, port)
     # submit
     why = _cpu_flags_problem(args)
     if why:

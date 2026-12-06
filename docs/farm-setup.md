@@ -142,6 +142,36 @@ turns with your other heavy work; waiting in that queue does not count against t
 farm's own `cpu:WORKER` turn is the only queue. A CPU slot on the coordinator's own machine adds no capacity when that
 machine already runs its CPU work through the same queue.
 
+### 6c. Run task jobs too (optional, off by default; read this first)
+
+A task job is different from every other farm job: it runs **commands from the submitter's own source tree** (a
+build, a test suite, a Python script) on this machine, as your user. `cmake` builds whatever the tree's
+`CMakeLists.txt` says and `python3` runs whatever script it is given, so the list of allowed programs limits which
+program starts, not what it does. Turn it on only on a machine whose owner trusts every device that has the `task`
+grant (`docs/farm.md`, "Task jobs"). It needs the CPU slot (6b), an agent bundle with task jobs, and three things
+from you:
+
+```
+emfdtd-farm agent configure ... --cpu-slot --task-jobs --task-commands cmake,ctest,python3 \
+    [--task-capabilities msvc,openems] [--task-wrapper "cmd /c C:\farm\devshell.cmd"]
+emfdtd-farm agent restart
+```
+
+or in `agent.json`: `"task_jobs": true`, `"task_commands": [...]` (bare program names; an empty list is refused),
+optionally `"task_capabilities": [...]`, `"task_wrapper": [...]` and `"task_env": {"NAME": "value"}`. `python3` and
+`python` always mean the agent's own Python. On Windows, where `cl`, `cmake` and `ninja` are only on PATH inside a
+developer shell, give a wrapper that enters it and runs what follows, for example `devshell.cmd`:
+
+```
+@call "D:\VS2026\VC\Auxiliary\Build\vcvars64.bat" >nul
+@%*
+```
+
+and add `msvc` to `--task-capabilities` (the worker probes nothing: it offers what you list). On macOS an agent started
+at login has a short PATH: add `"task_env": {"PATH": "/opt/homebrew/bin:/usr/bin:/bin"}` so `cmake` and `ninja` are found.
+The coordinator owner must also add `"task"` to the submitting device's `may` list in `policy.json`; no device has it
+by default.
+
 ## 7. Start the worker
 
 Optional limits of your own (the coordinator can only make them stricter, never looser): `--max-minutes N` (default 120),

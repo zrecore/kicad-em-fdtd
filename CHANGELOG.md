@@ -12,6 +12,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - Farm placement: a job with an estimate goes to the device where it finishes soonest, waiting for a busy faster device when that is sooner; within one owner's share, jobs expected to take at most 15 minutes go first (`serve --quick-minutes`, `--long-wait-minutes`; no long job waits forever).
 - The window's Farm tab lists CPU slots and CPU and dry-run jobs, the Agent section says when this computer's CPU is offered, and "Run on" offers "The farm, on a CPU".
 
+### Added (farm task jobs, 2026-12-06; off by default)
+- `emfdtd-farm task [--build NAME] [--needs CAP] [--step CMD ...] [--output PATH ...] [--wait DEST] -- ARGV`: a build, a test suite or a script run on a worker's CPU slot from a shipped copy of the submitter's tree (HEAD, the diff and untracked non-ignored files; ignored and excluded paths never sent; base revision and patch hash in the result), its outputs, log and exit status back; a kept build folder per worker and name makes builds incremental.
+- Three locks on it: the policy grant `task` (in no role's defaults), the worker's opt-in (`task_jobs`), and the worker's allow-list of programs (`task_commands`), checked by the worker itself; no shell anywhere.
+- Fix for every farm job: a child's output line over 64 KiB stalled the worker's reader until the job's ceiling; output is now read in chunks.
+
 ### Fixed (2026-12-05)
 - **A fitted part on rounded pads was not at its value in the model** (coupon C's 50 ohm R2 read 57.5 ohm, a box with the same pads 72): its strips span the pads' bounding boxes, and those starting on a rounded corner carried no current but counted in the per-edge share. The voxelizer now leaves them out and spreads the part over the live ones; a note says how many. **Results of boards with fitted parts on rounded pads change.** A part with no live strip is a `WARNING` (open in the model) that `submit --strict` refuses.
 - The part-tolerance estimate printed NaN as numbers ("-200 dB"): `std::polar` was given a negative magnitude; a line whose estimate is not finite now says "not computed".

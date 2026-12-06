@@ -8,7 +8,7 @@ import ssl
 import sys
 from pathlib import Path
 
-from . import pki, protocol
+from . import pki, protocol, tasks
 
 
 class ClientError(Exception):
@@ -45,8 +45,9 @@ async def _ask(bundle, host, port, message):
     return reply
 
 
-async def submit(bundle, host, port, spec, snapshot_path, label="", group=None):
-    """Send the job and its snapshot. Returns the job id."""
+async def submit(bundle, host, port, spec, snapshot_path, label="", group=None, input_name="input.json"):
+    """Send the job and its input file (the snapshot; a task job's source archive, `input_name`
+    source.tar.gz). Returns the job id."""
     data = Path(snapshot_path).read_bytes()
     msg = {
         "type": "submit",
@@ -61,7 +62,7 @@ async def submit(bundle, host, port, spec, snapshot_path, label="", group=None):
     reader, writer = await _connect(bundle, host, port)
     try:
         writer.write(protocol.encode({"type": "transfer_open", "job": job, "what": "input_in"}))
-        await protocol.send_blob(writer, "input.json", str(snapshot_path))
+        await protocol.send_blob(writer, input_name, str(snapshot_path))
         ack = await asyncio.wait_for(protocol.read_message(reader), 60)
     except (protocol.ProtocolError, ConnectionError, ssl.SSLError, asyncio.TimeoutError) as e:
         raise ClientError(f"sending the input failed: {e}") from None
@@ -144,8 +145,16 @@ async def restart(bundle, host, port, job):
 
 def _place(dest, name):
     """Where a received file lives: a field file arrives flattened as fields.NAME and goes into fields/, so
-    the folder opens with `emfdtd --open-run`."""
+    the folder opens with `emfdtd --open-run`; a task job's outputs archive is unpacked into outputs/ (paths
+    checked to stay inside it, regular files only) and the archive itself is not kept."""
     path = dest / name
+    if name == "outputs.tar.gz":
+        try:
+            tasks.extract_outputs(path, dest / "outputs")
+        except tasks.SourceError as e:
+            raise ClientError(f"the outputs could not be unpacked: {e}") from None
+        path.unlink()
+        return dest / "outputs"
     if name.startswith("fields."):
         (dest / "fields").mkdir(exist_ok=True)
         target = dest / "fields" / name[len("fields.") :]

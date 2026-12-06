@@ -15,9 +15,15 @@ RESULT_NAMES = (
 # files, flattened (a blob name is a plain file name): fields.NAME stands for fields/NAME
 FIELD_RESULT_NAMES = ("run.json", "board.json")
 FIELD_FILE = re.compile(r"^fields\.[a-z0-9_]{1,24}\.(f16|json)$")
+# a task job (docs/farm.md, "Task jobs") returns these and nothing else: its record (exit status, source
+# hashes, what was packed), the combined log of its commands, and its declared outputs in one archive
+TASK_RESULT_NAMES = ("task.json", "task.log", "outputs.tar.gz")
 
 
-def is_result_name(name):
+def is_result_name(name, task=False):
+    """True when `name` is a file this kind of job may return (a task job has its own three names)."""
+    if task:
+        return name in TASK_RESULT_NAMES
     return name in RESULT_NAMES or name in FIELD_RESULT_NAMES or bool(FIELD_FILE.match(name))
 
 
