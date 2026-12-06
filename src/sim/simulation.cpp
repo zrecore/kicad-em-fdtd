@@ -159,10 +159,23 @@ fdtd::Solver<float> buildSolver(const board::Model& model, const RunOptions& opt
   return solver;
 }
 
+std::function<double(double)> excitationPulse(const RunOptions& opt) {
+  return bandPulse(opt.excitationMinHz > 0 ? opt.excitationMinHz : opt.fMinHz,
+                   opt.excitationMaxHz > 0 ? opt.excitationMaxHz : opt.fMaxHz);
+}
+
+std::vector<double> sweepFrequencies(const RunOptions& opt) {
+  std::vector<double> freqs(opt.points);
+  for (std::size_t i = 0; i < opt.points; ++i)
+    freqs[i] =
+        opt.fMinHz + (opt.fMaxHz - opt.fMinHz) * static_cast<double>(i) / static_cast<double>(opt.points - 1);
+  return freqs;
+}
+
 RunResult runOnePort(const board::Model& model, const RunOptions& opt, const EngineFactory& makeEngine) {
   const double exMin = opt.excitationMinHz > 0 ? opt.excitationMinHz : opt.fMinHz;
   const double exMax = opt.excitationMaxHz > 0 ? opt.excitationMaxHz : opt.fMaxHz;
-  const auto pulse = bandPulse(exMin, exMax);
+  const auto pulse = excitationPulse(opt);
   auto solver = buildSolver(model, opt, pulse);
   auto engine = makeEngine(solver);
   const board::PortPlan& port = model.ports[0];
@@ -263,11 +276,7 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
     r.limitedBy = opt.maxStepsSetting;
   if (opt.onFinish)
     opt.onFinish(*engine);
-  std::vector<double> freqs(opt.points);
-  for (std::size_t i = 0; i < opt.points; ++i)
-    freqs[i] =
-        opt.fMinHz + (opt.fMaxHz - opt.fMinHz) * static_cast<double>(i) / static_cast<double>(opt.points - 1);
-  r.s = fdtd::s11FromPort(r.portVoltage, r.portSource, r.dt, freqs, port.impedance);
+  r.s = fdtd::s11FromPort(r.portVoltage, r.portSource, r.dt, sweepFrequencies(opt), port.impedance);
   return r;
 }
 

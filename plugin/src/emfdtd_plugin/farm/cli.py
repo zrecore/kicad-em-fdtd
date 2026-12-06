@@ -132,6 +132,16 @@ def _parser():
         help="how long a job whose worker went away waits for it (and its checkpoint) before starting "
         "again from step 0 on any worker (default 60; 0 = never wait)",
     )  # fmt: skip
+    s.add_argument(
+        "--quick-minutes", type=float, default=15.0,
+        help="a job expected to need at most this long on the fastest device it may use is a quick check "
+        "and goes ahead of its owner's longer jobs (default 15; 0 = none)",
+    )  # fmt: skip
+    s.add_argument(
+        "--long-wait-minutes", type=float, default=120.0,
+        help="a longer job that has waited this long keeps its place ahead of later quick checks "
+        "(default 120)",
+    )  # fmt: skip
     sub.add_parser("members", help="coordinator: list enrolled devices").add_argument(
         "--json", action="store_true"
     )
@@ -196,6 +206,18 @@ def _parser():
     s.add_argument("--max-input-mb", type=int, help="this worker's own ceiling on the snapshot size")
     s.add_argument("--max-tier", choices=jobs.TIERS, help="highest settings tier this worker accepts")
     s.add_argument("--work", help="folder for job files (default: inside the farm folder)")
+    s.add_argument(
+        "--cpu-slot",
+        action="store_true",
+        help="also offer this machine's CPU as one job slot, for jobs submitted with --cpu (docs/farm.md)",
+    )
+    s.add_argument(
+        "--cpu-lock-command",
+        nargs="+",
+        default=[],
+        help="with --cpu-slot: a command that waits for this machine's CPU queue and runs what follows it "
+        "({job} is replaced by the job id); the wait does not count against a job's ceiling",
+    )
 
     s = sub.add_parser("submit", help="client: send a snapshot to the farm")
     s.add_argument("snapshot")
@@ -239,6 +261,23 @@ def _parser():
         help="also bring back the field data (3D view, slice, current, power, far field) so "
         "`emfdtd --open-run` can show the job; tens to hundreds of MB, refused if it would not fit the "
         "result limit; off unless you ask",
+    )
+    s.add_argument(
+        "--cpu",
+        action="store_true",
+        help="run the job on a worker's CPU slot (the solver's --cpu), never on a GPU",
+    )
+    s.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="a CPU dry run instead of a solve (implies --cpu): the result is the solver's dry_run.json and "
+        "its notes (run.log)",
+    )
+    s.add_argument(
+        "--mesh-edges",
+        action="store_true",
+        help="with --dry-run: also bring back the model's conductor edges (mesh.edges; the worker chooses "
+        "where it writes them)",
     )
     s.add_argument("--json", action="store_true", help='print {"jobs": [ids]} instead of one id per line')
     s.add_argument("--wait", metavar="DEST", help="wait for the jobs and save their results in DEST")
@@ -306,6 +345,13 @@ def _spec(args):
         spec["pin"] = args.device
     if getattr(args, "keep_fields", False):
         spec["keep_fields"] = True
+    # CPU fields only when asked: a GPU job's record stays exactly what it was (an older worker refuses them)
+    if getattr(args, "cpu", False) or getattr(args, "dry_run", False):
+        spec["cpu"] = True
+    if getattr(args, "dry_run", False):
+        spec["dry_run"] = True
+    if getattr(args, "mesh_edges", False):
+        spec["mesh_edges"] = True
     return spec
 
 
@@ -367,6 +413,8 @@ def _solver_gate(bundle, host, port, args):
         return 0, None  # the submit itself reports a farm that cannot be reached
     pin = getattr(args, "device", None)
     allow = args.allow_old_solver
+    cpu = bool(getattr(args, "cpu", False) or getattr(args, "dry_run", False))
+    devices = [d for d in devices if jobs.is_cpu_device(d.get("uuid")) == cpu]  # only the job's own backend
     refusals, warnings, accepted = solver_rev.judge_devices(
         devices, pin, latest, repo=str(repo), allow_old=allow
     )
@@ -383,6 +431,18 @@ def _solver_gate(bundle, host, port, args):
     if refusals:
         return 1, None
     return 0, (None if allow else accepted or None)
+
+
+def _cpu_flags_problem(args):
+    """Why the CPU flags of a submit do not go together, or "" (a dry run is its own check and keeps no
+    field data; the edges file belongs to a dry run)."""
+    if args.mesh_edges and not args.dry_run:
+        return "--mesh-edges is for a --dry-run job"
+    if args.dry_run and args.keep_fields:
+        return "a --dry-run job has no field data to keep"
+    if args.dry_run and args.strict:
+        return "--strict checks the local dry run; a --dry-run job is one: leave out --strict"
+    return ""
 
 
 def _run(coro):
@@ -487,6 +547,8 @@ def _args_from_agent(args):
     ns.max_minutes, ns.max_steps = cfg["max_minutes"], cfg["max_steps"]
     ns.max_input_mb, ns.max_tier = cfg["max_input_mb"], cfg["max_tier"]
     ns.watchdog, ns.work = cfg["watchdog"], cfg["work"]
+    ns.cpu_slot = bool(cfg.get("cpu_slot"))
+    ns.cpu_lock_command = list(cfg.get("cpu_lock_command") or [])
     return ns
 
 
@@ -576,6 +638,7 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             c = Coordinator(
                 bundle, args.listen, args.port, gates=_load_gates(), gates_loader=read_gates,
                 checkpoint_every_s=args.checkpoint_every, hold_s=args.hold_minutes * 60,
+                quick_minutes=args.quick_minutes, long_wait_minutes=args.long_wait_minutes,
             )  # fmt: skip
             await c.start()
             say(f"farm coordinator listening on {args.listen}:{c.port} (Ctrl-C or SIGTERM to stop)")
@@ -670,7 +733,10 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             caps=caps, no_lock=args.no_lock, turn_from_coordinator=args.turn_from_coordinator,
             watchdog_s=args.watchdog, status_file=agent.status_file(),
             solver_source=_agent_solver if args.from_agent else None,
+            cpu_slot=args.cpu_slot, cpu_lock_command=args.cpu_lock_command,
         )  # fmt: skip
+        if args.cpu_lock_command and not args.cpu_slot:
+            raise SystemExit("--cpu-lock-command is for a worker with --cpu-slot")
         try:
             w.recorded_devices()  # fail now, with the way to fix it, not as a traceback after connecting
         except RuntimeError as e:
@@ -732,7 +798,7 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
         say("devices:")
         for d in st["devices"]:
             build = solver_rev.label(d.get("solver_rev"), d.get("solver_dirty"))
-            say(
+            say(  # a CPU slot's name says so: "CPU (10 cores)"
                 f"  {d['worker']:<14} {d['name']:<28} {d['state']:<8} {d['mcells_per_s']:.0f} Mcells/s"
                 f"  {build}  {solver_rev.agent_label(d.get('agent_rev'), d.get('agent_dirty'))}"
             )
@@ -795,6 +861,12 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             say(path)
         return 0
     # submit
+    why = _cpu_flags_problem(args)
+    if why:
+        print(f"error: {why}", file=sys.stderr)
+        return 1
+    if args.dry_run:
+        args.no_estimate = True  # the job is the dry run: no local one, no estimate, no fingerprint
     refused, revs = _solver_gate(bundle, host, port, args)
     if refused:
         return 1

@@ -18,3 +18,8 @@ Feature: Footprints are exported with a body outline
     Then R5 is marked dnp and surface-mounted
     And R5 has 2 pads numbered 1 and 2 on nets FEED and ANT, with pad 1 at 0.002,0.003 metres
     And a pad belongs to the footprint it sits in, not to another one
+
+  Scenario: A footprint's own fields are exported so the solver can read a part's tolerance
+    Given a footprint C1 with a field Tolerance of "±0.1pF", an empty field MPN and free text "C1" on it
+    When the components are read
+    Then C1 has the field Tolerance "±0.1pF" and no other field

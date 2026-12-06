@@ -1,4 +1,4 @@
-add_library(appcore STATIC build_info.cpp settings.cpp paths.cpp prepare.cpp results.cpp run_archive.cpp run_store.cpp selection_store.cpp sweep.cpp probes.cpp farm_client.cpp cli_json.cpp mesh_report.cpp checkpoint.cpp field_recorder.cpp far_field.cpp far_record.cpp drc_gate.cpp)
+add_library(appcore STATIC build_info.cpp settings.cpp paths.cpp prepare.cpp results.cpp run_archive.cpp run_store.cpp selection_store.cpp sweep.cpp probes.cpp farm_client.cpp cli_json.cpp mesh_report.cpp checkpoint.cpp field_recorder.cpp far_field.cpp far_record.cpp drc_gate.cpp part_sensitivity.cpp)
 target_include_directories(appcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(appcore PUBLIC sim board PRIVATE nlohmann_json::nlohmann_json fdtd_options fdtd_version)
 target_compile_definitions(appcore PUBLIC FDTD_DATA_DIR="${CMAKE_SOURCE_DIR}/data")

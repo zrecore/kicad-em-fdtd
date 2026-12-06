@@ -41,6 +41,8 @@ CONFIG_KEYS = (
     "watchdog",
     "work",
     "log",
+    "cpu_slot",  # offer this machine's CPU as one more job slot (docs/farm.md, "CPU jobs"); off by default
+    "cpu_lock_command",  # this machine's own CPU queue for those jobs, e.g. with_cpu_lock.sh -l farm_{job}
 )
 CHECK_TITLES = {
     "tls13": "Python has TLS 1.3",
@@ -158,6 +160,7 @@ def validate(cfg):
     for key in ("work", "log"):
         if cfg.get(key) is not None and not (isinstance(cfg[key], str) and cfg[key]):
             raise AgentError(f"{key} must be a path")
+    cpu = _cpu_settings(cfg)
     return {
         "solver": str(Path(solver)),
         "devices": list(devices),
@@ -169,7 +172,23 @@ def validate(cfg):
         "watchdog": float(watchdog),
         "work": cfg.get("work"),
         "log": cfg.get("log"),
+        **cpu,
     }
+
+
+def _cpu_settings(cfg):
+    """{"cpu_slot": True, "cpu_lock_command": [...]} when the CPU slot is on, else {} (the keys are left out,
+    so a configuration without the slot reads exactly as before CPU jobs existed). AgentError for a lock
+    command without the slot, or one that is not a list of words."""
+    slot = cfg.get("cpu_slot")
+    if slot is not None and not isinstance(slot, bool):
+        raise AgentError("cpu_slot must be true or false")
+    lock = cfg.get("cpu_lock_command") or []
+    if not (isinstance(lock, list) and all(isinstance(a, str) and a for a in lock)):
+        raise AgentError("cpu_lock_command must be a list of words (the command that waits for the CPU)")
+    if lock and not slot:
+        raise AgentError("a cpu_lock_command is only for a worker with cpu_slot on")
+    return {"cpu_slot": True, "cpu_lock_command": list(lock)} if slot else {}
 
 
 def load():
@@ -196,7 +215,15 @@ def config_from_args(args):
         turn = {"mode": "lock", "lock_command": shlex.split(args.lock_command, posix=os.name != "nt")}
     else:
         turn = {"mode": "coordinator" if args.turn_from_coordinator else "none", "lock_command": []}
+    cpu_lock = getattr(args, "cpu_lock_command", None)
+    cpu = {}
+    if getattr(args, "cpu_slot", False) or cpu_lock:
+        cpu = {
+            "cpu_slot": bool(getattr(args, "cpu_slot", False)),
+            "cpu_lock_command": shlex.split(cpu_lock, posix=os.name != "nt") if cpu_lock else [],
+        }
     return {
+        **cpu,
         "solver": args.solver,
         "devices": args.device,
         "turn": turn,
@@ -294,6 +321,7 @@ def status():
         "device": mine.get("device") if mine else None,
         "last_error": mine.get("last_error") if mine else None,
         "log": str(log_path(cfg)),
+        "cpu_slot": bool((cfg or {}).get("cpu_slot")),  # it offers its CPU too (docs/farm.md, CPU jobs)
     }
 
 
@@ -739,6 +767,14 @@ def add_parsers(sub):
     s.add_argument("--watchdog", type=float)
     s.add_argument("--work")
     s.add_argument("--log")
+    s.add_argument(
+        "--cpu-slot", action="store_true", help="also offer this machine's CPU as one job slot (CPU jobs)"
+    )
+    s.add_argument(
+        "--cpu-lock-command",
+        help="with --cpu-slot: this machine's own CPU queue for CPU jobs, as one quoted string ({job} is "
+        "replaced by the job id)",
+    )
     s.add_argument("--show", action="store_true", help="print the saved configuration")
     s.add_argument("--json-in", action="store_true", help="read the new configuration as JSON on stdin")
     s.add_argument("--json", action="store_true")

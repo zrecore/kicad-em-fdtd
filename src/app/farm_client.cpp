@@ -39,6 +39,12 @@ std::string str(const nlohmann::json& j, const char* key) {
   return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
+// A boolean field: false when absent or not a boolean (older tools send none of the newer flags).
+bool flag(const nlohmann::json& j, const char* key) {
+  const auto it = j.find(key);
+  return it != j.end() && it->is_boolean() && it->get<bool>();
+}
+
 double num(const nlohmann::json& j, const char* key, double fallback = 0) {
   const auto it = j.find(key);
   return it != j.end() && it->is_number() ? it->get<double>() : fallback;
@@ -89,7 +95,8 @@ bool parseQueue(const std::string& json, Snapshot& out, std::string& error) {
     const auto j = nlohmann::json::parse(json);
     std::vector<Device> devices;
     for (const auto& d : j.at("devices"))
-      devices.push_back({str(d, "worker"), str(d, "name"), str(d, "state"), num(d, "mcells_per_s")});
+      devices.push_back({str(d, "worker"), str(d, "name"), str(d, "state"), num(d, "mcells_per_s"),
+                         str(d, "kind") == "cpu" ? "cpu" : "gpu", str(d, "uuid")});
     std::vector<Job> jobs;
     for (const auto& r : j.at("jobs")) {
       Job job;
@@ -98,6 +105,9 @@ bool parseQueue(const std::string& json, Snapshot& out, std::string& error) {
       job.state = str(r, "state");
       job.worker = str(r, "worker");
       job.phase = phaseWords(str(r, "progress"));
+      job.cpu = flag(r, "cpu");
+      job.device = str(r, "device");
+      job.dryRun = flag(r, "dry_run");
       job.reason = str(r, "reason");
       job.attempts = static_cast<int>(num(r, "attempts"));
       job.percent =
@@ -166,6 +176,7 @@ bool parseAgentStatus(const std::string& json, Snapshot& out, std::string& error
     a.coordinator = str(j, "coordinator");
     a.device = str(j, "device");
     a.lastError = str(j, "last_error");
+    a.cpuSlot = flag(j, "cpu_slot");
     a.error.clear();
     a.hasJob = false;
     a.jobId.clear();
@@ -374,6 +385,10 @@ std::vector<std::string> submitArgs(const RunRequest& r) {
   }
   if (!r.label.empty())
     a.insert(a.end(), {"--label", r.label});
+  if (r.cpu)
+    a.emplace_back("--cpu");
+  if (r.cpu && r.dryRun)
+    a.emplace_back("--dry-run");
   a.push_back("--json");
   return a;
 }
@@ -428,8 +443,9 @@ std::string loadRunOn() {
     std::ifstream in(fs::path(farmHome()) / "window.json");
     if (in) {
       const auto j = nlohmann::json::parse(in);
-      if (j.value("run_on", "gpu") == "farm")
-        return "farm";
+      const std::string v = j.value("run_on", "gpu");
+      if (v == "farm" || v == "farm-cpu")
+        return v;
     }
   } catch (...) {
   }
@@ -450,7 +466,7 @@ void saveRunOn(const std::string& value) {
           j = std::move(parsed);
       }
     }
-    j["run_on"] = value == "farm" ? "farm" : "gpu";
+    j["run_on"] = value == "farm" || value == "farm-cpu" ? value : "gpu";
     std::ofstream(dir / "window.json") << j.dump(2);
   } catch (...) {
   }

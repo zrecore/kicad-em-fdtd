@@ -90,6 +90,12 @@ struct RunResult {
 // Modulated-Gaussian pulse covering the band; its parameters are returned through the options' band.
 std::function<double(double)> bandPulse(double fMinHz, double fMaxHz);
 
+// The run's source waveform: bandPulse over the excitation band (the sweep's when no excitation band is set).
+std::function<double(double)> excitationPulse(const RunOptions& opt);
+
+// The run's S11 frequencies (Hz): opt.points evenly from opt.fMinHz to opt.fMaxHz.
+std::vector<double> sweepFrequencies(const RunOptions& opt);
+
 RunResult runOnePort(const board::Model& model, const RunOptions& opt, const EngineFactory& makeEngine);
 
 } // namespace sim

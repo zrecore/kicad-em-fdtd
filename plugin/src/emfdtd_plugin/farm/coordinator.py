@@ -58,12 +58,18 @@ class Coordinator:
         turn_margin_s=10.0,
         checkpoint_every_s=300.0,
         hold_s=None,
+        quick_minutes=None,
+        long_wait_minutes=None,
     ):
         self.bundle = bundle
         self.host, self.requested_port = host, port
         self.sched = scheduler or Scheduler()
         if hold_s is not None:
             self.sched.hold_s = float(hold_s)  # how long a job waits for the worker that holds its checkpoint
+        if quick_minutes is not None:  # a job expected to need at most this long goes ahead (quick check)
+            self.sched.quick_s = float(quick_minutes) * 60
+        if long_wait_minutes is not None:  # ... unless a longer job has waited this long: it keeps its place
+            self.sched.long_wait_s = float(long_wait_minutes) * 60
         self.checkpoint_every_s = float(checkpoint_every_s)
         self.clock = clock
         self.data_hash = data_hash
@@ -398,7 +404,8 @@ class Coordinator:
         for d in raw[:16]:
             if not (isinstance(d, dict) and isinstance(d.get("uuid"), str)):
                 continue
-            if not re.match(r"^[0-9a-f]{4,32}$", d["uuid"]):
+            cpu = jobs.is_cpu_device(d["uuid"])  # a worker's CPU slot (docs/farm.md, "CPU jobs")
+            if not cpu and not re.match(r"^[0-9a-f]{4,32}$", d["uuid"]):
                 continue
             mem, speed = d.get("memory_bytes"), d.get("mcells_per_s")
             # an older worker sends neither field: kept as None, "does not report its build"
@@ -421,6 +428,10 @@ class Coordinator:
                     "ok": True,
                 }
             )
+            if cpu:  # how long a CPU job may wait in the worker machine's own CPU queue (seconds, <= 1 day)
+                wait = d.get("queue_wait_s")
+                ok = isinstance(wait, (int, float)) and not isinstance(wait, bool) and 0 <= wait <= 86400
+                out[-1]["queue_wait_s"] = float(wait) if ok else 0.0
         return out
 
     async def _ping_loop(self, sess):
@@ -494,8 +505,9 @@ class Coordinator:
                     raise ValueError(f"{fname} did not arrive intact")
                 total += path.stat().st_size
                 files[fname] = {"bytes": info["bytes"], "sha256": info["sha256"]}
-            if "s11.s1p" not in files:
-                raise ValueError("the result has no s11.s1p")
+            needed = "dry_run.json" if job.spec.get("dry_run") else "s11.s1p"
+            if needed not in files:
+                raise ValueError(f"the result has no {needed}")
             if total > limits["max_result_bytes"]:
                 raise ValueError("the result is over the size limit")
         except (ValueError, protocol.ProtocolError, AttributeError, TypeError) as e:
@@ -551,8 +563,9 @@ class Coordinator:
             sess = self.sessions.get(turn["worker"])
             if sess:
                 sess.outbox.put_nowait({"type": "cancel", "job": job_id})
+            what = "CPU" if jobs.is_cpu_device(job.device) else "GPU"
             self.sched.fail(
-                job_id, turn["lease"], "the GPU turn ended while the job was running", self.clock(), True
+                job_id, turn["lease"], f"the {what} turn ended while the job was running", self.clock(), True
             )
             self._dispatch()
 
@@ -595,12 +608,20 @@ class Coordinator:
     def _gate_for(self, worker, device):
         """The gate that guards `device` of `worker`, or None. A key "worker:TEXT" guards the worker's devices
         whose name contains TEXT (case does not matter) or whose uuid starts with it, and wins over the plain
-        "worker" key, so two GPUs of one machine can take separate turns."""
+        "worker" key, so two GPUs of one machine can take separate turns. The CPU slot is never guarded by a
+        GPU's gate: only by "worker:cpu" if there is one, else by the farm lock "cpu:worker", the queue
+        `emfdtd-farm lock cpu:worker` users wait in too."""
         dev = self.sched.workers.get(worker, {}).get("devices", {}).get(device, {})
+        if jobs.is_cpu_device(device):
+            gate = dict(self.gates.get(f"{worker}:cpu") or {"lock": f"cpu:{worker}"})
+            gate.setdefault("queue_minutes", float(dev.get("queue_wait_s") or 0.0) / 60.0)
+            return gate
         text = f"{dev.get('name', '')}".lower()
         for key, gate in self.gates.items():
             name, _, part = key.partition(":")
             part = part.lower()
+            if name == worker and part == "cpu":
+                continue  # the CPU slot's own gate
             if name == worker and part and (part in text or str(device).lower().startswith(part)):
                 return gate
         return self.gates.get(worker)
@@ -611,7 +632,8 @@ class Coordinator:
             "worker": worker,
             "job": job.id[:12],
             "lease": lease[:8],  # a retry of the same job must not reuse the previous attempt's turn label
-            "minutes": int(offer["limits"].get("max_minutes", 120)) + 10,
+            # a CPU job may first wait in the worker machine's own CPU queue (queue_minutes): not on its clock
+            "minutes": int(offer["limits"].get("max_minutes", 120) + gate.get("queue_minutes", 0)) + 10,
         }  # (the gate's own max_minutes already lowered the job's limit: see _dispatch)
         running = None
         held = None
@@ -676,10 +698,14 @@ class Coordinator:
         """
         for name, sess in self.sessions.items():
             known = [sess.advertised_minutes, policy.limits_for(("worker", name)).get("max_minutes")]
+            cpu_known = list(known)  # the CPU slot: a GPU gate's cap is not on it, its own gate's is
             cap = self.gates.get(name, {}).get("max_minutes")
             if isinstance(cap, (int, float)) and cap > 0:
                 known.append(cap)
-            self.sched.set_ceiling(name, min(c for c in known if c))
+            cpu_cap = self.gates.get(f"{name}:cpu", {}).get("max_minutes")
+            if isinstance(cpu_cap, (int, float)) and cpu_cap > 0:
+                cpu_known.append(cpu_cap)
+            self.sched.set_ceiling(name, min(c for c in known if c), min(c for c in cpu_known if c))
 
     def _dispatch_offers(self):
         for job, worker, device in self.sched.next_offers(self.clock()):

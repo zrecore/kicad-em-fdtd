@@ -138,6 +138,33 @@ Catalog Catalog::load(const std::string& path) {
       throw SettingsError("fab_profiles.json: " + std::string(e.what()));
     }
   }
+  const std::string tol = path.substr(0, path.find_last_of("/\\") + 1) + "part_tolerances.json";
+  if (std::ifstream tf(tol); tf) { // optional: fitted parts' tolerance fields and sourced defaults
+    std::ostringstream ts;
+    ts << tf.rdbuf();
+    try {
+      const Json j = Json::parse(ts.str());
+      for (const Json& name : j.at("fields"))
+        c.tolerance_.fields.push_back(name.get<std::string>());
+      for (const Json& d : j.at("defaults")) {
+        board::ToleranceDefault td;
+        const std::string kind = d.at("kind").get<std::string>();
+        if (kind != "R" && kind != "L" && kind != "C")
+          throw SettingsError("a default's kind must be R, L or C, not '" + kind + "'");
+        td.kind = kind[0];
+        td.upTo = d.value("up_to", 0.0);
+        td.relative = d.value("relative", 0.0);
+        td.absolute = d.value("absolute", 0.0);
+        if (!(td.relative >= 0) || !(td.absolute >= 0) || (td.relative > 0) == (td.absolute > 0))
+          throw SettingsError("a default needs exactly one of relative and absolute, positive");
+        td.what = d.at("what").get<std::string>();
+        td.source = d.at("source").get<std::string>();
+        c.tolerance_.defaults.push_back(std::move(td));
+      }
+    } catch (const std::exception& e) {
+      throw SettingsError("part_tolerances.json: " + std::string(e.what()));
+    }
+  }
   return c;
 }
 
@@ -318,6 +345,17 @@ void Settings::build() {
       "rest. 0 shows all (long on a real board: 140 to 190 bridges on the TI board). Every bridge is in the "
       "run's mesh.json whatever this is.",
       "Mesh", "lines", Tier::Expert, 0, 100000, {"continuity", "check", "lines", "list", "more"});
+  num("part_tolerance_warn_percent", "Sanity checks: part tolerance to warn at",
+      "A fitted R, L or C whose tolerance (from its Tolerance field, its value, or an assumed default from "
+      "data/part_tolerances.json) is at least this many percent is a WARNING in the notes, with the two "
+      "--part commands that run its corners. Every fitted part is listed either way. 0 warns about none.",
+      "Mesh", "%", Tier::Expert, 0, 100, {"tolerance", "part", "capacitor", "inductor", "resistor", "check"});
+  num("part_tolerance_impedance_ratio", "Sanity checks: part impedance near the port's",
+      "A part's tolerance is warned about only when its impedance at the band centre is within this factor "
+      "of "
+      "the port impedance (10: from 5 to 500 ohm at 50 ohm). A part far from it, a DC block or a bias "
+      "resistor, hardly moves the match and is listed without a warning.",
+      "Mesh", "", Tier::Expert, 1, 1e6, {"tolerance", "part", "impedance", "check"});
   num("air_near_cell_mm", "Fine air cell next to the board",
       "Vertical cell size in the air layer next to the board, so a part body thinner than the coarse cells "
       "is modelled (a body smaller than the grid is left out and reported). 0 keeps the coarse cell.",
@@ -620,6 +658,11 @@ Value Settings::defaultValue(const std::string& key) const {
     return 3.0; // the notes' length before the setting existed (out/validation/sanity/EXPECTED.md)
   if (key == "check_float_reach_wavelengths")
     return 0.5; // likewise
+  if (key == "part_tolerance_impedance_ratio")
+    return 10.0; // a judgment: a decade either side of the port impedance (docs/sanity-checks.md)
+  if (key == "part_tolerance_warn_percent")
+    return 5.0; // the user's example grades (+-5 %, +-10 %, 2026-12-05): a part sold at 5 % or looser is
+                // named
   if (key == "dielectric_cells_min")
     return 3.0;
   if (key == "mesh_growth_ratio" || key == "lateral_growth_ratio")

@@ -139,3 +139,27 @@ def _then_pads(context):
 @then("a pad belongs to the footprint it sits in, not to another one")
 def _then_owner(context):
     assert all(p["net"] != "GND" for p in context["out"][0]["pads"])
+
+
+@given(
+    parsers.parse(
+        'a footprint C1 with a field Tolerance of "{tol}", an empty field MPN and free text "C1" on it'
+    )
+)
+def _given_fields(context, tol):
+    """A footprint whose items are a Tolerance field, an empty MPN field, free text and its Value field."""
+    fp = _fp("C1", 1, 1)
+
+    def field(name, value):
+        """A kipy Field stand-in: a name and a text object with a value."""
+        return types.SimpleNamespace(name=name, text=types.SimpleNamespace(value=value))
+
+    free_text = types.SimpleNamespace(value="C1")  # a BoardText: no name
+    fp.texts_and_fields = [field("Tolerance", tol), field("MPN", " "), free_text, field("Value", "1pF")]
+    context["board"] = _Board(fp, None)
+
+
+@then(parsers.parse('C1 has the field Tolerance "{tol}" and no other field'))
+def _then_fields(context, tol):
+    """Only the non-empty, non-standard field is exported, as text."""
+    assert context["out"][0]["fields"] == {"Tolerance": tol}

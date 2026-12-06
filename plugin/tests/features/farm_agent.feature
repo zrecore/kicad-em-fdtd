@@ -49,7 +49,7 @@ Feature: A person configures, checks and inspects the farm agent without an assi
   Scenario: Status of an agent that is not running has the fixed shape
     Given a clean farm home
     When the user runs "agent status --json"
-    Then the status says not running and has exactly the keys running, pid, started, uptime_s, connected, coordinator, job, device, last_error and log
+    Then the status says not running and has exactly the keys running, pid, started, uptime_s, connected, coordinator, job, device, last_error, log and cpu_slot
 
   Scenario: Logs prints the last lines
     Given a clean farm home

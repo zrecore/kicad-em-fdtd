@@ -281,12 +281,13 @@ recorded with `devices --save` and the configured names match them), `workdir` (
 (saved and valid).
 
 **JSON shapes.**
-`agent status --json`: `{"running": bool, "pid": int|null, "started": epoch|null, "uptime_s": float|null,
+`agent status --json` (`cpu_slot` added 2026-12-05: whether this worker offers its CPU, "CPU jobs"): `{"running": bool, "pid": int|null, "started": epoch|null, "uptime_s": float|null,
 "connected": bool, "coordinator": "host:port"|null, "job": {"id", "label", "phase", "percent"}|null, "device": str|null,
-"last_error": str|null, "log": path}`.
+"last_error": str|null, "log": path, "cpu_slot": bool}`.
 `agent doctor --json`: `{"ok": bool, "checks": [{"id", "title", "ok", "detail", "fix"}]}`.
 `agent configure --show --json`: `{"solver", "devices": [..], "turn": {"mode": "lock"|"coordinator"|"none", "lock_command": [..]},
-"max_minutes", "max_steps", "max_input_mb", "max_tier", "watchdog", "work", "log"}` (unset limits are null).
+"max_minutes", "max_steps", "max_input_mb", "max_tier", "watchdog", "work", "log"}` (unset limits are null), plus
+`"cpu_slot": true, "cpu_lock_command": [..]` only when the CPU slot is on ("CPU jobs" below).
 `agent stop --json`: `{"was_running": bool, "stopped": bool, "forced": bool}`.
 `agent autostart status --json`: `{"enabled": bool, "mechanism": "launchd"|"systemd"|"schtasks", "detail": str}`.
 **Exit codes:** 0 success; 1 an expected failure (the message goes to stderr, or with `--json` to stdout as `{"error": "..."}`;
@@ -309,7 +310,7 @@ been run on a Windows machine.
 - **A job is data, not a command.** The worker builds the solver's command line itself from a validated record:
   only settings that exist in the worker's own solver and are not `expert`-tier, never `backend`, a step limit,
   no values that look like options, no paths, no shell. `--gpu`, `--device` and the job folder are set by the
-  worker. The job runs in its own folder, with a time limit, a scrubbed environment and a process group the
+  worker (`--cpu` instead on a CPU slot, below). The job runs in its own folder, with a time limit, a scrubbed environment and a process group the
   worker can kill (cancel and timeout stop the whole tree).
 - **Limits**: input 64 MB, results 256 MB, 120 minutes, 1,000,000 steps, 100 waiting jobs per person by default;
   `policy.json` in the farm folder can tighten them per device.
@@ -385,6 +386,90 @@ existed need `"lock"` added to their `may` list in `policy.json`). Names that do
 are refused. Each lock has one slot. The Mac's own `with_cpu_lock.sh` is separate and still guards that machine's
 CPU against local tools that do not use the farm.
 
+## CPU jobs (a CPU slot next to the GPUs)
+
+*Built 2026-12-05, not yet deployed (docs/PLAN.md, GPU farm).* A worker can offer its machine's CPU as one more job
+slot. A job submitted with `--cpu` runs the solver with `--cpu` on such a slot; GPU jobs never go to a CPU slot and
+CPU jobs never go to a GPU. The solver's headless `--cpu` path creates no Vulkan instance (`apps/emfdtd/main.cpp`: the
+`vkcore::Context` is made only when the plan's backend is not `cpu`), so a CPU job needs no GPU turn and no GPU check.
+
+**Turn the slot on** (off by default) on the worker machine, then restart its agent:
+
+```
+emfdtd-farm agent configure ... --cpu-slot [--cpu-lock-command "sh /path/to/with_cpu_lock.sh -l farm_{job}"]
+emfdtd-farm agent restart
+```
+
+or by hand in `agent.json`: `"cpu_slot": true` and optionally `"cpu_lock_command": [...]` (a list of words, like
+`turn.lock_command`; `{job}` is replaced by the first 12 characters of the job id). `worker` takes the same as
+`--cpu-slot` and `--cpu-lock-command CMD...`. The worker then offers one extra device, uuid `cpu`, named
+`CPU (N cores)`; it is never in `devices.json` and needs no Vulkan call. The CPU solver itself runs on one core.
+An agent older than this version refuses an `agent.json` with these keys (unknown setting): update the agent first,
+then add the keys, then restart it.
+
+**Submit:**
+
+```
+emfdtd-farm submit BOARD.json --profile bluetooth --cpu [--device WORKER] ...
+emfdtd-farm submit BOARD.json --profile bluetooth --dry-run [--mesh-edges]
+```
+
+`--cpu` adds `"cpu": true` to the job; a GPU job's record is exactly what it was before (no new field), so a worker
+on an older bundle keeps working and is never offered a CPU job (it does not offer a CPU slot; an older coordinator
+drops a `cpu` device as malformed). `--device mac-m1` pins a CPU job to mac-m1's CPU slot and a GPU job to its GPUs:
+a pin never crosses. The submit's solver check (`solver_revs`) looks only at devices of the job's own kind.
+
+**Dry-run jobs.** `--dry-run` (it implies `--cpu`) asks a CPU slot for the solver's dry run instead of a solve:
+the worker runs `emfdtd INPUT <model flags> --cpu --dry-run --json [--mesh-edges PATH] --project-dir RUN`, with
+`PATH` chosen by the worker inside the job folder (`mesh.edges`), never by the submitter, and no checkpoint flags (the
+solver refuses them with `--dry-run`). `results` brings back `dry_run.json` (the JSON document, `docs/cli-json.md`),
+`run.log` (the notes the solver writes on stderr) and, with `--mesh-edges`, `mesh.edges` (the file
+`scripts/crosscheck_copper.py` reads). The submit makes no local dry run for such a job (no estimate, no fingerprint);
+`--strict` and `--keep-fields` are refused with `--dry-run`, and `--mesh-edges` needs `--dry-run`.
+
+**Turns, two layers.**
+- *On the coordinator:* before offering a CPU job it takes the farm lock `cpu:WORKER` (the same queue as
+  `emfdtd-farm lock cpu:WORKER -- ...` users), never the worker's plain gate in `gates.json`, whose GPU turn and
+  `max_minutes` cap stay the GPU's. A gate keyed `WORKER:cpu` replaces the farm lock for the CPU slot (and its own
+  `max_minutes` caps CPU jobs). The lock is held for the job's limit, plus the time the worker may wait in its own
+  CPU queue (it says how long in its hello), plus 10 minutes.
+- *On the worker:* a CPU job never runs behind the GPU's `--lock-command`, and a worker in
+  `--turn-from-coordinator` mode runs it without a GPU turn. `cpu_lock_command`, if set, wraps the CPU solve (and a
+  dry run) in this machine's own CPU queue, for example `scripts/with_cpu_lock.sh -l farm_{job}` on the Mac.
+- *The wait does not count against the ceiling.* A small launcher behind the CPU queue prints a marker when the
+  queue lets the job start and then becomes the solver; the job's time ceiling counts from that marker. The wait may
+  last as long as a GPU lock wait (6 h by default); if the turn never comes the job goes back to the queue
+  (`this machine's CPU queue did not let the job start within 6 h`). The watchdog and the coordinator's lease work
+  as for any job (the coordinator keeps pinging; the worker's heartbeats keep the lease).
+- *Lock order:* the farm lock first (coordinator), then the local queue (worker). Never wrap
+  `emfdtd-farm lock cpu:X` inside `with_cpu_lock.sh` on machine X: that is the opposite order and two such
+  holders can wait for each other for ever.
+
+**Scheduling.** Each worker's CPU slot runs one job at a time, beside its GPU jobs (a worker can run a GPU job and a
+CPU job at once; the worker's status file `agent.status.json` lists both in `jobs` and maps each to its device in
+`job_devices`, while `agent status --json` keeps its fixed shape and shows the newest job). Speeds are measured per device as for GPUs; a
+CPU slot with no measured speed is judged only against other CPU slots (ten to a hundred times slower than a GPU),
+never at a GPU's speed, and the reverse; with none measured, nothing is skipped. The CPU slot reports no memory, so
+the memory check does not apply to it. `queue` lists the slot as a device row (`CPU (N cores)`); `queue --json`
+gives each device a `kind` (`cpu` or `gpu`; absent from an older coordinator: a GPU) and its own `ceiling_minutes`,
+and a job row has `"cpu": true` for a CPU job and `"dry_run": true` for a dry-run job (absent: false). A CPU job waits with
+`no online worker offers a CPU slot` when none is online.
+
+**Pause and resume** work as for GPU jobs (the solver checkpoints on the CPU, `docs/checkpoint.md`): a CPU job pauses
+at its ceiling and resumes on the same worker's CPU slot (`resume JOB`); a job with `--keep-fields` runs unpausable.
+
+**Which machines add capacity.** A CPU slot on the coordinator's own machine (here mac-m1, the agent run from this
+checkout) shares that machine's CPU with everything else on it and its local queue (`with_cpu_lock.sh`): it adds no
+capacity, only a way to queue farm CPU jobs there; give it `--cpu-lock-command` with `with_cpu_lock.sh` so it waits
+its turn like any heavy local job. The capacity is another machine's CPU (win-egpu: its MSVC solver, no local CPU
+queue there unless one is set up).
+
+**Limits.** One CPU slot per worker (the CPU solver is single-threaded); no RAM check; a CPU job slows a GPU job on
+the same machine and skews the GPU's measured speed (the Mac's GPU lost about 18 % with the CPU busy, docs/PLAN.md); the agent window has no control
+for the slot yet (it keeps the settings when it saves); the emfdtd window's Farm tab shows the slot as a device row,
+but its "Solved on" line names a worker's last device row (being changed to use the job's `device`), so a CPU job
+may be shown with the worker's GPU name (the CPU row is listed first so GPU jobs are named right).
+
 ## Pausing and resuming
 
 A worker that says `features: ["checkpoint"]` in its hello (this version and later, and only if its solver's usage text names `--checkpoint-dir`: the worker reads it when it connects, so an `emfdtd` built before checkpoints existed is not offered them) runs every job with the solver's checkpoints on (`docs/checkpoint.md`), so a job that is stopped can continue instead of starting over. **A checkpoint lives only on the worker that wrote it and resumes only there, on the same GPU, driver and binary.** Nothing moves between machines. An older worker that says nothing keeps the old behavior: no checkpoint flags are sent to it, and a job at its ceiling fails as before.
@@ -447,7 +532,9 @@ Every worker has a longest-job ceiling (its agent's `--max-minutes`, lowered fur
 
 - **The estimate.** (The same dry run gives the notes and the fingerprint: "Before a job runs" above.) `submit` runs the local solver's dry run on the CPU (`emfdtd --cpu --dry-run --json`, in a scratch folder of its own, no GPU turn) for the cell count and the number of steps the solver expects (`src/sim/ring_down.hpp`), and sends `estimate: {cells, steps}` with the job. A sweep uses its first point. `--no-estimate` skips the dry run; if the dry run cannot run, the job goes without an estimate (a note on stderr) and is placed as before.
 - **The ceilings.** A worker tells the coordinator its own ceiling when it connects; the coordinator takes the smallest of that, the policy's `max_minutes` for the worker and a gate's cap. An older worker that does not say is judged by the last two and, after its first time-limit failure, by the limit it hit.
-- **Placement.** Expected seconds on a device are cells x steps / measured speed x 1.25. A device is skipped when that exceeds its worker's ceiling; a device with no measured speed is judged at the slowest speed measured anywhere (if none is measured, nothing is skipped). Among devices that fit, the fastest idle one is chosen as before.
+- **Placement.** Expected seconds on a device are cells x steps / measured speed x 1.25. A device is skipped when that exceeds its worker's ceiling; a device with no measured speed is judged at the slowest speed measured anywhere among devices of its kind, GPU or CPU slot (if none is measured, nothing is skipped).
+- **Soonest finish (2026-12-05).** Among the devices a job with an estimate may use (its kind, pin or checkpoint, sweep class, memory, ceiling, solver), it goes to the idle one where it would finish soonest, and it waits instead when a busy one would free up and still finish it sooner: a busy device is free at its running job's start plus that job's expected seconds there; a running job with no estimate, or one that has outrun its estimate, is not counted on to free its device soon. So a small check takes the idle Radeon while the RTX is busy for an hour (`on win-egpu (Radeon Pro 555X): finishes soonest, in about 1 min (a faster device is busy for longer)`), and a large job waits for the RTX that frees in 5 minutes rather than take the Radeon for 50 (`waiting for win-egpu (RTX 4060 Ti), which frees in about 5 min and finishes it sooner than win-egpu (Radeon Pro 555X) would, in about 50 min`). A job without an estimate takes the fastest idle device as before; a job held by its checkpoint never moves.
+- **Sanity checks and control boxes:** send them **without** `--device` and **with** the estimate (the default; not `--no-estimate`), so the farm can place them on whatever is idle and run them as quick checks (below). A series whose results must be compared on one kind of device stays on one class: a `--sweep` does that by itself (all its points run on one device class), otherwise pin it with `--device`. (There is no `--group` flag on `submit`; the device-class rule applies to the points of one sweep.)
 - **Waiting.** A job that fits nowhere right now stays queued and says why in `queue`: `waiting for mac-m1 (busy)`, or `needs about 49 min; the online workers allow 45 (win-egpu) and 45 (mac-m1)` when every online ceiling is too low (raise one with `emfdtd-farm agent configure --max-minutes N` on that machine, or connect a worker that allows more; the reason updates by itself).
 - **Pinning.** `submit --device mac-m1` (or `mac-m1:Apple`, a GPU whose name contains the text) sends the job only there; it waits for that worker if it is busy or away (`waiting for mac-m1 (not connected)`) and the submission is refused if no enrolled worker has that name.
 - **When a job still hits a ceiling** its reason reads `over the time limit of 45.0 minutes on win-egpu (its ceiling). Raise the ceiling on that machine (emfdtd-farm agent configure --max-minutes N) or send the job to a faster/longer-allowed worker with --device.`
@@ -464,9 +551,24 @@ good one stays in force (a broken one at start-up stops the coordinator with a m
 
 ## Fairness and sharing
 
+**Quick checks first (2026-12-05).** Within one person's share, a queued job expected to need at most 15 minutes on
+the fastest device it may use (a dry-run job always counts) goes ahead of that person's longer jobs; otherwise jobs
+keep the order they were sent in. A longer job that has waited more than 2 hours keeps its place, so quick checks
+cannot starve it. `queue` shows it in the job's reason: `quick check: ahead of 2 longer jobs`. Both are coordinator
+settings: `serve --quick-minutes N` (default 15; 0 turns it off) and `serve --long-wait-minutes N` (default 120).
+Nothing in the protocol changed: only the coordinator decides.
+
 Several people can share a coordinator. Jobs are served round-robin by how many each person has already had
 started, so one person's long sweep does not starve everyone else. Each device runs one job at a time and the
-fastest idle device is chosen first (speed is measured from completed jobs; a device with no measurement yet ranks after measured ones but still gets a job when it is the only one idle, which is how a new worker records its first speed; equal speeds go by worker name). A job is never held back for a faster device that is busy. On a worker that shares its GPU with
+device is chosen by the job's estimate (see "Soonest finish" under "Jobs that would not fit"): the idle device where
+it finishes soonest, or a wait for a busy faster one that would still finish it sooner, counting the jobs already
+waiting for it. A job without an estimate takes the fastest idle device, as before (speed is measured from completed
+jobs; a device with no measurement yet ranks after measured ones but still gets a job when it is the only one idle,
+which is how a new worker records its first speed; equal speeds go by worker name) and is never held back for a
+busy device. There is no switch to turn soonest-finish off; `submit --no-estimate` gives a job the old rule. A
+never-measured device is judged at the slowest measured speed of its kind, so run one short pinned job on a new GPU
+first; a job that still waits for its turn (a coordinator-held turn or the worker's CPU queue) counts as started, so
+the time its device frees is then optimistic. On a worker that shares its GPU with
 other tools, wrap the solver in your own lock with `--lock-command`, for example
 `--lock-command /path/to/with_gpu_lock.sh nice -n 10`.
 

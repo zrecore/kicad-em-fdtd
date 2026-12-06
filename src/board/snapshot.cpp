@@ -118,6 +118,13 @@ Snapshot parseSnapshot(std::string_view textIn) {
           if (!text(p, "number").empty() || !text(p, "net").empty())
             comp.pads.push_back({text(p, "number"), text(p, "net"), require(p, "x").get<double>(),
                                  require(p, "y").get<double>()});
+      if (c.contains("fields")) { // optional: the footprint's fields as text ("Tolerance": "1%")
+        if (!c.at("fields").is_object())
+          throw SnapshotError("component '" + comp.ref + "': fields must be an object of text");
+        for (const auto& [name, v] : c.at("fields").items())
+          if (v.is_string())
+            comp.fields[name] = v.get<std::string>();
+      }
       if (c.contains("attributes")) {
         comp.dnp = c.at("attributes").value("dnp", false);
         comp.mounting = text(c.at("attributes"), "mounting");

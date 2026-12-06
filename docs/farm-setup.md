@@ -126,6 +126,22 @@ while you hold a turn and use `--no-lock`). It prints the GPUs it found and then
 worker announces these saved devices when it connects, so it never needs the GPU just to join; the live check that the
 GPU is still there happens before every job, inside the turn.
 
+### 6b. Offer this machine's CPU too (optional, off by default)
+
+The farm can also run CPU jobs: dry runs (the model's checks, with `--mesh-edges` if asked) and CPU solves, sent with
+`submit --cpu` or `--dry-run` (`docs/farm.md`, "CPU jobs"). To offer this machine's CPU as one more slot, update the
+agent to a bundle of 2026-12-05 or later first (an older agent refuses the new settings), then:
+
+```
+emfdtd-farm agent configure ... --cpu-slot [--cpu-lock-command "CMD ... {job}"]
+emfdtd-farm agent restart
+```
+
+`--cpu-lock-command` wraps each CPU job in your machine's own CPU queue, if you have one, so the farm's CPU jobs take
+turns with your other heavy work; waiting in that queue does not count against the job's time ceiling. Without it the
+farm's own `cpu:WORKER` turn is the only queue. A CPU slot on the coordinator's own machine adds no capacity when that
+machine already runs its CPU work through the same queue.
+
 ## 7. Start the worker
 
 Optional limits of your own (the coordinator can only make them stricter, never looser): `--max-minutes N` (default 120),

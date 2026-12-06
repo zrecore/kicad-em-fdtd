@@ -101,7 +101,19 @@ echo '{"run_on":"farm"}' > "$OUT/farm-home/window.json"
 run preview_farm Preview 720x520
 need preview_farm 'combobox "Where the run goes" = "the farm"' "the Run-on choice remembered as the farm"
 need preview_farm 'button "Run on the farm"' "the Run button names where it goes"
+echo '{"run_on":"farm-cpu"}' > "$OUT/farm-home/window.json"
+run preview_farm_cpu Preview 720x520
+need preview_farm_cpu 'combobox "Where the run goes" = "a farm CPU"' "the Run-on choice remembered as a farm CPU"
+need preview_farm_cpu 'button "Run on the farm"' "the Run button names where it goes"
 rm -f "$OUT/farm-home/window.json"
+# A worker's CPU slot (docs/farm.md): the device row, a CPU run and a finished dry run, and the Agent section.
+(EMFDTD_FARM_STUB_CPU=1; export EMFDTD_FARM_STUB_CPU; run farm_cpu Farm 720x1400)
+need farm_cpu 'text "win-egpu: CPU slot (CPU (16 threads)), idle, 80 Mcells/s"' "a CPU slot in the device list"
+need farm_cpu 'box-control (on a CPU)' "a CPU run in the jobs list"
+need farm_cpu "Checked on win-egpu's CPU" "a finished dry run, with no S11 to open"
+(EMFDTD_FARM_STUB_WORKER_JSON=true; EMFDTD_FARM_STUB_AGENT=cpu_slot; export EMFDTD_FARM_STUB_WORKER_JSON EMFDTD_FARM_STUB_AGENT
+ run agent_cpu_slot Farm 720x1400)
+need agent_cpu_slot "This computer's CPU is also offered to the farm" "the Agent section names the CPU slot"
 # A fetched farm result shows its S11 and says where it came from.
 mkdir -p "$OUT/fetched"
 printf '# Hz S RI R 50\n2.4e9 -0.3 0.1\n2.45e9 -0.4 0.2\n2.5e9 -0.5 0.2\n' > "$OUT/fetched/s11.s1p"

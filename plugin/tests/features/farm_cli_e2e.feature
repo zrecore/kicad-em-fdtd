@@ -22,3 +22,13 @@ Feature: A person sets up a farm with the command line alone
     And the coordinator is sent SIGTERM
     Then the coordinator exits cleanly within 10 seconds
     And the turn was released and its hold command ended
+
+  Scenario: A dry run submitted from the command line runs on a worker's CPU slot and comes back
+    Given three machines with their own farm folders
+    When the coordinator machine enables its role, initialises and opens an invitation for a worker
+    And the worker machine enrols with that code and fingerprint
+    And the coordinator opens an invitation for a client and the client machine enrols
+    And the coordinator serves and the worker connects out offering a CPU slot
+    And the client submits a dry run with mesh edges and waits for the result
+    Then the client has the dry run's JSON, its notes and the edges file
+    And the queue lists the worker's CPU slot next to its GPU

@@ -19,12 +19,17 @@ namespace farm {
 struct Device {
   std::string worker, name, state; // state: idle, busy, offline
   double mcellsPerS = 0;
+  std::string kind = "gpu"; // "cpu": a worker's CPU offered as a slot (docs/farm.md); absent: a GPU
+  std::string uuid;         // the device's id on its worker ("cpu" for the CPU slot)
 };
 struct Job {
   std::string id, label, state, worker, phase, reason;
+  std::string device; // the uuid of the device it ran or runs on (empty while queued)
   int attempts = 0;
-  int percent = -1;   // -1: the solver has not reported one (an estimate when it has)
-  double started = 0; // when the current attempt began running (seconds since 1970); 0 if not running
+  int percent = -1;    // -1: the solver has not reported one (an estimate when it has)
+  bool cpu = false;    // runs the solver with --cpu on a worker's CPU slot
+  bool dryRun = false; // a dry run (the model's checks, no solve)
+  double started = 0;  // when the current attempt began running (seconds since 1970); 0 if not running
 };
 struct Member {
   std::string key, fingerprint, may;
@@ -48,6 +53,7 @@ struct AgentState {
   bool running = false, connected = false;
   std::string coordinator, device, lastError, error;
   bool hasJob = false;
+  bool cpuSlot = false; // this worker also offers its CPU as a slot
   std::string jobId, jobLabel, jobPhase;
   int jobPercent = -1;
   bool haveDoctor = false, doctorOk = false;
@@ -100,6 +106,8 @@ struct RunRequest {
   std::vector<std::pair<std::string, std::string>> parts;  // REF, treatment ("open", "short", "r600,c0.2p")
   std::vector<std::pair<std::string, std::string>> bodies; // REF, treatment ("ignore", "dielectric:3.5")
   std::vector<std::string> nets;
+  bool cpu = false; // on a worker's CPU slot (`submit --cpu`): checks and CPU solves, off this machine's CPU
+  bool dryRun = false; // with cpu: the dry run only (the model's checks)
 };
 // The arguments after the tool command: `submit SNAPSHOT --profile ... --set K=V ... --json`.
 std::vector<std::string> submitArgs(const RunRequest& r);
@@ -118,7 +126,7 @@ std::string runningFor(double startedEpoch, double nowEpoch);
 // id.
 std::string fetchFolderName(const std::string& jobId);
 // Is the client role on (read from farm.json, no process run)? And where a run goes, remembered in the farm
-// folder (window.json), never in a board's sidecar: "gpu" (default) or "farm".
+// folder (window.json), never in a board's sidecar: "gpu" (default), "farm" or "farm-cpu" (a farm CPU slot).
 bool clientEnabled();
 std::string loadRunOn();
 void saveRunOn(const std::string& value);

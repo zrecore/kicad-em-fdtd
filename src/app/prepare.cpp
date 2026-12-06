@@ -1,6 +1,7 @@
 #include "app/prepare.hpp"
 
 #include "board/refine_suggest.hpp"
+#include "board/tolerance.hpp"
 
 #include <algorithm>
 #include <array>
@@ -210,6 +211,13 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
   p.model = board::voxelize(snapshot, withBodies, grid, 0.5 * (plan.bandHz[0] + plan.bandHz[1]));
   p.model.notes.insert(p.model.notes.end(), pcbNotes.begin(), pcbNotes.end());
   p.model.notes.insert(p.model.notes.end(), endNotes.begin(), endNotes.end());
+  // each fitted part's tolerance: the model fits it at its nominal value (docs/sanity-checks.md)
+  const auto tolNotes = board::partToleranceNotes(
+      snapshot, withBodies, 0.5 * (plan.bandHz[0] + plan.bandHz[1]), settings.catalog().toleranceRules(),
+      settings.number("part_tolerance_warn_percent") / 100.0, settings.number("port_impedance_ohm"),
+      settings.number("part_tolerance_impedance_ratio"),
+      static_cast<std::size_t>(settings.number("check_lines_per_kind")), &p.model.fittedParts);
+  p.model.notes.insert(p.model.notes.end(), tolNotes.begin(), tolNotes.end());
 
   // a far field that cannot work is refused here, where the preview screen and the dry run show it, and not
   // in the solver thread

@@ -254,6 +254,32 @@ def _attributes(fp):
         return {}
 
 
+# KiCad's own fields, already exported as their own keys or not needed by the solver.
+_STANDARD_FIELDS = {"reference", "value", "datasheet", "description", "footprint"}
+
+
+def _fields(fp):
+    """The footprint's other fields by name ("Tolerance": "1%"), as text; empty fields are left out. The
+    solver reads a part's tolerance from them (data/part_tolerances.json names which). {} if the API lacks
+    them."""
+    out = {}
+    try:
+        items = list(fp.texts_and_fields)
+    except Exception:  # noqa: BLE001 - never stop the export for a field
+        return out
+    for item in items:
+        name = getattr(item, "name", None)  # a Field has a name; free text on the footprint has none
+        if not isinstance(name, str) or not name or name.lower() in _STANDARD_FIELDS:
+            continue
+        try:
+            text = item.text.value
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(text, str) and text.strip():
+            out[name] = text
+    return out
+
+
 def _pads_by_footprint(board):
     """Pads per footprint id: number, net and board position in metres. Layers are not exported here: the
     copper polygons already carry them, and a two-terminal part's gap is found from the pad positions."""
@@ -297,6 +323,9 @@ def read_components(board, notes=None):
         attrs = _attributes(fp)
         if attrs:
             comp["attributes"] = attrs
+        fields = _fields(fp)
+        if fields:
+            comp["fields"] = fields
         fid = fp.id.value if getattr(fp, "id", None) else None
         if fid in pads:
             comp["pads"] = pads[fid]

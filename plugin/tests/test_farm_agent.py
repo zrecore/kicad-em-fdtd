@@ -223,7 +223,7 @@ def _fixes(ctx):
 
 @then(
     "the status says not running and has exactly the keys running, pid, started, uptime_s, connected, "
-    "coordinator, job, device, last_error and log"
+    "coordinator, job, device, last_error, log and cpu_slot"
 )
 def _status_shape(ctx):
     st = _json(ctx["out"])
@@ -238,6 +238,7 @@ def _status_shape(ctx):
         "device",
         "last_error",
         "log",
+        "cpu_slot",
     }
     assert st["running"] is False and st["pid"] is None and st["connected"] is False
     assert st["started"] is None and st["uptime_s"] is None and st["job"] is None
@@ -752,6 +753,7 @@ def _start_json(ctx):
         "device",
         "last_error",
         "log",
+        "cpu_slot",
     }
     assert st["running"] is True and isinstance(st["pid"], int)
 

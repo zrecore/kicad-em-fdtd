@@ -34,6 +34,7 @@
 #include "app/far_record.hpp"
 #include "app/field_recorder.hpp"
 #include "app/mesh_report.hpp"
+#include "app/part_sensitivity.hpp"
 #include "app/paths.hpp"
 #include "app/phasor_feed.hpp"
 #include "app/prepare.hpp"
@@ -1217,6 +1218,15 @@ int main(int argc, char** argv) {
       recorder.allocate();
       recorder.attach(opt, g, fieldMutex, nullptr);
     }
+    // What each fitted part's tolerance does to S11, from this run (docs/sanity-checks.md, stage 2): its
+    // phasor list is not part of a checkpoint, so a run that writes checkpoints gets a line saying it was not
+    // done.
+    std::optional<app::PartSensitivity> sens;
+    const bool partsToRead = !app::PartSensitivity(model, {}, {}).empty();
+    if (partsToRead && !store) {
+      sens.emplace(model, sim::sweepFrequencies(opt), sim::excitationPulse(opt));
+      sens->attach(opt);
+    }
     std::atomic<bool> done{false}, stop{false};
     opt.shouldStop = [&] { return stop.load(); };
     auto lastCheckpoint = std::chrono::steady_clock::now();
@@ -1324,6 +1334,17 @@ int main(int argc, char** argv) {
       if (const std::string c = app::resonanceCheck(r.s); !c.empty()) {
         sum << c << "\n";
         std::printf("%s\n", c.c_str());
+      }
+      std::vector<std::string> effectLines;
+      if (sens)
+        effectLines = app::partEffectLines(
+            sens->effects(), snap, selection, settings.catalog().toleranceRules(), r.s, plan.bandHz[0],
+            plan.bandHz[1], static_cast<std::size_t>(settings.number("check_lines_per_kind")));
+      else if (partsToRead)
+        effectLines.push_back(app::partEffectNotDone());
+      for (const auto& l : effectLines) {
+        sum << l << "\n";
+        std::printf("%s\n", l.c_str());
       }
       for (const auto& n : prepared.model.notes)
         sum << "note: " << n << "\n";

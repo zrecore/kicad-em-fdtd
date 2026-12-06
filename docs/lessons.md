@@ -174,3 +174,45 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     (or a stored one) must show the effect it varies (here a resonance); a part the model leaves open is said, not silent. *Enforced:* `WARNING: CHECK
     antenna not in the model` before a run and `check: no resonance in the sweep` after it (docs/sanity-checks.md; scenarios, 4 of 4 mutations caught,
     replayed on 1715 stored runs); the snapshot reader drops openings that are not pads (scenario). Not yet: the series harness does not ask for the baseline run.
+36. **Three runs that could not finish, found after six hours of farm time (2026-12-05).** A low-band control moved
+    the sweep's bottom from 0.5 to 0.05 GHz on a fine mesh. The stop rule judges the decay over three periods of the
+    slowest signal (here 0.025 GHz: 120 ns, 3 M steps at 0.04 ps), so with the 1 M step limit every run was cut
+    short with the level at "1 of its peak": the window still held the pulse itself, whatever the signal did. The
+    dry runs had said so, as an estimate equal to the cap ("~1000000 steps"), and the farm's workers cap a job at
+    1 M steps anyway, so raising `max_steps` was refused at submit. *Rule:* before a long run, compare the dry run's
+    estimate with `max_steps` and with the farm's step ceiling (docs/farm.md, worker ceilings); an estimate equal to
+    either means the run cannot end by itself. Lowering the sweep's bottom lengthens every run by about
+    3 / (0.5 f_min). *Enforced:* habit. Not yet: the dry run prints a capped estimate without a warning.
+37. **A "DC" control read through a lossy line measured the line (2026-12-05).** A 50 ohm load at the end of a 28 mm
+    line was read at 0.05 GHz to get its DC value (55.3 ohm on the fine grid, 51.4 on the old one), and a verdict, a
+    ledger row and a budget note were written on those numbers ("the excess is ~+5 ohm; the 57.8 is ~55 at DC plus a
+    frequency-dependent part"). The model's dielectric loss is one conductivity set at the band centre, so the line
+    leaks the same ~0.8 mS at 0.05 GHz as at 0.5 GHz, in parallel with the load; with the line cut to 2.3 mm the load
+    reads 57.5. The OPEN of the same runs had shown the leak (Re Y / Im Y 0.087 at 0.5 GHz) and was not read. Cost:
+    several hours of farm time and four records to correct. *Rule:* a control for a lumped element sits at the
+    element (a few cells of track, no line); before reading a low-band number through a line, read the OPEN of the
+    same run for the line's leak. *Enforced:* habit, and docs/trust.md now states the loss model. Not yet: no note
+    in a wideband run says that loss is exact only at f0.
+38. **A connectivity check that picked its own plane read the ground (2026-12-05).** To test whether some of a
+    fitted resistor's strips were dead (an end node not joined to its pad), a script took "the plane where the most
+    strip ends touch copper" instead of the part's own layer. That plane was the solid B.Cu ground, where every node
+    is copper, so it printed "23 of 23 connected" and the mechanism was written down as refuted in three records. On
+    R2's own F.Cu plane 3 of 22 strips are dead (the pad is a rounded rectangle; the strips span its bounding box)
+    and 50 * 22 / 19 = 57.9 predicts the 57.5 read; a day of series then chased "the element type" and "the cell".
+    The tell was there: the script counted 23 strips where the solver said 22, and nobody asked which plane it read.
+    *Rule:* a check that searches for the case where it passes checks nothing; take the plane, layer or index from
+    the object under test (the edges file's `#layer` line), and print it beside the verdict; a "connected" test is a
+    flood fill from the pad, not "touches some conductor". When a check's count differs from the solver's, find out
+    why before reading its verdict. *Enforced:* `out/lumped-box-20261205-163328/strips_live.py` reads the plane from
+    `#layer` and prints it; habit otherwise.
+39. **`std::polar` with a negative magnitude, and a test that solved once per check (2026-12-05).** The part-tolerance
+    estimate summed the source's phasor as `std::polar(weight * v, angle)`; the pulse `v` is negative half the time,
+    `std::polar` needs a magnitude of zero or more, and libc++ returns NaN for a negative one, so every estimate was
+    NaN. The summary then printed it as numbers: `std::max` drops a NaN and every comparison with it is false, so the
+    line read "-200 dB, best match at the sweep's first frequency, |dS11| up to 0". Finding it took an end-to-end run
+    and a slow scenario that held this Mac's shared CPU queue for an hour, because the scenario's four solves sat in
+    a WHEN that Catch2 runs again for every THEN. *Rule:* a phasor of a signed signal is `v * std::polar(1.0, angle)`
+    (the phasor bank's form); a line made from a computed number checks that the number is finite and says "not
+    computed" when it is not; expensive work in a scenario is made once (a function-local static) and read by each
+    THEN. *Enforced:* the "not finite" scenario in `tests/cpu/part_sensitivity_test.cpp`; `cornerRuns()` there; habit
+    for `std::polar`.

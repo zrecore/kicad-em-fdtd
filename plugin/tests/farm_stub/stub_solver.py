@@ -77,6 +77,7 @@ while i < len(args):
         "--project-dir",
         "--checkpoint-dir",
         "--checkpoint-every",
+        "--mesh-edges",
     ):
         opts.setdefault(a, []).append(args[i + 1])
         i += 2
@@ -86,16 +87,35 @@ while i < len(args):
         opts.setdefault(a, []).append(True)
         i += 1
 stub = json.load(open(snapshot)).get("stub", {})
+if "--dry-run" in opts and "--cpu" in opts and "--json" in opts:
+    # A dry-run job on a CPU slot (like the real solver: stdout is one JSON document, the notes go to stderr;
+    # --mesh-edges FILE writes the conductor edges; the solver refuses checkpoint flags with --dry-run)
+    if "--checkpoint-dir" in opts:
+        print("emfdtd: --checkpoint-dir cannot be used with --dry-run", file=sys.stderr)
+        sys.exit(2)
+    if stub.get("pid_file"):
+        open(stub["pid_file"], "w").write(str(os.getpid()))
+    print("note: WARNING: CHECK antenna not in the model (stub)", file=sys.stderr, flush=True)
+    if (opts.get("--mesh-edges") or [None])[0]:
+        open(opts["--mesh-edges"][0], "w").write("#x 0 0.00000\n#y 0 0.00000\n0 0 0 0 0.0 0.0 0.0\n")
+    doc = {"mode": "dry_run", "grid": {"cell_count": 2}, "estimate": {"steps": 100}, "stub_argv": args}
+    if stub.get("pad"):  # a long one-line document (a real one with every grid line can be hundreds of KB)
+        doc["pad"] = "x" * int(stub["pad"])
+    print(json.dumps(doc), flush=True)
+    sys.exit(0)
 if "--dry-run" in opts:
     print("the farm must not call --dry-run (it repeats the whole preparation)", file=sys.stderr)
     sys.exit(9)
-if "--gpu" not in opts:
-    print("emfdtd: stub requires --gpu", file=sys.stderr)
+if "--gpu" not in opts and "--cpu" not in opts:
+    print("emfdtd: stub requires --gpu or --cpu", file=sys.stderr)
+    sys.exit(2)
+if "--cpu" in opts and "--device" in opts:
+    print("emfdtd: stub: --device is a GPU's", file=sys.stderr)
     sys.exit(2)
 if stub.get("reject"):
     print("emfdtd: unknown setting", file=sys.stderr, flush=True)
     sys.exit(7)
-print("backend: GPU (Stub)", flush=True)
+print("backend: CPU reference" if "--cpu" in opts else "backend: GPU (Stub)", flush=True)
 # The real solver's preamble (apps/emfdtd/main.cpp): the grid line, then the mesh report in the run folder, then
 # "results: DIR", then the solve. stub "grid": [nx, ny, nz] and "dt_ps" set the grid line ("no_grid": none),
 # "mesh_lines": {"x": [...], ...} the mesh report; "preamble_wait" s pass before the solve, which first touches
@@ -188,8 +208,7 @@ if stub.get("hang"):
     time.sleep(600)
 open(os.path.join(run, "s11.s1p"), "w").write("# Hz S RI R 50\n2.4e9 -0.1 0.0\n")
 open(os.path.join(run, "summary.txt"), "w").write(
-    "device "
-    + opts["--device"][0]
+    ("backend cpu" if "--cpu" in opts else "device " + opts["--device"][0])
     + "\n"
     + (f"resumed at step {resumed_at}\n" if resumed_at is not None else "")
 )

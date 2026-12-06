@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -75,6 +76,25 @@ SCENARIO("The window reads the farm tool's JSON", "[farm]") {
       REQUIRE(s.jobs[0].percent == 37);
       REQUIRE(s.jobs[1].percent == -1);
       REQUIRE(s.jobs[1].worker.empty());
+    }
+    THEN(
+        "a device says whether it is a CPU slot and a job whether it runs on a CPU or is a dry run; an older "
+        "coordinator that sends neither means a GPU device and a GPU run") {
+      REQUIRE(farm::parseQueue(
+          R"j({"devices":[{"worker":"w","name":"CPU (16 threads)","state":"idle","mcells_per_s":80,"kind":"cpu"},
+                         {"worker":"w","name":"RTX","state":"busy","mcells_per_s":1800}],
+              "jobs":[{"job":"a","label":"box","state":"queued","worker":null,"progress":"","percent":null,"reason":"","cpu":true},
+                      {"job":"b","label":"chk","state":"queued","worker":null,"progress":"","percent":null,"reason":"","cpu":true,"dry_run":true},
+                      {"job":"c","label":"run","state":"queued","worker":null,"progress":"","percent":null,"reason":""}]})j",
+          s, error));
+      REQUIRE(s.devices[0].kind == "cpu");
+      REQUIRE(s.devices[0].uuid.empty()); // this sample sends none; the window then matches by kind
+      REQUIRE(s.devices[1].kind == "gpu");
+      REQUIRE(s.jobs[0].cpu);
+      REQUIRE_FALSE(s.jobs[0].dryRun);
+      REQUIRE(s.jobs[1].dryRun);
+      REQUIRE_FALSE(s.jobs[2].cpu);
+      REQUIRE_FALSE(s.jobs[2].dryRun);
     }
     THEN("members list what each may do") {
       REQUIRE(farm::parseMembers(
@@ -285,6 +305,18 @@ SCENARIO("A run that goes to the farm is described by the window's settings and 
                                              "--json"};
       REQUIRE(farm::submitArgs(r) == want);
     }
+    THEN("a run on a farm CPU adds --cpu, and a dry run --dry-run, before --json; a GPU run adds neither") {
+      const auto gpuArgs = farm::submitArgs(r); // one vector: begin and end of the same object
+      REQUIRE(std::count(gpuArgs.begin(), gpuArgs.end(), "--cpu") == 0);
+      r.cpu = true;
+      auto a = farm::submitArgs(r);
+      REQUIRE(a[a.size() - 2] == "--cpu");
+      r.dryRun = true;
+      a = farm::submitArgs(r);
+      REQUIRE(a[a.size() - 3] == "--cpu");
+      REQUIRE(a[a.size() - 2] == "--dry-run");
+      REQUIRE(a.back() == "--json");
+    }
     THEN("a variant joins the profile") {
       r.variant = "2g4";
       REQUIRE(farm::submitArgs(r)[3] == "bluetooth:2g4");
@@ -348,6 +380,8 @@ SCENARIO("Where a run goes is remembered in the farm folder, and the client role
   THEN("the choice survives, and anything else means this GPU") {
     farm::saveRunOn("farm");
     REQUIRE(farm::loadRunOn() == "farm");
+    farm::saveRunOn("farm-cpu");
+    REQUIRE(farm::loadRunOn() == "farm-cpu");
     farm::saveRunOn("somewhere else");
     REQUIRE(farm::loadRunOn() == "gpu");
   }
@@ -463,6 +497,14 @@ SCENARIO("The window reads the worker agent's state, checks and log", "[farm]") 
         REQUIRE(s.agent.jobPercent == 37);
         REQUIRE(s.agent.device == "Apple M1 Pro");
         REQUIRE(s.agent.lastError.empty());
+        REQUIRE_FALSE(s.agent.cpuSlot); // an agent that does not say: no CPU slot
+      }
+    }
+    WHEN("the agent also offers its CPU") {
+      REQUIRE(farm::parseAgentStatus(R"({"running":true,"connected":true,"device":"RTX","cpu_slot":true})", s,
+                                     error));
+      THEN("the window knows it") {
+        REQUIRE(s.agent.cpuSlot);
       }
     }
     WHEN("the agent is stopped") {

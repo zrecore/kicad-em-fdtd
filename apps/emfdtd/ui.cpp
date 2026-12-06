@@ -3002,6 +3002,7 @@ void Ui::startFarmRun() {
     r.bodies.emplace_back(ref, farm::bodyTreatmentText(t));
   if (env_.selection.netFilter)
     r.nets.assign(env_.selection.pickedNets.begin(), env_.selection.pickedNets.end());
+  r.cpu = runOn_ == "farm-cpu"; // a farm CPU slot (docs/farm.md): the run leaves this machine's CPU free
   farm_->run(farm::submitArgs(r), "Run on the farm");
   farmSubmitPending_ = true;
   message_ = "Sending the run to the farm...";
@@ -3167,6 +3168,8 @@ void Ui::drawFarmTab(float, float) {
                             : "Running, connecting to the coordinator...";
       }
       wrapped(state);
+      if (a.cpuSlot) // docs/farm.md: the CPU slot runs CPU solves and dry runs (checks) sent with --cpu
+        wrapped("This computer's CPU is also offered to the farm, for checks and CPU solves.");
       if (a.running && a.hasJob) {
         const std::string job = a.jobLabel.empty() ? a.jobId.substr(0, 8) : a.jobLabel;
         wrapped("Job " + job + (a.device.empty() ? std::string() : " on " + a.device) +
@@ -3264,7 +3267,7 @@ void Ui::drawFarmTab(float, float) {
       if (s.devices.empty())
         wrapped("No devices have joined the farm yet.");
       for (const auto& d : s.devices)
-        wrapped(d.worker + ": " + d.name + ", " + d.state +
+        wrapped(d.worker + ": " + (d.kind == "cpu" ? "CPU slot (" + d.name + ")" : d.name) + ", " + d.state +
                 (d.mcellsPerS > 0 ? strf(", %.0f Mcells/s", d.mcellsPerS) : std::string()));
       ImGui::SeparatorText("My jobs");
       noteText("My jobs", viz::access::Role::Group);
@@ -3292,7 +3295,11 @@ void Ui::drawFarmTab(float, float) {
         if (ji < hiddenFrom && finished)
           continue;
         ImGui::PushID(j.id.c_str());
-        wrapped((j.label.empty() ? j.id.substr(0, 8) : j.label) + ": " + stateWords(j) +
+        wrapped((j.label.empty() ? j.id.substr(0, 8) : j.label) +
+                (j.dryRun ? " (dry run on a CPU)"
+                 : j.cpu  ? " (on a CPU)"
+                          : "") +
+                ": " + stateWords(j) +
                 (j.state == "running" && !farm::runningFor(j.started, nowEpoch).empty()
                      ? " for " + farm::runningFor(j.started, nowEpoch).substr(8)
                      : std::string()));
@@ -3312,11 +3319,17 @@ void Ui::drawFarmTab(float, float) {
         } else if (j.state == "failed" || j.state == "cancelled") {
           if (!j.reason.empty())
             coloured(ImVec4(ImColor(pal.bad)), j.reason);
+        } else if (j.state == "done" && j.dryRun) {
+          // a dry run has the model's checks and no S11: nothing for the S11 views to open
+          wrapped("Checked on " + (j.worker.empty() ? std::string("the farm") : j.worker) +
+                  "'s CPU. Its notes and checks: emfdtd_farm.py results " + j.id.substr(0, 8) +
+                  " --dest FOLDER");
         } else if (j.state == "done") {
           std::string device;
           for (const auto& d : s.devices)
-            if (d.worker == j.worker)
-              device = d.name;
+            if (d.worker == j.worker && device.empty() &&
+                (j.device.empty() ? (d.kind == "cpu") == j.cpu : d.uuid == j.device)) // the device it ran on
+              device = d.kind == "cpu" ? "its CPU" : d.name;
           wrapped("Solved on " + (j.worker.empty() ? std::string("the farm") : j.worker) +
                   (device.empty() ? "" : " (" + device + ")") + ".");
           const auto got = farmFetched_.find(j.id);
@@ -4259,7 +4272,7 @@ void Ui::drawStatusBar() {
       clientCheckedAt_ = now_;
       clientOn_ = farm::clientEnabled();
     }
-    const bool toFarm = clientOn_ && runOn_ == "farm";
+    const bool toFarm = clientOn_ && (runOn_ == "farm" || runOn_ == "farm-cpu");
     if (button(toFarm ? "Run on the farm" : "Run simulation", ImVec2(px(180), 0))) {
       if (toFarm)
         startFarmRun();
@@ -4271,11 +4284,15 @@ void Ui::drawStatusBar() {
       ImGui::BeginDisabled(gateWaiting()); // what waits goes where it was asked to go
       sameLineIfFits("Run on: This GPU");
       ImGui::SetNextItemWidth(fitW(px(170)));
-      const char* current = runOn_ == "farm" ? "Run on: the farm" : "Run on: This GPU";
+      const char* current = runOn_ == "farm"       ? "Run on: the farm"
+                            : runOn_ == "farm-cpu" ? "Run on: farm CPU"
+                                                   : "Run on: This GPU";
       if (ImGui::BeginCombo("##runon", current)) {
-        for (const char* option : {"gpu", "farm"}) {
-          const std::string label =
-              std::string(option) == "farm" ? "The farm (any available device)" : "This GPU";
+        for (const char* option : {"gpu", "farm", "farm-cpu"}) {
+          const std::string o = option;
+          const std::string label = o == "farm"       ? "The farm (any available device)"
+                                    : o == "farm-cpu" ? "The farm, on a CPU (slower; keeps the GPUs free)"
+                                                      : "This GPU";
           if (selectable(label, runOn_ == option)) {
             runOn_ = option;
             farm::saveRunOn(runOn_);
@@ -4283,8 +4300,12 @@ void Ui::drawStatusBar() {
         }
         ImGui::EndCombo();
       }
-      note(viz::access::Role::ComboBox, "Where the run goes", runOn_ == "farm" ? "the farm" : "this GPU",
-           "Choose whether Run solves on this machine's GPU or sends the run to the job farm.");
+      note(viz::access::Role::ComboBox, "Where the run goes",
+           runOn_ == "farm"       ? "the farm"
+           : runOn_ == "farm-cpu" ? "a farm CPU"
+                                  : "this GPU",
+           "Choose whether Run solves on this machine's GPU, sends the run to the job farm, or sends it to a "
+           "farm worker's CPU.");
       ImGui::EndDisabled();
     }
     sameLineIfFits("Open run...");

@@ -1,0 +1,38 @@
+{
+  "_comment": "Tolerances of fitted two-terminal parts (src/board/tolerance.hpp). A part's tolerance is read from the first footprint field named in `fields`, else from its value text ('10k 1%'), else from the first default below that fits its kind and value; a default is printed as assumed. The defaults are the loosest grade the cited maker offers for that kind and range, so an unmarked part is not taken as better than it may be. They are judgments from makers' tables, not a guarantee for any other maker's part. Read 2026-12-05; copies in out/datasheets/passives-20261205 (git-ignored).",
+  "fields": ["Tolerance", "Tol", "TOL", "Tolerance (%)"],
+  "defaults": [
+    {
+      "kind": "R",
+      "relative": 0.05,
+      "what": "a thick-film resistor (code J, +-5 %)",
+      "source": "Yageo RC_L series datasheet V.12 (2022-08-02): tolerance codes F = +-1.0 %, J = +-5.0 %"
+    },
+    {
+      "kind": "C",
+      "up_to": 10e-12,
+      "absolute": 0.25e-12,
+      "what": "a ceramic capacitor of 10 pF or less (code C, +-0.25 pF; D, +-0.5 pF, exists for some values)",
+      "source": "Murata GRM part numbering, capacitance tolerance codes: W +-0.05 pF, B +-0.1 pF, C +-0.25 pF, D +-0.5 pF (10 pF and below); C is the loosest grade listed for the 0.5 pF GRM1555C1HR50 (W, B, C at distributors, 2026-12-05) and the 1.5 and 9 pF GRM1555 parts seen"
+    },
+    {
+      "kind": "C",
+      "relative": 0.10,
+      "what": "a ceramic capacitor above 10 pF (code K, +-10 %; class II parts are also sold at M, +-20 %)",
+      "source": "Murata GRM part numbering, capacitance tolerance codes: F +-1 %, G +-2 %, J +-5 %, K +-10 %, M +-20 %"
+    },
+    {
+      "kind": "L",
+      "up_to": 6.2e-9,
+      "absolute": 0.3e-9,
+      "what": "a chip inductor of 6.2 nH or less (code S, +-0.3 nH)",
+      "source": "Murata LQG15HS reference specification JELF243B_0010V-01: 1.0 to 6.2 nH offered at B +-0.1 nH, C +-0.2 nH, S +-0.3 nH"
+    },
+    {
+      "kind": "L",
+      "relative": 0.05,
+      "what": "a chip inductor above 6.2 nH (code J, +-5 %)",
+      "source": "Murata LQG15HS reference specification JELF243B_0010V-01: 6.8 nH and up offered at G +-2 %, H +-3 %, J +-5 %"
+    }
+  ]
+}

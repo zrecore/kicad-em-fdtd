@@ -24,9 +24,12 @@ def scrubbed_env(environ=None):
 
 
 class Running:
-    def __init__(self, proc):
+    def __init__(self, proc, stream=None):
         self.proc = proc
+        self.stream = proc.stdout if stream is None else stream  # the lines pump() reads
         self.killed = False
+        self.turn_timed_out = False  # pump(): the start marker never came within the wait allowed for it
+        self.turn_started = False  # pump(): the start marker came (a run with no marker never sets it)
 
     def kill_tree(self):
         self.killed = True
@@ -47,10 +50,12 @@ def _kill_late(fut):
         fut.result().kill_tree()
 
 
-async def start(argv, cwd, env=None):
-    """Start argv (a list, never a shell string) with stdout and stderr merged. If the caller is cancelled
-    while the child is being created, the child is killed rather than left running unowned."""
-    fut = asyncio.ensure_future(_spawn(argv, cwd, env))
+async def start(argv, cwd, env=None, stdout_path=None):
+    """Start argv (a list, never a shell string) with stdout and stderr merged, or, with `stdout_path`, stdout
+    written straight to that file and stderr read as the lines (a dry run's stdout is one JSON document, which
+    may be one line far longer than a stream reader's line limit). If the caller is cancelled while the child
+    is being created, the child is killed rather than left running unowned."""
+    fut = asyncio.ensure_future(_spawn(argv, cwd, env, stdout_path))
     try:
         return await asyncio.shield(fut)
     except asyncio.CancelledError:
@@ -58,37 +63,76 @@ async def start(argv, cwd, env=None):
         raise
 
 
-async def _spawn(argv, cwd, env):
+async def _spawn(argv, cwd, env, stdout_path=None):
+    """Create the child in its own process group (POSIX session, Windows group) so the whole tree can be
+    killed; stderr goes to stdout, unless `stdout_path` names a file for stdout: stderr is then the pipe."""
     kwargs = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    proc = await asyncio.create_subprocess_exec(
-        *argv,
-        cwd=cwd,
-        env=scrubbed_env() if env is None else env,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        **kwargs,
-    )
-    return Running(proc)
+    out = open(stdout_path, "wb") if stdout_path else None  # noqa: SIM115  (closed below; the child has its own)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=cwd,
+            env=scrubbed_env() if env is None else env,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=out if out is not None else asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE if out is not None else asyncio.subprocess.STDOUT,
+            **kwargs,
+        )
+    finally:
+        if out is not None:
+            out.close()
+    return Running(proc, proc.stderr if out is not None else None)
 
 
-async def pump(running, log_path, on_line, max_bytes, timeout, soft_stop=None, soft_wait=60.0):
-    """Copy the child's output to log_path (capped), call on_line(text) for each line, and wait for it to end.
+async def _wait_for_start(running, started, wait_s):
+    """True once the start marker came or the child ended, False when neither happened within `wait_s`."""
+    marker = asyncio.ensure_future(started.wait())
+    ended = asyncio.ensure_future(running.proc.wait())
+    try:
+        await asyncio.wait({marker, ended}, timeout=wait_s, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        marker.cancel()
+        ended.cancel()
+    return started.is_set() or running.proc.returncode is not None
+
+
+async def pump(  # noqa: C901  (complexity ratchet: split when next touched)
+    running, log_path, on_line, max_bytes, timeout, soft_stop=None, soft_wait=60.0,
+    start_marker=None, start_wait=None, on_start=None,
+):  # fmt: skip
+    """Copy the child's output (`running.stream`) to log_path (capped), call on_line(text) for each line, and
+    wait for it to end.
     At the timeout the tree is killed, unless `soft_stop` (a function that asks the child to write a
     checkpoint and leave) is given: then the child gets `soft_wait` seconds to leave before the kill.
+    With `start_marker` (a line a wrapper prints when the queue it waited in let the solver start) the
+    timeout counts from that line, not from the spawn: before it, the child may wait up to `start_wait`
+    seconds, its lines go to on_line but not to the log, and if the marker never comes the tree is killed
+    and `running.turn_timed_out` is set. `on_start` is called when the marker arrives.
     Returns (returncode, timed_out, last_lines)."""
     last = []
     written = 0
+    started = asyncio.Event() if start_marker is not None else None
 
     async def read():
         nonlocal written
         with open(log_path, "ab") as log:
-            async for raw in running.proc.stdout:
+            async for raw in running.stream:
                 line = raw.decode("utf-8", "replace").rstrip()
+                if started is not None and not started.is_set():
+                    if line == start_marker:
+                        started.set()
+                        running.turn_started = True
+                        if on_start is not None:
+                            on_start()
+                    else:
+                        on_line(line)  # the queue's own words: shown as the phase, kept out of the log
+                        last.append(line)  # ... but kept for the reason if the queue command fails
+                        del last[:-20]
+                    continue
                 last.append(line)
                 del last[:-20]
                 if written < max_bytes:
@@ -99,6 +143,11 @@ async def pump(running, log_path, on_line, max_bytes, timeout, soft_stop=None, s
     reader = asyncio.ensure_future(read())
     timed_out = False
     try:
+        if started is not None and not await _wait_for_start(running, started, start_wait):
+            running.turn_timed_out = True
+            running.kill_tree()
+            await running.proc.wait()
+            return running.proc.returncode, False, last
         await asyncio.wait_for(running.proc.wait(), timeout)
     except asyncio.TimeoutError:
         timed_out = True

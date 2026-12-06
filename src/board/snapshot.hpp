@@ -1,6 +1,7 @@
 // Board snapshot: the one format the KiCAD plugin writes and the native app reads (docs/snapshot.md).
 // All lengths are metres: the plugin converts from KiCAD's nanometres at the board boundary.
 #pragma once
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -42,9 +43,11 @@ struct Component {
   std::string ref, value, layer;
   double x, y;
   Ring body; // footprint outline on the board plane (courtyard or bounding box); empty: unknown
-  std::vector<ComponentPad> pads; // empty: the exporter gave none
-  bool dnp = false;               // do not populate: not fitted, so open between its pads
-  std::string mounting;           // "smd", "through_hole" or empty
+  std::vector<ComponentPad> pads;            // empty: the exporter gave none
+  bool dnp = false;                          // do not populate: not fitted, so open between its pads
+  std::string mounting;                      // "smd", "through_hole" or empty
+  std::map<std::string, std::string> fields; // the footprint's own fields by name ("Tolerance": "1%");
+                                             // empty if the exporter wrote none
   double bodyHeight = 0; // metres above (top side) or below (bottom side) the board surface; 0: not given,
                          // the run's default height applies
   double bodyOffset = 0; // metres from the board surface to the body's near face: a metal strip on top of a

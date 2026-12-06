@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "app/far_field.hpp"
+#include "board/tolerance.hpp"
 
 namespace app {
 
@@ -75,6 +76,9 @@ public:
   const Meshing& meshing() const { return meshing_; }
   const std::vector<FabProfile>& fabProfiles() const { return fab_; }
   const FabProfile& fabProfile(const std::string& id) const; // throws SettingsError if unknown
+  // Fitted parts' tolerance fields and defaults (data/part_tolerances.json next to the radio profiles; empty
+  // if absent: every part's tolerance is then 'no default').
+  const board::ToleranceRules& toleranceRules() const { return tolerance_; }
   // Default field colours ("#RRGGBB") from data/ui_defaults.json; key is "dark_negative", "dark_positive",
   // ...
   const std::map<std::string, std::string>& uiColours() const { return uiColours_; }
@@ -100,7 +104,8 @@ private:
                                                 {"light_positive", "#B2182B"}};
   std::map<std::string, ColourMapDef> colourMaps_; // empty if data/colormaps.json is absent
   std::vector<Profile> profiles_;
-  std::vector<FabProfile> fab_; // from fab_profiles.json next to the radio profiles; empty if absent
+  std::vector<FabProfile> fab_;     // from fab_profiles.json next to the radio profiles; empty if absent
+  board::ToleranceRules tolerance_; // from part_tolerances.json; empty if absent
 };
 
 enum class Tier { Essential, Common, Advanced, Expert };

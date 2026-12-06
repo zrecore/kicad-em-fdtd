@@ -7,7 +7,7 @@ import re
 from . import preflight
 
 TIERS = ("essential", "common", "advanced", "expert")
-DENIED_SETTINGS = {"backend"}  # the worker always forces the GPU backend
+DENIED_SETTINGS = {"backend"}  # the worker sets the backend itself (--gpu, or --cpu on a CPU slot)
 SAFE_WORD = re.compile(r"^[A-Za-z0-9_.+:-]{1,64}$")
 # A text setting that is a list of numbers (far_field_ghz): digits, points and commas, nothing else.
 # It has a pattern of its own because SAFE_WORD has no comma, and adding one there would let a comma
@@ -20,6 +20,12 @@ GEOM_KEY = re.compile(r"^[A-Za-z0-9_.+/-]{1,64}\.[xy]$")
 PART_TREATMENT = re.compile(r"^[a-z0-9.,]{1,40}$")
 BODY_TREATMENT = re.compile(r"^(ignore|metal|dielectric:[0-9.]+(:[0-9.]+)?)$")
 DEVICE = re.compile(r"^[0-9a-fA-F]{4,32}$|^[0-9]{1,3}$")
+# The device id of a worker's CPU slot (docs/farm.md, "CPU jobs"). A Vulkan uuid is hex: never this.
+CPU_DEVICE = "cpu"
+# Job fields of a CPU job, recorded only when true: a GPU job carries none of them, so its record is exactly
+# what it was before CPU jobs existed (an older worker refuses an unknown field; it never gets a CPU job).
+CPU_FIELDS = ("cpu", "dry_run", "mesh_edges")
+DRY_RUN_EDGES = "mesh.edges"  # the file name a dry-run job's --mesh-edges writes, chosen by the worker
 PIN = re.compile(r"^[A-Za-z0-9_.-]{1,40}(:[A-Za-z0-9 _.+-]{1,60})?$")
 # Fields the scheduler uses and the worker never sees (an older worker would refuse an unknown field)
 SCHEDULING_HINTS = ("estimate", "pin", "solver_revs")
@@ -79,6 +85,7 @@ def validate(spec, tiers, limits):  # noqa: C901  (complexity ratchet: split whe
         raise JobError("a job must be an object")
     known = {"profile", "sets", "geoms", "refine", "parts", "bodies", "nets", "ground_nets", "keep_fields"}
     known.add("fingerprint")  # the submitter's dry-run grid, for a worker that checks it (preflight.py)
+    known |= set(CPU_FIELDS)
     known |= set(SCHEDULING_HINTS)
     extra = set(spec) - known
     if extra:
@@ -132,6 +139,7 @@ def validate(spec, tiers, limits):  # noqa: C901  (complexity ratchet: split whe
             raise JobError("keep_fields must be true or false")
         if spec["keep_fields"]:  # false is the default and is not recorded: a job without it is unchanged
             out["keep_fields"] = True
+    out.update(_cpu_fields(spec))
     if "fingerprint" in spec:
         try:
             out["fingerprint"] = preflight.validate(spec["fingerprint"])
@@ -144,6 +152,36 @@ def validate(spec, tiers, limits):  # noqa: C901  (complexity ratchet: split whe
     if "solver_revs" in spec:
         out["solver_revs"] = _solver_revs(spec["solver_revs"])
     return out
+
+
+def _cpu_fields(spec):
+    """The CPU fields of a job ({"cpu": True, "dry_run": True, "mesh_edges": True}, each only when true),
+    or JobError: a dry run is a CPU job, the edges file belongs to a dry run, and a dry run keeps no field
+    data."""
+    out = {}
+    for key in CPU_FIELDS:
+        if key in spec:
+            if not isinstance(spec[key], bool):
+                raise JobError(f"{key} must be true or false")
+            if spec[key]:
+                out[key] = True
+    if out.get("dry_run") and not out.get("cpu"):
+        raise JobError("a dry-run job runs on the CPU: it needs cpu")
+    if out.get("mesh_edges") and not out.get("dry_run"):
+        raise JobError("mesh_edges is for a dry-run job")
+    if out.get("dry_run") and spec.get("keep_fields"):
+        raise JobError("a dry run has no field data to keep")
+    return out
+
+
+def wants_cpu(spec):
+    """True when the job runs on a CPU slot (the one test the scheduler, coordinator and worker use)."""
+    return bool((spec or {}).get("cpu"))
+
+
+def is_cpu_device(device):
+    """True for the id of a worker's CPU slot."""
+    return device == CPU_DEVICE
 
 
 def _solver_revs(value):
@@ -219,19 +257,42 @@ def model_args(job):
 
 def build_argv(solver, snapshot, job, project_dir, device, checkpoint=None):
     """The full command line. Every element is its own argv entry (no shell). The job is validated first.
-    `checkpoint` is (folder, seconds between checkpoints, resume?) chosen by the worker, never by the job."""
-    if not DEVICE.match(str(device)):
+    `checkpoint` is (folder, seconds between checkpoints, resume?) chosen by the worker, never by the job.
+    On the CPU slot (`device` "cpu") the solver gets --cpu and no GPU flags; JobError when the job and the
+    device disagree on the backend, or for a dry-run job (build_dry_run_argv)."""
+    cpu = is_cpu_device(device)
+    if not cpu and not DEVICE.match(str(device)):
         raise JobError("the device selector is not allowed")
+    if cpu != wants_cpu(job):
+        raise JobError("this job and the device it was offered disagree on CPU or GPU")
+    if job.get("dry_run"):
+        raise JobError("a dry-run job has its own command line")
     argv = [solver, str(snapshot)] + model_args(job)
     if job.get("keep_fields"):
         argv.append("--keep-fields")
-    argv += ["--gpu", "--device", str(device), "--project-dir", str(project_dir)]
+    argv += ["--cpu"] if cpu else ["--gpu", "--device", str(device)]
+    argv += ["--project-dir", str(project_dir)]
     if checkpoint:
         folder, every, resume = checkpoint
         argv += ["--checkpoint-dir", str(folder), "--checkpoint-every", f"{every:g}"]
         if resume:
             argv.append("--resume")
     return argv
+
+
+def build_dry_run_argv(solver, snapshot, job, project_dir, edges=None):
+    """The command line of a dry-run job: the model's flags, then `--cpu --dry-run --json` (stdout is one JSON
+    document, the notes go to stderr) and, when the job asks for them, `--mesh-edges EDGES`, a path the worker
+    chooses inside the job folder (never the submitter). No checkpoint flags: the solver refuses them with
+    --dry-run, and a dry run has no ceiling to pause at."""
+    if not job.get("dry_run") or not wants_cpu(job):
+        raise JobError("not a dry-run job")
+    argv = [solver, str(snapshot)] + model_args(job) + ["--cpu", "--dry-run", "--json"]
+    if job.get("mesh_edges"):
+        if edges is None:
+            raise JobError("the worker gives the edges file's path")
+        argv += ["--mesh-edges", str(edges)]
+    return argv + ["--project-dir", str(project_dir)]
 
 
 def expand_sweep(job, key, values):

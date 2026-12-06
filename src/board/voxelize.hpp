@@ -120,10 +120,15 @@ struct Model {
   std::vector<std::uint8_t> cellMaterial;
   std::vector<fdtd::PecEdge> pecEdges;
   std::vector<PortPlan> ports;
-  std::vector<std::string> notes;           // what was left out or simplified, for the run summary
+  std::vector<std::string> notes;    // what was left out or simplified, for the run summary
+  std::set<std::string> fittedParts; // two-terminal parts put between their pads by value (a lumped R, L, C
+                                     // or a short): the ones whose tolerance the notes name
   std::vector<std::size_t> copperPlaneNode; // z node index of each stackup entry (copper only, else 0)
   double originX = 0, originY = 0;          // board coordinates of grid node (0, 0)
   std::vector<MeshBridge> bridges;          // all of them, highest rank first (empty: checks off or none)
+  // The part-strips check: per lumped part (in-plane), its strips that reach both pads and all of its strips;
+  // the model holds R and L times all / live and C times live / all (docs/sanity-checks.md).
+  std::map<std::string, std::pair<std::size_t, std::size_t>> partStrips;
 };
 
 // centreFrequencyHz sets the conductivity that represents dielectric loss tangent.

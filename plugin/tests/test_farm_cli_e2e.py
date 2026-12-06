@@ -219,3 +219,41 @@ def _exits(m, n):
 def _released(m):
     kinds = [x.split()[0] for x in m.gate_log.read_text().splitlines()]
     assert kinds == ["hold", "release", "hold-exit"], kinds
+
+
+# --- a dry run on a CPU slot, from the command line (docs/farm.md, "CPU jobs") ---------------------------
+
+
+@when("the coordinator serves and the worker connects out offering a CPU slot")
+def _serve_cpu(m):
+    p = m.spawn("coord", "serve", "--listen", "127.0.0.1", "--port", str(m.serve_port))
+    _read_until(p, r"listening on")
+    m.run("worker", "devices", "--solver", STUB, "--save", "--device", "stub gpu a", "--no-lock")
+    m.spawn("worker", "worker", "--solver", STUB, "--device", "stub gpu a", "--no-lock", "--cpu-slot")
+    time.sleep(1.5)
+
+
+@when("the client submits a dry run with mesh edges and waits for the result")
+def _submit_dry(m):
+    snap = m.tmp / "board.json"
+    snap.write_text(json.dumps({"stub": {}}))
+    m.dest = m.tmp / "results"
+    m.out["submit"] = m.run("client", "submit", str(snap), "--profile", "bluetooth", "--dry-run",
+                            "--mesh-edges", "--wait", str(m.dest), timeout=120)  # fmt: skip
+
+
+@then("the client has the dry run's JSON, its notes and the edges file")
+def _dry_results(m):
+    runs = [p for p in m.dest.iterdir() if p.is_dir()]
+    assert len(runs) == 1 and " done" in m.out["submit"], m.out["submit"]
+    assert json.loads((runs[0] / "dry_run.json").read_text())["mode"] == "dry_run"
+    assert "CHECK antenna" in (runs[0] / "run.log").read_text()
+    assert (runs[0] / "mesh.edges").read_text().startswith("#x")
+
+
+@then("the queue lists the worker's CPU slot next to its GPU")
+def _queue_cpu(m):
+    rows = [x for x in m.run("client", "queue").splitlines() if x.startswith("  gpu-box")]
+    assert any("CPU (" in x for x in rows) and any("Stub GPU A" in x for x in rows), rows
+    devices = json.loads(m.run("client", "queue", "--json"))["devices"]
+    assert sorted(d["kind"] for d in devices) == ["cpu", "gpu"], devices

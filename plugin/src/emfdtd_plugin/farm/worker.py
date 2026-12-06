@@ -14,6 +14,7 @@ import re
 import shutil
 import ssl
 import statistics
+import sys
 import time
 from pathlib import Path
 
@@ -38,6 +39,19 @@ CHECKPOINT_EVERY_RANGE = (10.0, 3600.0)  # seconds between checkpoints: the offe
 RETENTION_S = 7 * 24 * 3600  # job folders (and so checkpoints) are kept this long
 MAX_CHECKPOINTS_IN_HELLO = 64
 EXIT_PAUSED = 75  # the solver's exit status after it wrote a checkpoint at a pause request
+# A CPU job behind a local CPU queue (cpu_lock_command, e.g. with_cpu_lock.sh) may wait hours for its turn.
+# That wait must not count against the job's ceiling, so the queue runs this small launcher, which prints the
+# marker (on stderr: a dry run's stdout is its JSON) and then becomes the solver (execv; on Windows it runs it
+# and passes its exit status on): the
+# ceiling's clock starts at the marker (procs.pump). The worker's own Python runs it, wherever that is.
+CPU_TURN_MARKER = "emfdtd-farm: the CPU queue let this job start"
+CPU_TURN_LAUNCHER = (
+    "import os, subprocess, sys\n"
+    "print(sys.argv[1], file=sys.stderr, flush=True)\n"
+    "if os.name == 'nt':\n"
+    "    sys.exit(subprocess.call(sys.argv[2:]))\n"
+    "os.execv(sys.argv[2], sys.argv[2:])\n"
+)
 
 
 class WorkerRefused(Exception):
@@ -136,6 +150,9 @@ class Worker:
         checkpoint=True,
         fingerprint_check=True,
         solver_source=None,
+        cpu_slot=False,
+        cpu_lock_command=(),
+        cpu_wait_s=None,
     ):
         modes = [bool(lock_command), bool(no_lock), bool(turn_from_coordinator)]
         if sum(modes) != 1:
@@ -177,6 +194,7 @@ class Worker:
         self.cancelled = set()  # jobs the coordinator told us to stop
         self.tasks = {}
         self._jobs = {}  # job id -> its status entry: two GPUs of this machine may each run a job
+        self._job_devices = {}  # job id -> the device it runs on (a GPU uuid or "cpu"), for the status file
         self._lock = None  # asyncio objects are created inside the running loop (Python 3.9 binds them early)
         self._connected = None
         self._tiers = None
@@ -195,6 +213,15 @@ class Worker:
         # (before 2026-12-02 the agent read agent.json once; every solver commit needed the user's restart).
         self.solver_source = solver_source
         self._declined = None  # (path, stamp) of a named solver that did not report a build: not probed again
+        # The CPU slot (docs/farm.md, "CPU jobs"): one more device, "cpu", offered next to the GPUs if asked.
+        # Its jobs never use the GPU's lock command or turn; `cpu_lock_command` (with "{job}" replaced by the
+        # job id) is this machine's own CPU queue, and the wait in it may last `cpu_wait_s` seconds (default:
+        # as long as a GPU lock may) without counting against the job's ceiling.
+        self.cpu_slot = bool(cpu_slot)
+        self.cpu_lock_command = list(cpu_lock_command or [])
+        if self.cpu_lock_command and not self.cpu_slot:
+            raise ValueError("a CPU lock command needs the CPU slot (cpu_slot)")
+        self.cpu_wait_s = self.lock_wait_s if cpu_wait_s is None else float(cpu_wait_s)
 
     @property
     def connected(self):
@@ -213,16 +240,25 @@ class Worker:
             tmp.write_text(json.dumps(self._state))
             os.replace(str(tmp), str(self.status_file))
 
-    def _job_status(self, job, **fields):
-        """Update one job's entry; `job` in the status file is the newest, `jobs` lists all of them."""
+    def _job_status(self, job, device=None, **fields):
+        """Update one job's entry; `job` in the status file is the newest, `jobs` lists all of them. A GPU job
+        and a CPU job can run at once: `job_devices` maps each job to its device (kept beside the entries,
+        whose shape `agent status --json` documents as fixed)."""
         entry = self._jobs.setdefault(job, {"id": job, "label": None, "phase": "starting", "percent": None})
         entry.update(fields)
-        self._status(job=entry, jobs=list(self._jobs.values()))
+        if device is not None:
+            self._job_devices[job] = device
+        self._status(job=entry, jobs=list(self._jobs.values()), job_devices=dict(self._job_devices))
 
     def _job_done(self, job):
+        """Drop a finished job from the status file; the newest remaining one becomes `job`."""
         self._jobs.pop(job, None)
+        self._job_devices.pop(job, None)
         newest = list(self._jobs.values())[-1] if self._jobs else None
-        self._status(job=newest, jobs=list(self._jobs.values()), solver_pids=self._pids())
+        self._status(
+            job=newest, jobs=list(self._jobs.values()), job_devices=dict(self._job_devices),
+            solver_pids=self._pids(),
+        )  # fmt: skip
 
     def _pids(self):
         return sorted(r.proc.pid for r in self.running.values())
@@ -313,11 +349,27 @@ class Worker:
 
     async def devices_for_hello(self):
         """The devices offered at connect time, in every turn mode: the ones recorded earlier with
-        `devices --save` (taken once, under a free lock or a held turn). A worker makes no Vulkan call to
-        connect, so a GPU that someone else is using for the next hour (a long run holding the shared lock)
-        never stops it from joining; the live check that the GPU is still there happens before each job,
-        inside the turn."""
-        return self.recorded_devices()
+        `devices --save` (taken once, under a free lock or a held turn), and the CPU slot when it is on. A
+        worker makes no Vulkan call to connect, so a GPU that someone else is using for the next hour (a long
+        run holding the shared lock) never stops it from joining; the live check that the GPU is still there
+        happens before each job, inside the turn."""
+        return self.recorded_devices() + ([self.cpu_device()] if self.cpu_slot else [])
+
+    @staticmethod
+    def cpu_device():
+        """The CPU slot as a device. No Vulkan call and no file: it is never in devices.json, so choose()'s
+        Apple-driver rule and the pre-job GPU check never see it. No memory figure is sent (the scheduler does
+        not judge the CPU slot's memory); the CPU solver itself runs on one core (src/fdtd/solver.cpp)."""
+        return {
+            "name": f"CPU ({os.cpu_count() or 1} cores)",
+            "uuid": jobs.CPU_DEVICE,
+            "discrete": False,
+            "memory_bytes": 0,
+            "vulkan": [0, 0],
+            "driver": "",
+            "usable": True,
+            "kind": "cpu",
+        }
 
     def recorded_devices(self):
         """The saved devices this worker offers (allow list applied), or RuntimeError saying how to save."""
@@ -406,8 +458,11 @@ class Worker:
             self._speed_file().write_text(json.dumps({"speed": self._speed, "rates": self._rates}))
 
     def _wire_devices(self, devs):
-        return [
-            {
+        """The devices as the hello sends them. The CPU slot also says how long a job may wait in this
+        machine's CPU queue (`queue_wait_s`), so the coordinator holds the farm's cpu lock that long too."""
+        out = []
+        for d in devs:
+            wire = {
                 "uuid": d["uuid"],
                 "name": d["name"],
                 "driver": d["driver"],
@@ -416,8 +471,10 @@ class Worker:
                 "solver_rev": self.build[0],
                 "solver_dirty": self.build[1],
             }
-            for d in devs
-        ]
+            if jobs.is_cpu_device(d["uuid"]):
+                wire["queue_wait_s"] = self.cpu_wait_s if self.cpu_lock_command else 0.0
+            out.append(wire)
+        return out
 
     # --- connection ---------------------------------------------------------------------------
 
@@ -439,7 +496,8 @@ class Worker:
         self.work_root.mkdir(parents=True, exist_ok=True)
         self._load_speed()
         self._jobs.clear()
-        self._status(connected=False, last_error=None, job=None, jobs=[], solver_pids=[])
+        self._job_devices.clear()
+        self._status(connected=False, last_error=None, job=None, jobs=[], job_devices={}, solver_pids=[])
         delay = 1.0
         while not self._stop:
             try:
@@ -458,7 +516,8 @@ class Worker:
                 self._status(last_error=f"{type(e).__name__}: {e}"[:300])
             self.connected.clear()
             self._jobs.clear()
-            self._status(connected=False, job=None, jobs=[], solver_pids=[])
+            self._job_devices.clear()
+            self._status(connected=False, job=None, jobs=[], job_devices={}, solver_pids=[])
             await asyncio.sleep(delay)
             delay = min(30.0, delay * 2)
 
@@ -488,11 +547,14 @@ class Worker:
         self.stop()
 
     async def _say_unavailable(self):
-        """Tell the coordinator every GPU of this worker is out (an immediate heartbeat with ok false)."""
+        """Tell the coordinator every device of this worker is out (an immediate heartbeat with ok false): the
+        GPUs and the CPU slot, so a job this stopping worker just paused is not offered back to it."""
         try:
             uuids = [d["uuid"] for d in self.recorded_devices()]
         except RuntimeError:
             return
+        if self.cpu_slot:
+            uuids.append(jobs.CPU_DEVICE)
         self.bad_devices.update(uuids)
         if self._ctl_writer is not None:
             payload = [{"uuid": u, "ok": False, "mcells_per_s": self._speed.get(u, 0.0)} for u in uuids]
@@ -684,13 +746,18 @@ class Worker:
 
     async def _run_offer(self, offer, ctl):  # noqa: C901  (complexity ratchet: split when next touched)
         job, lease, device = offer["job"], offer["lease"], offer["device"]
+        cpu = jobs.is_cpu_device(device)  # the CPU slot: no GPU turn, no GPU check, its own queue
         work = self.work_root / "jobs" / store.job_dir(job).name
         fail = {"type": "fail", "job": job, "lease": lease, "retry": False}
         keep = False  # a paused job keeps its folder: the checkpoint is in it
         ckpt = self._checkpoint_plan(offer, work)
-        self._job_status(job)
+        self._job_status(job, device=device)
         try:
-            if self.mode == "coordinator" and offer.get("turn") is not True:
+            if cpu and not self.cpu_slot:
+                raise jobs.JobError("this worker offers no CPU slot")
+            if cpu != jobs.wants_cpu(offer.get("spec")):
+                raise jobs.JobError("this job and the device it was offered disagree on CPU or GPU")
+            if not cpu and self.mode == "coordinator" and offer.get("turn") is not True:
                 raise jobs.JobError("this worker only runs jobs while the coordinator holds the GPU turn")
             await self._send(ctl, {"type": "accept", "job": job, "lease": lease})
             await self._phase(ctl, job, lease, "fetching the input")
@@ -712,11 +779,16 @@ class Worker:
             limits = clamp_limits(offer.get("limits") or {}, self.caps)
             await self._fetch_input(job, work / "in", offer, limits)
             spec = jobs.validate(offer["spec"], await self.tiers(), limits)
-            await self._phase(ctl, job, lease, "checking that the GPU is present")
-            if device not in {d["uuid"] for d in await self.devices()}:
-                self.bad_devices.add(device)
-                raise DeviceGone("the GPU is not present any more")
-            self.bad_devices.discard(device)
+            if spec.get("dry_run"):
+                self._check_cancelled(job)
+                await self._dry_run(job, lease, spec, work, limits, ctl)
+                return
+            if not cpu:  # a live Vulkan check, inside the GPU turn; the CPU slot needs none
+                await self._phase(ctl, job, lease, "checking that the GPU is present")
+                if device not in {d["uuid"] for d in await self.devices()}:
+                    self.bad_devices.add(device)
+                    raise DeviceGone("the GPU is not present any more")
+                self.bad_devices.discard(device)
             argv = jobs.build_argv(
                 self.solver,
                 work / "in" / "input.json",
@@ -772,6 +844,8 @@ class Worker:
             return None
         if (offer.get("spec") or {}).get("keep_fields") is True:
             return None  # field accumulators are not in a checkpoint: the solver refuses the two together
+        if (offer.get("spec") or {}).get("dry_run") is True:
+            return None  # the solver refuses checkpoint flags with --dry-run; a dry run never pauses
         every = plan.get("every")
         if isinstance(every, bool) or not isinstance(every, (int, float)):
             every = 300.0
@@ -843,8 +917,12 @@ class Worker:
         self._check_cancelled(job)
         if not self._fresh():
             raise ConnectionError("the coordinator has gone quiet: not starting the solver")
-        await self._phase(ctl, job, lease, "starting the solver (preparing the model, then solving)")
-        cmd = self._gpu_prefix() + argv
+        cmd, marker = self._wrap(job, device, argv)
+        await self._phase(
+            ctl, job, lease,
+            "waiting for this machine's CPU queue, then preparing the model and solving"
+            if marker else "starting the solver (preparing the model, then solving)",
+        )  # fmt: skip
         running = await procs.start(cmd, cwd=str(work / "run"))
         self.running[job] = running
         self._status(solver_pids=sorted({*self._pids(), running.proc.pid}))
@@ -887,7 +965,10 @@ class Worker:
             # at the ceiling: ask for a checkpoint and a clean exit first, kill only if it does not come
             soft_stop=(lambda: stop_file.write_text("stop\n")) if ckpt else None,
             soft_wait=self.checkpoint_wait_s,
+            **self._turn_args(marker, ctl, job, lease, "starting the solver (preparing the model, solving)"),
         )
+        if await self._turn_never_came(running, ctl, job, lease, marker, code, last):
+            return
         if await self._model_verdict(check, state, log, ctl, job, lease):
             return
         if ckpt and code == EXIT_PAUSED:
@@ -926,6 +1007,114 @@ class Worker:
         await self._deliver(job, lease, ctl, work, "--keep-fields" in argv, limits)
         if state["speed"]:
             self._note_speed(device, state["speed"], state["seconds"], resumed)
+
+    def _wrap(self, job, device, argv):
+        """(command, start marker or None) for a solver run on `device`. A GPU run goes behind the GPU's lock
+        command (lock mode); a CPU run never does: it goes behind this machine's CPU queue when one is set,
+        through the launcher that prints the marker once the queue lets it start."""
+        if not jobs.is_cpu_device(device):
+            return self._gpu_prefix() + argv, None
+        if not self.cpu_lock_command:
+            return list(argv), None
+        queue = [a.replace("{job}", job[:12]) for a in self.cpu_lock_command]  # replace, not format: braces
+        return queue + [sys.executable, "-I", "-c", CPU_TURN_LAUNCHER, CPU_TURN_MARKER] + list(argv), (
+            CPU_TURN_MARKER
+        )
+
+    def _turn_args(self, marker, ctl, job, lease, started_phase):
+        """The pump arguments for a run that may wait in the CPU queue first (none for any other run)."""
+        if marker is None:
+            return {}
+
+        def on_start():
+            asyncio.ensure_future(self._phase(ctl, job, lease, started_phase))
+
+        return {"start_marker": marker, "start_wait": self.cpu_wait_s, "on_start": on_start}
+
+    async def _turn_never_came(self, running, ctl, job, lease, marker=None, code=None, last=()):
+        """True when the job was failed because the CPU queue never let the solver start: within its allowance
+        it did not (the job goes back to the farm's queue: retry), or the queue command itself ended first
+        (a broken cpu_lock_command: not retried, the reason names it with its last words)."""
+        if marker and not running.turn_timed_out and not running.turn_started and not running.killed:
+            name = os.path.basename(self.cpu_lock_command[0]) if self.cpu_lock_command else "?"
+            reason = (
+                f"this machine's CPU queue command ({name}) exited with {code} before the solver started: "
+                + " | ".join(last[-3:])
+            )[:300]
+            await self._send(
+                ctl, {"type": "fail", "job": job, "lease": lease, "retry": False, "reason": reason}
+            )
+            return True
+        if not running.turn_timed_out:
+            return False
+        hours = self.cpu_wait_s / 3600
+        reason = f"this machine's CPU queue did not let the job start within {hours:g} h"
+        await self._send(ctl, {"type": "fail", "job": job, "lease": lease, "retry": True, "reason": reason})
+        return True
+
+    async def _dry_run(self, job, lease, spec, work, limits, ctl):
+        """A dry-run job on the CPU slot: the solver's `--cpu --dry-run --json` (stdout is one JSON document,
+        written straight to dry_run.json; the notes on stderr are run.log, the local CPU queue's own lines
+        left out) with, if asked, the conductor edges written to a path chosen here (mesh.edges in the
+        job folder). Results go back like a run's; a solver that fails or prints no JSON fails the job, not
+        to be retried."""
+        self._check_cancelled(job)
+        if not self._fresh():
+            raise ConnectionError("the coordinator has gone quiet: not starting the solver")
+        out = work / "run" / "dry_run.json"
+        edges = work / "run" / jobs.DRY_RUN_EDGES
+        argv = jobs.build_dry_run_argv(self.solver, work / "in" / "input.json", spec, work / "run", edges)
+        cmd, marker = self._wrap(job, jobs.CPU_DEVICE, argv)
+        await self._phase(
+            ctl, job, lease, "waiting for this machine's CPU queue, then the dry run" if marker else "dry run"
+        )
+        running = await procs.start(cmd, cwd=str(work / "run"), stdout_path=str(out))
+        self.running[job] = running
+        self._status(solver_pids=sorted({*self._pids(), running.proc.pid}))
+        limit = limits["max_result_bytes"]
+        code, timed_out, last = await procs.pump(
+            running, str(work / "run.log"), lambda line: None, MAX_LOG_BYTES, limits["max_minutes"] * 60,
+            **self._turn_args(marker, ctl, job, lease, "dry run"),
+        )  # fmt: skip
+        if await self._turn_never_came(running, ctl, job, lease, marker, code, last):
+            return
+        if running.killed and not timed_out:
+            with contextlib.suppress(Exception):
+                await self._send(ctl, {"type": "stopped", "job": job, "lease": lease})
+            return
+        fail = {"type": "fail", "job": job, "lease": lease, "retry": False}
+        if timed_out:
+            reason = f"over the time limit of {limits['max_minutes']} minutes"
+            await self._send(ctl, {**fail, "reason": reason})
+            return
+        if code != 0:
+            tail = self._tail(work / "run.log", 3)
+            await self._send(ctl, {**fail, "reason": f"the dry run exited with {code}: {tail}"[:300]})
+            return
+        if out.stat().st_size > limit:
+            await self._send(ctl, {**fail, "reason": "the dry run's JSON is over this worker's size limit"})
+            return
+        try:
+            if not isinstance(json.loads(out.read_text()), dict):
+                raise ValueError("not an object")
+        except ValueError:
+            await self._send(ctl, {**fail, "reason": "the dry run did not print the expected JSON"})
+            return
+        files = {"dry_run.json": out, "run.log": work / "run.log"}
+        if edges.exists():
+            files[jobs.DRY_RUN_EDGES] = edges
+        if sum(Path(p).stat().st_size for p in files.values()) > limit:
+            await self._send(ctl, {**fail, "reason": "the results are over this worker's size limit"})
+            return
+        await self._upload(job, lease, files, ctl)
+
+    @staticmethod
+    def _tail(path, n):
+        """The last `n` non-empty lines of a text file, joined with " | " ("" if it cannot be read)."""
+        with contextlib.suppress(OSError):
+            lines = [x for x in Path(path).read_text(errors="replace").splitlines() if x.strip()]
+            return " | ".join(lines[-n:])
+        return ""
 
     async def _deliver(self, job, lease, ctl, work, keep_fields, limits):
         """A run that ended well: upload its results, or fail the job (not to be retried) when there are none
