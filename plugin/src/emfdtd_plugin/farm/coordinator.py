@@ -75,6 +75,10 @@ class Coordinator:
             self.sched.max_slowdown = float(max_slowdown)
         self.checkpoint_every_s = float(checkpoint_every_s)
         self.clock = clock
+        # the farm package as loaded now; each status reply says whether the files on disk still match
+        # (docs/lessons.md 11: a coordinator ran old code until restarted and nothing said so)
+        self.code_digest = solver_rev.code_digest
+        self._code_at_start, self._started_at = self.code_digest(), clock()
         self.data_hash = data_hash
         self.check_every = check_every
         self.retention_s = retention_s
@@ -292,6 +296,11 @@ class Coordinator:
                     "jobs": self.sched.listing(owner),
                     "devices": self.sched.device_listing(),
                     "locks": self.locks.status(self._known_locks()),
+                    "coordinator": {
+                        "started": self._started_at,
+                        "code_changed": self._code_at_start is not None
+                        and self.code_digest() != self._code_at_start,
+                    },
                 }
             if kind in ("resume", "restart"):
                 if kind == "resume":

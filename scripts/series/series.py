@@ -20,6 +20,9 @@ DIR/spec.py names (all but CONTROL, RUN_DIR, FROZEN, GATE and gate() are require
   CONTROL = {"label", "against": RUNDIR, "limit_pct"}   a run whose series crossing must match an older one
   RUN_DIR = folder of the runs (default DIR: set it to judge runs made elsewhere, as the proof does)
   GATE = False                        only for runs made before the mesh report existed (no grid check then)
+  BASELINE = RUNDIR                   a stored run of this board that shows the resonance the series varies (no
+                                      "check: no resonance in the sweep", not cut short); gate refuses without it
+  NO_BASELINE = "why"                 instead of BASELINE, for a control that varies nothing resonant (docs/lessons.md 35)
   def gate(label, report) -> None or the reason to refuse (report: scripts/mesh_compare.py's dict)
   def verdict(r) -> [lines], the last one "VERDICT: ..."; r is a Results (below)
 Exit status: 0, 3 when a step refuses (the reason is printed), 1 on a broken spec.
@@ -37,6 +40,47 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib  # noqa: E402
 from lib import Refused  # noqa: E402
+
+# the stop rule's floor, as `emfdtd-farm submit` judges it (plugin/src/emfdtd_plugin/farm/estimate.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                                "plugin", "src"))
+from emfdtd_plugin.farm import estimate as farm_estimate  # noqa: E402
+
+NO_ANTENNA = "WARNING: CHECK antenna not in the model"  # the dry run's note (docs/sanity-checks.md)
+
+
+def baseline_problem(spec):
+    """Why the spec's series may not start (docs/lessons.md 35: a laminate pair was run on a model with no
+    antenna), or None: it names BASELINE, a stored run that shows a resonance and ran to its end, or says
+    NO_BASELINE with a reason."""
+    if getattr(spec, "NO_BASELINE", None):
+        return None
+    base = getattr(spec, "BASELINE", None)
+    if not base:
+        return ("the spec names no BASELINE (a stored run that shows the resonance the series varies) and no "
+                "NO_BASELINE reason (docs/lessons.md 35)")
+    try:
+        text = lib.summary(base)
+    except OSError:
+        return "BASELINE %s has no summary.txt" % base
+    if "check: no resonance in the sweep" in text:
+        return "BASELINE %s shows no resonance in its sweep: the series would vary nothing (docs/lessons.md 35)" % base
+    if "cut short" in lib.ended(base):
+        return "BASELINE %s was cut short: %s" % (base, lib.ended(base))
+    return None
+
+
+def run_problems(spec, label, doc, max_steps):
+    """Why one run's dry run (its JSON document) refuses the gate, or []: a model with no antenna in a series
+    that varies a resonance (lesson 35), and a run whose stop rule cannot be met within max_steps (lesson 36)."""
+    out = []
+    if not getattr(spec, "NO_BASELINE", None):
+        out += ["%s: %s" % (label, n[:160]) for n in doc.get("notes", []) if NO_ANTENNA in n]
+    floor = farm_estimate.floor_steps(doc)
+    if floor is not None and floor[0] > max_steps:
+        out.append("%s cannot end by itself: its stop rule needs at least %d steps (3 periods of %g GHz), over "
+                   "max_steps %d (docs/lessons.md 36)" % (label, round(floor[0]), floor[1] / 1e9, max_steps))
+    return out
 
 FOUND = "out/antennas/bin/emfdtd_antenna"  # the Mac agent's pinned solver: its grids are the runs' grids
 
@@ -77,6 +121,9 @@ def gate(folder, solver=FOUND, trial=False):
     trial=True accepts a dirty build of the spec's commit, to try a spec before the solver is committed; such a
     gate says TRIAL and freeze and submit refuse it."""
     spec = load_spec(folder)
+    why = baseline_problem(spec)
+    if why:
+        raise Refused(why)
     if build_of(solver) != (spec.BUILD, "0") and not (trial and build_of(solver)[0] == spec.BUILD):
         raise Refused("%s reports %s, not the spec's clean %s" % (solver, build_of(solver), spec.BUILD))
     os.makedirs(lib.path(os.path.join(folder, "gate")), exist_ok=True)
@@ -94,6 +141,9 @@ def gate(folder, solver=FOUND, trial=False):
         with open(lib.path(os.path.join(folder, "gate", run["label"] + ".json")), "w") as f:
             json.dump({"grid": d["grid"], "estimate": d["estimate"], "mesh": d["mesh"], "notes": d["notes"]}, f)
         why = spec.gate(run["label"], d["mesh"]) if hasattr(spec, "gate") else None
+        extra = run_problems(spec, run["label"], d, float(settings(spec, run).get("max_steps", 1000000)))
+        if extra:
+            why = "; ".join(([why] if why else []) + extra)
         rows.append("%s grid %s%s" % (run["label"], d["grid"]["cells"], "" if why is None else "  REFUSED: " + why))
         if why is not None:
             bad.append("%s: %s" % (run["label"], why))
@@ -355,6 +405,26 @@ def selftest():
     print(broken("grid", lambda d: run(d, "a", 2.40, cells=(10, 11, 10)), "grid of a is (10, 11, 10)"))
     print(broken("control", lambda d: run(d, "ctl", 2.45), "CONTROL FAILED"))
     print(broken("gate", lambda d: os.remove(os.path.join(d, "gate", "b.json")), "changed since"))
+    # the gate's own checks (lessons 35 and 36), on planted specs and dry-run documents
+    class Spec:
+        """A spec module's stand-in."""
+
+    s = Spec()
+    assert "no BASELINE" in baseline_problem(s)
+    s.BASELINE = os.path.join(base, "old")
+    assert baseline_problem(s) is None, baseline_problem(s)
+    flat = os.path.join(base, "flat")
+    run(base, "flat", 2.40)
+    edit(os.path.join(flat, "summary.txt"), "check: no resonance in the sweep: |S11| is deepest at 2.0 GHz\n")
+    s.BASELINE = flat
+    assert "shows no resonance" in baseline_problem(s)
+    doc = {"time_step_s": 4e-14, "excitation_hz": [0.05e9, 5.45e9], "sweep_hz": [0.05e9, 5e9],
+           "notes": [NO_ANTENNA + ": part J1 stands across port 'P1'"]}
+    probs = run_problems(s, "x", doc, 1000000)
+    assert len(probs) == 2 and "antenna not in the model" in probs[0] and "1500000 steps" in probs[1], probs
+    s.NO_BASELINE = "a control with no antenna"
+    assert baseline_problem(s) is None and len(run_problems(s, "x", doc, 2000000)) == 0
+    print("gate checks ok: baseline, no antenna, cannot end")
     two = os.path.join(base, "two")
     run(two, "x", 2.30, second=2.50)
     assert lib.series_count(os.path.join(two, "x"), 2.0e9, 2.6e9) == 2 and lib.series_ghz(os.path.join(two, "x")) == 2.3

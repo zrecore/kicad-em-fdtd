@@ -8,6 +8,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 ### Changed (farm coordinator, lessons 36 and 40, 2026-12-06)
 - A farm solve without an estimate (dry runs and task jobs aside) no longer takes an idle device far slower than one it may use: it waits for the faster one when that is more than `serve --max-slowdown` times faster (default 4; 0 restores the old rule), and says why and how to avoid it (send the estimate, or pin). A busy device is now expected to free by its worker's time ceiling at the latest.
 - `submit` does not send a job whose stop rule cannot be met within `max_steps` (its dry run's floor: the pulse or three periods of the slowest signal), so it would be cut short with S11 incomplete, unless the job sets `max_steps` itself.
+- The series harness (`scripts/series/series.py gate`) asks for a baseline run that shows the resonance a series varies (or a `NO_BASELINE` reason), and refuses a run with no antenna in the model or one whose stop rule cannot be met within `max_steps`.
+- The coordinator says when its files changed after it started (it still runs the old code): `queue` and `submit` print a warning; the status reply has a `coordinator` part (additive).
 - A job whose estimate is over every worker's time ceiling is no longer kept off the farm when it can pause at a checkpoint: it runs to the ceiling and pauses, and its reason says so. Send long jobs with their estimate; `--no-estimate` is no longer needed for them.
 
 ### Added (part tolerance and farm CPU work, 2026-12-05)

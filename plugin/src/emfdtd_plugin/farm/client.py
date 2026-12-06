@@ -74,8 +74,13 @@ async def submit(bundle, host, port, spec, snapshot_path, label="", group=None, 
 
 
 async def status(bundle, host, port):
+    """The coordinator's status: your jobs, the devices, the locks and (from a coordinator new enough to say)
+    whether its code changed since it started; an older coordinator gives {} there."""
     reply = await _ask(bundle, host, port, {"type": "status"})
-    return {"jobs": reply["jobs"], "devices": reply["devices"], "locks": reply.get("locks", [])}
+    return {
+        "jobs": reply["jobs"], "devices": reply["devices"], "locks": reply.get("locks", []),
+        "coordinator": reply.get("coordinator") if isinstance(reply.get("coordinator"), dict) else {},
+    }  # fmt: skip
 
 
 async def lock(bundle, host, port, name, label, max_minutes, cmd, say=print):

@@ -48,7 +48,10 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     the run's state), never on the launcher. 
 11. **A long-lived service ran old code.** The coordinator rejected a field the new client sent until it was
     restarted. *Rule:* after a protocol or schema change, restart the long-lived processes (when idle) and test
-    one real submit. 
+    one real submit. *Enforced (2026-12-06):* the coordinator takes a digest of its farm package at start and says
+    in every status reply whether the files on disk still match; `queue` and `submit` warn when they do not
+    (`solver_rev.code_digest`, `plugin/tests/features/farm_coordinator_code.feature`). Not covered: an agent run
+    from a checkout ("agent source") that is older than its files; a bundle agent is judged by its revision.
 12. **A blanket `git add -A` committed another agent's unfinished work (2026-11-27).** A subagent had written, but not
     compiled, a GPU memory counter in the working tree; my docs commit carried it into main and CI failed at the format
     check. *Rule:* while any agent works in the tree, stage by path (`git add docs/trust.md`), and read `git status`
@@ -173,7 +176,9 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     modelled and it stood open, among them the 0 ohm link and both 1 pF capacitors of the antenna feed. *Rule:* before a series varies a quantity, one run
     (or a stored one) must show the effect it varies (here a resonance); a part the model leaves open is said, not silent. *Enforced:* `WARNING: CHECK
     antenna not in the model` before a run and `check: no resonance in the sweep` after it (docs/sanity-checks.md; scenarios, 4 of 4 mutations caught,
-    replayed on 1715 stored runs); the snapshot reader drops openings that are not pads (scenario). Not yet: the series harness does not ask for the baseline run.
+    replayed on 1715 stored runs); the snapshot reader drops openings that are not pads (scenario). Since 2026-12-06 the series harness's gate
+    refuses a spec without `BASELINE` (a stored run that shows a resonance and ran to its end) or a `NO_BASELINE` reason, and a run whose dry run
+    says the antenna is not in the model (`scripts/series/series.py`, `baseline_problem` and `run_problems`, planted cases in its selftest).
 36. **Three runs that could not finish, found after six hours of farm time (2026-12-05).** A low-band control moved
     the sweep's bottom from 0.5 to 0.05 GHz on a fine mesh. The stop rule judges the decay over three periods of the
     slowest signal (here 0.025 GHz: 120 ns, 3 M steps at 0.04 ps), so with the 1 M step limit every run was cut
@@ -207,8 +212,9 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     *Rule:* a check that searches for the case where it passes checks nothing; take the plane, layer or index from
     the object under test (the edges file's `#layer` line), and print it beside the verdict; a "connected" test is a
     flood fill from the pad, not "touches some conductor". When a check's count differs from the solver's, find out
-    why before reading its verdict. *Enforced:* `out/lumped-box-20261205-163328/strips_live.py` reads the plane from
-    `#layer` and prints it; habit otherwise.
+    why before reading its verdict. *Enforced:* since 1729a93 the voxelizer itself tests each part strip by a flood
+    fill on the part's own plane and says how many were left out (`CHECK part strips`,
+    `tests/cpu/part_strips_test.cpp`); for other scratch checks, habit.
 39. **`std::polar` with a negative magnitude, and a test that solved once per check (2026-12-05).** The part-tolerance
     estimate summed the source's phasor as `std::polar(weight * v, angle)`; the pulse `v` is negative half the time,
     `std::polar` needs a magnitude of zero or more, and libc++ returns NaN for a negative one, so every estimate was

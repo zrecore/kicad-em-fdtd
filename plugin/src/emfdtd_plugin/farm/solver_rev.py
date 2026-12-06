@@ -11,6 +11,7 @@ Policy: a farm solver must be current and not dirty; a local development binary 
 dirty (uncommitted edits are what is being tested there).
 """
 
+import hashlib
 import re
 import subprocess
 from pathlib import Path
@@ -256,6 +257,32 @@ def judge_agents(devices, latest, run=run_git, repo="."):
                     f"package ({latest[:12]}): update it"
                 )
     return warnings
+
+
+def code_digest(folder=None) -> Optional[str]:
+    """sha256 (hex) of a package's Python files, names and contents in name order (default: the farm package):
+    what a long-lived process loaded at start, to compare with the files on disk later (docs/lessons.md 11).
+    It sees an edit, a pull and a dirty tree alike, which a commit hash does not. None when unreadable."""
+    folder = Path(folder) if folder else Path(__file__).resolve().parent
+    h = hashlib.sha256()
+    try:
+        for p in sorted(folder.glob("*.py")):
+            h.update(p.name.encode() + b"\0" + p.read_bytes() + b"\0")
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def coordinator_warning(reply) -> str:
+    """The warning `queue` and `submit` print when a status reply says the coordinator's files changed after
+    it started (it still runs the code it loaded then), or ""."""
+    info = (reply or {}).get("coordinator") or {}
+    if info.get("code_changed") is not True:
+        return ""
+    return (
+        "warning: the coordinator runs older code than its files on disk (they changed after it started): "
+        "restart it when nothing runs, or new clients and fixes do not reach it (docs/lessons.md 11)"
+    )
 
 
 def agent_label(rev: Optional[str], dirty) -> str:

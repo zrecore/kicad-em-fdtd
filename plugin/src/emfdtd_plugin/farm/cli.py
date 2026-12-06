@@ -508,9 +508,13 @@ def _solver_gate(bundle, host, port, args):
     if latest is None:
         return 0, None
     try:
-        devices = _run(client.status(bundle, host, port))["devices"]
+        st = _run(client.status(bundle, host, port))
+        devices = st["devices"]
     except (client.ClientError, OSError, KeyError):
         return 0, None  # the submit itself reports a farm that cannot be reached
+    stale = solver_rev.coordinator_warning(st)
+    if stale:
+        print(stale, file=sys.stderr)
     pin = getattr(args, "device", None)
     allow = args.allow_old_solver
     cpu = bool(getattr(args, "cpu", False) or getattr(args, "dry_run", False))
@@ -1034,6 +1038,9 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
         bundle = pki.load_identity("worker")  # a worker-only machine may queue for its own CPU too
     if cmd == "queue":
         st = _run(client.status(bundle, host, port))
+        stale = solver_rev.coordinator_warning(st)
+        if stale:
+            print(stale, file=sys.stderr)
         if args.json:
             say(json.dumps(st))
             return 0
