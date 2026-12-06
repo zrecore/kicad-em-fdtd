@@ -345,6 +345,18 @@ def _messy(pk):
     pk.index_before = (repo / ".git" / "index").read_bytes()
 
 
+@given("it ignores a file that the exclude list also names")
+def _ignored_and_excluded(pk):
+    (pk.repo / ".gitignore").write_text(".claude/settings.local.json\n")
+    (pk.repo / ".claude").mkdir(exist_ok=True)
+    (pk.repo / ".claude" / "settings.local.json").write_text("{}\n")
+
+
+@then("the archive does not hold the ignored file")
+def _not_held(pk):
+    assert ".claude/settings.local.json" not in archive_names(pk.archive)
+
+
 @when("its source is packed")
 def _pack(pk):
     pk.archive = pk.tmp / "source.tar.gz"

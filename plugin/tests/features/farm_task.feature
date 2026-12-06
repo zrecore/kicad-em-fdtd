@@ -51,6 +51,13 @@ Feature: Task jobs: commands from the submitter's source tree on a worker's CPU 
     And the checkout's own index and status are unchanged
     And the excluded and nested paths are listed as not sent
 
+  Scenario: An excluded path that git already ignores does not stop the packing
+    # found live on 2026-12-06: git refuses an exclude pathspec that names an ignored file ("Use -f")
+    Given a local git checkout with a commit
+    And it ignores a file that the exclude list also names
+    When its source is packed
+    Then the archive does not hold the ignored file
+
   Scenario: A clean checkout sends HEAD with the empty patch hash, and an edit changes both hashes
     Given a local git checkout with a commit
     When its source is packed

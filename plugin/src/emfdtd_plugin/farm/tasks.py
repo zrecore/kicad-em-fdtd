@@ -107,6 +107,21 @@ def is_excluded(path, patterns):
     return False
 
 
+def _not_ignored(patterns, repo, env):
+    """The patterns git does not already ignore: an exclude pathspec that names an ignored file makes
+    `git add` refuse ("Use -f"), and an ignored path is never added anyway. Globs are kept as they are."""
+    out = []
+    for p in patterns:
+        if any(c in p for c in "*?["):
+            out.append(p)
+            continue
+        r = subprocess.run(["git", "check-ignore", "-q", "--", p.rstrip("/")], cwd=str(repo), env=env,
+                           capture_output=True)  # fmt: skip
+        if r.returncode != 0:  # 0: ignored; 1: not ignored (or not there)
+            out.append(p)
+    return out
+
+
 def _pathspec(patterns):
     """The exclude list as git pathspecs for `git add`, so an excluded folder is never even read."""
     out = []
@@ -165,7 +180,7 @@ def pack_source(repo, dest, patterns=None, max_file_bytes=MAX_FILE_BYTES, max_to
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
         _git(["read-tree", "HEAD"], repo, env)
         excluded, nested = _check_sizes(repo, env, patterns, max_file_bytes)
-        _git(["add", "-A", "--", ".", *_pathspec(patterns + nested)], repo, env)
+        _git(["add", "-A", "--", ".", *_pathspec(_not_ignored(patterns + nested, repo, env))], repo, env)
         excluded += nested
         drop = []
         for line in _split_z(_git(["ls-files", "-s", "-z"], repo, env)):
