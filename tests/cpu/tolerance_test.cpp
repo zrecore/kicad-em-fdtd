@@ -170,9 +170,12 @@ SCENARIO("The sanity check names every fitted part's tolerance and warns when it
   }
   WHEN("only one line per kind is shown") {
     const auto notes = board::partToleranceNotes(s, sel, 2.44e9, rules(), 0.05, 50, 10, 1);
-    THEN("the rest are counted in a last line") {
-      REQUIRE(notes.size() == 2);
-      REQUIRE(has(notes.back(), "2 more"));
+    THEN("the two warnings (R1, C1) are shown although the limit is one, and only R2 is counted in a last "
+         "line") {
+      REQUIRE(notes.size() == 3);
+      REQUIRE(notes[0].rfind("WARNING: ", 0) == 0);
+      REQUIRE(notes[1].rfind("WARNING: ", 0) == 0);
+      REQUIRE(has(notes.back(), "1 more"));
     }
   }
   WHEN("C1 is left out of the model by the selection") {
@@ -288,9 +291,13 @@ SCENARIO("A 0 ohm part says how large its unmodelled series inductance may be an
   }
   WHEN("only one line per kind is shown") {
     const auto notes = board::partToleranceNotes(s, board::Selection{}, 2.45e9, rules(), 0.05, 50, 10, 1);
-    THEN("a 0 ohm warning is the line shown, not one of those counted") {
-      REQUIRE(notes.size() == 2);
+    THEN("every warning is shown although the limit is one: R7, R8 (0 ohm) and C1 (1 pF +-0.5 pF, 65 ohm), a "
+         "0 "
+         "ohm one first, and none is folded into a 'more' line") {
+      REQUIRE(notes.size() == 3);
       REQUIRE(has(notes.front(), " 0 ohm "));
+      for (const auto& n : notes)
+        REQUIRE(n.rfind("WARNING: ", 0) == 0);
     }
   }
   WHEN("the notes are made at 100 MHz, where 0.7 nH is 0.44 ohm, far below 50 / 10 = 5 ohm") {
@@ -383,6 +390,41 @@ SCENARIO("A 0 ohm part says how large its unmodelled series inductance may be an
       REQUIRE(has(r7, "gives no range"));
       REQUIRE(!has(r7, "ohm of reactance"));
       REQUIRE(r7.rfind("WARNING", 0) != 0);
+    }
+  }
+}
+
+SCENARIO("A warning is never folded into the line that counts the parts not shown") {
+  // three 0402 0 ohm links: each a warning at 2.45 GHz (0 to 10.8 ohm, within 50 / 10 to 50 x 10), sorted
+  // first (their tolerance has no bound); a 47 ohm resistor at the default +-5 %: a warning too (5 % at the 5
+  // % threshold, 47 ohm near 50); a 100 nF capacitor, 0.65 ohm at 2.45 GHz: far from the port, no warning
+  board::Snapshot s;
+  s.components = {part("R1", "0R"), part("R2", "0R"), part("R3", "0R"), part("R9", "47R"),
+                  part("C9", "100nF")};
+  auto warnings = [](const std::vector<std::string>& notes) {
+    return std::count_if(notes.begin(), notes.end(),
+                         [](const std::string& n) { return n.rfind("WARNING: ", 0) == 0; });
+  };
+  WHEN("three lines per kind are shown (the setting's limit), at 2.45 GHz, port 50 ohm, factor 10, warning "
+       "at 5 %") {
+    const auto notes = board::partToleranceNotes(s, board::Selection{}, 2.45e9, rules(), 0.05, 50, 10, 3);
+    THEN("all four warnings are shown, the resistor's among them, and the 'more' line counts only C9 (1 "
+         "part)") {
+      REQUIRE(warnings(notes) == 4);
+      REQUIRE(std::any_of(notes.begin(), notes.end(), [](const std::string& n) {
+        return n.rfind("WARNING: CHECK part tolerance: R9 ", 0) == 0;
+      }));
+      REQUIRE(notes.size() == 5);
+      REQUIRE(has(notes.back(), "1 more part(s) not shown"));
+    }
+  }
+  WHEN("every line is shown (limit 0)") {
+    const auto notes = board::partToleranceNotes(s, board::Selection{}, 2.45e9, rules(), 0.05, 50, 10, 0);
+    THEN("all five parts have a line and nothing is counted as not shown") {
+      REQUIRE(notes.size() == 5);
+      REQUIRE(warnings(notes) == 4);
+      REQUIRE(
+          std::none_of(notes.begin(), notes.end(), [](const std::string& n) { return has(n, "not shown"); }));
     }
   }
 }

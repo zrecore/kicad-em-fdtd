@@ -295,15 +295,21 @@ std::vector<std::string> partToleranceNotes(const Snapshot& s, const Selection& 
     lines.emplace_back(near ? t.relative : t.relative * 1e-6, std::move(line)); // near the port's first
   }
   std::ranges::stable_sort(lines, [](const auto& a, const auto& b) { return a.first > b.first; });
+  // `shown` lines per kind, but a WARNING is never folded into the count: a 0 ohm part near the port sorts
+  // first (its tolerance has no bound), so three such links would otherwise push a real warning, a 5 %
+  // resistor next to the port say, into "N more" (docs/lessons.md 42). Warnings take slots like any line; the
+  // rest fill what is left, in the sorted order.
   std::vector<std::string> out;
-  for (std::size_t i = 0; i < lines.size(); ++i) {
-    if (shown > 0 && i == shown) {
-      out.push_back("CHECK part tolerance: " + std::to_string(lines.size() - shown) +
-                    " more part(s) not shown (check_lines_per_kind)");
-      break;
-    }
-    out.push_back(lines[i].second);
+  std::size_t hidden = 0;
+  for (const auto& [key, text] : lines) {
+    if (text.starts_with("WARNING: ") || shown == 0 || out.size() < shown)
+      out.push_back(text);
+    else
+      ++hidden;
   }
+  if (hidden > 0)
+    out.push_back("CHECK part tolerance: " + std::to_string(hidden) +
+                  " more part(s) not shown (check_lines_per_kind; warnings are always shown)");
   return out;
 }
 

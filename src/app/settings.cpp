@@ -357,7 +357,7 @@ void Settings::build() {
       "How many lines of each kind of check the notes show, the most important first; the last one counts "
       "the "
       "rest. 0 shows all (long on a real board: 140 to 190 bridges on the TI board). Every bridge is in the "
-      "run's mesh.json whatever this is.",
+      "run's mesh.json whatever this is. A part-tolerance warning is always shown.",
       "Mesh", "lines", Tier::Expert, 0, 100000, {"continuity", "check", "lines", "list", "more"});
   num("part_tolerance_warn_percent", "Sanity checks: part tolerance to warn at",
       "A fitted R, L or C whose tolerance (from its Tolerance field, its value, or an assumed default from "
