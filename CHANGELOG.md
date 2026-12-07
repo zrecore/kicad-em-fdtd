@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (fab-output check, 2026-12-07)
+- `scripts/gerber/fab_check.py`: the files sent to the board maker against the simulated snapshot, before ordering: copper per layer (a FAIL names where it differs), vias against drill holes, notes on two-pad parts (a link not drawn, a broken net tie, copper across a part's gap) and on the stack, and the board thickness to order; `export` makes the files from a refilled copy first. Unreadable or mismatched input is NOT DONE, never a pass. Scenarios in `scripts/gerber/fab_check_selftest.py`; `docs/sanity-checks.md`, "Before ordering".
+- `scripts/bdd_check.py` works on Windows: it named files with `\` there, so no file matched its baseline and every bare test was reported as new (seen in a farm task job on the Windows PC, 2026-12-07); it also reads files as UTF-8 rather than the system code page.
+- CI installs NumPy (2.0.2, BSD-3-Clause; dev only, not shipped) and runs the Gerber tools' scenarios (`scripts/gerber/selftest.py`, `fab_check_selftest.py`), which before ran only locally.
+
 ### Changed (farm coordinator, lessons 36 and 40, 2026-12-06)
 - A farm solve without an estimate (dry runs and task jobs aside) no longer takes an idle device far slower than one it may use: it waits for the faster one when that is more than `serve --max-slowdown` times faster (default 4; 0 restores the old rule), and says why and how to avoid it (send the estimate, or pin). A busy device is now expected to free by its worker's time ceiling at the latest.
 - `submit` does not send a job whose stop rule cannot be met within `max_steps` (its dry run's floor: the pulse or three periods of the slowest signal), so it would be cut short with S11 incomplete, unless the job sets `max_steps` itself.

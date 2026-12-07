@@ -73,3 +73,26 @@ timestamp and the copper findings equal to those of a check in place, and with f
 The lines speak of nets in the model or left out of it: the gate knows nets, not a region. A check whose worker has died, or did not start in 30 s, is not waited for (on Windows a dead worker is not noticed: the 30 s and the 10 minutes apply).
 Not tested or not covered: **never started by a click in the PCB editor** (`add_check` itself was run against the live editor, on one board); a translated KiCad (`kicad-cli` answered in English with the language set to German, so only an invented report stands for
 it); unsaved edits (the line says so); Windows and Linux. A run on the farm asks, but the worker's summary does not record the override. A run on the command line asks nothing.
+
+## Before ordering: the fab files against the model
+`scripts/gerber/fab_check.py` (2026-12-07; promoted from a one-off check on a calibration coupon) asks whether the files sent to the board maker are the board that was simulated. Nothing else does: the checks above look at the model, and KiCad's DRC at the board, never at the Gerbers.
+
+```
+python3 scripts/gerber/fab_check.py compare SNAPSHOT.json GERBER_DIR [--json] [--res MM] [--layer NAME=FILE]
+python3 scripts/gerber/fab_check.py export BOARD.kicad_pcb OUT_DIR [--kicad-cli PATH] [--snapshot SNAPSHOT.json]
+```
+
+| Check | Verdict |
+|---|---|
+| copper, every layer of the snapshot's stack (found by the job file's `Copper,L<n>` or each file's X2 header), as the XOR of two rasters outside a 2-pixel band along every edge | FAIL with the largest differing places, in mm from the board's top-left corner |
+| each model via has a drill hole within 0.0011 mm (other holes are counted) | FAIL when one has none |
+| a two-pad part whose pads are on one net and not joined on the line between them; a net tie (pads touching) whose copper is broken; copper of a third net across the gap between a two-net part's pads (named from the model) | a note, never a FAIL: a route around, a part fitted later or a track under a part is legal |
+| the job file's dielectrics against the snapshot's; the board thickness the model assumes | a note when they differ; the thickness to order is always printed (the fab's thickness option is not in any file) |
+| a board edge of another size than the snapshot's outline, a missing copper layer, a file it cannot read | NOT DONE (exit 2), never a pass |
+
+The frame is fixed by the board edge: its bounding box against the snapshot outline's gives the translation (an auxiliary origin moves Gerbers), and Gerbers are y up. `export` works on a copy of the project files, refills the zones there (a board saved unfilled would be made unfilled), writes Gerbers without aperture macros, the job file and Excellon drills, and reports DRC's errors and unconnected items.
+
+Tested: `scripts/gerber/fab_check_selftest.py` (in `scripts/check.sh` and CI; skipped without numpy; CI installs numpy 2.0.2 on Python 3.9): 13 scenarios on synthetic boards, among them a 0.15 mm sliver caught and located within 1 mm, a 0.05 mm one not caught (the stated limit), a cut line, a via without a hole, an auxiliary origin, a wrong board size and a missing layer (NOT DONE), the part notes (and none for a track of the part's own net entering its gap), a stack mismatch, and a four-layer board with a fault on one inner layer only. On a real two-layer coupon: its snapshot against its Gerbers 0 differing pixels and 321 of 321 vias; against the Gerbers of the coupon's previous design, FAIL at exactly the two changed places and the three moved vias. On a real four-layer board through `export` (layers under imported names, blind-via drill pairs): all vias found and the stacks equal, and every layer FAILed: the snapshot had been exported from an editor whose pours stopped 0.5 mm from the board edge, while a refill of the saved board stops them at 0.3 mm, and left a 0.9 x 0.16 mm strip in its RF match out. A stale fill in a model is exactly what this check is for: re-export the snapshot after a refill.
+
+What it does not do: copper narrower than about 0.1 mm at the default 0.02 mm pixel can hide in the edge band (`--res` finer for finer features); it compares the snapshot, not the run (solver-side options such as `--geom`, `--part` and `--nets` are not in a snapshot); via pads are left out of the copper comparison (an inner layer may drop unconnected ones; the holes are checked instead); masks, silkscreen and paste are not compared; it is a script, not yet shown in the plugin.
+
