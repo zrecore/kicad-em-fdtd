@@ -217,6 +217,11 @@ class Worker:
             "pid": os.getpid(), "started": time.time(), "updated": time.time(), "connected": False,
             "coordinator": f"{host}:{port}", "job": None, "device": None, "last_error": None,
             "solver_pids": [],
+            # agent start's token, echoed so the agent knows this is the worker it started even when the
+            # process it launched is a launcher (agent.TOKEN_ENV); taken out of the environment, so no solver
+            # or task job inherits it
+            "token": os.environ.pop("EMFDTD_AGENT_TOKEN", None),
+            "python": sys.executable,  # the interpreter this worker (and a task job's python3) runs on
         }  # fmt: skip
         self.caps = {**policy.DEFAULT_LIMITS, **(caps or {})}
         self.bad_devices = set()  # devices the last pre-job check did not find

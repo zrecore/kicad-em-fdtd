@@ -269,21 +269,30 @@ shape, which the agent window uses.
 
 | Command | What it does |
 |---|---|
-| `agent configure --solver PATH --device NAME [--device ...] (--no-lock \| --lock-command "CMD" \| --turn-from-coordinator) [--max-minutes N --max-steps N --max-input-mb N --max-tier T --watchdog S --work DIR --log FILE]` | Validate and save the worker's settings in `agent.json` in the farm folder (private to you; no keys or tokens in it). Exactly one turn mode; the solver must exist. `--lock-command` takes one quoted string. |
+| `agent configure --solver PATH --device NAME [--device ...] (--no-lock \| --lock-command "CMD" \| --turn-from-coordinator) [--max-minutes N --max-steps N --max-input-mb N --max-tier T --watchdog S --work DIR --log FILE --python PATH]` | Validate and save the worker's settings in `agent.json` in the farm folder (private to you; no keys or tokens in it). Exactly one turn mode; the solver must exist. `--lock-command` takes one quoted string. |
 | `agent configure --show [--json]` / `--json-in [--json]` | Print the saved settings / replace them from a JSON object on stdin (same checks). |
 | `agent doctor [--json]` | Run every check (below), each with a one-line fix. Exit 0 only if all pass. |
 | `agent start` | Run the doctor, then start `worker --from-agent` detached from the terminal, logging to `agent.log` (rotated at 10 MB at each start). Refuses to start a second copy and says why it cannot start. |
-| `agent stop [--timeout S]` | Polite stop (SIGTERM; `taskkill /T` on Windows), wait, then kill the whole process tree; a running solver is ended too. |
+| `agent stop [--timeout S]` | Polite stop (SIGTERM to the worker itself; on Windows a stop file the worker watches), wait for the worker and the process `agent start` launched, then kill the whole process tree; a running solver is ended too. |
 | `agent restart` | Stop, then start. |
-| `agent status [--json]` | Running or not, pid, uptime, connected to the coordinator, the current job and its phase. |
+| `agent status [--json]` | Running or not, the worker's pid (and the launcher's, when it is another process), the Python it runs on, uptime, connected to the coordinator, the current job and its phase. |
 | `agent logs [-n N] [--follow]` | The last N lines of the log (default 50), optionally following. |
 | `agent autostart on\|off\|status [--json]` | Start the agent when you log in: a launchd user agent (macOS), a systemd user unit (Linux) or a Task Scheduler task at logon (Windows). **Off unless you turn it on**, `on` needs a saved configuration, `off` removes only what `on` installed. |
 | `setup [--yes] [flags]` | Walk a new machine through: check Python, turn the worker role on, enroll (invitation address, fingerprint, one-time code, coordinator address), record the GPUs (one GPU call, explained first), save the settings, run the doctor, offer to start. With `--yes` and the flags it never asks and says which flag is missing. |
 
 The agent knows it is ours by a small `agent.status.json` the worker rewrites every 10 seconds (pid, connected, job, phase,
-solver pids), so a pid that was recycled by an unrelated program is never mistaken for it and never killed.
+solver pids, the token below), so a pid that was recycled by an unrelated program is never mistaken for it and never killed.
+`agent start` gives the worker a random token (in its environment, which the worker clears so no solver or task job
+inherits it) and the worker writes it back: that, not a pid, says which worker this agent started. The process `agent start`
+launches is not always the worker: a Windows venv's `python.exe` is a launcher that runs the real Python as a child (a shell
+script that runs Python without `exec` does the same), so the two pids differ. `agent.pid` keeps both (`pid`, the launched
+one; `worker_pid`); `agent status` shows the worker's and names the launcher's apart; `agent stop` signals the worker itself
+(a launcher may not pass a signal on) and waits for both. Before 2026-12-07 the agent matched by pid only: through such a
+launcher `start` waited its full 10 s, `status` said "not connected" while the worker was connected, and on macOS and Linux
+`stop` killed the launcher and left the worker running.
 
-**Doctor checks** (stable ids, in this order): `tls13` (this Python has TLS 1.3), `role` (the worker role is on),
+**Doctor checks** (stable ids, in this order): `tls13` (this Python has TLS 1.3), `python` (the agent's Python, when one is
+configured: it runs, is 3.9 or newer and has TLS 1.3; otherwise it passes naming this Python), `role` (the worker role is on),
 `identity` (enrolled; the certificate is not expired when `openssl` can tell), `coordinator` (an address is stored and the TCP
 port answers), `certificate` (the TLS handshake completes and the coordinator takes our certificate: "rejected" otherwise),
 `solver` (`--version` runs; not a GPU call), `settings` (`--list-settings` lists settings), `devices` (the GPUs to offer were
@@ -291,19 +300,49 @@ recorded with `devices --save` and the configured names match them), `workdir` (
 (saved and valid).
 
 **JSON shapes.**
-`agent status --json` (`cpu_slot` added 2026-12-05: whether this worker offers its CPU, "CPU jobs"): `{"running": bool, "pid": int|null, "started": epoch|null, "uptime_s": float|null,
+`agent status --json` (`cpu_slot` added 2026-12-05: whether this worker offers its CPU, "CPU jobs"; `launcher_pid` and
+`python` added 2026-12-07): `{"running": bool, "pid": int|null, "started": epoch|null, "uptime_s": float|null,
 "connected": bool, "coordinator": "host:port"|null, "job": {"id", "label", "phase", "percent"}|null, "device": str|null,
-"last_error": str|null, "log": path, "cpu_slot": bool}`.
+"last_error": str|null, "log": path, "cpu_slot": bool, "launcher_pid": int|null, "python": path|null}` (`pid` is the
+worker's own; `launcher_pid` the process `agent start` launched when it is another one, else null; `python` the interpreter
+the worker runs on, null when nothing runs).
 `agent doctor --json`: `{"ok": bool, "checks": [{"id", "title", "ok", "detail", "fix"}]}`.
 `agent configure --show --json`: `{"solver", "devices": [..], "turn": {"mode": "lock"|"coordinator"|"none", "lock_command": [..]},
 "max_minutes", "max_steps", "max_input_mb", "max_tier", "watchdog", "work", "log"}` (unset limits are null), plus
 `"cpu_slot": true, "cpu_lock_command": [..]` only when the CPU slot is on ("CPU jobs" below), and
 `"task_jobs": true, "task_commands": [..], "task_capabilities": [..], "task_wrapper": [..], "task_env": {..}` only
-when task jobs are on ("Task jobs" below).
+when task jobs are on ("Task jobs" below), and `"python": path` only when the agent's Python is set (below).
 `agent stop --json`: `{"was_running": bool, "stopped": bool, "forced": bool}`.
 `agent autostart status --json`: `{"enabled": bool, "mechanism": "launchd"|"systemd"|"schtasks", "detail": str}`.
 **Exit codes:** 0 success; 1 an expected failure (the message goes to stderr, or with `--json` to stdout as `{"error": "..."}`;
 `doctor` prints its report and exits 1 when a check fails); 2 flags the command line could not parse.
+
+**The agent's Python.** The worker runs on the Python named by `python` in `agent.json` (`agent configure --python PATH`;
+`--python ""` clears it; a `configure` without the flag keeps it, and the agent window keeps it through a Save). Unset, it
+runs on the Python that runs `agent start`, as before. Only this setting decides the worker's Python: the launcher's
+(`EMFDTD_PYTHON`, the one `emfdtd-farm` finds) and the window's only run the command, and `autostart` runs the same
+`agent start`, so the setting holds however the agent is started. A configured Python that is missing, older than 3.9 or
+without TLS 1.3 fails the `python` check, and `agent start` refuses with the fix; there is no silent fallback.
+Why set it: a task job's `python3` is the worker's own Python, so the packages task jobs need must be installed in it
+(this repository's Gerber tools need numpy). Many Pythons refuse that: a uv-managed Python, Homebrew's and most Linux
+distributions' mark themselves externally managed (PEP 668), and `pip install` stops with `externally-managed-environment`.
+Do not override that with `--break-system-packages` (an update of that Python drops what you added, and you change a Python
+other programs rely on); give the agent a virtual environment of its own instead:
+
+```
+python3 -m venv ~/emfdtd-agent-venv                         # macOS, Linux (from a Python 3.9+ with TLS 1.3)
+~/emfdtd-agent-venv/bin/python -m pip install numpy
+emfdtd-farm agent configure ... --python ~/emfdtd-agent-venv/bin/python
+emfdtd-farm agent restart
+
+py -3.13 -m venv C:\farm\agent-venv                          # Windows (or: uv venv --python <that python> C:\farm\agent-venv)
+C:\farm\agent-venv\Scripts\python.exe -m pip install numpy    # (uv: uv pip install --python <the venv's python> numpy)
+emfdtd-farm agent configure ... --python C:\farm\agent-venv\Scripts\python.exe
+emfdtd-farm agent restart
+```
+
+The farm itself needs nothing outside the standard library, so a venv needs only what your task jobs import. An agent bundle
+older than this setting refuses an `agent.json` that has it: update the bundle first, then set it.
 
 Not tested on Windows from here: the detached start (`DETACHED_PROCESS`), `taskkill`/`tasklist`/PowerShell process lookups,
 `schtasks` and the file ACLs are written to the documented Windows commands and unit-tested by their exact text, but have not
@@ -520,7 +559,8 @@ emfdtd-farm task --list-files [--source DIR] [--exclude PATH ...]      # what wo
 
 Everything after `--` is one command, options and all; `--step` adds one more before it (split into words as a POSIX
 shell would, never run by one). Commands run in order in the top folder of the tree and the job stops at the first
-that fails (at most 8). `python3` and `python` are always the worker's own Python (the agent's: 3.9 or later; a PATH
+that fails (at most 8). `python3` and `python` are always the worker's own Python (the agent's: `python` in `agent.json` when set, see "The agent's
+Python"; 3.9 or later; a PATH
 `python3` may be missing on Windows or a stub on macOS). With `--wait` the command waits, saves the results in
 `DEST/JOB/` and exits with the commands' own exit status (1 for a job that failed or was cancelled). A build and its
 tests, for example, on the PC:

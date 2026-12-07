@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+import secrets
 import shlex
 import shutil
 import signal
@@ -50,9 +51,14 @@ CONFIG_KEYS = (
     "task_capabilities",
     "task_wrapper",
     "task_env",
+    # the Python the worker runs on (docs/farm.md, "The agent's Python"); unset: the one running
+    # `agent start`.
+    # Task jobs' python3 is this Python, so the packages they need are installed here (a venv, say).
+    "python",
 )
 CHECK_TITLES = {
     "tls13": "Python has TLS 1.3",
+    "python": "The agent's Python runs and has TLS 1.3",
     "role": "The worker role is on",
     "identity": "This machine is enrolled as a worker",
     "coordinator": "The coordinator is reachable",
@@ -169,6 +175,7 @@ def validate(cfg):
             raise AgentError(f"{key} must be a path")
     cpu = _cpu_settings(cfg)
     task = _task_settings(cfg, bool(cpu))
+    py = _python_setting(cfg)
     return {
         "solver": str(Path(solver)),
         "devices": list(devices),
@@ -182,7 +189,23 @@ def validate(cfg):
         "log": cfg.get("log"),
         **cpu,
         **task,
+        **(
+            {"python": py} if py else {}
+        ),  # left out when unset: an older configuration reads exactly as before
     }
+
+
+def _python_setting(cfg):
+    """agent.json's `python` (the worker's interpreter), or None when unset. AgentError when it is not a path
+    or names no file."""
+    py = cfg.get("python")
+    if py is not None and not (isinstance(py, str) and py):
+        raise AgentError("python must be the path of a Python program")
+    if py and not Path(py).is_file():
+        raise AgentError(
+            f"the Python {py} does not exist (python in agent.json, or agent configure --python)"
+        )
+    return py or None
 
 
 def _task_settings(cfg, cpu_slot):
@@ -272,9 +295,13 @@ def config_from_args(args):
         saved_env = (load() or {}).get("task_env")  # no flag sets it: kept from agent.json, not dropped
         if task["task_jobs"] and isinstance(saved_env, dict) and saved_env:
             task["task_env"] = saved_env
+    py = getattr(args, "python", None)
+    if py is None:  # no flag: the saved choice is kept, as task_env is ("" clears it)
+        py = (load() or {}).get("python")
     return {
         **cpu,
         **task,
+        **({"python": py} if py else {}),
         "solver": args.solver,
         "devices": args.device,
         "turn": turn,
@@ -334,16 +361,43 @@ def cmdline(pid):
     return out.strip() if code == 0 and out.strip() else None
 
 
-def _is_ours(pid, state):
-    """Is this live pid our agent, and not an unrelated process that was given a recycled pid? A worker proves
-    itself by writing the status file with its own pid; a hung one (stale file) is recognised by its
-    command."""
-    if not pid_alive(pid):
+# start() hands the worker a token in this variable; the worker writes it back into its status file. That, and
+# not a pid, says which worker this agent started: the process start() launches may be a launcher whose child
+# is the worker (a Windows venv's python.exe is one), so the two pids differ.
+TOKEN_ENV = "EMFDTD_AGENT_TOKEN"
+
+
+def _matches(info, state):
+    """Is the status file the one written by the worker the pid file's start launched? By its token; a pid
+    file without one (written by an older agent) matches by pid."""
+    if not (info and state):
         return False
-    if state and state.get("pid") == pid and time.time() - state.get("updated", 0) < STATUS_FRESH_S:
+    token = info.get("token")
+    return state.get("token") == token if token else state.get("pid") == info.get("pid")
+
+
+def _pids(info, state):
+    """(launched pid, worker pid) of the agent the pid file names; equal unless its Python is a launcher."""
+    launched = info.get("pid")
+    worker = state.get("pid") if _matches(info, state) else info.get("worker_pid")
+    return launched, worker if isinstance(worker, int) else launched
+
+
+def _is_ours(info, state):
+    """Is the agent the pid file names alive, and not an unrelated process given a recycled pid? A worker
+    proves itself by a fresh status file with its token; a hung one (stale file) is recognised by its
+    command."""
+    launched, worker = _pids(info, state)
+    alive = [p for p in dict.fromkeys((worker, launched)) if pid_alive(p)]
+    if not alive:
+        return False
+    if _matches(info, state) and time.time() - state.get("updated", 0) < STATUS_FRESH_S:
         return True
-    line = cmdline(pid)
-    return bool(line and "emfdtd_farm.py" in line and "--from-agent" in line)
+    for pid in alive:
+        line = cmdline(pid)
+        if line and "emfdtd_farm.py" in line and "--from-agent" in line:
+            return True
+    return False
 
 
 def _coordinator_address():
@@ -356,14 +410,18 @@ def status():
     cfg = load()
     info = _read_json(pid_file()) or {}
     state = _read_json(status_file())
-    pid = info.get("pid")
-    running = _is_ours(pid, state)
-    mine = state if running and state and state.get("pid") == pid else None
+    running = _is_ours(info, state)
+    mine = state if running and _matches(info, state) else None
+    launched, worker = _pids(info, state)
     started = (mine or {}).get("started") or info.get("started") if running else None
     fresh = bool(mine and time.time() - mine.get("updated", 0) < STATUS_FRESH_S)
     return {
         "running": running,
-        "pid": pid if running else None,
+        "pid": worker if running else None,  # the worker's own pid (its status file's)
+        # the process agent start launched, when it is not the worker (a launcher such as a Windows venv's
+        # python.exe): stopping ends both
+        "launcher_pid": launched if running and launched != worker else None,
+        "python": (mine or {}).get("python"),  # the interpreter the worker runs on
         "started": started,
         "uptime_s": round(time.time() - started, 1) if started else None,
         "connected": bool(fresh and mine.get("connected")),
@@ -403,8 +461,9 @@ def start(wait_s=10.0):
     log = log_path(cfg)
     log.parent.mkdir(parents=True, exist_ok=True)
     _rotate(log)
+    token = secrets.token_hex(16)
     argv = [
-        sys.executable,
+        worker_python(cfg),
         "-u",
         str(TOOL),
         "worker",
@@ -419,6 +478,7 @@ def start(wait_s=10.0):
         proc = subprocess.Popen(
             argv,
             cwd=str(config.home()),
+            env={**os.environ, TOKEN_ENV: token},
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=subprocess.STDOUT,
@@ -426,12 +486,15 @@ def start(wait_s=10.0):
             **kwargs,
         )
     _spawned[proc.pid] = proc
-    _write_json(pid_file(), {"pid": proc.pid, "started": time.time()})
+    info = {"pid": proc.pid, "token": token, "started": time.time()}
+    _write_json(pid_file(), info)
     end = time.time() + wait_s
     while time.time() < end:
         state = _read_json(status_file())
-        if state and state.get("pid") == proc.pid:
-            return status()  # it is alive and has said so; whether it is connected yet is in the status
+        if _matches(info, state):  # it is alive and has said so; whether it is connected yet is in the status
+            if state.get("pid") != proc.pid:  # launched through a launcher: remember the worker's own pid
+                _write_json(pid_file(), {**info, "worker_pid": state.get("pid")})
+            return status()
         if proc.poll() is not None:
             break
         time.sleep(0.1)
@@ -461,12 +524,13 @@ def stop(timeout=90.0):
     running solver to write a checkpoint and leave (up to about 75 s); an idle agent leaves at once."""
     info = _read_json(pid_file()) or {}
     state = _read_json(status_file())
-    pid = info.get("pid")
     solver_pids = list((state or {}).get("solver_pids") or [])
-    if not _is_ours(pid, state):
+    if not _is_ours(info, state):
         with contextlib.suppress(OSError):
             pid_file().unlink()
         return {"was_running": False, "stopped": True, "forced": False}
+    launched, worker = _pids(info, state)
+    procs = list(dict.fromkeys((worker, launched)))  # one pid, or the worker and the launcher that started it
     forced = False
     if sys.platform == "win32":
         # a plain `taskkill /T` cannot end a console-less process, so ask through a file the worker watches
@@ -474,13 +538,18 @@ def stop(timeout=90.0):
             stop_file().write_text("stop\n")
     else:
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(pid, signal.SIGTERM)  # the worker ends its solver and exits
+            # the worker itself: a launcher that does not exec would not pass the signal on, and would leave
+            # the worker running when it died
+            os.kill(worker, signal.SIGTERM)  # the worker ends its solver and exits
     end = time.time() + timeout
-    while time.time() < end and pid_alive(pid):
+    while time.time() < end and any(pid_alive(p) for p in procs):
         time.sleep(0.1)
-    if pid_alive(pid):
+    if any(pid_alive(p) for p in procs):
         forced = True
-        _kill_pids([pid], force=True)
+        # the launched process leads the group (POSIX: start_new_session) and its tree (Windows): the worker
+        # too
+        _kill_pids([launched], force=True)
+        _kill_pids([worker], force=True)
         time.sleep(0.3)
     _kill_pids(solver_pids, force=True)  # a solver left behind by a killed worker
     for p in solver_pids:
@@ -494,7 +563,7 @@ def stop(timeout=90.0):
         stop_file().unlink()
     if state:
         _write_json(status_file(), {**state, "connected": False, "job": None, "solver_pids": []})
-    return {"was_running": True, "stopped": not pid_alive(pid), "forced": forced}
+    return {"was_running": True, "stopped": not any(pid_alive(p) for p in procs), "forced": forced}
 
 
 def _tail(path, n):
@@ -617,6 +686,42 @@ def _solver_check(solver, flag):
     return _run([solver, flag], timeout=30)
 
 
+# What the agent asks a configured Python: its version, whether its ssl has TLS 1.3 (the farm has no fallback)
+PYTHON_PROBE = (
+    "import json, ssl, sys; print(json.dumps({'version': list(sys.version_info[:3]), "
+    "'tls13': bool(ssl.HAS_TLSv1_3), 'openssl': ssl.OPENSSL_VERSION, 'executable': sys.executable}))"
+)
+
+
+def worker_python(cfg):
+    """The Python the worker runs on: agent.json's `python`, else the one running this command."""
+    return (cfg or {}).get("python") or sys.executable
+
+
+def _python_check(py):
+    """The doctor's check of the configured Python (passes, naming this Python, when none is configured)."""
+    if not py:
+        return _check("python", True, f"not set: the worker runs on {sys.executable}")
+    fix = (
+        "point python at a Python 3.9 or newer whose ssl has TLS 1.3 (agent configure --python PATH), "
+        'or go back to this one with --python ""'
+    )
+    if not Path(py).is_file():
+        return _check("python", False, f"{py} does not exist", fix)
+    code, out = _run([py, "-c", PYTHON_PROBE], timeout=60)
+    try:
+        info = json.loads(out.strip().splitlines()[-1])
+        version = tuple(int(v) for v in info["version"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        return _check("python", False, f"{py} did not answer (exit {code}): {out.strip()[-200:]}", fix)
+    name = f"{py} (Python {'.'.join(map(str, version))}, {info.get('openssl', '?')})"
+    if version < (3, 9):
+        return _check("python", False, f"{name} is older than 3.9", fix)
+    if not info.get("tls13"):
+        return _check("python", False, f"{name} has no TLS 1.3", fix)
+    return _check("python", True, name)
+
+
 def doctor():
     """Every check, in the shape `agent doctor --json` prints: {"ok": bool, "checks": [...]}."""
     checks = []
@@ -629,6 +734,7 @@ def doctor():
             "use a Python built with OpenSSL 1.1.1 or newer (the farm has no fallback)",
         )
     )
+    checks.append(_python_check((load() or {}).get("python")))
     role = config.enabled("worker")
     checks.append(_check("role", role, "on" if role else "off", "run: emfdtd_farm.py enable worker"))
     bundle = None
@@ -840,6 +946,12 @@ def add_parsers(sub):
         "--task-wrapper",
         help="a command put in front of every task job's commands, as one quoted string (e.g. one that "
         "enters an MSVC developer shell and runs what follows it)",
+    )
+    s.add_argument(
+        "--python",
+        metavar="PATH",
+        help="the Python the worker runs on, e.g. a venv's (task jobs' python3 is this one); kept when not "
+        'given; --python "" goes back to the Python that runs agent start',
     )
     s.add_argument("--show", action="store_true", help="print the saved configuration")
     s.add_argument("--json-in", action="store_true", help="read the new configuration as JSON on stdin")

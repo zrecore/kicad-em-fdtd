@@ -273,6 +273,9 @@ class Settings:
     cpu_lock_command: list = field(default_factory=list)
     # Task jobs (docs/farm.md, "Task jobs"): no control here either; every task_* key is kept through a Save
     task: dict = field(default_factory=dict)
+    # The agent's Python (docs/farm.md, "The agent's Python"): no control here; kept through a Save, or a Save
+    # would quietly move the worker back to the Python the window runs on
+    python: str = ""
 
     def to_json(self):
         """The document `agent configure --json-in` takes (the agent's own shape; it refuses unknown keys):
@@ -295,6 +298,8 @@ class Settings:
             d["cpu_slot"] = True
             d["cpu_lock_command"] = list(self.cpu_lock_command)
         d.update(self.task)
+        if self.python:
+            d["python"] = self.python
         return d
 
     @classmethod
@@ -325,6 +330,7 @@ class Settings:
             cpu_slot=d.get("cpu_slot") is True,
             cpu_lock_command=[str(x) for x in d.get("cpu_lock_command") or [] if isinstance(x, str)],
             task={k: v for k, v in d.items() if k.startswith("task_")},
+            python=s("python"),
         )
 
 

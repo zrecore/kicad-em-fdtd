@@ -43,13 +43,13 @@ Feature: A person configures, checks and inspects the farm agent without an assi
     Given a clean farm home
     When the user runs "agent doctor --json"
     Then the command fails
-    And the report has the checks tls13, role, identity, coordinator, certificate, solver, build, settings, devices, workdir, config in that order
+    And the report has the checks tls13, python, role, identity, coordinator, certificate, solver, build, settings, devices, workdir, config in that order
     And every failing check has a title, a detail and a one-line fix
 
   Scenario: Status of an agent that is not running has the fixed shape
     Given a clean farm home
     When the user runs "agent status --json"
-    Then the status says not running and has exactly the keys running, pid, started, uptime_s, connected, coordinator, job, device, last_error, log and cpu_slot
+    Then the status says not running and has exactly the keys running, pid, started, uptime_s, connected, coordinator, job, device, last_error, log, cpu_slot, launcher_pid and python
 
   Scenario: Logs prints the last lines
     Given a clean farm home
@@ -83,3 +83,19 @@ Feature: A person configures, checks and inspects the farm agent without an assi
       | darwin   |
       | linux    |
       | win32    |
+
+  Scenario: The agent's Python is a setting that survives reconfiguring and can be cleared
+    Given a clean farm home
+    When the user configures the agent with the stub solver, the device "stub gpu a", no lock and this Python
+    Then the saved configuration names this Python
+    And the agent window's settings keep that Python through a Save
+    When the user configures the agent with the stub solver, the device "stub gpu a" and no lock
+    Then the saved configuration names this Python
+    When the user configures the agent with the stub solver, the device "stub gpu a", no lock and an empty Python
+    Then the saved configuration names no Python
+
+  Scenario: A configured Python that does not exist is refused
+    Given a clean farm home
+    When the user configures the agent with a Python that does not exist
+    Then the command fails
+    And it says the Python does not exist

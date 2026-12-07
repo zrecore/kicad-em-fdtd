@@ -127,3 +127,29 @@ Feature: The agent starts and stops a real worker and says what it is doing
     And the stop file is written
     Then the agent process is gone
     And the agent status says not running
+
+  # The agent's Python (docs/farm.md, "The agent's Python"). On Windows a venv's python.exe is a launcher that
+  # runs the real Python as a child, so the process the agent starts is not the worker; a shell script that runs
+  # Python without exec does the same here, on every platform.
+  Scenario: A worker started through a launcher is found at once, and a stop leaves nothing running
+    Given the agent's Python is a launcher that runs the real Python as a child process
+    When the user starts the agent
+    Then the start returned within 5 seconds
+    And the agent status says running and connected to the coordinator with a pid and an uptime
+    And the agent status names the worker's own pid, not the launcher's
+    When the user stops the agent
+    Then neither the launcher nor the worker is left running
+    And the agent status says not running
+
+  Scenario: The worker runs on the Python named in the agent's settings
+    Given a second Python environment
+    And the agent is configured to use that Python
+    When the user starts the agent
+    Then the agent status says running and connected to the coordinator with a pid and an uptime
+    And the agent status says the worker runs on that Python
+
+  Scenario: Start refuses a configured Python without TLS 1.3, and says how to fix it
+    Given the agent's Python is a stand-in that has no TLS 1.3
+    When the user starts the agent
+    Then the start fails saying "TLS 1.3"
+    And no agent process was started

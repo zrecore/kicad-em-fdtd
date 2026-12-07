@@ -12,6 +12,7 @@ import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
 from emfdtd_plugin.farm import agent, autostart, cli, config, enroll, pki, policy
+from emfdtd_plugin.farm.gui.controller import Settings
 from emfdtd_plugin.farm.worker import parse_devices
 from farm_stub.paths import STUB
 
@@ -94,6 +95,13 @@ CONFIGURE = {
     "a tier that is not one of the tiers": f"--solver {STUB} {DEVICE} --no-lock --max-tier nonsense",
     "a watchdog of zero seconds": f'--solver {STUB} --device "stub gpu a" --no-lock --watchdog 0',
     "a ceiling of minus five minutes": f'--solver {STUB} --device "stub gpu a" --no-lock --max-minutes=-5',
+    'the stub solver, the device "stub gpu a", no lock and this Python': (
+        f"--solver {STUB} {DEVICE} --no-lock --python {shlex.quote(sys.executable)}"
+    ),
+    'the stub solver, the device "stub gpu a", no lock and an empty Python': (
+        f'--solver {STUB} {DEVICE} --no-lock --python ""'
+    ),
+    "a Python that does not exist": f"--solver {STUB} {DEVICE} --no-lock --python /no/such/python3",
 }
 
 
@@ -190,8 +198,8 @@ def _fails(ctx):
 
 
 @then(
-    "the report has the checks tls13, role, identity, coordinator, certificate, solver, build, settings, "
-    "devices, workdir, config in that order"
+    "the report has the checks tls13, python, role, identity, coordinator, certificate, solver, build, "
+    "settings, devices, workdir, config in that order"
 )
 def _ids(ctx):
     report = _json(ctx["out"])
@@ -199,6 +207,7 @@ def _ids(ctx):
     assert report["ok"] is False
     assert [c["id"] for c in report["checks"]] == [
         "tls13",
+        "python",
         "role",
         "identity",
         "coordinator",
@@ -223,7 +232,7 @@ def _fixes(ctx):
 
 @then(
     "the status says not running and has exactly the keys running, pid, started, uptime_s, connected, "
-    "coordinator, job, device, last_error, log and cpu_slot"
+    "coordinator, job, device, last_error, log, cpu_slot, launcher_pid and python"
 )
 def _status_shape(ctx):
     st = _json(ctx["out"])
@@ -239,10 +248,13 @@ def _status_shape(ctx):
         "last_error",
         "log",
         "cpu_slot",
+        "launcher_pid",
+        "python",
     }
     assert st["running"] is False and st["pid"] is None and st["connected"] is False
     assert st["started"] is None and st["uptime_s"] is None and st["job"] is None
     assert st["log"].endswith("agent.log")
+    assert st["launcher_pid"] is None and st["python"] is None
 
 
 @given(parsers.parse("an agent log of {n:d} lines"))
@@ -423,8 +435,10 @@ def _check_passes(ctx, cid, text):
 @when("the user starts the agent")
 def _start(ctx):
     ctx.pop("error", None)
+    t0 = time.time()
     try:
         st = agent.start()
+        ctx["start_s"] = time.time() - t0
         ctx["pids"].append(st["pid"])
     except agent.AgentError as e:
         ctx["error"] = str(e)
@@ -754,8 +768,11 @@ def _start_json(ctx):
         "last_error",
         "log",
         "cpu_slot",
+        "launcher_pid",
+        "python",
     }
     assert st["running"] is True and isinstance(st["pid"], int)
+    assert st["launcher_pid"] is None and isinstance(st["python"], str), st  # no launcher here: one process
 
 
 @then("the output has exactly the keys was_running, stopped and forced and says it stopped a running agent")
@@ -796,3 +813,100 @@ def _forced(ctx):
 def _stop_file(ctx):
     agent.stop_file().write_text("stop\n")
     _wait(lambda: not agent.pid_alive(ctx["pids"][-1]), 15, "the agent to leave on its stop file")
+
+
+# --- the agent's Python (docs/farm.md, "The agent's Python") ----------------------------------------------
+
+
+def _set_python(path):
+    """Saves the current agent configuration with `python` set to path."""
+    agent.save({**agent.load(), "python": str(path)})
+
+
+@then("the saved configuration names this Python")
+def _names_this_python(ctx):
+    assert ctx["code"] == 0, ctx
+    assert agent.load().get("python") == sys.executable, agent.load()
+
+
+@then("the saved configuration names no Python")
+def _names_no_python(ctx):
+    assert ctx["code"] == 0, ctx
+    assert "python" not in agent.load(), agent.load()
+
+
+@then("the agent window's settings keep that Python through a Save")
+def _window_keeps_python():
+    saved = agent.load()
+    assert Settings.from_json(saved).to_json().get("python") == saved["python"]
+    assert "python" not in Settings.from_json({k: v for k, v in saved.items() if k != "python"}).to_json()
+
+
+@then("it says the Python does not exist")
+def _python_missing(ctx):
+    assert "/no/such/python3" in ctx["err"] + ctx["out"] and "does not exist" in ctx["err"] + ctx["out"], ctx
+
+
+@given("the agent's Python is a launcher that runs the real Python as a child process")
+def _launcher_python(tmp_path, ctx):
+    if sys.platform == "win32":
+        pytest.skip("the stand-in launcher is a POSIX shell script; on Windows a venv's python.exe is one")
+    launcher = tmp_path / "launcher.sh"
+    # no exec: the shell stays the parent, as the Windows venv launcher does
+    launcher.write_text(f'#!/bin/sh\n"{sys.executable}" "$@"\n')
+    launcher.chmod(0o755)
+    _set_python(launcher)
+    ctx["launcher"] = str(launcher)
+
+
+@then(parsers.parse("the start returned within {n:d} seconds"))
+def _start_fast(ctx, n):
+    assert "error" not in ctx, ctx.get("error")
+    assert ctx["start_s"] < n, ctx["start_s"]
+
+
+@then("the agent status names the worker's own pid, not the launcher's")
+def _worker_pid(ctx):
+    st = agent.status()
+    state = json.loads(agent.status_file().read_text())
+    launched = json.loads(agent.pid_file().read_text())["pid"]
+    assert st["pid"] == state["pid"] != launched, (st["pid"], state["pid"], launched)
+    assert "launcher.sh" in (agent.cmdline(launched) or ""), agent.cmdline(launched)
+    ctx["both"] = (launched, st["pid"])
+
+
+@then("neither the launcher nor the worker is left running")
+def _neither_left(ctx):
+    for pid in ctx["both"]:
+        _wait(lambda pid=pid: not agent.pid_alive(pid), 15, f"process {pid} to end")
+
+
+@given("a second Python environment")
+def _second_python(tmp_path, ctx):
+    env = tmp_path / "py2"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(env)], check=True, timeout=120)
+    ctx["py2"] = str(env / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
+
+
+@given("the agent is configured to use that Python")
+def _use_second(ctx):
+    _set_python(ctx["py2"])
+
+
+@then("the agent status says the worker runs on that Python")
+def _runs_on_second(ctx):
+    assert agent.status().get("python") == ctx["py2"], agent.status()
+
+
+@given("the agent's Python is a stand-in that has no TLS 1.3")
+def _no_tls_python(tmp_path, ctx):
+    if sys.platform == "win32":
+        pytest.skip("the stand-in is a POSIX shell script")
+    fake = tmp_path / "oldpython"
+    # answers the agent's probe the way a Python linked against an old OpenSSL would
+    fake.write_text(
+        '#!/bin/sh\necho \'{"version": [3, 12, 0], "tls13": false, "openssl": "OpenSSL 1.0.2u", '
+        '"executable": "/old/python"}\'\n'
+    )
+    fake.chmod(0o755)
+    _set_python(fake)
