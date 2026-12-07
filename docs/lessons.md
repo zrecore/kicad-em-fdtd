@@ -200,8 +200,10 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     reads 57.5. The OPEN of the same runs had shown the leak (Re Y / Im Y 0.087 at 0.5 GHz) and was not read. Cost:
     several hours of farm time and four records to correct. *Rule:* a control for a lumped element sits at the
     element (a few cells of track, no line); before reading a low-band number through a line, read the OPEN of the
-    same run for the line's leak. *Enforced:* habit, and docs/trust.md now states the loss model. Not yet: no note
-    in a wideband run says that loss is exact only at f0.
+    same run for the line's leak. *Enforced:* habit, and docs/trust.md now states the loss model. Since 2026-12-07
+    a run with a lossy dielectric whose f0/f at either sweep end is outside 0.8 to 1.25 gets a note that the
+    loss is exact only at f0, with both end ratios (`board::dielectricLossNote`, scenarios in
+    `tests/cpu/dielectric_loss_note_test.cpp`).
 38. **A connectivity check that picked its own plane read the ground (2026-12-05).** To test whether some of a
     fitted resistor's strips were dead (an end node not joined to its pad), a script took "the plane where the most
     strip ends touch copper" instead of the part's own layer. That plane was the solid B.Cu ground, where every node

@@ -208,12 +208,17 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
     withBodies.defaultBody.epsilonR = settings.number("component_body_eps");
     withBodies.defaultBodyHeight = settings.number("component_body_height_mm") * 1e-3;
   }
-  p.model = board::voxelize(snapshot, withBodies, grid, 0.5 * (plan.bandHz[0] + plan.bandHz[1]));
+  // f0: where the loss tangents become conductivities, the part notes' reference, and the loss note's f0
+  const double centreHz = 0.5 * (plan.bandHz[0] + plan.bandHz[1]);
+  p.model = board::voxelize(snapshot, withBodies, grid, centreHz);
   p.model.notes.insert(p.model.notes.end(), pcbNotes.begin(), pcbNotes.end());
   p.model.notes.insert(p.model.notes.end(), endNotes.begin(), endNotes.end());
+  // the loss is exact only at f0; judged over the reported sweep, where S11 is read (docs/lessons.md 37)
+  if (const auto loss = board::dielectricLossNote(p.model, centreHz, plan.sweepHz[0], plan.sweepHz[1]))
+    p.model.notes.push_back(loss->text);
   // each fitted part's tolerance: the model fits it at its nominal value (docs/sanity-checks.md)
   const auto tolNotes = board::partToleranceNotes(
-      snapshot, withBodies, 0.5 * (plan.bandHz[0] + plan.bandHz[1]), settings.catalog().toleranceRules(),
+      snapshot, withBodies, centreHz, settings.catalog().toleranceRules(),
       settings.number("part_tolerance_warn_percent") / 100.0, settings.number("port_impedance_ohm"),
       settings.number("part_tolerance_impedance_ratio"),
       static_cast<std::size_t>(settings.number("check_lines_per_kind")), &p.model.fittedParts);

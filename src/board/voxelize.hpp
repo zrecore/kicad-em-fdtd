@@ -134,4 +134,19 @@ struct Model {
 // centreFrequencyHz sets the conductivity that represents dielectric loss tangent.
 Model voxelize(const Snapshot& s, const Selection& selection, const GridPlan& plan, double centreFrequencyHz);
 
+// The run note that says the model's dielectric loss is exact only at f0 (docs/lessons.md 37): `text` for the
+// notes, and the numbers it states. Frequencies in Hz; a ratio is the model's loss over a real laminate's.
+struct DielectricLossNote {
+  double centreHz = 0;                // f0, where each loss tangent became a conductivity
+  double lowHz = 0, highHz = 0;       // the ends of the reported sweep
+  double lowRatio = 0, highRatio = 0; // f0 / f at each end
+  std::string text;
+};
+
+// The note for a model voxelized at centreFrequencyHz whose S11 is reported from sweepMinHz to sweepMaxHz:
+// present when the model has a lossy dielectric (a non-PEC material with conductivity above zero) and f0/f
+// at either end of the sweep is outside 0.8 to 1.25; empty otherwise.
+std::optional<DielectricLossNote> dielectricLossNote(const Model& m, double centreFrequencyHz,
+                                                     double sweepMinHz, double sweepMaxHz);
+
 } // namespace board

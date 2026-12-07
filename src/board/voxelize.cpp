@@ -1362,4 +1362,39 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   return m;
 }
 
+std::optional<DielectricLossNote> dielectricLossNote(const Model& m, double centreFrequencyHz,
+                                                     double sweepMinHz, double sweepMaxHz) {
+  // How far the model's loss may stray from a real laminate's before the run says so: 25 % (a ratio of 1.25
+  // or 0.8, symmetric on a log scale). Below that the error is smaller than the uncertainty in the loss
+  // tangent itself: most loss tangents in data/fab_profiles.json are marked assumed or come from a datasheet
+  // figure at one frequency, and the laminates there differ by more than that. Judged at the reported
+  // sweep's ends (the sweep margin included), so a narrow channel band stays quiet while a wide band, or a
+  // 0.5-5 GHz test run (6.5x off at its low end, docs/lessons.md 37), gets the note.
+  constexpr double kRatioLimit = 1.25;
+  const bool lossy =
+      std::ranges::any_of(m.materials, [](const fdtd::Material& mat) { return !mat.pec && mat.sigma > 0; });
+  if (!lossy || !(centreFrequencyHz > 0) || !(sweepMinHz > 0) || !(sweepMaxHz > 0))
+    return std::nullopt;
+  DielectricLossNote n;
+  n.centreHz = centreFrequencyHz;
+  n.lowHz = sweepMinHz;
+  n.highHz = sweepMaxHz;
+  n.lowRatio = centreFrequencyHz / sweepMinHz;
+  n.highRatio = centreFrequencyHz / sweepMaxHz;
+  if (n.lowRatio <= kRatioLimit && n.highRatio >= 1 / kRatioLimit)
+    return std::nullopt;
+  char buf[640];
+  std::snprintf(
+      buf, sizeof buf,
+      "dielectric loss is exact only at f0 = %.3g GHz (the band center): each loss tangent is one "
+      "conductivity set there, while a real laminate's loss grows about in proportion to f, so over "
+      "the sweep the model's loss is f0/f times a real laminate's (%.3gx at %.3g GHz, %.3gx at "
+      "%.3g GHz), and so is an efficiency read away from f0. A low-band reading through a line "
+      "includes this leak (docs/lessons.md 37): narrow the band, or read the OPEN's Re Y / Im Y in "
+      "the same run, before trusting a low-band resistive reading.",
+      centreFrequencyHz * 1e-9, n.lowRatio, sweepMinHz * 1e-9, n.highRatio, sweepMaxHz * 1e-9);
+  n.text = buf;
+  return n;
+}
+
 } // namespace board
