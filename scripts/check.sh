@@ -72,4 +72,5 @@ python3 scripts/bdd_check.py # BDD conformance: every scenario has a Then, no ne
 python3 scripts/antenna/selftest.py >/dev/null # closed-form checks of the antenna helper scripts
 python3 scripts/gerber/selftest.py >/dev/null # Gerber and Excellon tools (skipped without numpy)
 python3 scripts/gerber/fab_check_selftest.py >/dev/null # the fab files against the model (skipped without numpy)
+python3 scripts/vna/nanovna_selftest.py >/dev/null # the NanoVNA V2 reader against a fake device (POSIX)
 if [ "$FAST" = 1 ]; then echo "check: ok (fast: the [slow] solver suite was not run)"; else echo "check: ok"; fi

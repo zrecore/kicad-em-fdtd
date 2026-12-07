@@ -97,3 +97,4 @@ jobs:
           pytest -q --cov=emfdtd_plugin --cov-fail-under=72 # measured 74 percent on 2026-11-27: a floor, not a goal
       - run: python3 scripts/bdd_check.py # BDD conformance: every scenario has a Then, no new bare tests
       - run: python3 scripts/gerber/selftest.py && python3 scripts/gerber/fab_check_selftest.py # Gerber tools and the fab check (numpy)
+      - run: python3 scripts/vna/nanovna_selftest.py # the NanoVNA V2 reader against a fake device on a pseudo-terminal

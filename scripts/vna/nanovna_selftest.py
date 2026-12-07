@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Scenarios of the NanoVNA V2 reader (scripts/vna/nanovna_v2.py) against a fake device on a pseudo-terminal.
+The fake speaks the USB protocol as the maker's manual documents it (nanorfe.com, NanoVNA V2 user manual
+UG1101, Appendix II): one-byte opcodes, little-endian registers, a 32-byte FIFO record (fwd0, rev0, rev1 as
+int32 pairs, then freqIndex), a sweep that never stops (a read starts wherever the sweep is), and raw data
+with no calibration. Each check is GIVEN / WHEN / THEN with its tolerance in the THEN. POSIX only (a
+pseudo-terminal); standard library. Run: python3 scripts/vna/nanovna_selftest.py"""
+
+import cmath
+import math
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import threading
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import nanovna_v2 as nv  # noqa: E402
+
+if os.name != "posix":
+    print("nanovna selftest: skipped (needs a POSIX pseudo-terminal)")
+    sys.exit(0)
+
+
+def check(name, ok, detail=""):
+    """One scenario's verdict; stops at the first failure."""
+    print(("ok   " if ok else "FAIL ") + name + (" [" + detail + "]" if detail else ""))
+    if not ok:
+        sys.exit(1)
+
+
+def box(f):
+    """The fake's error box at f (Hz): directivity e00, source match e11, tracking e01e10 (made up,
+    smooth in f)."""
+    x = f / 3e9
+    return 0.05 * cmath.exp(1j * 2 * x), 0.08 * cmath.exp(-1j * 3 * x), 0.7 * cmath.exp(-1j * 9 * x)
+
+
+class FakeV2:
+    """A NanoVNA V2 on the master side of a pseudo-terminal. `standard` is a function f -> the true
+    reflection of
+    what is on port 1; `variant` the deviceVariant register (0x02 for a V2); `silent` never answers."""
+
+    def __init__(self, standard, variant=0x02, silent=False, noise=0.0, stale=b"", usb_mode_variant=None):
+        """Opens the pseudo-terminal and starts answering on a thread."""
+        self.master, slave = os.openpty()
+        self.port = os.ttyname(slave)
+        os.close(slave)
+        self.standard, self.variant, self.silent, self.noise = standard, variant, silent, noise
+        self.reg = bytearray(256)
+        self.reg[0xF0], self.reg[0xF1], self.reg[0xF2], self.reg[0xF3], self.reg[0xF4] = variant, 1, 2, 1, 9
+        self.cursor = 37  # where the never-stopping sweep is: a read starts mid-sweep
+        self.reads = 0
+        self.alive = True
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        # bytes an earlier session left behind (the tail of a FIFO read): they arrive after the reader
+        # opened and flushed the port, just before the first answer, as on a real V2 between two runs
+        self.stale = stale
+        # what deviceVariant reads once a sweep register is written (USB data mode): 0x00 on a real V2_2 with
+        # firmware git-20200602, until it is power-cycled (seen 2026-12-07)
+        self.usb_mode_variant = usb_mode_variant
+        self.thread.start()
+
+    def u(self, addr, size):
+        """A little-endian register value."""
+        return int.from_bytes(self.reg[addr : addr + size], "little")
+
+    def record(self, k):
+        """The 32-byte FIFO record for sweep position k (frequency index k // valuesPerFrequency)."""
+        points, vpf = max(1, self.u(0x20, 2)), max(1, self.u(0x22, 2))
+        i = (k // vpf) % points
+        f = self.u(0x00, 8) + i * self.u(0x10, 8)
+        e00, e11, t = box(f)
+        g = self.standard(f)
+        raw = e00 + t * g / (1 - e11 * g)
+        n = (
+            self.noise * math.sin(7.3 * k) * cmath.exp(1j * 1.7 * k)
+        )  # deterministic "noise", zero mean over a few
+        fwd = 1.2e6 * cmath.exp(1j * 0.4 * i)
+        rev = (raw + n) * fwd
+        q = [round(v) for v in (fwd.real, fwd.imag, rev.real, rev.imag, 0, 0)]
+        return struct.pack("<6iH6x", *q, i)
+
+    def serve(self):
+        """Reads commands from the master side and answers as the manual says."""
+        buf = b""
+        while self.alive:
+            try:
+                buf += os.read(self.master, 4096)
+            except OSError:
+                return
+            while buf:
+                op = buf[0]
+                need = {
+                    0x00: 1,
+                    0x0D: 1,
+                    0x10: 2,
+                    0x11: 2,
+                    0x12: 2,
+                    0x18: 3,
+                    0x20: 3,
+                    0x21: 4,
+                    0x22: 6,
+                    0x23: 10,
+                }
+                if op not in need or len(buf) < need[op]:
+                    if op not in need:
+                        buf = buf[1:]
+                    break
+                cmd, buf = buf[: need[op]], buf[need[op] :]
+                if self.silent:
+                    continue
+                if self.stale:
+                    os.write(self.master, self.stale)
+                    self.stale = b""
+                if op == 0x0D:
+                    os.write(self.master, b"2")
+                elif op in (0x10, 0x11, 0x12):
+                    n = {0x10: 1, 0x11: 2, 0x12: 4}[op]
+                    os.write(self.master, bytes(self.reg[cmd[1] : cmd[1] + n]))
+                elif op == 0x18:
+                    self.reads += 1
+                    out = b"".join(self.record(self.cursor + j) for j in range(cmd[2]))
+                    self.cursor += cmd[2]
+                    os.write(self.master, out)
+                elif op in (0x20, 0x21, 0x22, 0x23):
+                    addr, data = cmd[1], cmd[2:]
+                    if addr == 0x30:  # any write to the FIFO clears it: the sweep goes on from where it is
+                        continue
+                    self.reg[addr : addr + len(data)] = data
+                    if addr < 0x24 and self.usb_mode_variant is not None:
+                        self.reg[0xF0] = self.usb_mode_variant
+
+    def close(self):
+        """Stops the fake."""
+        self.alive = False
+        os.close(self.master)
+
+
+def with_fake(standard, fn, **kw):
+    """Runs fn(device, fake) against a fresh fake and closes both."""
+    fake = FakeV2(standard, **kw)
+    dev = nv.NanoVNAV2(nv.open_port(fake.port), timeout=2.0)
+    try:
+        return fn(dev, fake)
+    finally:
+        dev.close()
+        fake.close()
+
+
+def main():
+    """The scenarios."""
+    out = tempfile.mkdtemp(prefix="nanovna-selftest-")
+    try:
+        info = with_fake(lambda f: 0, lambda d, fk: d.identify())
+        check(
+            "GIVEN a NanoVNA V2 WHEN identified THEN it says variant 2, protocol 1, hardware 2, firmware 1.9",
+            info == {"variant": 2, "protocol": 1, "hardware": 2, "firmware": "1.9"},
+            str(info),
+        )
+
+        try:
+            with_fake(lambda f: 0, lambda d, fk: d.identify(), variant=0x01)
+            check("GIVEN a device that is not a V2 (variant 1) WHEN identified THEN it is refused", False)
+        except nv.VNAError as e:
+            check(
+                "GIVEN a device that is not a V2 (variant 1) WHEN identified THEN it is refused, naming why",
+                "not a NanoVNA V2" in str(e),
+                str(e),
+            )
+
+        try:
+            with_fake(lambda f: 0, lambda d, fk: d.identify(), silent=True)
+            check("GIVEN a device that never answers WHEN identified THEN it times out", False)
+        except nv.VNAError as e:
+            check(
+                "GIVEN a device that never answers WHEN identified THEN it fails with a timeout, not a hang",
+                "no answer" in str(e),
+                str(e),
+            )
+
+        junk = bytes(range(7, 7 + 200))  # the tail of a FIFO read from a session that ended
+        info = with_fake(lambda f: 0, lambda d, fk: d.identify(), stale=junk)
+        check(
+            "GIVEN 200 stale bytes from an earlier session waiting in the port WHEN identified THEN they are "
+            "drained first and the device identifies (seen on a real V2 between two runs)",
+            info["variant"] == 2,
+            str(info),
+        )
+
+        fake = FakeV2(lambda f: 0, variant=0x01)
+        try:
+            nv._connect(None, candidates=[fake.port])
+            check("GIVEN auto-detection and no port that is a V2 WHEN connecting THEN it fails", False)
+        except nv.VNAError as e:
+            check(
+                "GIVEN auto-detection and no port that is a V2 WHEN connecting THEN the message names each "
+                "port and what it answered, not only 'none found'",
+                fake.port in str(e) and "not a NanoVNA V2" in str(e),
+                str(e),
+            )
+        finally:
+            fake.close()
+
+        def again(d, fk):
+            """Identify, sweep (USB data mode), identify again: two runs of the tool, no power cycle."""
+            first = d.identify()
+            d.sweep(2.0e9, 3.0e9, 11)
+            return first, d.identify()
+
+        first, second = with_fake(lambda f: 0, again, usb_mode_variant=0x00)
+        check(
+            "GIVEN a V2 whose deviceVariant reads 0x00 once in USB data mode (firmware git-20200602) WHEN "
+            "identified before and after a sweep THEN both pass: 2 before, 0 after, said as USB data mode",
+            first["variant"] == 2 and second["variant"] == 0 and "USB data mode" in second.get("note", ""),
+            f"{first} / {second}",
+        )
+
+        dut = cmath.rect(0.3, math.radians(40))
+
+        def raw_sweep(d, fk):
+            """A 301-point sweep (more than one 255-value READFIFO) from a mid-sweep start."""
+            return d.sweep(2.0e9, 3.0e9, 301), fk.reads
+
+        (fr, s11, _), reads = with_fake(lambda f: dut, raw_sweep)
+        exp = [box(f)[0] + box(f)[2] * dut / (1 - box(f)[1] * dut) for f in fr]
+        err = max(abs(a - b) for a, b in zip(s11, exp))
+        check(
+            "GIVEN a 301-point sweep starting mid-sweep WHEN read THEN every point is there once, at "
+            "start + i x "
+            "step (the step is whole Hz: 1 GHz / 300 = 3333333 Hz, so the last is 100 Hz under 3 GHz), "
+            "raw S11 = "
+            "rev0/fwd0 within 1e-5 (int32 rounding), in at least two FIFO reads",
+            len(fr) == 301
+            and fr[0] == 2.0e9
+            and fr[-1] == 2.0e9 + 300 * 3333333
+            and err < 1e-5
+            and reads >= 2,
+            f"points {len(fr)}, last {fr[-1]}, max |dS11| {err:.2e}, reads {reads}",
+        )
+
+        cal = os.path.join(out, "cal")
+        for name, g in (("open", 1.0), ("short", -1.0), ("load", 0.0)):
+            with_fake(
+                lambda f, g=g: g, lambda d, fk, name=name: nv.save_standard(d, cal, name, 2.0e9, 3.0e9, 101)
+            )
+        f2, cal_s11, raw2, terms = with_fake(
+            lambda f: dut, lambda d, fk: nv.measure(d, 2.0e9, 3.0e9, 101, cal=cal)
+        )
+        err = max(abs(v - dut) for v in cal_s11)
+        rawerr = max(abs(v - dut) for v in raw2)
+        check(
+            "GIVEN OPEN, SHORT and LOAD measured through the device's error box WHEN a DUT of 0.3 at 40 "
+            "deg is "
+            "swept with that calibration THEN calibrated S11 is the DUT within 1e-4, while the raw S11 is "
+            "off by "
+            "more than 0.05",
+            err < 1e-4 and rawerr > 0.05,
+            f"calibrated {err:.2e}, raw {rawerr:.3f}",
+        )
+
+        try:
+            with_fake(lambda f: dut, lambda d, fk: nv.measure(d, 2.0e9, 3.1e9, 101, cal=cal))
+            check("GIVEN a calibration taken on another sweep WHEN used THEN it is refused", False)
+        except nv.VNAError as e:
+            check(
+                "GIVEN a calibration taken on 2.0-3.0 GHz WHEN a 2.0-3.1 GHz sweep uses it THEN it is "
+                "refused (no "
+                "interpolation of error terms)",
+                "another sweep" in str(e),
+                str(e),
+            )
+
+        def averaged(d, fk):
+            """One and four values per frequency."""
+            return d.sweep(2.0e9, 3.0e9, 51, average=1)[1], d.sweep(2.0e9, 3.0e9, 51, average=4)[1]
+
+        one, four = with_fake(lambda f: dut, averaged, noise=0.01)
+        e1 = max(
+            abs(a - b)
+            for a, b in zip(
+                one,
+                (
+                    box(f)[0] + box(f)[2] * dut / (1 - box(f)[1] * dut)
+                    for f in [2.0e9 + i * 2e7 for i in range(51)]
+                ),
+            )
+        )
+        e4 = max(
+            abs(a - b)
+            for a, b in zip(
+                four,
+                (
+                    box(f)[0] + box(f)[2] * dut / (1 - box(f)[1] * dut)
+                    for f in [2.0e9 + i * 2e7 for i in range(51)]
+                ),
+            )
+        )
+        check(
+            "GIVEN a noisy device WHEN four values per frequency are averaged THEN the error is smaller "
+            "than with "
+            "one (valuesPerFrequency = 4, the mean of the four ratios)",
+            e4 < e1,
+            f"one {e1:.4f}, four {e4:.4f}",
+        )
+
+        path = os.path.join(out, "dut.s1p")
+        nv.write_s1p(path, f2, cal_s11, ["device NanoVNA V2 hw 2 fw 1.9", "calibration " + cal])
+        back = nv.read_s1p(path)
+        with open(path) as fh:
+            text = fh.read()
+        check(
+            "GIVEN a calibrated sweep WHEN written as Touchstone THEN it reads back to 1e-9 with '# Hz S "
+            "RI R 50' "
+            "and the device and calibration in comment lines",
+            "# Hz S RI R 50" in text
+            and "! device NanoVNA V2" in text
+            and "! calibration" in text
+            and len(back) == 101
+            and max(abs(back[f] - v) for f, v in zip(f2, cal_s11)) < 1e-9,
+            f"{len(back)} points",
+        )
+        print("nanovna selftest: ok")
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -5,6 +5,10 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (NanoVNA V2 reader and calibration guide, 2026-12-07)
+- `scripts/vna/nanovna_v2.py`: S11 from a NanoVNA V2 over USB into Touchstone files (`info`, `cal open|short|load`, `sweep`), with the one-port calibration done on the computer, since the device's own calibration cannot be read over USB. Written from the maker's documentation of the USB interface (clean room: the device firmware and the usual host programs are GPL); standard library, pyserial optional. Scenarios against a fake device on a pseudo-terminal (`scripts/vna/nanovna_selftest.py`, in `check.sh` and CI).
+- `docs/nanovna-v2.md`: which part of the kit is OPEN, SHORT and LOAD, and the calibration step by step with the menu before and after each tap, from a real calibration (photos without location data).
+
 ### Added (fab-output check, 2026-12-07)
 - `scripts/gerber/fab_check.py`: the files sent to the board maker against the simulated snapshot, before ordering: copper per layer (a FAIL names where it differs), vias against drill holes, notes on two-pad parts (a link not drawn, a broken net tie, copper across a part's gap) and on the stack, and the board thickness to order; `export` makes the files from a refilled copy first. Unreadable or mismatched input is NOT DONE, never a pass. Scenarios in `scripts/gerber/fab_check_selftest.py`; `docs/sanity-checks.md`, "Before ordering".
 - `scripts/bdd_check.py` works on Windows: it named files with `\` there, so no file matched its baseline and every bare test was reported as new (seen in a farm task job on the Windows PC, 2026-12-07); it also reads files as UTF-8 rather than the system code page.

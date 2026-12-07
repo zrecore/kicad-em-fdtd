@@ -18,6 +18,7 @@ Many units sold as "NanoVNA" stop at 900 MHz, or reach 1.5 GHz and rely on harmo
 STIMULUS: start 2.0 GHz, stop 3.0 GHz, at least 101 points. (Wider shows the resonance, narrower is easier to read; 2.4 to 2.5 GHz is the band of interest.)
 
 ## 4. Calibrate (one port, on port 1 / CH0)
+Pictures of each step on a NanoVNA V2 (which part is OPEN, SHORT and LOAD, and what the menu shows before and after each tap), and reading sweeps over USB into Touchstone files: `docs/nanovna-v2.md`.
 1. Fit the cable on CH0 and the standards on its end.
 2. CAL, then RESET, then CALIBRATE: connect OPEN and press OPEN; SHORT and press SHORT; LOAD and press LOAD. For a one-port reading skip ISOLN and THRU or press DONE after LOAD. Then DONE and SAVE to a slot (for example 0).
 3. Check: with the load fitted, the dB trace should sit very low (deep below -30 dB) and the Smith trace should be a dot at the center.
