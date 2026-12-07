@@ -43,20 +43,38 @@ class FakeV2:
     reflection of
     what is on port 1; `variant` the deviceVariant register (0x02 for a V2); `silent` never answers."""
 
-    def __init__(self, standard, variant=0x02, silent=False, noise=0.0, stale=b"", usb_mode_variant=None):
+    def __init__(
+        self,
+        standard,
+        variant=0x02,
+        silent=False,
+        noise=0.0,
+        stale=b"",
+        usb_mode_variant=None,
+        ignore_sweep=False,
+    ):
         """Opens the pseudo-terminal and starts answering on a thread."""
-        self.master, slave = os.openpty()
-        self.port = os.ttyname(slave)
-        os.close(slave)
+        # the slave side stays open for the fake's whole life: on Linux, reading the master while no process
+        # holds the slave fails with EIO, which would end the fake before the reader opened the port
+        self.master, self.slave = os.openpty()
+        self.port = os.ttyname(self.slave)
         self.standard, self.variant, self.silent, self.noise = standard, variant, silent, noise
         self.reg = bytearray(256)
         self.reg[0xF0], self.reg[0xF1], self.reg[0xF2], self.reg[0xF3], self.reg[0xF4] = variant, 1, 2, 1, 9
+        # its own sweep, as its screen left it (2 to 3 GHz, 101 points); ignore_sweep: a device that does not
+        # take the host's sweep settings
+        self.reg[0x00:0x08] = int(2e9).to_bytes(8, "little")
+        self.reg[0x10:0x18] = int(1e7).to_bytes(8, "little")
+        self.reg[0x20:0x22] = (101).to_bytes(2, "little")
+        self.reg[0x22:0x24] = (1).to_bytes(2, "little")
+        self.ignore_sweep = ignore_sweep
         self.cursor = 37  # where the never-stopping sweep is: a read starts mid-sweep
         self.reads = 0
         self.alive = True
         self.thread = threading.Thread(target=self.serve, daemon=True)
-        # bytes an earlier session left behind (the tail of a FIFO read): they arrive after the reader
-        # opened and flushed the port, just before the first answer, as on a real V2 between two runs
+        # bytes an earlier session could leave behind (the tail of a FIFO read): they would arrive after the
+        # reader opened and flushed the port, just before the first answer. A precaution: none were seen on
+        # the real V2 (its failures were the deviceVariant reading below)
         self.stale = stale
         # what deviceVariant reads once a sweep register is written (USB data mode): 0x00 on a real V2_2 with
         # firmware git-20200602, until it is power-cycled (seen 2026-12-07)
@@ -83,60 +101,61 @@ class FakeV2:
         q = [round(v) for v in (fwd.real, fwd.imag, rev.real, rev.imag, 0, 0)]
         return struct.pack("<6iH6x", *q, i)
 
+    # bytes per command, opcode included (UG1101 Appendix II)
+    NEED = {0x00: 1, 0x0D: 1, 0x10: 2, 0x11: 2, 0x12: 2, 0x18: 3, 0x20: 3, 0x21: 4, 0x22: 6, 0x23: 10}
+
     def serve(self):
-        """Reads commands from the master side and answers as the manual says."""
+        """Reads commands from the master side and answers each as the manual says."""
+        import select
+
         buf = b""
         while self.alive:
+            if not select.select([self.master], [], [], 0.05)[0]:
+                continue
             try:
                 buf += os.read(self.master, 4096)
             except OSError:
                 return
             while buf:
                 op = buf[0]
-                need = {
-                    0x00: 1,
-                    0x0D: 1,
-                    0x10: 2,
-                    0x11: 2,
-                    0x12: 2,
-                    0x18: 3,
-                    0x20: 3,
-                    0x21: 4,
-                    0x22: 6,
-                    0x23: 10,
-                }
-                if op not in need or len(buf) < need[op]:
-                    if op not in need:
-                        buf = buf[1:]
-                    break
-                cmd, buf = buf[: need[op]], buf[need[op] :]
-                if self.silent:
+                if op not in self.NEED:
+                    buf = buf[1:]
                     continue
-                if self.stale:
-                    os.write(self.master, self.stale)
-                    self.stale = b""
-                if op == 0x0D:
-                    os.write(self.master, b"2")
-                elif op in (0x10, 0x11, 0x12):
-                    n = {0x10: 1, 0x11: 2, 0x12: 4}[op]
-                    os.write(self.master, bytes(self.reg[cmd[1] : cmd[1] + n]))
-                elif op == 0x18:
-                    self.reads += 1
-                    out = b"".join(self.record(self.cursor + j) for j in range(cmd[2]))
-                    self.cursor += cmd[2]
-                    os.write(self.master, out)
-                elif op in (0x20, 0x21, 0x22, 0x23):
-                    addr, data = cmd[1], cmd[2:]
-                    if addr == 0x30:  # any write to the FIFO clears it: the sweep goes on from where it is
-                        continue
-                    self.reg[addr : addr + len(data)] = data
-                    if addr < 0x24 and self.usb_mode_variant is not None:
-                        self.reg[0xF0] = self.usb_mode_variant
+                if len(buf) < self.NEED[op]:
+                    break
+                cmd, buf = buf[: self.NEED[op]], buf[self.NEED[op] :]
+                if not self.silent:
+                    self.answer(op, cmd)
+
+    def answer(self, op, cmd):
+        """Answers (or applies) one complete command."""
+        if self.stale:
+            os.write(self.master, self.stale)
+            self.stale = b""
+        if op == 0x0D:
+            os.write(self.master, b"2")
+        elif op in (0x10, 0x11, 0x12):
+            n = {0x10: 1, 0x11: 2, 0x12: 4}[op]
+            os.write(self.master, bytes(self.reg[cmd[1] : cmd[1] + n]))
+        elif op == 0x18:
+            self.reads += 1
+            out = b"".join(self.record(self.cursor + j) for j in range(cmd[2]))
+            self.cursor += cmd[2]
+            os.write(self.master, out)
+        elif op in (0x20, 0x21, 0x22, 0x23):
+            addr, data = cmd[1], cmd[2:]
+            if addr == 0x30 or (addr < 0x24 and self.ignore_sweep):
+                return  # a write to the FIFO clears it (the sweep goes on); or a device ignoring settings
+            self.reg[addr : addr + len(data)] = data
+            if addr < 0x24 and self.usb_mode_variant is not None:
+                self.reg[0xF0] = self.usb_mode_variant
 
     def close(self):
-        """Stops the fake."""
+        """Stops the fake: ends its thread first, then closes both sides."""
         self.alive = False
+        self.thread.join(2.0)
         os.close(self.master)
+        os.close(self.slave)
 
 
 def with_fake(standard, fn, **kw):
@@ -184,8 +203,8 @@ def main():
         junk = bytes(range(7, 7 + 200))  # the tail of a FIFO read from a session that ended
         info = with_fake(lambda f: 0, lambda d, fk: d.identify(), stale=junk)
         check(
-            "GIVEN 200 stale bytes from an earlier session waiting in the port WHEN identified THEN they are "
-            "drained first and the device identifies (seen on a real V2 between two runs)",
+            "GIVEN 200 stale bytes from an earlier session arriving before the first answer WHEN identified "
+            "THEN they are drained and the device identifies (a precaution: not seen on the real V2)",
             info["variant"] == 2,
             str(info),
         )
@@ -217,6 +236,18 @@ def main():
             first["variant"] == 2 and second["variant"] == 0 and "USB data mode" in second.get("note", ""),
             f"{first} / {second}",
         )
+
+        try:
+            with_fake(lambda f: 0, lambda d, fk: d.sweep(2.0e9, 2.5e9, 51), ignore_sweep=True)
+            check("GIVEN a device that ignores the sweep settings WHEN swept THEN it fails", False)
+        except nv.VNAError as e:
+            check(
+                "GIVEN a device that keeps its own 101-point sweep and ignores the host's 51-point setting "
+                "WHEN swept THEN it fails saying the settings were not taken (no silently mislabelled "
+                "frequencies)",
+                "did not take the sweep settings" in str(e),
+                str(e),
+            )
 
         dut = cmath.rect(0.3, math.radians(40))
 

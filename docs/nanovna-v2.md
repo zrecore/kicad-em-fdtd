@@ -41,7 +41,8 @@ cable). The About screen (CONFIG menu) gives the board and firmware:
 
 ![About screen: NanoVNA V2_2, firmware git-20200602, GD32F303](images/nanovna-v2/about-screen.jpg)
 
-A V2_2 sweeps 50 kHz to 3 GHz: a comparison with a simulation stops at 3 GHz. Let it warm up 5 to 10 minutes before
+A V2_2 sweeps "50kHz - 3GHz" (the maker's manual, UG1101, Specifications, for V2_2 and V2 Plus; the Plus4 reaches
+4.4 GHz): a comparison with a simulation stops at 3 GHz. Let it warm up 5 to 10 minutes before
 calibrating. Port 1 (CH0) is the one used for reflection (S11).
 
 ## 1. The sweep
@@ -106,7 +107,7 @@ out the other way round, OPEN and SHORT were swapped during the calibration: do 
 
 `scripts/vna/nanovna_v2.py` reads S11 over USB, written from the maker's description of the USB interface
 (nanorfe.com, NanoVNA V2 user manual UG1101, Appendix II), standard library only (pyserial if installed, and on
-Windows). The manual is plain that the USB data are raw: the on-device calibration (section 2) **cannot** be read or
+Windows; the Windows path has not been run yet). The manual is plain that the USB data are raw: the on-device calibration (section 2) **cannot** be read or
 applied over USB, so the tool calibrates on the computer the same way, with the same parts:
 
 ```
@@ -138,7 +139,12 @@ Good to know:
   protocol version) and says the device is in USB data mode. Seen with both ways of setting the sweep, so it is the
   firmware, not the tool.
 
-**Checked on a real V2_2 (2026-12-07):** a calibration over USB (OPEN, SHORT, LOAD directly on port 1, 2 to 3 GHz,
+**Checked on a real V2_2 (2026-12-07):** the sweep settings are taken as sent: a 2.5 to 3.0 GHz, 51-point request,
+read raw with the LOAD on, matched the stored 2 to 3 GHz LOAD at the same frequencies within 0.006 and differed by
+0.066 from the frequencies 0.5 GHz lower, and the point register read back 51. A calibration over USB (OPEN, SHORT, LOAD directly on port 1, 2 to 3 GHz,
 101 points, `--average 4`), then the LOAD read back through it: -69.5 dB and 49.97 ohm at 2.30 GHz, at most -50.3 dB
 over 2.3 to 2.6 GHz and -47.6 dB (|Gamma| 0.004) over 2 to 3 GHz: about 10 dB under the screen's own calibration
 without averaging (section 3). Two OPEN sweeps taken in separate sessions agreed within 0.012 in raw |S11|.
+**Not yet checked:** the sign of the phase (a LOAD reads near zero through its own calibration whatever the sign;
+the check is a length of open cable, whose calibrated phase must fall with frequency at the cable's delay). Until
+then use the magnitudes, not the phases, from this tool.

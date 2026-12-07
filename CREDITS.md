@@ -24,7 +24,8 @@ macOS). If a future release bundles them, their license and NOTICE files must sh
 [Catch2](https://github.com/catchorg/Catch2) (BSL-1.0), [shaderc / glslc](https://github.com/google/shaderc)
 (Apache-2.0), Vulkan-Headers (Apache-2.0 OR MIT), pytest, pytest-bdd and ruff (MIT), and
 [NumPy](https://numpy.org) (BSD-3-Clause; its wheels bundle OpenBLAS, BSD-3-Clause, and the GCC Fortran runtime,
-GPL-3.0 with the GCC Runtime Library Exception) for the Gerber tools in `scripts/gerber/`.
+GPL-3.0 with the GCC Runtime Library Exception) for the Gerber tools in `scripts/gerber/`. The NanoVNA V2 reader
+(`scripts/vna/`) uses [pyserial](https://github.com/pyserial/pyserial) (BSD-3-Clause) when it is installed.
 The KiCAD plugin uses [kicad-python](https://gitlab.com/kicad/code/kicad-python) (MIT).
 
 ## Methods

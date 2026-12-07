@@ -174,10 +174,10 @@ class NanoVNAV2:
         return int.from_bytes(self.port.read(n, self.timeout), "little")
 
     def _sync(self):
-        """Gets the port to a clean start. Bytes an earlier session left behind (seen on a real V2 between two
-        runs) can arrive before the first answer; the device answers in order, so the answer to INDICATE is
-        the last byte, and a second INDICATE must then answer exactly '2'. VNAError: no answer, or not a
-        V2."""
+        """Gets the port to a clean start. Bytes an earlier session left behind could arrive before the
+        first answer (a precaution: none were seen on a real V2); the device answers in order, so the
+        answer to INDICATE is the last byte, and a second INDICATE must then answer exactly '2'. VNAError:
+        no answer, or not a V2."""
         self.port.read_quiet(0.15, 2.0)  # whatever is already waiting
         got = b""
         for _ in range(3):
@@ -223,9 +223,9 @@ class NanoVNAV2:
             raise VNAError("need 2 to 65535 points, 1 to 255 averages and 0 < start < stop")
         step = round((stop_hz - start_hz) / (points - 1))
         start = round(start_hz)
-        # the 64-bit registers as two WRITE4 (low half, then high half): WRITE8 is documented too, but a
-        # firmware that does not know it would read its eight data bytes as commands (git-20200602 on a V2_2
-        # changed its deviceVariant reading after a sweep written that way; 2026-12-07, docs/nanovna-v2.md)
+        # the 64-bit registers as two WRITE4 (low half, then high half), equivalent to one WRITE8: the form
+        # the live checks on a real V2_2 (git-20200602) used, where a 2.5-3.0 GHz, 51-point request was swept
+        # as asked (its deviceVariant reading changes in USB data mode with either form: see identify)
         for reg, value in ((REG_START, start), (REG_STEP, step)):
             raw = value.to_bytes(8, "little")
             self.port.write(bytes([OP_WRITE4, reg]) + raw[:4])
@@ -246,6 +246,14 @@ class NanoVNAV2:
             for k in range(n):
                 f0r, f0i, r0r, r0i, r1r, r1i, idx = RECORD.unpack_from(data, k * RECORD.size)
                 fwd = complex(f0r, f0i)
+                if idx >= points and reads > 1:
+                    # the first read may still hold the old sweep's records; after it, an index beyond the
+                    # points asked for means the device kept its own sweep, and these frequencies would be
+                    # mislabelled
+                    raise VNAError(
+                        f"the device sent frequency index {idx} for a {points}-point sweep: it did not take "
+                        "the sweep settings (power-cycle it and try again)"
+                    )
                 if idx >= points or fwd == 0 or len(s11[idx]) >= average:
                     continue
                 s11[idx].append(complex(r0r, r0i) / fwd)
