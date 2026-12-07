@@ -145,6 +145,8 @@ read raw with the LOAD on, matched the stored 2 to 3 GHz LOAD at the same freque
 101 points, `--average 4`), then the LOAD read back through it: -69.5 dB and 49.97 ohm at 2.30 GHz, at most -50.3 dB
 over 2.3 to 2.6 GHz and -47.6 dB (|Gamma| 0.004) over 2 to 3 GHz: about 10 dB under the screen's own calibration
 without averaging (section 3). Two OPEN sweeps taken in separate sessions agreed within 0.012 in raw |S11|.
-**Not yet checked:** the sign of the phase (a LOAD reads near zero through its own calibration whatever the sign;
-the check is a length of open cable, whose calibrated phase must fall with frequency at the cable's delay). Until
-then use the magnitudes, not the phases, from this tool.
+The sign of the phase is right: the blue test cable on port 1 with its far end open, read through that
+calibration, has its phase falling with frequency at a constant round-trip delay (2.878 ns over 2.0 to 2.5 GHz,
+2.882 ns over 2.5 to 3.0 GHz, 2.879 ns over the whole band), |S11| 0.89 to 0.96 (its loss): about 30 cm of
+PTFE-insulated cable. (A LOAD read through its own calibration is near zero whatever the sign, so this needs a
+cable.) Not run yet: the Windows path.
