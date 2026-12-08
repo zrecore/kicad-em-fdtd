@@ -910,3 +910,34 @@ def _no_tls_python(tmp_path, ctx):
     )
     fake.chmod(0o755)
     _set_python(fake)
+
+
+# --- reading a command line (agent.cmdline): Linux ps cuts it to $COLUMNS unless asked not to ---
+
+
+@given("a running process whose command line is longer than 120 characters")
+def _long_process(ctx):
+    """Start a sleeping Python whose argv carries a 125-character marker; the fixture stops it."""
+    marker = "emfdtd-long-command-line-" + "x" * 100
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", marker])
+    ctx["procs"].append(p)
+    ctx["long"] = (p.pid, marker)
+
+
+@given("the environment says the terminal is 40 columns wide")
+def _narrow(monkeypatch):
+    """Set COLUMNS=40, the width Linux's ps would cut a line to without -ww."""
+    monkeypatch.setenv("COLUMNS", "40")
+
+
+@when("the agent reads that process's command line")
+def _read_cmdline(ctx):
+    """Read the process's command line the way the agent does."""
+    ctx["line"] = agent.cmdline(ctx["long"][0])
+
+
+@then("it gets the whole command line, not the first 40 characters")
+def _whole_line(ctx):
+    """The marker and more than 120 characters came back: nothing was cut at 40."""
+    line = ctx["line"] or ""
+    assert ctx["long"][1] in line and len(line) > 120, (len(line), line)

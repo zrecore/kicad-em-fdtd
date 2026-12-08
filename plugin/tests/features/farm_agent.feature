@@ -99,3 +99,9 @@ Feature: A person configures, checks and inspects the farm agent without an assi
     When the user configures the agent with a Python that does not exist
     Then the command fails
     And it says the Python does not exist
+
+  Scenario: A process's whole command line is read, however narrow the terminal setting
+    Given a running process whose command line is longer than 120 characters
+    And the environment says the terminal is 40 columns wide
+    When the agent reads that process's command line
+    Then it gets the whole command line, not the first 40 characters
