@@ -133,7 +133,7 @@ The farm can also run CPU jobs: dry runs (the model's checks, with `--mesh-edges
 agent to a bundle of 2026-12-05 or later first (an older agent refuses the new settings), then:
 
 ```
-emfdtd-farm agent configure ... --cpu-slot [--cpu-lock-command "CMD ... {job}"]
+emfdtd-farm agent configure --cpu-slot [--cpu-lock-command "CMD ... {job}"]
 emfdtd-farm agent restart
 ```
 
@@ -152,7 +152,7 @@ grant (`docs/farm.md`, "Task jobs"). It needs the CPU slot (6b), an agent bundle
 from you:
 
 ```
-emfdtd-farm agent configure ... --cpu-slot --task-jobs --task-commands cmake,ctest,python3 \
+emfdtd-farm agent configure --cpu-slot --task-jobs --task-commands cmake,ctest,python3 \
     [--task-capabilities msvc,openems] [--task-wrapper "cmd /c C:\farm\devshell.cmd"]
 emfdtd-farm agent restart
 ```
@@ -185,7 +185,7 @@ Windows (Command Prompt; any Python 3.9+ with TLS 1.3 as the base, here the `py`
 ```
 py -3.13 -m venv C:\farm\agent-venv
 C:\farm\agent-venv\Scripts\python.exe -m pip install numpy
-emfdtd-farm agent configure ... --python C:\farm\agent-venv\Scripts\python.exe
+emfdtd-farm agent configure --python C:\farm\agent-venv\Scripts\python.exe
 emfdtd-farm agent doctor
 emfdtd-farm agent restart
 ```
@@ -219,7 +219,9 @@ If the coordinator cannot be reached it keeps retrying with growing pauses (1 s 
 - It does **not** start by itself when the machine restarts unless you set that up.
 
 The same, managed for you, with a saved configuration (`emfdtd-farm agent configure` saves the solver path, the
-devices, the turn mode and the limits once; `agent start` then needs no options):
+devices, the turn mode and the limits once; `agent start` then needs no options. Later, `agent configure` with only the
+flags to change keeps everything else: `--max-minutes 90` alone raises the ceiling and nothing more; `--no-cpu-slot` and
+`--no-task-jobs` switch those off):
 
 ```
 emfdtd-farm agent doctor       checks Python, TLS 1.3, the solver, the devices, the enrolment and the coordinator
@@ -229,7 +231,7 @@ emfdtd-farm agent logs         the end of the worker's log
 emfdtd-farm agent stop         stops it and any running job (the solver and its child processes too)
 emfdtd-farm agent restart      stop, then start
 emfdtd-farm agent configure --show     what is saved (add --json for a program to read)
-emfdtd-farm agent configure ... --python PATH   the Python the worker runs on (section 6d; kept until you change it)
+emfdtd-farm agent configure --python PATH   the Python the worker runs on (section 6d; kept until you change it)
 emfdtd-farm agent autostart on|off    start it when you log in (off by default; your choice; uses launchd on macOS, a systemd
                                       user service on Linux, Task Scheduler on Windows, and runs the same `agent start`)
 ```
@@ -241,7 +243,7 @@ The exact messages the tool prints, and what to do:
 | Message | What it means and what to do |
 |---|---|
 | `error: externally-managed-environment` when installing a package for task jobs | That Python is managed by uv, Homebrew or your distribution and refuses changes. Give the agent a venv of its own (section 6d); do not use `--break-system-packages`. |
-| `agent doctor` fails the check "The agent's Python runs and has TLS 1.3" | The `python` in `agent.json` is missing, older than 3.9 or has no TLS 1.3 (the detail says which). Point it at a good one (`agent configure ... --python PATH`) or clear it with `--python ""`. `agent start` refuses until it passes. |
+| `agent doctor` fails the check "The agent's Python runs and has TLS 1.3" | The `python` in `agent.json` is missing, older than 3.9 or has no TLS 1.3 (the detail says which). Point it at a good one (`agent configure --python PATH`) or clear it with `--python ""`. `agent start` refuses until it passes. |
 | `agent status` says "not connected" while the coordinator lists the worker online, and `agent start` takes 10 s to return | An agent bundle from before 2026-12-07 started through a launcher (a venv's `python.exe` on Windows runs the real Python as a child), so it matched the wrong pid. Update the bundle; until then trust `agent.status.json` or the coordinator's `queue`, and after `agent stop` check that no `emfdtd_farm.py worker` process is left. |
 | `emfdtd-farm: no suitable Python found.` | No Python 3.9+ with TLS 1.3 on this machine. Install one (python.org, `brew install python`, your distribution's python3) or set `EMFDTD_PYTHON` to the full path of one. |
 | `cannot enable: this Python has no TLS 1.3 (... ); the farm requires it. Use a Python built with OpenSSL 1.1.1 or newer.` | The Python in use is too old or built with LibreSSL. Same fix; run `emfdtd-farm --which-python` to see which one the launcher picked. |

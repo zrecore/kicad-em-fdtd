@@ -105,3 +105,55 @@ Feature: A person configures, checks and inspects the farm agent without an assi
     And the environment says the terminal is 40 columns wide
     When the agent reads that process's command line
     Then it gets the whole command line, not the first 40 characters
+
+  Scenario: With a saved configuration, one flag changes one setting and keeps the rest
+    Given a clean farm home
+    And a saved configuration with a lock command, the CPU slot, task jobs, a task environment and limits
+    When the user changes only the Python to this Python
+    Then the command succeeds
+    And the saved configuration differs from before only in "python"
+
+  Scenario Outline: Each setting can be changed on its own
+    Given a clean farm home
+    And a saved configuration with a lock command, the CPU slot, task jobs, a task environment and limits
+    When the user changes only <change>
+    Then the command succeeds
+    And the saved configuration differs from before only in "<key>"
+
+    Examples:
+      | change                          | key         |
+      | the solver to a copy of the stub | solver      |
+      | the ceiling to 90 minutes        | max_minutes |
+      | the turn to the coordinator's    | turn        |
+      | the devices to "stub gpu b"      | devices     |
+
+  Scenario: Task jobs and then the CPU slot are switched off by name
+    Given a clean farm home
+    And a saved configuration with a lock command, the CPU slot, task jobs, a task environment and limits
+    When the user changes only the task jobs to off
+    Then the command succeeds
+    And the saved configuration has no task-job settings and keeps the CPU slot, the turn and the limits
+    When the user changes only the CPU slot to off
+    Then the command succeeds
+    And the saved configuration has no CPU slot and keeps the turn and the limits
+
+  Scenario: Switching off the CPU slot while task jobs need it is refused and changes nothing
+    Given a clean farm home
+    And a saved configuration with a lock command, the CPU slot, task jobs, a task environment and limits
+    When the user changes only the CPU slot to off
+    Then the command fails saying "turn on cpu_slot"
+    And the saved configuration is unchanged
+
+  Scenario: A saved configuration whose solver has gone is repaired by naming a new one
+    Given a clean farm home
+    And a saved configuration whose solver has since been removed
+    When the user changes only the solver to a copy of the stub
+    Then the command succeeds
+    And the saved configuration differs from before only in "solver"
+
+  Scenario: With nothing saved, a single flag is not a configuration
+    Given a clean farm home
+    When the user changes only the Python to this Python
+    Then the command fails saying "exactly one of"
+    And nothing is saved
+

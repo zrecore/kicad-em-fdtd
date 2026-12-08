@@ -941,3 +941,124 @@ def _whole_line(ctx):
     """The marker and more than 120 characters came back: nothing was cut at 40."""
     line = ctx["line"] or ""
     assert ctx["long"][1] in line and len(line) > 120, (len(line), line)
+
+
+# --- configure changes only what it is given (merged onto the saved agent.json) ---
+
+
+def _full_config(tmp_path):
+    """A saved configuration using every group of settings, written through --json-in (a full replacement)."""
+    work = tmp_path / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    return {
+        "solver": STUB,
+        "devices": ["stub gpu a"],
+        "turn": {"mode": "lock", "lock_command": ["true"]},
+        "max_minutes": 45,
+        "max_steps": 1000,
+        "max_input_mb": 64,
+        "max_tier": "common",
+        "watchdog": 30.0,
+        "work": str(work),
+        "log": None,
+        "cpu_slot": True,
+        "cpu_lock_command": ["true"],
+        "task_jobs": True,
+        "task_commands": ["python3"],
+        "task_capabilities": ["msvc"],
+        "task_wrapper": [],
+        "task_env": {"PATH": "/opt/bin"},
+    }
+
+
+@given("a saved configuration with a lock command, the CPU slot, task jobs, a task environment and limits")
+def _saved_full(ctx, tmp_path):
+    """Save the full configuration and remember it as written."""
+    assert _cli(ctx, "agent configure --json-in --json", json.dumps(_full_config(tmp_path))) == 0, ctx
+    ctx["before"] = agent.load()
+
+
+@given("a saved configuration whose solver has since been removed")
+def _saved_gone(ctx, tmp_path):
+    """Save a configuration naming a copy of the stub, then delete the copy (agent.json is left as it was)."""
+    gone = tmp_path / "gone-emfdtd"
+    gone.write_bytes(Path(STUB).read_bytes())
+    gone.chmod(0o755)
+    body = {**_full_config(tmp_path), "solver": str(gone)}
+    assert _cli(ctx, "agent configure --json-in --json", json.dumps(body)) == 0, ctx
+    gone.unlink()
+    ctx["before"] = agent.load()
+
+
+def _stub_copy(tmp_path):
+    """A second, existing solver path (a copy of the stub), as a string."""
+    copy = tmp_path / "other-emfdtd"
+    if not copy.exists():
+        copy.write_bytes(Path(STUB).read_bytes())
+        copy.chmod(0o755)
+    return str(copy)
+
+
+@when(parsers.parse("the user changes only {change}"))
+def _change_one(ctx, tmp_path, change):
+    """Run `agent configure` with the one flag the step names."""
+    flags = {
+        "the Python to this Python": f"--python {shlex.quote(sys.executable)}",
+        "the solver to a copy of the stub": f"--solver {shlex.quote(_stub_copy(tmp_path))}",
+        "the ceiling to 90 minutes": "--max-minutes 90",
+        "the turn to the coordinator's": "--turn-from-coordinator",
+        'the devices to "stub gpu b"': '--device "stub gpu b"',
+        "the task jobs to off": "--no-task-jobs",
+        "the CPU slot to off": "--no-cpu-slot",
+    }[change]
+    _cli(ctx, "agent configure " + flags)
+
+
+@then("the command succeeds")
+def _succeeds(ctx):
+    """Exit code 0."""
+    assert ctx["code"] == 0, ctx
+
+
+@then(parsers.parse('the saved configuration differs from before only in "{key}"'))
+def _only_key(ctx, key):
+    """Every key but KEY reads as before; KEY changed."""
+    now, before = agent.load(), ctx["before"]
+    changed = sorted(k for k in set(now) | set(before) if now.get(k) != before.get(k))
+    assert changed == [key], (changed, now)
+
+
+@then("the saved configuration is unchanged")
+def _unchanged(ctx):
+    """agent.json reads exactly as before the refused command."""
+    assert agent.load() == ctx["before"]
+
+
+KEPT = (
+    "solver",
+    "devices",
+    "turn",
+    "max_minutes",
+    "max_steps",
+    "max_input_mb",
+    "max_tier",
+    "watchdog",
+    "work",
+)
+
+
+@then("the saved configuration has no task-job settings and keeps the CPU slot, the turn and the limits")
+def _no_task(ctx):
+    """No task_* key is left; the CPU slot and everything else are as before."""
+    now, before = agent.load(), ctx["before"]
+    assert not [k for k in now if k.startswith("task_")], now
+    assert now["cpu_slot"] is True and now["cpu_lock_command"] == before["cpu_lock_command"]
+    assert all(now[k] == before[k] for k in KEPT), now
+
+
+@then("the saved configuration has no CPU slot and keeps the turn and the limits")
+def _no_cpu(ctx):
+    """Neither cpu_slot nor cpu_lock_command is left; everything else is as before."""
+    now, before = agent.load(), ctx["before"]
+    assert "cpu_slot" not in now and "cpu_lock_command" not in now, now
+    assert all(now[k] == before[k] for k in KEPT), now

@@ -315,6 +315,71 @@ def config_from_args(args):
     }
 
 
+def _words(text):
+    """A command given as one quoted string, as a list of words ("" gives [])."""
+    return shlex.split(text, posix=os.name != "nt") if text else []
+
+
+def _merge_turn(cfg, args):
+    """Apply --lock-command / --no-lock / --turn-from-coordinator to cfg when one is given; AgentError for
+    two of them (none keeps the saved turn)."""
+    modes = [bool(args.lock_command), bool(args.no_lock), bool(args.turn_from_coordinator)]
+    if sum(modes) > 1:
+        raise AgentError(
+            "give at most one of --lock-command, --turn-from-coordinator, --no-lock (how this worker takes "
+            "its GPU's turn)"
+        )
+    if args.lock_command:
+        cfg["turn"] = {"mode": "lock", "lock_command": _words(args.lock_command)}
+    elif args.no_lock or args.turn_from_coordinator:
+        cfg["turn"] = {"mode": "coordinator" if args.turn_from_coordinator else "none", "lock_command": []}
+
+
+def _merge_cpu_and_tasks(cfg, args):
+    """Apply the CPU-slot and task-job flags to cfg: --no-cpu-slot and --no-task-jobs drop their whole group
+    (validate then refuses task jobs left without the slot); a given list replaces the saved one."""
+    if args.cpu_slot is False:
+        cfg.pop("cpu_slot", None)
+        cfg.pop("cpu_lock_command", None)
+    elif args.cpu_slot:
+        cfg["cpu_slot"] = True
+    if args.cpu_lock_command is not None:
+        cfg["cpu_lock_command"] = _words(args.cpu_lock_command)
+    if args.task_jobs is False:
+        for key in ("task_jobs", "task_commands", "task_capabilities", "task_wrapper", "task_env"):
+            cfg.pop(key, None)
+    elif args.task_jobs:
+        cfg["task_jobs"] = True
+    for key in ("task_commands", "task_capabilities"):
+        if getattr(args, key) is not None:
+            cfg[key] = [x.strip() for x in getattr(args, key).split(",") if x.strip()]
+    if args.task_wrapper is not None:
+        cfg["task_wrapper"] = _words(args.task_wrapper)
+
+
+def merge_args(saved, args):
+    """The saved configuration with only the `agent configure` flags that were given applied (before
+    validation): leaving a flag out keeps its setting, so one setting can change without repeating the rest
+    (the PC's update of 2026-12-07 had to edit agent.json by hand). AgentError for two ways of taking the
+    GPU's turn. --device replaces the whole list; --no-cpu-slot and --no-task-jobs drop their groups."""
+    cfg = dict(saved)
+    _merge_turn(cfg, args)
+    if args.solver is not None:
+        cfg["solver"] = args.solver
+    if args.device:
+        cfg["devices"] = list(args.device)
+    for key in ("max_minutes", "max_steps", "max_input_mb", "max_tier", "watchdog", "work", "log"):
+        if getattr(args, key) is not None:
+            cfg[key] = getattr(args, key)
+    _merge_cpu_and_tasks(cfg, args)
+    if args.python is not None:  # "" clears it
+        if args.python:
+            cfg["python"] = args.python
+        else:
+            cfg.pop("python", None)
+    return cfg
+
+
 # ---- processes ---------------------------------------------------------------------------------------------
 
 
@@ -912,10 +977,16 @@ def add_parsers(sub):
 
     p = sub.add_parser("agent", help="a worker you can configure, check, start and stop")
     a = p.add_subparsers(dest="agent_cmd", required=True)
-    s = a.add_parser("configure", help="save this machine's worker settings")
+    s = a.add_parser(
+        "configure",
+        help="save this machine's worker settings; with a saved configuration, only the flags given change",
+    )
     s.add_argument("--solver")
     s.add_argument(
-        "--device", action="append", default=[], help="UUID prefix or part of a GPU's name; repeatable"
+        "--device",
+        action="append",
+        default=[],
+        help="UUID prefix or part of a GPU's name; repeatable; when given, the whole list is replaced",
     )
     s.add_argument("--lock-command", help="the command that waits for your GPU's turn, as one quoted string")
     s.add_argument("--no-lock", action="store_true")
@@ -927,8 +998,18 @@ def add_parsers(sub):
     s.add_argument("--watchdog", type=float)
     s.add_argument("--work")
     s.add_argument("--log")
+    # On/off pairs with default None, not store_true: with a saved configuration, "not given" must keep the
+    # setting, so "off" needs its own flag (argparse.BooleanOptionalAction would print "(default: None)")
     s.add_argument(
-        "--cpu-slot", action="store_true", help="also offer this machine's CPU as one job slot (CPU jobs)"
+        "--cpu-slot",
+        dest="cpu_slot",
+        action="store_const",
+        const=True,
+        default=None,
+        help="also offer this machine's CPU as one job slot (CPU jobs)",
+    )
+    s.add_argument(
+        "--no-cpu-slot", dest="cpu_slot", action="store_const", const=False, help="stop offering it"
     )
     s.add_argument(
         "--cpu-lock-command",
@@ -937,9 +1018,19 @@ def add_parsers(sub):
     )
     s.add_argument(
         "--task-jobs",
-        action="store_true",
-        help="with --cpu-slot: also run task jobs (commands from a submitter's source tree: docs/farm.md, "
-        "Task jobs); off unless given",
+        dest="task_jobs",
+        action="store_const",
+        const=True,
+        default=None,
+        help="with the CPU slot: also run task jobs (commands from a submitter's source tree: docs/farm.md, "
+        "Task jobs); off unless turned on",
+    )
+    s.add_argument(
+        "--no-task-jobs",
+        dest="task_jobs",
+        action="store_const",
+        const=False,
+        help="stop running task jobs (their commands, capabilities, wrapper and environment are dropped)",
     )
     s.add_argument(
         "--task-commands", metavar="LIST", help="the programs a task job may start: cmake,ctest,python3"
@@ -953,8 +1044,8 @@ def add_parsers(sub):
     s.add_argument(
         "--python",
         metavar="PATH",
-        help="the Python the worker runs on, e.g. a venv's (task jobs' python3 is this one); kept when not "
-        'given; --python "" goes back to the Python that runs agent start',
+        help="the Python the worker runs on, e.g. a venv's (task jobs' python3 is this one); "
+        '--python "" goes back to the Python that runs agent start',
     )
     s.add_argument("--show", action="store_true", help="print the saved configuration")
     s.add_argument("--json-in", action="store_true", help="read the new configuration as JSON on stdin")
@@ -1045,7 +1136,8 @@ def _agent(args, out, stdin):
             except ValueError as e:
                 raise AgentError(f"stdin is not JSON: {e}") from None
         else:
-            new = config_from_args(args)
+            saved = load()  # the raw file, validated only after the merge: --solver NEW can repair a gone one
+            new = config_from_args(args) if saved is None else merge_args(saved, args)
         cfg = save(new)
         _emit(args, out, cfg, "saved " + str(config_file()))
         return 0

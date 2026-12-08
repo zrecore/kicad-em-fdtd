@@ -269,7 +269,7 @@ shape, which the agent window uses.
 
 | Command | What it does |
 |---|---|
-| `agent configure --solver PATH --device NAME [--device ...] (--no-lock \| --lock-command "CMD" \| --turn-from-coordinator) [--max-minutes N --max-steps N --max-input-mb N --max-tier T --watchdog S --work DIR --log FILE --python PATH]` | Validate and save the worker's settings in `agent.json` in the farm folder (private to you; no keys or tokens in it). Exactly one turn mode; the solver must exist. `--lock-command` takes one quoted string. |
+| `agent configure --solver PATH --device NAME [--device ...] (--no-lock \| --lock-command "CMD" \| --turn-from-coordinator) [--max-minutes N --max-steps N --max-input-mb N --max-tier T --watchdog S --work DIR --log FILE --python PATH]` | Validate and save the worker's settings in `agent.json` in the farm folder (private to you; no keys or tokens in it). The first time: a solver, a device and exactly one turn mode. **Once saved, only the flags you give change** (`agent configure --python PATH` alone changes just the Python; `--device` replaces the whole list); `--no-cpu-slot` and `--no-task-jobs` switch those off. The solver must exist. `--lock-command` takes one quoted string. |
 | `agent configure --show [--json]` / `--json-in [--json]` | Print the saved settings / replace them from a JSON object on stdin (same checks). |
 | `agent doctor [--json]` | Run every check (below), each with a one-line fix. Exit 0 only if all pass. |
 | `agent start` | Run the doctor, then start `worker --from-agent` detached from the terminal, logging to `agent.log` (rotated at 10 MB at each start). Refuses to start a second copy and says why it cannot start. |
@@ -332,12 +332,12 @@ other programs rely on); give the agent a virtual environment of its own instead
 ```
 python3 -m venv ~/emfdtd-agent-venv                         # macOS, Linux (from a Python 3.9+ with TLS 1.3)
 ~/emfdtd-agent-venv/bin/python -m pip install numpy
-emfdtd-farm agent configure ... --python ~/emfdtd-agent-venv/bin/python
+emfdtd-farm agent configure --python ~/emfdtd-agent-venv/bin/python
 emfdtd-farm agent restart
 
 py -3.13 -m venv C:\farm\agent-venv                          # Windows (or: uv venv --python <that python> C:\farm\agent-venv)
 C:\farm\agent-venv\Scripts\python.exe -m pip install numpy    # (uv: uv pip install --python <the venv's python> numpy)
-emfdtd-farm agent configure ... --python C:\farm\agent-venv\Scripts\python.exe
+emfdtd-farm agent configure --python C:\farm\agent-venv\Scripts\python.exe
 emfdtd-farm agent restart
 ```
 
@@ -449,7 +449,7 @@ CPU jobs never go to a GPU. The solver's headless `--cpu` path creates no Vulkan
 **Turn the slot on** (off by default) on the worker machine, then restart its agent:
 
 ```
-emfdtd-farm agent configure ... --cpu-slot [--cpu-lock-command "sh /path/to/with_cpu_lock.sh -l farm_{job}"]
+emfdtd-farm agent configure --cpu-slot [--cpu-lock-command "sh /path/to/with_cpu_lock.sh -l farm_{job}"]
 emfdtd-farm agent restart
 ```
 
