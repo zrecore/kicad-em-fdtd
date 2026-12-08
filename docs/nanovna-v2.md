@@ -35,9 +35,9 @@ the port and makes readings jump from one connection to the next. Undo it the sa
 
 ## 0. Power and identity
 
-The V2 has a slide switch on its edge: on USB alone it may stay dark until the switch is on. If the computer does not
-see it either, a USB-C to USB-C cable may be the cause (some V2 boards are powered only through a USB-A to USB-C
-cable). The About screen (CONFIG menu) gives the board and firmware:
+The V2 has a slide switch on its edge. On this unit the screen stayed dark, and the computer saw no USB device,
+until the switch or the cable was changed. General advice, not tested here: some V2 boards take no power from a
+USB-C to USB-C cable, and a USB-A to USB-C cable works. The About screen (CONFIG menu) gives the board and firmware:
 
 ![About screen: NanoVNA V2_2, firmware git-20200602, GD32F303](images/nanovna-v2/about-screen.jpg)
 
@@ -56,12 +56,14 @@ Menu, CAL, RESET (clears an old calibration), then CALIBRATE. The standards go *
 the instrument itself; for a measurement, on the end of the cable that will reach the board (through the barrel),
 so that the cable is calibrated out too.
 
-![The CALIBRATE menu at the start: OPEN, SHORT, LOAD, THRU, DONE, BACK; the readings above are not calibrated yet](images/nanovna-v2/cal-menu-start.jpg)
+![The CALIBRATE menu: OPEN, SHORT, LOAD, THRU, DONE, BACK. Taken just after OPEN was tapped, which did not register here: OPEN has no highlight. The readings above are not calibrated yet](images/nanovna-v2/cal-menu-start.jpg)
 
 1. **OPEN** on port 1, tap **OPEN**.
-2. **SHORT** on port 1, tap **SHORT**. A measured step is shown highlighted:
+2. **SHORT** on port 1, tap **SHORT**. A measured step is shown highlighted. In this picture SHORT is highlighted
+   and OPEN is **not**: the OPEN tap had not registered. After a good OPEN and SHORT, both are highlighted (compare
+   the picture in step 4); tap OPEN again with the OPEN fitted before going on.
 
-   ![SHORT highlighted after it was measured](images/nanovna-v2/cal-menu-short-done.jpg)
+   ![SHORT highlighted, OPEN not: the OPEN tap did not register in this attempt](images/nanovna-v2/cal-menu-open-missed.jpg)
 
 3. **LOAD** on port 1, tap **LOAD**.
 4. **Check that all three are highlighted** before DONE (here OPEN, SHORT and LOAD all have the dark box):
@@ -72,8 +74,11 @@ so that the cable is calibrated out too.
    ISOLN step.
 
 Mistakes made on the way, and what they mean:
+- **A tap that did not register:** the step stays without its highlight (OPEN in the picture of step 2). Tap it
+  again with its standard fitted.
 - **DONE tapped too early** (before all three): the calibration is incomplete. RESET and do it again; nothing is
-  harmed. A step measured twice keeps its last measurement.
+  harmed. (Measuring a step again is expected to replace it, as on the original NanoVNA firmware; not tested on
+  this unit, which was recalibrated from RESET.)
 - **A part removed before DONE**: no harm. Each standard is measured when its button is tapped; DONE only computes
   the correction from the three stored measurements.
 - The numbers at the top are not calibrated until DONE: they are meaningless during the steps.
@@ -147,6 +152,7 @@ over 2.3 to 2.6 GHz and -47.6 dB (|Gamma| 0.004) over 2 to 3 GHz: about 10 dB un
 without averaging (section 3). Two OPEN sweeps taken in separate sessions agreed within 0.012 in raw |S11|.
 The sign of the phase is right: the blue test cable on port 1 with its far end open, read through that
 calibration, has its phase falling with frequency at a constant round-trip delay (2.878 ns over 2.0 to 2.5 GHz,
-2.882 ns over 2.5 to 3.0 GHz, 2.879 ns over the whole band), |S11| 0.89 to 0.96 (its loss): about 30 cm of
-PTFE-insulated cable. (A LOAD read through its own calibration is near zero whatever the sign, so this needs a
+2.882 ns over 2.5 to 3.0 GHz, 2.879 ns over the whole band), |S11| 0.89 to 0.96 (its loss); the phase line
+extrapolates to +0.7 deg at 0 Hz, as an open's should (a swapped OPEN and SHORT would put it near 180 deg). The
+delay is about 30 cm of cable if its insulation is PTFE (an assumed 0.70 c; the cable was not measured). (A LOAD read through its own calibration is near zero whatever the sign, so this needs a
 cable.) Not run yet: the Windows path.
