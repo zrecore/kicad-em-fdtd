@@ -28,9 +28,13 @@ def ctx():
 
 
 @pytest.fixture(autouse=True)
-def _no_orphans(monkeypatch, ctx):
+def _no_orphans(_never_the_real_farm, monkeypatch, ctx):
     """Whatever a scenario started, it must not leave running."""
     yield
+    from conftest import real_farm_home
+
+    # never the real agent: conftest's autouse fixture already moved the farm home, this refuses if not
+    assert config.home().resolve() != real_farm_home(), "a test was about to stop the real farm agent"
     with contextlib.suppress(Exception):
         agent.stop(5)
     for env in ctx.get("other_homes", []):
@@ -1063,3 +1067,19 @@ def _no_cpu(ctx):
     now, before = agent.load(), ctx["before"]
     assert "cpu_slot" not in now and "cpu_lock_command" not in now, now
     assert all(now[k] == before[k] for k in KEPT), now
+
+
+# --- the harness never lets a test reach the real farm folder (conftest._never_the_real_farm) ---
+
+
+@given("nothing in this scenario chooses a farm folder or a home folder")
+def _no_choice(ctx, tmp_path):
+    """Remember this test's temporary folder; deliberately set nothing."""
+    ctx["tmp"] = tmp_path.resolve()
+
+
+@then("the farm folder and the home folder are inside this test's temporary folder")
+def _inside_tmp(ctx):
+    """config.home() and HOME both resolve under tmp_path, whatever HOME pytest was started with."""
+    farm, home = config.home().resolve(), Path(os.environ["HOME"]).resolve()
+    assert ctx["tmp"] in farm.parents and ctx["tmp"] in home.parents, (farm, home, ctx["tmp"])

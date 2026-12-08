@@ -16,6 +16,36 @@ from emfdtd_plugin.farm.coordinator import Coordinator
 from emfdtd_plugin.farm.worker import Worker, parse_devices
 from farm_stub.paths import STUB
 
+# The real farm folder and home of whoever runs the tests: no test may touch them (2026-12-07, a test's
+# cleanup `agent.stop()` stopped the real mac-m1 agent when pytest ran by hand with the real HOME; check.sh
+# gives pytest a clean HOME, a hand run did not). Read once at import, before any fixture changes them.
+_REAL_HOME = os.environ.get("HOME", "")
+
+
+@pytest.fixture(autouse=True)
+def _never_the_real_farm(tmp_path, monkeypatch):
+    """Every test starts with EMFDTD_FARM_HOME and HOME in its own temporary folder, so an agent, a key or an
+    autostart entry it touches is never this machine's real one, however pytest was started. A scenario that
+    wants its own folders sets them again (the clean-home steps do)."""
+    monkeypatch.setenv("EMFDTD_FARM_HOME", str(tmp_path / "isolated-farm"))
+    monkeypatch.setenv("HOME", str(tmp_path / "isolated-home"))
+
+
+def real_farm_home():
+    """The farm folder the real user would have on this platform (config.home() with no override and the
+    real HOME): what no test may stop an agent in."""
+    from emfdtd_plugin.farm import config
+
+    saved = (os.environ.pop("EMFDTD_FARM_HOME", None), os.environ.get("HOME"))
+    os.environ["HOME"] = _REAL_HOME
+    try:
+        return config.home().resolve()
+    finally:
+        if saved[0] is not None:
+            os.environ["EMFDTD_FARM_HOME"] = saved[0]
+        if saved[1] is not None:
+            os.environ["HOME"] = saved[1]
+
 
 class Proxy:
     """A TCP relay between a worker and the coordinator that can go silent without closing, like a network

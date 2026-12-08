@@ -165,3 +165,7 @@ Feature: A person configures, checks and inspects the farm agent without an assi
     Then the command fails saying "at most one of"
     And the saved configuration is unchanged
 
+
+  Scenario: A scenario that sets no farm folder still works only in its own temporary folders
+    Given nothing in this scenario chooses a farm folder or a home folder
+    Then the farm folder and the home folder are inside this test's temporary folder

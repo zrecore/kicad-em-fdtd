@@ -269,3 +269,20 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     by the same impedance rule as any part and comes first (`tests/cpu/tolerance_test.cpp`, "A 0 ohm part says
     how large its unmodelled series inductance may be and how to fix it"). The range is assumed: its upper ends
     are a thick-film resistor's typical series L (KOA), a proxy, until a jumper's own L is measured or published.
+43. **A plugin change merged after macOS tests only, and CI went red on Linux (2026-12-07).** The farm agent read a
+    process's command line with `ps -o command=`; Linux's procps cuts that to `$COLUMNS` when it is set (80 on the
+    GitHub runner), macOS's ps does not, so a scenario passed here and failed in CI, and the same cut could keep a
+    real Linux agent from recognising its worker behind a long path. The merge check had run the plugin suite on
+    macOS only. *Rule:* a change under `plugin/` also runs the plugin suite in a Linux container before it merges
+    (`docker run --rm -e COLUMNS=80 -v "$PWD":/src:ro python:3.9 ...`, the pytest line of CI); only failures
+    already recorded in PLAN may remain. *Enforced:* by the fix (`ps -ww`) and its scenario, which sets
+    `COLUMNS=40`; the container run itself is a written rule (PLAN, here), not yet run by `scripts/check.sh`.
+44. **A test stopped the real farm agent (2026-12-07).** The plugin's agent tests stop "the agent" in their cleanup
+    after every scenario. A scenario that set no farm folder of its own, run by hand (`pytest
+    tests/test_farm_agent.py`, the real HOME) instead of through `check.sh` (which gives pytest a clean HOME),
+    acted on the real farm folder and stopped mac-m1's agent; it sat offline about 46 minutes until a coordinator
+    restart showed it missing. *Rule:* no test may reach the machine's real farm folder or home, however pytest is
+    started. *Enforced:* an autouse fixture in `plugin/tests/conftest.py` gives every test its own
+    EMFDTD_FARM_HOME and HOME; the agent tests' cleanup asserts the farm folder is not the real one before it stops
+    anything; a scenario checks that a test which chooses no folders still lands in its own temporary folder (it
+    fails on the old harness).
