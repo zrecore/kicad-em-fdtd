@@ -357,7 +357,10 @@ def cmdline(pid):
         ps = f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"
         code, out = _run(["powershell", "-NoProfile", "-Command", ps])
     else:
-        code, out = _run(["ps", "-o", "command=", "-p", str(pid)])
+        # -ww: no width limit. Linux's ps cuts the line to $COLUMNS when it is set (80 on the CI runner),
+        # which cut a launcher's path and could hide "emfdtd_farm.py ... --from-agent" behind a long path
+        # (2026-12-07)
+        code, out = _run(["ps", "-ww", "-o", "command=", "-p", str(pid)])
     return out.strip() if code == 0 and out.strip() else None
 
 
