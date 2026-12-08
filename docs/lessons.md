@@ -274,9 +274,9 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     GitHub runner), macOS's ps does not, so a scenario passed here and failed in CI, and the same cut could keep a
     real Linux agent from recognising its worker behind a long path. The merge check had run the plugin suite on
     macOS only. *Rule:* a change under `plugin/` also runs the plugin suite in a Linux container before it merges
-    (`docker run --rm -e COLUMNS=80 -v "$PWD":/src:ro python:3.9 ...`, the pytest line of CI); only failures
+    (`scripts/plugin_linux_check.sh`: python:3.9, CI's packages, `COLUMNS=80`, a runner-length `--basetemp`); only failures
     already recorded in PLAN may remain. *Enforced:* by the fix (`ps -ww`) and its scenario, which sets
-    `COLUMNS=40`; the container run itself is a written rule (PLAN, here), not yet run by `scripts/check.sh`.
+    `COLUMNS=40`; the container run itself is a written rule and a script (CLAUDE.md, PLAN, here), not run by `scripts/check.sh`.
 44. **A test stopped the real farm agent (2026-12-07).** The plugin's agent tests stop "the agent" in their cleanup
     after every scenario. A scenario that set no farm folder of its own, run by hand (`pytest
     tests/test_farm_agent.py`, the real HOME) instead of through `check.sh` (which gives pytest a clean HOME),
