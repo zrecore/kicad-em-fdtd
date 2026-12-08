@@ -1121,6 +1121,22 @@ def run(args, out, stdin, err=None):
         return 1
 
 
+def _configure_document(args):
+    """The configuration `agent configure FLAGS` asks for: the flags merged onto the saved agent.json (the raw
+    file, validated only after the merge, so --solver NEW can repair a gone solver), or, with nothing saved,
+    the flags alone. AgentError whose text says when nothing is saved yet (a reader of the docs' one-flag
+    examples on a machine never configured would otherwise see only the turn-flag rule)."""
+    saved = load()
+    if saved is not None:
+        return merge_args(saved, args)
+    try:
+        return config_from_args(args)
+    except AgentError as e:
+        raise AgentError(
+            f"no configuration is saved yet, so this first one needs --solver, --device and a turn mode: {e}"
+        ) from None
+
+
 def _agent(args, out, stdin):
     cmd = args.agent_cmd
     if cmd == "configure":
@@ -1136,8 +1152,7 @@ def _agent(args, out, stdin):
             except ValueError as e:
                 raise AgentError(f"stdin is not JSON: {e}") from None
         else:
-            saved = load()  # the raw file, validated only after the merge: --solver NEW can repair a gone one
-            new = config_from_args(args) if saved is None else merge_args(saved, args)
+            new = _configure_document(args)
         cfg = save(new)
         _emit(args, out, cfg, "saved " + str(config_file()))
         return 0

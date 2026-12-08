@@ -154,6 +154,14 @@ Feature: A person configures, checks and inspects the farm agent without an assi
   Scenario: With nothing saved, a single flag is not a configuration
     Given a clean farm home
     When the user changes only the Python to this Python
-    Then the command fails saying "exactly one of"
+    Then the command fails saying "no configuration is saved yet"
+    And the command fails saying "exactly one of"
     And nothing is saved
+
+  Scenario: Two ways of taking the GPU's turn are refused on a saved configuration too
+    Given a clean farm home
+    And a saved configuration with a lock command, the CPU slot, task jobs, a task environment and limits
+    When the user changes only the turn to both no lock and the coordinator's
+    Then the command fails saying "at most one of"
+    And the saved configuration is unchanged
 

@@ -1007,6 +1007,7 @@ def _change_one(ctx, tmp_path, change):
         "the solver to a copy of the stub": f"--solver {shlex.quote(_stub_copy(tmp_path))}",
         "the ceiling to 90 minutes": "--max-minutes 90",
         "the turn to the coordinator's": "--turn-from-coordinator",
+        "the turn to both no lock and the coordinator's": "--no-lock --turn-from-coordinator",
         'the devices to "stub gpu b"': '--device "stub gpu b"',
         "the task jobs to off": "--no-task-jobs",
         "the CPU slot to off": "--no-cpu-slot",

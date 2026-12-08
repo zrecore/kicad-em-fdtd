@@ -221,7 +221,8 @@ If the coordinator cannot be reached it keeps retrying with growing pauses (1 s 
 The same, managed for you, with a saved configuration (`emfdtd-farm agent configure` saves the solver path, the
 devices, the turn mode and the limits once; `agent start` then needs no options. Later, `agent configure` with only the
 flags to change keeps everything else: `--max-minutes 90` alone raises the ceiling and nothing more; `--no-cpu-slot` and
-`--no-task-jobs` switch those off):
+`--no-task-jobs` switch those off; leaving a flag out never clears a limit: use the Farm window or `--json-in` for that.
+An agent has this if `agent configure --help` lists `--no-cpu-slot`; an older bundle needs every setting given again):
 
 ```
 emfdtd-farm agent doctor       checks Python, TLS 1.3, the solver, the devices, the enrolment and the coordinator
