@@ -120,8 +120,9 @@ def vertical_port_at(snapshot, owner, net, x, y, name="P1", impedance=50.0, empt
     if not under and empty:  # a saved board whose zones were never filled reads as bare (2026-12-09)
         raise PortError(
             f"no copper on {layer_b} under the pad at {where}, and the zone {', '.join(empty)} on {layer_b} "
-            "holds no copper in the open board: fill the zones in KiCad (Edit > Fill All Zones), then run "
-            "the action again"
+            "holds no copper in the open board: if the zones have not been filled, fill them in KiCad "
+            "(Edit > Fill All Zones) and run the action again; if they have, select two pads (the RF pad, "
+            "then its ground pad) instead"
         )
     if not under:
         raise PortError(
