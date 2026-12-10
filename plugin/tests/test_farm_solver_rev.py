@@ -119,11 +119,16 @@ def _verdict(ctx, state, ok):
     assert (v.state, v.ok) == (state, _val(ok)), v
 
 
-@then("the reason names the rebuild, the copy over the pinned path and the agent restart")
+@then(
+    "the reason names the rebuild, a new path beside the pinned one and agent configure, not a copy over it"
+)
 def _fix_text(ctx):
+    """A copy over the pinned path is not noticed by an idle worker, which keeps advertising the old build
+    while it would run the new one (2026-12-10); a new path set by agent configure makes it switch."""
     reason = ctx["verdict"].reason
-    assert "rebuild it" in reason and "copy it over /x/emfdtd" in reason
-    assert "python3 plugin/tools/emfdtd_farm.py agent restart" in reason
+    assert "rebuild it" in reason and "a new path beside /x/emfdtd" in reason
+    assert "python3 plugin/tools/emfdtd_farm.py agent configure --solver" in reason
+    assert "copy it over" not in reason
 
 
 @then(

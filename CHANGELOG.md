@@ -5,6 +5,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (re-pinning a farm solver, 2026-12-10)
+- A stale farm solver's fix-it text (`scripts/check.sh`, `solver_rev_check.py --agent`) and `docs/farm.md` now say: copy the new build to a new path named by its revision and run `agent configure --solver NEW_PATH`; an idle worker switches and reconnects at its next heartbeat, with no restart. The old advice, copy over the pinned path and restart, left a worker advertising the old build while it would run the new file until it reconnected (seen 2026-12-10).
+
 ### Changed (slab copper without a thickness, 2026-12-10)
 - Slab copper (`copper_model=slab`) asked for on a copper layer with no thickness is now a WARNING, not a plain note, and says how to give one (the stackup's copper thickness, or `copper_outer_um` / `copper_inner_um`). `submit --strict` refuses it ("copper asked for as a slab that stays a sheet"): such a run is the sheet model under another name. Four runs were void this way on 2026-12-08 (`docs/lessons.md` 45).
 - The help of the outer and inner copper thickness settings and of `copper_model`, and `docs/ux.md`, no longer say the solver only uses zero-thickness sheets: the thickness is used by the solver when the copper model is slab, and the help gives the measured slab shifts (a 50 ohm grounded coplanar line: effective permittivity -5.5 %, impedance -7 % against sheet; an inverted-F: resonance about +0.6 %).

@@ -41,7 +41,7 @@ Feature: A solver that is not the build of this checkout is noticed
   Scenario: The reason for a stale farm solver says how to fix it
     Given a checkout whose last solver change is followed by a change to the docs only
     When a clean solver built from the commit before the change is judged under the farm policy
-    Then the reason names the rebuild, the copy over the pinned path and the agent restart
+    Then the reason names the rebuild, a new path beside the pinned one and agent configure, not a copy over it
 
   Scenario Outline: The check script judges binaries
     Given a checkout whose last solver change is followed by a change to the docs only
@@ -63,7 +63,7 @@ Feature: A solver that is not the build of this checkout is noticed
     And a fake solver built from the commit before the change
     And the farm agent is configured with that solver
     When the script checks the agent
-    Then the script exits 1 and prints "agent restart"
+    Then the script exits 1 and prints "agent configure --solver"
 
   Scenario: The script accepts the pinned solver of the farm agent when it is current
     Given a checkout whose last solver change is followed by a change to the docs only

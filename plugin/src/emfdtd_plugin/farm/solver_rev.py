@@ -25,8 +25,12 @@ BUNDLE_INFO = re.compile(r"^rev=([0-9a-f]{4,40}) dirty=([01])\s*$", re.MULTILINE
 AGENT_PATHS = ("plugin/src/emfdtd_plugin/farm",)
 MAX_HINT_REVS = 16
 FIX_REBUILD = "rebuild it (cmake --build --preset release)"
+# A new path, not a copy over the pinned one: an idle worker switches only when agent.json names another file,
+# so a copy over the same path left it advertising the old build while it would run the new one (2026-12-10).
 FIX_AGENT = (
-    "then copy it over {where} and restart the agent: python3 plugin/tools/emfdtd_farm.py agent restart"
+    "then copy it to a new path beside {where} (a name with its revision) and point the agent at it: "
+    "python3 plugin/tools/emfdtd_farm.py agent configure --solver NEW_PATH (an idle worker switches and "
+    "reconnects at its next heartbeat; no restart)"
 )
 
 
