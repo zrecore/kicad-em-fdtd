@@ -5,6 +5,10 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (one-pad port in the KiCad plugin, 2026-12-09)
+- Selecting one pad and running Simulate (or opening the window) makes a thin vertical port (width 0, the convention validated 2026-11-20) from the pad to the copper on the next layer toward the inside of the board, as `docs/ux.md` (Port definition) decided. Two pads still make a gap port. The pad is checked before anything starts, and the action is refused with the reason in KiCad's Messages dialog for: no copper under the pad, copper of the pad's own net under it (a short), a through-hole pad, a board with one copper layer, or more than two pads. A refused pad is never replaced by an earlier export's port.
+- When the copper under the pad is a zone that holds no fill in the open board, the refusal names the zone and says to fill the zones (Edit > Fill All Zones), or to select two pads if they were already filled. A board saved with `(fill yes)` and no fill data opens in KiCad as filled with no polygons, so the zones' polygons are read rather than their filled flag. Scenarios in `plugin/tests/features/one_pad_port.feature`; tried in KiCad on a coupon board.
+
 ### Added (NanoVNA V2 reader and calibration guide, 2026-12-07)
 - `scripts/vna/nanovna_v2.py`: S11 from a NanoVNA V2 over USB into Touchstone files (`info`, `cal open|short|load`, `sweep`), with the one-port calibration done on the computer, since the device's own calibration cannot be read over USB. Written from the maker's documentation of the USB interface (clean room: the device firmware and the usual host programs are GPL); standard library, pyserial optional. Scenarios against a fake device on a pseudo-terminal (`scripts/vna/nanovna_selftest.py`, in `check.sh` and CI).
 - `docs/nanovna-v2.md`: which part of the kit is OPEN, SHORT and LOAD, and the calibration step by step with the menu before and after each tap, from a real calibration (photos without location data).
