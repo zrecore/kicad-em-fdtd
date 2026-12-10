@@ -26,6 +26,11 @@ Feature: One selected pad is a port against the copper under it (docs/ux.md, Por
     Then it is refused with a reason that names "B.Cu" and "5.000, 5.000 mm"
     And the reason suggests selecting two pads
 
+  Scenario: A pour KiCad has not filled is named, not reported as missing copper
+    Given a 2-layer board with a 1 mm pad of net RF on F.Cu at 5,5 mm over an unfilled GND zone on B.Cu
+    When a port is made from that pad
+    Then it is refused with a reason that names "GND" and "Fill All Zones"
+
   Scenario: A pad over a clearance hole in the pour is refused like no copper
     Given a 2-layer board with a 1 mm pad of net RF on F.Cu at 5,5 mm over a GND pour on B.Cu with a 3 mm hole under the pad
     When a port is made from that pad

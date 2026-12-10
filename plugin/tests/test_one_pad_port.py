@@ -80,6 +80,14 @@ def _g_nothing(context):
     context["snap"] = _board(["F.Cu", "B.Cu"], [_pad("F.Cu")])
 
 
+@given("a 2-layer board with a 1 mm pad of net RF on F.Cu at 5,5 mm over an unfilled GND zone on B.Cu")
+def _g_unfilled(context):
+    """The zone exists in the board but has no fill, so the snapshot has no copper there (a saved board whose
+    zones were never filled, 2026-12-09)."""
+    context["snap"] = _board(["F.Cu", "B.Cu"], [_pad("F.Cu")])
+    context["snap"]["unfilled_zones"] = [{"name": "GND", "layers": ["B.Cu"]}]
+
+
 @given(
     "a 2-layer board with a 1 mm pad of net RF on F.Cu at 5,5 mm over a GND pour on B.Cu with a 3 mm hole "
     "under the pad"

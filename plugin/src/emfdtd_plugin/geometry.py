@@ -93,7 +93,8 @@ def vertical_port_at(snapshot, owner, net, x, y, name="P1", impedance=50.0):
     used by the coupon series; it also does not depend on the board's orientation, as a width would (a
     vertical port's strips always run along x, src/board/voxelize.cpp). Raises PortError, naming the reason,
     for a pad without copper at (x, y), a through-hole pad, a board with one copper layer, no copper under the
-    pad or copper of the pad's own net there.
+    pad (naming any zone on that layer without fill, from the snapshot's `unfilled_zones`) or copper of the
+    pad's own net there.
     """
     layers = [layer["name"] for layer in snapshot["stackup"] if layer["kind"] == "copper"]
     where = f"{x * 1e3:.3f}, {y * 1e3:.3f} mm"
@@ -115,6 +116,13 @@ def vertical_port_at(snapshot, owner, net, x, y, name="P1", impedance=50.0):
     i = layers.index(on[0])
     layer_b = layers[i + 1] if i + 1 < len(layers) else layers[i - 1]  # toward the inside of the board
     under = [s for s in snapshot["copper"] if s["layer"] == layer_b and on_copper(s, x, y)]
+    unfilled = [z["name"] for z in snapshot.get("unfilled_zones", ()) if layer_b in z["layers"]]
+    if not under and unfilled:  # a saved board whose zones were never filled reads as bare (2026-12-09)
+        raise PortError(
+            f"no copper on {layer_b} under the pad at {where}, and the zone {', '.join(unfilled)} on "
+            f"{layer_b} has no fill in the open board: fill it in KiCad (Edit > Fill All Zones), then run "
+            "the action again"
+        )
     if not under:
         raise PortError(
             f"no copper on {layer_b} under the pad at {where}: a one-pad port needs reference copper (a "

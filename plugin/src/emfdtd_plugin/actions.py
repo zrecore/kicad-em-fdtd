@@ -28,6 +28,15 @@ def pad_place(board_pad, refs):
     return owner, board_pad.net.name, nm_to_m(board_pad.position.x), nm_to_m(board_pad.position.y)
 
 
+def unfilled_zones(board):
+    """The open board's copper zones without fill (kicad_reader.check_inputs), or [] if they cannot be read:
+    the list only sharpens a refusal's reason, and add_check reports a failing read itself."""
+    try:
+        return kicad_reader.check_inputs(board)[1]
+    except Exception:  # noqa: BLE001 - an older KiCad or a stand-in board: the plain reason still holds
+        return []
+
+
 def port_from_selection(board, snapshot):
     """The port the selected pads make (docs/ux.md, Port definition): one pad, a thin vertical port to the
     copper under it; two pads, a port across the gap between them; none, None. Raises geometry.PortError,
@@ -42,6 +51,8 @@ def port_from_selection(board, snapshot):
         )
     refs = {fp.id.value: fp.reference_field.text.value for fp in board.get_footprints()}
     if len(pads) == 1:
+        if "unfilled_zones" not in snapshot:  # a refusal then names a pour without fill
+            snapshot["unfilled_zones"] = unfilled_zones(board)
         return geometry.vertical_port_at(snapshot, *pad_place(pads[0], refs))
     (box_a, layer), (box_b, _) = pad_box(snapshot, pads[0], refs), pad_box(snapshot, pads[1], refs)
     # the nets are the pads': the port's ends are on the pads' bounding boxes and may lie off their copper
