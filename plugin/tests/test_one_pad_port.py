@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from kipy.proto.board import board_types_pb2
+from kipy.proto.board.board_types_pb2 import BoardLayer
 from pytest_bdd import given, parsers, scenarios, then, when
 
 from emfdtd_plugin import actions, geometry
@@ -85,7 +86,37 @@ def _g_unfilled(context):
     """The zone exists in the board but has no fill, so the snapshot has no copper there (a saved board whose
     zones were never filled, 2026-12-09)."""
     context["snap"] = _board(["F.Cu", "B.Cu"], [_pad("F.Cu")])
-    context["snap"]["unfilled_zones"] = [{"name": "GND", "layers": ["B.Cu"]}]
+    context["empty_zones"] = [{"name": "GND", "layers": ["B.Cu"]}]
+
+
+def _zone(name, layer, polygons, rule_area=False):
+    """A stand-in KiCad zone that KiCad marks filled, with `polygons` fill polygons on `layer`."""
+    bl = BoardLayer.Value("BL_" + layer.replace(".", "_"))
+    return SimpleNamespace(
+        name=name,
+        net=SimpleNamespace(name="GND"),
+        layers=[bl],
+        filled=True,
+        filled_polygons={bl: [object()] * polygons},
+        is_rule_area=lambda: rule_area,
+    )
+
+
+@given("an open board whose GND zone on B.Cu is marked filled but has no fill polygons, and a rule area")
+def _g_empty_zone(context):
+    """The state a generated board saved with `(fill yes)` and no fill opens in (2026-12-09)."""
+    zones = [_zone("GND B.Cu", "B.Cu", 0), _zone("GND F.Cu", "F.Cu", 3), _zone("keepout", "B.Cu", 0, True)]
+    context["board"] = SimpleNamespace(get_zones=lambda: zones)
+
+
+@when("its zones without copper are listed")
+def _w_empty_zones(context):
+    context["empty"] = actions.empty_zones(context["board"])
+
+
+@then("the list names the GND zone on B.Cu and not the rule area")
+def _t_empty_zones(context):
+    assert context["empty"] == [{"name": "GND B.Cu", "layers": ["B.Cu"]}]
 
 
 @given(
@@ -116,7 +147,10 @@ def _g_one_layer(context):
 @when("a port is made from that pad")
 def _w_pad(context):
     try:
-        context["port"] = geometry.vertical_port_at(context["snap"], "J1", "RF", 5 * MM, 5 * MM)
+        empty = context.get("empty_zones", ())
+        context["port"] = geometry.vertical_port_at(
+            context["snap"], "J1", "RF", 5 * MM, 5 * MM, empty_zones=empty
+        )
     except geometry.PortError as e:
         context["refused"] = str(e)
 

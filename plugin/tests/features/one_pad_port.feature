@@ -31,6 +31,11 @@ Feature: One selected pad is a port against the copper under it (docs/ux.md, Por
     When a port is made from that pad
     Then it is refused with a reason that names "GND" and "Fill All Zones"
 
+  Scenario: A zone marked filled that holds no copper counts as without fill
+    Given an open board whose GND zone on B.Cu is marked filled but has no fill polygons, and a rule area
+    When its zones without copper are listed
+    Then the list names the GND zone on B.Cu and not the rule area
+
   Scenario: A pad over a clearance hole in the pour is refused like no copper
     Given a 2-layer board with a 1 mm pad of net RF on F.Cu at 5,5 mm over a GND pour on B.Cu with a 3 mm hole under the pad
     When a port is made from that pad

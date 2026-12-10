@@ -28,11 +28,25 @@ def pad_place(board_pad, refs):
     return owner, board_pad.net.name, nm_to_m(board_pad.position.x), nm_to_m(board_pad.position.y)
 
 
-def unfilled_zones(board):
-    """The open board's copper zones without fill (kicad_reader.check_inputs), or [] if they cannot be read:
-    the list only sharpens a refusal's reason, and add_check reports a failing read itself."""
+def empty_zones(board):
+    """The open board's copper zones (not rule areas) as [{name, layers}], with the copper layers on which
+    each holds no fill polygon; [] if they cannot be read (the list only sharpens a one-pad refusal's reason).
+
+    Not kicad_reader.check_inputs' unfilled list: a generated board saved with `(fill yes)` and no fill
+    opens as filled with no polygons (2026-12-09), which that list rightly lets pass (a filled zone may be
+    empty), but under a pad it is what the user has to fix."""
     try:
-        return kicad_reader.check_inputs(board)[1]
+        found = []
+        for zone in board.get_zones():
+            if zone.is_rule_area():
+                continue
+            polys = {kicad_reader.layer_name(k): v for k, v in zone.filled_polygons.items()}
+            bare = [
+                n for n in map(kicad_reader.layer_name, zone.layers) if n.endswith(".Cu") and not polys.get(n)
+            ]
+            if bare:
+                found.append({"name": zone.name or zone.net.name, "layers": bare})
+        return found
     except Exception:  # noqa: BLE001 - an older KiCad or a stand-in board: the plain reason still holds
         return []
 
@@ -51,9 +65,8 @@ def port_from_selection(board, snapshot):
         )
     refs = {fp.id.value: fp.reference_field.text.value for fp in board.get_footprints()}
     if len(pads) == 1:
-        if "unfilled_zones" not in snapshot:  # a refusal then names a pour without fill
-            snapshot["unfilled_zones"] = unfilled_zones(board)
-        return geometry.vertical_port_at(snapshot, *pad_place(pads[0], refs))
+        place = pad_place(pads[0], refs)
+        return geometry.vertical_port_at(snapshot, *place, empty_zones=empty_zones(board))
     (box_a, layer), (box_b, _) = pad_box(snapshot, pads[0], refs), pad_box(snapshot, pads[1], refs)
     # the nets are the pads': the port's ends are on the pads' bounding boxes and may lie off their copper
     nets = {"net_a": pads[0].net.name, "net_b": pads[1].net.name}
