@@ -1,8 +1,15 @@
 name: ci
+# Docs-only changes do not run CI (the user, 2026-12-09: Actions minutes are not free): 40 of the 48 runs from
+# 2026-12-01 to 12-09 were pushes whose head commit changed only docs/ or Markdown, each a full macOS + Windows build.
+# Nothing CI runs reads docs/ or a .md file except scripts/version.sh (CHANGELOG.md), so CHANGELOG.md still triggers.
+# GitHub's rules: `paths` and `paths-ignore` cannot be combined on one event, a "!" pattern needs a positive one
+# before it, and the last matching pattern wins; a push runs if any changed file is left included.
 on:
   push:
     branches: [main, "ci/**"] # ci/*: a branch to try a change of this file before it reaches main
+    paths: ["**", "!docs/**", "!**.md", "CHANGELOG.md"]
   pull_request:
+    paths: ["**", "!docs/**", "!**.md", "CHANGELOG.md"] # the same list as push
 
 permissions:
   contents: read
