@@ -31,6 +31,12 @@ STRICT = (
     # dead strips were left out holds its value and is only noted
     ("a part open in the model", re.compile(r"^WARNING: CHECK part strips: .*: none of its \d+ strips")),
     ("a port whose terminals are joined", re.compile(r"^port '.*': its two terminals are joined by copper")),
+    # slab copper asked for on a layer with no thickness: it stays a sheet, so the run is the sheet model
+    # under another name (four void runs, 2026-12-08; docs/lessons.md 45)
+    (
+        "copper asked for as a slab that stays a sheet",
+        re.compile(r"^WARNING: copper layer .* has no thickness"),
+    ),
 )
 
 MAX_LINES = 20000  # per axis; a real grid has hundreds to a few thousand

@@ -1321,6 +1321,9 @@ SCENARIO("Copper of a given thickness is a slab of cells when asked and a sheet 
         REQUIRE(m.pecEdges.size() == sheet.pecEdges.size());
         REQUIRE(anyNote(m, "no thickness"));
       }
+      AND_THEN("the note is a WARNING, so submit --strict refuses it (docs/lessons.md 45)") {
+        REQUIRE(anyNote(m, "WARNING: copper layer"));
+      }
     }
   }
 }

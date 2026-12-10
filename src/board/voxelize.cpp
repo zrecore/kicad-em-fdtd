@@ -1274,10 +1274,13 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     m.notes.push_back(
         "copper is modelled as zero-thickness PEC sheets; dielectric thickness is used as given");
   }
+  // A WARNING, which `submit --strict` refuses: a slab run whose copper stayed sheet is not the model asked
+  // for; its files equal the sheet run's (four void runs, 2026-12-08; docs/lessons.md 45).
   for (const std::string& name : z.noThickness)
     m.notes.push_back(
-        "copper layer " + name +
-        " has no thickness in the snapshot or the settings, so it is a sheet in the slab model");
+        "WARNING: copper layer " + name +
+        " has no thickness in the snapshot or the settings, so it is a sheet in the slab model: give the "
+        "stackup a copper thickness or set copper_outer_um / copper_inner_um");
   for (const PortPlan& pp : m.ports)
     for (const PortEdge& pe : pp.edges)
       copper.opened.push_back(3 * static_cast<std::uint64_t>(g.nodeIndex(pe.edge.i, pe.edge.j, pe.edge.k)) +

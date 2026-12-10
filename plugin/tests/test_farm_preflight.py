@@ -54,6 +54,17 @@ def _cut_pad(ctx):
     ctx["doc"] = _dry("cut_pad")
 
 
+@given("the real dry run of the clean board with the slab model")
+def _slab_sheet(ctx):
+    ctx["doc"] = _dry("slab_sheet")
+
+
+@then("the strict findings name copper asked for as a slab that stays a sheet")
+def _slab_named(ctx):
+    """The slab request that fell back to sheet copper is refused, named as such."""
+    assert "copper asked for as a slab that stays a sheet" in {w for w, _ in ctx["found"]}, ctx["found"]
+
+
 @then("the strict findings name a part open in the model")
 def _open_named(ctx):
     assert "a part open in the model" in {w for w, _ in ctx["found"]}, (ctx["found"], ctx["notes"])

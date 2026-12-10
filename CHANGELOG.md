@@ -5,6 +5,10 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (slab copper without a thickness, 2026-12-10)
+- Slab copper (`copper_model=slab`) asked for on a copper layer with no thickness is now a WARNING, not a plain note, and says how to give one (the stackup's copper thickness, or `copper_outer_um` / `copper_inner_um`). `submit --strict` refuses it ("copper asked for as a slab that stays a sheet"): such a run is the sheet model under another name. Four runs were void this way on 2026-12-08 (`docs/lessons.md` 45).
+- The help of the outer and inner copper thickness settings and of `copper_model`, and `docs/ux.md`, no longer say the solver only uses zero-thickness sheets: the thickness is used by the solver when the copper model is slab, and the help gives the measured slab shifts (a 50 ohm grounded coplanar line: effective permittivity -5.5 %, impedance -7 % against sheet; an inverted-F: resonance about +0.6 %).
+
 ### Added (one-pad port in the KiCad plugin, 2026-12-09)
 - Selecting one pad and running Simulate (or opening the window) makes a thin vertical port (width 0, the convention validated 2026-11-20) from the pad to the copper on the next layer toward the inside of the board, as `docs/ux.md` (Port definition) decided. Two pads still make a gap port. The pad is checked before anything starts, and the action is refused with the reason in KiCad's Messages dialog for: no copper under the pad, copper of the pad's own net under it (a short), a through-hole pad, a board with one copper layer, or more than two pads. A refused pad is never replaced by an earlier export's port.
 - When the copper under the pad is a zone that holds no fill in the open board, the refusal names the zone and says to fill the zones (Edit > Fill All Zones), or to select two pads if they were already filled. A board saved with `(fill yes)` and no fill data opens in KiCad as filled with no polygons, so the zones' polygons are read rather than their filled flag. Scenarios in `plugin/tests/features/one_pad_port.feature`; tried in KiCad on a coupon board.

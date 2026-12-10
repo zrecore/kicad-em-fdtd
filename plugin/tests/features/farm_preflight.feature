@@ -21,6 +21,14 @@ Feature: Before a job runs, its model is checked: by the submitter's dry run, an
     When its notes are judged
     Then the strict findings name a part open in the model
 
+  Scenario: Slab copper asked for on a layer with no thickness is a strict finding
+    # 2026-12-08: four runs of a slab known-answer test were void; their line snapshots had no copper thickness, so
+    # "slab" stayed sheet copper and the files came out bit-identical to the sheet runs (docs/lessons.md 45)
+    Given the real dry run of the clean board with the slab model
+    When its notes are judged
+    Then its notes include "WARNING: copper layer F.Cu has no thickness"
+    And the strict findings name copper asked for as a slab that stays a sheet
+
   Scenario: A part whose dead strips were left out is shown but is not a strict finding
     Given the real dry run of the board with a cut-corner pad
     When its notes are judged

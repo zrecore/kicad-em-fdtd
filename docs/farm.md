@@ -669,7 +669,9 @@ clean build: ...`: a dirty build always, a stale one where this checkout can tel
 sending nothing, when there is such a finding or such a solver. The findings it refuses are one list,
 `STRICT` in `plugin/src/emfdtd_plugin/farm/preflight.py`: a body that covers no cell, copper of two nets the grid
 joins, a via that lands on another net, `CHECK bridge`, `CHECK break`, `CHECK floating`, `WARNING: CHECK layout
-break`, and a port whose terminals are joined by copper. Not on it: `WARNING: CHECK antenna not in the model`
+break`, a port whose terminals are joined by copper, a fitted part none of whose strips reaches both pads (open in
+the model), and slab copper asked for on a layer with no thickness (`WARNING: copper layer ... has no thickness`:
+the run would be the sheet model under another name, docs/lessons.md 45). Not on it: `WARNING: CHECK antenna not in the model`
 (every board fed through a connector gets it, since the connector stands across the port), `CHECK not done`, and
 refinement notes. The list is tested on the real solver's dry runs of two generic boards
 (`plugin/tests/data/`). `--strict` needs the dry run, so it refuses `--no-estimate`. stdout is unchanged (a job id

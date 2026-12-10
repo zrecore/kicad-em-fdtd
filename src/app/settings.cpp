@@ -576,22 +576,25 @@ void Settings::build() {
       "PCB", "mm", Tier::Essential, 0.05, 30, {"component", "package", "height", "tall", "shield"});
   num("copper_outer_um", "Outer copper thickness",
       "Finished copper on the outer layers. Used by the feed-line impedance estimate in the Antenna tab "
-      "(copper's thickness lowers a coplanar line's impedance by 6 to 9 percent); the solver models copper "
-      "as "
-      "a zero-thickness sheet. 0 keeps the board's value.",
+      "(copper's thickness lowers a coplanar line's impedance by 6 to 9 percent) and, with the copper model "
+      "slab, by the solver, which then fills cells of this thickness; with sheet (the default) the solver "
+      "models copper as a zero-thickness sheet. 0 keeps the board's value.",
       "PCB", "um", Tier::Advanced, 0, 500, {"pcb", "oz", "weight", "copper", "foil"});
   num("copper_inner_um", "Inner copper thickness",
       "Copper on the inner layers (boards with 4 or more layers). Used by the feed-line impedance estimate "
-      "only; the solver models copper as a sheet. 0 keeps the board's value.",
+      "and, with the copper model slab, by the solver; with sheet (the default) the solver models copper "
+      "as a sheet. 0 keeps the board's value.",
       "PCB", "um", Tier::Advanced, 0, 500, {"pcb", "oz", "weight", "copper", "foil"});
   choice(
       "copper_model", "Copper model",
       "sheet (default): copper is a zero-thickness conducting sheet on its dielectric interface, as in every "
       "earlier version. slab: a copper layer that has a thickness (from the board, the fab profile or the "
-      "copper thickness settings above) fills grid cells of that thickness, which lowers a trace's "
-      "effective permittivity by about 1 percent for 35 um copper and raises its resonance by about the same "
-      "(docs/PLAN.md). The cells are as thin as the copper, so the time step falls and a run takes longer; "
-      "a layer without a thickness stays a sheet.",
+      "copper thickness settings above) fills grid cells of that thickness. Measured with 35 um copper "
+      "(docs/PLAN.md, 2026-12-08): on a 50 ohm grounded coplanar line with 0.15 mm gaps, the effective "
+      "permittivity 5.5 percent and the impedance 7 percent lower than sheet (a 2-D solve: 6.7 and 7.4); on "
+      "an inverted-F antenna, the resonance about 0.6 percent higher. The cells are as thin as the copper, "
+      "so the time step falls and a run takes longer; a layer without a thickness stays a sheet, and the run "
+      "says so with a WARNING (submit --strict refuses it).",
       "PCB", Tier::Advanced, {"copper", "thickness", "slab", "sheet", "foil", "oz", "weight"});
   choice(
       "save_fields", "Keep field data of each run",

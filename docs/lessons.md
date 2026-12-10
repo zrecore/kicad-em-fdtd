@@ -286,3 +286,16 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     EMFDTD_FARM_HOME and HOME; the agent tests' cleanup asserts the farm folder is not the real one before it stops
     anything; a scenario checks that a test which chooses no folders still lands in its own temporary folder (it
     fails on the old harness).
+
+45. **Four slab-copper runs were void, and nothing stopped them (2026-12-08).** A known-answer test compared slab
+    copper with sheet copper on a two-length line. The line snapshots carried no copper thickness, so
+    `copper_model=slab` left every layer a sheet: the four "slab" runs were the sheet model under another name, their
+    files bit-identical to the sheet runs, and the series lost the runs and a turn of the night before they were redone
+    with a thickness. The solver did say so, in an ordinary note among dozens ("copper layer F.Cu has no thickness ...
+    so it is a sheet in the slab model"). *Rule:* a setting the solver cannot honor is a WARNING, never a plain note,
+    and a warning that means the model is not the one asked for is refused by `submit --strict`. *Enforced for slab
+    copper only;* still plain notes, open: a fab profile for another layer count ("its values are not applied"),
+    a `dielN_*` setting for a dielectric the board lacks ("... ignored"), and an unknown saved setting. *Enforced:* the
+    note now starts with `WARNING:` and says how to give the thickness (`tests/cpu/board_test.cpp`, the slab model
+    asked for on a layer with no thickness); the farm preflight's strict list names it ("copper asked for as a slab
+    that stays a sheet", `plugin/tests/features/farm_preflight.feature`, on a real dry run of the clean test board).
