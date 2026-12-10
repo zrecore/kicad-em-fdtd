@@ -1,4 +1,5 @@
-"""KiCAD action "Simulate (EM FDTD)": select two pads (the port), click. Opens or refreshes the solver window.
+"""KiCAD action "Simulate (EM FDTD)": select one pad (a port to the copper under it) or two (a port across
+their gap), click. Opens or refreshes the solver window.
 The board is only read: the plugin never modifies it."""
 
 import sys

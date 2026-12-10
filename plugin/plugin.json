@@ -11,7 +11,7 @@
     {
       "identifier": "simulate",
       "name": "Simulate (EM FDTD)",
-      "description": "Select two pads (the port: RF pad first, then its ground pad) and start the simulation right away in the solver window (opened, or refreshed if already open).",
+      "description": "Select one pad (a port to the copper under it) or two pads (a port across their gap: RF pad first, then its ground pad) and start the simulation right away in the solver window (opened, or refreshed if already open).",
       "show-button": true,
       "scopes": [
         "pcb"

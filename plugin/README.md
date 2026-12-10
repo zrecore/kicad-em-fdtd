@@ -8,7 +8,7 @@ Two more toolbar buttons: **EM FDTD window** opens the solver window on the prev
 1. `plugin/tools/install.sh --link` in Terminal (recommended while developing: a symlink, so edits show up after Tools, External Plugins, Refresh Plugins). Or `plugin/tools/install.sh` without `--link`, which copies the plugin to `~/Documents/KiCad/10.0/plugins/org.kicad-em-fdtd.simulate` and writes `solver_path.txt` (the solver binary). With a copy, re-run it after every change. Terminal needs access to the Documents folder (System Settings, Privacy and Security, Files and Folders). A symbolic link does work: the earlier failure was missing toolbar icons, not the link.
 2. Build the solver first: `cmake --preset release && cmake --build --preset release`.
 3. Start KiCAD, open the board in the PCB editor, then **Tools, External Plugins, Refresh Plugins**. The button appears at the end of the top toolbar (the toolbar's "IPC/Scripting plugins" section). **Preferences, PCB Editor, Plugins** has a "Show Button" box per action.
-4. Select two pads (for the W3008 test board: J1 pad 1 RF and pad 2 GND), click the button.
+4. Select one pad (a port to the copper on the next layer under it, checked before the run) or two pads (a port across the gap between them, RF pad first: for a connector, its RF pin, then a ground pin), click the button.
 
 ## What we learned (2026-11-19, KiCAD 10.0.7)
 - KiCAD draws a plugin's toolbar button **only if the action has icons** (`icons-light` / `icons-dark` PNGs in `plugin.json`); without them the action loads and no button appears (`AddApiPluginTools` skips it). `tools/make_icons.py` generates them (24 and 48 pixels; a 32 pixel bitmap renders too large).

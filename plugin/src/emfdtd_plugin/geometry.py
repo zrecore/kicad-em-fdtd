@@ -61,6 +61,82 @@ def bbox(ring):
     return (min(xs), min(ys), max(xs), max(ys))
 
 
+class PortError(ValueError):
+    """A selection that cannot make a good port; the message names why and what to select instead."""
+
+
+def point_in_ring(ring, x, y):
+    """True if (x, y) lies inside the polygon `ring` (even-odd ray casting; a point on an edge may go either
+    way)."""
+    inside = False
+    n = len(ring)
+    for i in range(n):
+        (x1, y1), (x2, y2) = ring[i], ring[(i + 1) % n]
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            inside = not inside
+    return inside
+
+
+def on_copper(shape, x, y):
+    """True if (x, y) lies on a snapshot copper shape: inside its polygon and outside all of its holes."""
+    return point_in_ring(shape["polygon"], x, y) and not any(
+        point_in_ring(h, x, y) for h in shape.get("holes", ())
+    )
+
+
+def vertical_port_at(snapshot, owner, net, x, y, name="P1", impedance=50.0):
+    """The one-pad port (docs/ux.md, Port definition): from the pad at (x, y) metres (its footprint reference
+    `owner` and its `net`) to the reference copper on the next copper layer toward the inside of the board.
+
+    The port is thin (width 0: the solver uses the one nearest grid node), the convention validated on
+    2026-11-20 (wide ports read an apparent loss, narrow ports are exact; docs/PLAN.md, Measured so far) and
+    used by the coupon series; it also does not depend on the board's orientation, as a width would (a
+    vertical port's strips always run along x, src/board/voxelize.cpp). Raises PortError, naming the reason,
+    for a pad without copper at (x, y), a through-hole pad, a board with one copper layer, no copper under the
+    pad or copper of the pad's own net there.
+    """
+    layers = [layer["name"] for layer in snapshot["stackup"] if layer["kind"] == "copper"]
+    where = f"{x * 1e3:.3f}, {y * 1e3:.3f} mm"
+    own = [s for s in snapshot["copper"] if s["owner"] == owner and s["net"] == net and on_copper(s, x, y)]
+    on = sorted({s["layer"] for s in own}, key=layers.index)
+    if not on:
+        raise PortError(f"pad {owner} ({net}) has no copper at {where} in the snapshot")
+    if len(on) > 1:  # its barrel joins the layers, so a vertical port between them would be a short
+        raise PortError(
+            f"pad {owner} ({net}) is a through-hole pad (copper on {' and '.join(on)}): a port from it to "
+            "the layer below would be shorted by its own barrel; select two pads (it, then a ground pad) "
+            "instead"
+        )
+    if len(layers) < 2:
+        raise PortError(
+            "the board has one copper layer: there is no reference copper under the pad; "
+            "select two pads (the RF pad, then its ground pad) instead"
+        )
+    i = layers.index(on[0])
+    layer_b = layers[i + 1] if i + 1 < len(layers) else layers[i - 1]  # toward the inside of the board
+    under = [s for s in snapshot["copper"] if s["layer"] == layer_b and on_copper(s, x, y)]
+    if not under:
+        raise PortError(
+            f"no copper on {layer_b} under the pad at {where}: a one-pad port needs reference copper (a "
+            "ground pour) on the next layer; select two pads (the RF pad, then its ground pad) instead"
+        )
+    if any(s["net"] == net for s in under):
+        raise PortError(
+            f"the copper on {layer_b} under the pad at {where} is the pad's own net {net}: the port would be "
+            "a short; select two pads (the RF pad, then its ground pad) instead"
+        )
+    return {
+        "name": name,
+        "layer": on[0],
+        "layer_b": layer_b,
+        "a": [x, y],
+        "width": 0.0,
+        "impedance": impedance,
+        "net_a": net,
+        "net_b": under[0]["net"],
+    }
+
+
 def port_between(box_a, box_b, layer, name="P1", impedance=50.0):
     """A port across the gap between two pads on one layer, from pad A (positive) to pad B (negative).
 

@@ -267,9 +267,9 @@ Feature: KiCad's own checks run before a simulation, on a copy, and are written 
       | farm |
       | simulate with two pads |
 
-  Scenario: Simulate without two pads starts neither a check nor a window
+  Scenario: Simulate without a selected pad starts neither a check nor a window
     Given an open board of a project with a saved file and the port of an earlier export
-    When the user starts Simulate without selecting two pads
+    When the user starts Simulate without selecting a pad
     Then it is refused, and no process was started
 
   Scenario: A check that cannot even be prepared does not stop the export

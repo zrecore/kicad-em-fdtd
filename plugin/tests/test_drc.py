@@ -470,9 +470,9 @@ def _action(context, action, monkeypatch):
     _act(context, monkeypatch, **how)
 
 
-@when("the user starts Simulate without selecting two pads")
+@when("the user starts Simulate without selecting a pad")
 def _no_pads(context, monkeypatch):
-    with pytest.raises(SystemExit, match="exactly two pads"):
+    with pytest.raises(SystemExit, match="Select one pad"):
         _act(context, monkeypatch, require_port=True)
 
 

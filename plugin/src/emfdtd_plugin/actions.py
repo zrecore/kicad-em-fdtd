@@ -22,12 +22,27 @@ def pad_box(snapshot, board_pad, refs):
     raise RuntimeError(f"pad {owner}:{board_pad.number} has no copper in the snapshot")
 
 
+def pad_place(board_pad, refs):
+    """A selected pad as (footprint reference, net, x, y), its centre in metres like the snapshot's copper."""
+    owner = refs.get(board_pad.parent.value, "") if board_pad.parent else ""
+    return owner, board_pad.net.name, nm_to_m(board_pad.position.x), nm_to_m(board_pad.position.y)
+
+
 def port_from_selection(board, snapshot):
-    """A port across the gap between exactly two selected pads, or None if two pads are not selected."""
+    """The port the selected pads make (docs/ux.md, Port definition): one pad, a thin vertical port to the
+    copper under it; two pads, a port across the gap between them; none, None. Raises geometry.PortError,
+    naming the reason, for more than two pads or a pad that cannot make a port."""
     pads = [item for item in board.get_selection() if isinstance(item, Pad)]
-    if len(pads) != 2:
+    if not pads:
         return None
+    if len(pads) > 2:
+        raise geometry.PortError(
+            f"{len(pads)} pads are selected: select one pad (a port to the copper under it) or two pads "
+            "(a port across the gap between them, RF pad first)"
+        )
     refs = {fp.id.value: fp.reference_field.text.value for fp in board.get_footprints()}
+    if len(pads) == 1:
+        return geometry.vertical_port_at(snapshot, *pad_place(pads[0], refs))
     (box_a, layer), (box_b, _) = pad_box(snapshot, pads[0], refs), pad_box(snapshot, pads[1], refs)
     # the nets are the pads': the port's ends are on the pads' bounding boxes and may lie off their copper
     nets = {"net_a": pads[0].net.name, "net_b": pads[1].net.name}
@@ -54,15 +69,21 @@ def add_check(snapshot, kicad, board, project_dir, plugin_dir, spawn=subprocess.
 
 
 def run(plugin_dir, require_port, request=None, spawn=subprocess.Popen):
-    """Simulate: needs two pads and starts the run. Open window: shows the preview; uses two pads if selected,
-    else keeps the previous port."""
+    """Simulate: needs a port from the selected pads (one or two) and starts the run. Open window: shows the
+    preview with the selected pads' port, else keeps the previous port. A selection that cannot make a port is
+    refused in both, with the reason (raises SystemExit before any check or window starts), so a wrong pad is
+    never replaced silently by an old port."""
     kicad = KiCad()
     board = kicad.get_board()
     snapshot = kicad_reader.read_board(kicad)
-    port = port_from_selection(board, snapshot)
+    try:
+        port = port_from_selection(board, snapshot)
+    except geometry.PortError as e:
+        raise SystemExit(f"No port: {e}.") from None
     if port is None and require_port:
         raise SystemExit(
-            "Select exactly two pads that define the port (RF pad first), then run the action again."
+            "Select one pad (a port to the copper under it) or two pads (a port across the gap between them, "
+            "RF pad first), then run the action again."
         )
     project_dir = board.get_project().path  # the folder holding the .kicad_pro
     snapshot["ports"] = [port] if port else launcher.previous_ports(project_dir)
