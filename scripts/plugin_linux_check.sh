@@ -15,6 +15,9 @@ command -v docker >/dev/null 2>&1 || { echo "plugin_linux_check: docker is not i
 exec docker run --rm -e COLUMNS=80 -v "$root":/src:ro python:3.9 sh -c '
   set -e
   cp -r /src /tmp/repo
+  # the CI plugin job has no build: a macOS solver copied from build/ made the captured-dry-run scenario run a
+  # Mach-O binary on Linux and fail instead of skipping (2026-12-10). Only the copy inside the container is removed.
+  rm -rf /tmp/repo/build
   cd /tmp/repo/plugin
   pip install -q pytest pytest-bdd pytest-cov ruff "kicad-python==0.8.0" "numpy==2.0.2" >/dev/null 2>&1
   ruff check . && ruff format --check .

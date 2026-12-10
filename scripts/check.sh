@@ -42,9 +42,12 @@ if [ "$GPU" = 1 ]; then "$LOCK" nice -n 10 ctest --preset ci -L gpu; fi
 # A binary built from older sources than the last solver change must not pass for a healthy tree (a stale pinned
 # farm solver once ran jobs for a day). The local binaries may be dirty (uncommitted edits are being tested); the
 # farm agent's pinned solver may not, and a stale one fails with the command that fixes it. Cheap: runs under
-# --fast too. See scripts/solver_rev_check.py.
+# --fast too. See scripts/solver_rev_check.py. A stale farm solver fails the check at the end, not here: stopping here
+# skipped every later step (tidy, ruff, pytest, doc_check) after each solver commit until the farm was re-pinned
+# (2026-12-10), so a change was tested on less than it seemed.
 python3 scripts/solver_rev_check.py --allow-dirty build/ci/apps/emfdtd/emfdtd build/release/apps/emfdtd/emfdtd
-python3 scripts/solver_rev_check.py --agent
+AGENT_STALE=0
+python3 scripts/solver_rev_check.py --agent || AGENT_STALE=1
 
 # clang-tidy: always, except in --fast when no C++ file under src/ or apps/ differs from origin/main (committed,
 # uncommitted or new): a push that adds a tidy finding fails CI (the ratchet), and --fast hid it once.
@@ -59,6 +62,10 @@ fi
 
 find src apps tests -name '*.cpp' -o -name '*.hpp' | xargs "$FMT" --dry-run --Werror
 
+if [ ! -x plugin/.venv/bin/pytest ]; then
+  # a worktree has no venv of its own: say so, so a skipped suite is never read as a passed one
+  echo "check.sh: the plugin suite (ruff, pytest) is SKIPPED: no plugin/.venv in this checkout"
+fi
 if [ -x plugin/.venv/bin/pytest ]; then
   # pytest runs with an empty HOME and no farm home variable, as on CI: a test that reads the farm state of the
   # machine it runs on (the farm enabled here, not on CI) passed locally and failed on CI once
@@ -73,4 +80,8 @@ python3 scripts/antenna/selftest.py >/dev/null # closed-form checks of the anten
 python3 scripts/gerber/selftest.py >/dev/null # Gerber and Excellon tools (skipped without numpy)
 python3 scripts/gerber/fab_check_selftest.py >/dev/null # the fab files against the model (skipped without numpy)
 python3 scripts/vna/nanovna_selftest.py >/dev/null # the NanoVNA V2 reader against a fake device (POSIX)
+if [ "$AGENT_STALE" = 1 ]; then
+  echo "check: FAILED: the farm agent's pinned solver is stale (the STALE line above says how to fix it); every other step passed"
+  exit 1
+fi
 if [ "$FAST" = 1 ]; then echo "check: ok (fast: the [slow] solver suite was not run)"; else echo "check: ok"; fi
