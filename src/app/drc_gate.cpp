@@ -48,6 +48,13 @@ bool has(const auto& kinds, const std::string& type) {
   return std::ranges::any_of(kinds, [&](const Kind& k) { return k.type == type; });
 }
 
+// A zone's change by a refill in words: "'GND' on B.Cu by 9.7 of 2829 mm2".
+std::string changeText(const ZoneChange& z) {
+  std::array<char, 64> sizes{};
+  std::snprintf(sizes.data(), sizes.size(), " by %.1f of %.0f mm2", z.mm2, z.ofMm2);
+  return "'" + z.name + "' on " + z.layer + sizes.data();
+}
+
 // A clearance this small is a contact. Not 0: one board of 19 reads 0.001 for copper that touches.
 constexpr double kTouchingMm = 0.001;
 constexpr std::string_view kUnknownNet = "A net that could not be identified";
@@ -215,6 +222,18 @@ Report readReport(const std::filesystem::path& folder, const std::string& key, d
       read.off = j.at("off").get<std::vector<std::string>>();
       read.offKnown = j.value("off_known", true);
       read.schematic = j.value("schematic", true);
+      for (const auto& z : j.value("unjudged", Json::array())) // none in a result of before 2026-12-11
+        read.unjudged.push_back(
+            {z.at("name").get<std::string>(), z.at("layers").get<std::vector<std::string>>()});
+      for (const auto& z : j.value("refilled", Json::array()))
+        read.refilled.push_back(
+            {z.at("name").get<std::string>(), z.at("layers").get<std::vector<std::string>>()});
+      read.openBoard = j.value("source", std::string("saved")) == "open";
+      read.openProblem = j.value("open_problem", std::string());
+      read.staleProblem = j.value("stale_problem", std::string());
+      for (const auto& z : j.value("stale", Json::array()))
+        read.stale.push_back({z.at("name").get<std::string>(), z.at("layers").at(0).get<std::string>(),
+                              z.at("mm2").get<double>(), z.at("of_mm2").get<double>()});
       for (const auto& f : j.at("findings")) {
         Finding one;
         one.type = f.at("type").get<std::string>();
@@ -268,6 +287,12 @@ Verdict judge(const Report& r, const board::Snapshot& s, const board::Selection&
     }
   }
   addStops(v, open, outline, s, port);
+  for (const auto& z : r.unjudged) // a zone the open board already lists as unfilled has its stop
+    if (std::ranges::none_of(s.unfilledZones,
+                             [&](const auto& u) { return u.name == z.name && u.layers == z.layers; }))
+      v.stops.push_back("Zone '" + z.name + "' on " + joined(z.layers) +
+                        " holds no copper in the open board: DRC filled it on its copy, so the connections "
+                        "through it were not checked (fill the zones in KiCad)");
   if (listed["unconnected_items"] >= kListedLong)
     v.stops.push_back("KiCad lists only the first " + std::to_string(kListedLong) +
                       " missing connections: one on the port's nets may not be listed");
@@ -304,10 +329,46 @@ Verdict judge(const Report& r, const board::Snapshot& s, const board::Selection&
   if (!r.offKnown)
     v.lines.emplace_back(
         "not checked: whether a check is switched off in this project (this KiCad does not say)");
+  if (!r.refilled.empty()) {
+    // a line, not a stop: the run uses the open board's copper, and what the fill left unconnected stops
+    // above
+    std::vector<std::string> zones;
+    for (const auto& z : r.refilled)
+      if (zones.size() < kPlaces)
+        zones.push_back("'" + z.name + "' on " + joined(z.layers));
+    const bool one = r.refilled.size() == 1;
+    const std::string more =
+        r.refilled.size() > kPlaces ? " (and " + std::to_string(r.refilled.size() - kPlaces) + " more)" : "";
+    v.lines.push_back(std::string("The saved board's ") + (one ? "zone " : "zones ") + joined(zones) + more +
+                      (one ? " holds" : " hold") + " no copper: DRC filled " + (one ? "it" : "them") +
+                      " on a copy before checking (fill the zones in KiCad and save the board)");
+  }
+  std::vector<std::string> stale; // a zone the open board lists as unfilled has its stop already
+  std::size_t staleMore = 0;
+  for (const auto& z : r.stale)
+    if (std::ranges::none_of(s.unfilledZones, [&](const auto& u) {
+          return u.name == z.name && std::ranges::find(u.layers, z.layer) != u.layers.end();
+        })) {
+      if (stale.size() < kPlaces)
+        stale.push_back(changeText(z));
+      else
+        ++staleMore;
+    }
+  if (!stale.empty())
+    // a line, not a stop: a refill moves some copper on nearly every board (PLAN 2b, 19 demo boards), and a
+    // stale fill that cuts or shorts something is a finding of the check itself
+    v.lines.push_back("A refill would change the copper of " + joined(stale) +
+                      (staleMore > 0 ? " (and " + std::to_string(staleMore) + " more)" : "") +
+                      "; the run uses the copper the open board has (refill the zones in KiCad if the board "
+                      "changed after the last fill)");
+  if (r.state == State::Done && r.openBoard && !r.staleProblem.empty())
+    v.lines.push_back("not checked: whether the zones' fill is current (" + r.staleProblem + ")");
   if (r.state == State::Failed)
     v.lines.push_back("DRC was not run: " + r.problem);
-  if (r.state == State::Done)
-    v.lines.emplace_back("DRC ran on the saved file; unsaved edits are not checked");
+  if (r.state == State::Done && !r.openBoard)
+    v.lines.push_back(
+        "DRC ran on the saved file; unsaved edits are not checked" +
+        (r.openProblem.empty() ? "" : " (the open board could not be read: " + r.openProblem + ")"));
   return v;
 }
 

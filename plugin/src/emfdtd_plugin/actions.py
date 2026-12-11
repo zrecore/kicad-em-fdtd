@@ -9,6 +9,10 @@ from kipy.board_types import Pad
 from emfdtd_plugin import drc, geometry, kicad_reader, launcher
 from emfdtd_plugin.units import nm_to_m
 
+# How long the plugin waits for one answer of KiCad's, ms. kipy's own 2 s is too short for the open board as
+# text: an 83 MB board takes 2.3 s (2026-12-11); KiCad answers "busy" at once rather than making it wait.
+REPLY_MS = 60_000
+
 
 def pad_box(snapshot, board_pad, refs):
     """Bounding box and layer of a selected pad's copper in the snapshot."""
@@ -74,20 +78,27 @@ def port_from_selection(board, snapshot):
 
 
 def add_check(snapshot, kicad, board, project_dir, plugin_dir, spawn=subprocess.Popen):
-    """Starts KiCad's own checks on the saved board in the background and writes into the snapshot which
+    """Starts KiCad's own checks on the open board in the background (as KiCad hands it over, with its unsaved
+    edits and fill; the saved file if this KiCad cannot, with the reason) and writes into the snapshot which
     result belongs to it, and the zones without fill, which need no check to be known. Nothing that goes wrong
     here stops the export: the window then says that there was no check."""
     project_dir = Path(project_dir)
     work = project_dir / "em-fdtd"
     try:
-        nets, snapshot["unfilled_zones"] = kicad_reader.check_inputs(board)
+        nets, snapshot["unfilled_zones"], filled = kicad_reader.check_inputs(board)
         try:
             cli = kicad.get_kicad_binary_path("kicad-cli")
         except Exception:  # noqa: BLE001 - not installed or not told: the check says so itself
             cli = ""
         worker = Path(plugin_dir) / "drc_worker.py"
         tool = str(snapshot.get("board", {}).get("kicad_version", ""))  # a new KiCad may find other things
-        snapshot["drc_key"] = drc.start(project_dir / board.name, work, cli, nets, worker, spawn, tool)
+        board_path = project_dir / board.name
+        try:
+            text, problem = board.get_as_string(), ""
+        except Exception as e:  # noqa: BLE001 - an older KiCad, a board too big for the wait: the saved file
+            text, problem = None, f"{type(e).__name__}: {e}"
+        found = (filled, text, problem)
+        snapshot["drc_key"] = drc.start(board_path, work, cli, nets, worker, spawn, tool, *found)
     except Exception as e:  # noqa: BLE001 - an older KiCad, a full disk: the simulation is what was asked for
         snapshot["drc_key"] = drc.failed(work, drc.unexpected(e))
 
@@ -97,7 +108,7 @@ def run(plugin_dir, require_port, request=None, spawn=subprocess.Popen):
     preview with the selected pads' port, else keeps the previous port. A selection that cannot make a port is
     refused in both, with the reason (raises SystemExit before any check or window starts), so a wrong pad is
     never replaced silently by an old port."""
-    kicad = KiCad()
+    kicad = KiCad(timeout_ms=REPLY_MS)
     board = kicad.get_board()
     snapshot = kicad_reader.read_board(kicad)
     try:

@@ -217,7 +217,7 @@ def _g_window(context, tmp_path, monkeypatch):
         name="b.kicad_pcb",
     )
     kicad = SimpleNamespace(get_board=lambda: board)
-    monkeypatch.setattr(actions, "KiCad", lambda: kicad)
+    monkeypatch.setattr(actions, "KiCad", lambda **how: kicad)
     monkeypatch.setattr(actions.kicad_reader, "read_board", lambda k: snap)
     monkeypatch.setattr(actions, "pad_place", lambda pad, refs: ("J1", "RF", 5 * MM, 5 * MM))
     context["started"] = []

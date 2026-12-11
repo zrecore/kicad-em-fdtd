@@ -29,6 +29,12 @@ struct Finding {
   bool excluded = false; // by the user, in KiCad
 };
 
+// Where a refill changes a zone's copper on one layer: by `mm2` of the `ofMm2` the open board has.
+struct ZoneChange {
+  std::string name, layer;
+  double mm2 = 0, ofMm2 = 0;
+};
+
 // A check's result as the plugin wrote it; `problem` says why a Failed one did not run.
 struct Report {
   State state = State::None;
@@ -37,6 +43,17 @@ struct Report {
   std::vector<std::string> off; // checks the project switches off: they never ran
   bool offKnown = true;         // KiCad said which
   bool schematic = true;        // there was one to compare with
+  // Zones that hold copper in the open board and none in the saved file, filled on the copy before the check
+  // (drc.py check), and zones that fill reached that hold no copper in the open board either: their missing
+  // connections were hidden by the fill, so they stop a run.
+  std::vector<board::UnfilledZone> refilled, unjudged;
+  // Whether the board judged was the open one as KiCad handed it over (since 2026-12-11), and if not why
+  // (empty: an older result, or an older plugin). The open board is compared with a refill of it: `stale` are
+  // the zones and layers whose copper the refill changes by 1 mm2 or more (drc.py STALE_MM2), the biggest
+  // first, and `staleProblem` says why that is not known.
+  bool openBoard = false;
+  std::string openProblem, staleProblem;
+  std::vector<ZoneChange> stale;
 };
 
 // What to do with a report: `stops` need the user's word before a run, `lines` go into the run's notes.
@@ -58,7 +75,8 @@ Report readReport(const std::filesystem::path& folder, const std::string& key, d
                   const std::function<bool(long)>& alive = processAlive);
 
 // Stops: a missing connection on a net of a port (either terminal; or on an unknown net, or on any net if a
-// terminal's is not known), a zone without fill, an open outline.
+// terminal's is not known), a zone without fill, a zone the copy's fill reached that holds no copper in the
+// open board, an open outline.
 Verdict judge(const Report& report, const board::Snapshot& s, const board::Selection& sel);
 
 // The dialog's lines: at most six, then "and N more".

@@ -45,6 +45,109 @@ Feature: KiCad's own checks run before a simulation, on a copy, and are written 
     Then the result says that there was a schematic and that the switched-off checks are known
     And without a schematic, and from a KiCad that does not list them, it says so
 
+  Scenario Outline: A zone that has copper in the open board and none in the saved file is filled on the copy
+    KiCad saves a board as it is in memory, so a board filled but not saved has zones without copper in its
+    file; checked as it is, every item on their nets would be reported as not connected, although the run
+    uses the open board's copper.
+    Given a project whose saved board has <zone>, a rule area and a zone on the silkscreen
+    When the check runs, the open board having copper in that zone
+    Then the tool was asked to fill the zones of the copy and not to save it
+    And the result names the zone <name> on <layers> as filled on the copy, and no other
+    And no zone is said to be unjudged
+    And every file of the project is the same to the byte and the second, and none was added
+    Examples:
+      | zone | name | layers |
+      | a zone GND on F.Cu and B.Cu that KiCad never filled | GND | F.Cu, B.Cu |
+      | a zone written as filled with no copper (as a generator writes it), in the format before KiCad 10 | GND | F.Cu |
+      | an unnamed zone of net ANT with no copper | ANT | F.Cu |
+
+  Scenario: A zone with no copper in the open board either is not filled on the copy: the run has none there
+    A generated board opened and never filled has zones flagged filled with no copper, which the open board's
+    own list of unfilled zones does not name; its missing connections are then the only thing that stops a
+    run without that copper.
+    Given a project whose saved board has a zone written as filled with no copper (as a generator writes it), in the format before KiCad 10, a rule area and a zone on the silkscreen
+    When the check runs, the open board having no copper in that zone
+    Then the tool was not asked to fill the zones, and the result names no zone
+
+  Scenario: A saved board whose zones have copper is checked as it is
+    Given a project whose saved board has a zone GND with copper, a rule area and a zone on the silkscreen
+    When the check runs, the open board having copper in that zone
+    Then the tool was not asked to fill the zones, and the result names no zone
+
+  Scenario: When the copy is filled for one zone, another with no copper anywhere is said to be unjudged
+    Given a project whose saved board has a zone GND with no copper that the open board has filled, and a zone VDD with no copper in either
+    When the check runs, the open board having copper in GND only
+    Then the tool was asked to fill the zones of the copy and not to save it
+    And the result names the zone GND on F.Cu as filled on the copy, and no other
+    And the result names the zone VDD on B.Cu as unjudged
+
+  Scenario: Which zones hold copper in the open board is part of what a result belongs to
+    Given a project whose check is done
+    When the open board's zone GND gets copper and the plugin starts the check again
+    Then a process is started and the result says running
+
+  Scenario: The open board names the zones that hold copper by their ids
+    Given an open board with a pad, a track and a via of net ANT, a rule area, a filled zone and an unfilled zone GND on two layers
+    When the plugin reads what the check needs from it
+    Then only the filled zone is named as holding copper
+
+  Scenario: A fill that fails says that connections could not be judged
+    Given a project whose saved board has a zone GND on F.Cu and B.Cu that KiCad never filled, a rule area and a zone on the silkscreen
+    When the check runs, the open board having copper in that zone, and the tool ends with an error
+    Then the result says failed because kicad-cli ended with code 3 while filling the zones the saved board has no copper in (fill the zones in KiCad and save the board)
+
+  Scenario: A result of the time before the copy was filled is not used again
+    Given a project whose check is done
+    When the key of its result is made without the version of the check
+    Then it is another key
+
+  Scenario: The check reads the open board as KiCad holds it, with its unsaved edits and fill, and judges it as it is
+    Given a project whose open board has a zone GND on F.Cu and B.Cu with copper, and whose saved file is older
+    When the plugin starts the check of the open board and the worker runs it
+    Then the board the tool judged is the open board's text, next to the project file, the rules and the schematic
+    And the tool was not asked to fill the zones of the board it judged
+    And the result says that it read the open board
+    And every file of the project is the same to the byte and the second, and none was added
+    And the open board's text is gone from the project's em-fdtd folder
+
+  Scenario Outline: A zone whose copper a refill would change is named; the refill is made on a second copy
+    Given a project whose open board has a zone GND on F.Cu and B.Cu with copper, and whose saved file is older
+    When the plugin starts the check of the open board and the worker runs it, a refill <change>
+    Then the result names <named> as changed by a refill, the biggest change first
+    And the refill was made and saved on another copy than the board the tool judged
+
+    Examples:
+      | change                                                 | named                                            |
+      | growing that zone's copper by 2 mm2 on each layer      | GND on F.Cu and GND on B.Cu, by 2 of 0.5 mm2     |
+      | growing it by 2 mm2 on B.Cu and a teardrop's by 3 mm2  | the teardrop on F.Cu by 3 of 0, then GND on B.Cu |
+      | growing that zone's copper by 0.5 mm2 on each layer    | no zone                                          |
+      | changing nothing                                       | no zone                                          |
+
+  Scenario: A refill that fails leaves the verdicts as they are and says why the fill was not compared
+    Given a project whose open board has a zone GND on F.Cu and B.Cu with copper, and whose saved file is older
+    When the plugin starts the check of the open board and the worker runs it, the refill ending with an error
+    Then the result is done with its findings, names no zone, and says the fill was not compared because kicad-cli ended with code 3
+
+  Scenario: A refill that does not end in time does not hold back the verdicts: it has half the time the window waits
+    Given a project whose open board has a zone GND on F.Cu and B.Cu with copper, and whose saved file is older
+    When the plugin starts the check of the open board and the worker runs it, the refill not ending in time
+    Then the result is done with its findings, names no zone, and says the fill was not compared because it took longer than half the time the window waits
+
+  Scenario: An edit of the open board that was not saved is another check; the same open board is the same check
+    Given a project whose open board has a zone GND on F.Cu and B.Cu with copper, and whose saved file is older
+    When the plugin starts the check of the open board, of the same open board again, and of it after an edit not saved
+    Then the first two have one key and one process, and the edit has another key and a process of its own
+
+  Scenario: The plugin hands the check the open board as KiCad holds it
+    Given an open board of a project with a saved file, which KiCad hands over as text
+    When the plugin prepares the check
+    Then the job holds the open board's text, and the saved file is not what it judges
+
+  Scenario: When KiCad cannot hand over the open board, the saved file is checked and the reason is kept
+    Given an open board of a project with a saved file, which KiCad cannot hand over as text
+    When the plugin prepares the check
+    Then the job is the saved file's, and says why the open board was not read
+
   Scenario: The check does not run again while nothing it depends on has changed
     Given a project whose check is done
     When the plugin starts the check again
@@ -175,6 +278,12 @@ Feature: KiCad's own checks run before a simulation, on a copy, and are written 
   Scenario: The real worker script, asked to end, leaves nothing behind
     Given a project with a board, a schematic sheet in a subfolder and custom rules
     When the real worker script runs with a tool that takes long, and is asked to end
+    Then it had said that it runs and taken its job file away
+    And neither a copy of the board nor the tool is left
+
+  Scenario: The real worker script, asked to end while it checks the open board, leaves nothing behind
+    Given a project with a board, a schematic sheet in a subfolder and custom rules
+    When the real worker script runs on the open board with a tool that takes long, and is asked to end
     Then it had said that it runs and taken its job file away
     And neither a copy of the board nor the tool is left
 

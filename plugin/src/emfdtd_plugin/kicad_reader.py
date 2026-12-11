@@ -182,10 +182,12 @@ def read_copper(board, copper_layers, notes):
 
 
 def check_inputs(board):
-    """What KiCad's checks need from the open board (drc.py): the net of every copper item by its id, and the
-    copper zones KiCad has not filled. A rule area has no fill by nature, a zone may be silkscreen, and a zone
-    that KiCad has filled may be empty for good reason (no room, an island removed): none of these counts."""
-    nets, unfilled = {}, []
+    """What KiCad's checks need from the open board (drc.py): the net of every copper item by its id, the
+    copper zones KiCad has not filled, and the ids of the copper zones that hold copper (the check fills its
+    copy of the saved board only for these: a zone with no copper in the open board has none in the run
+    either). A rule area has no fill by nature, a zone may be silkscreen, and a zone that KiCad has filled may
+    be empty for good reason (no room, an island removed): none of these counts as unfilled."""
+    nets, unfilled, filled = {}, [], []
     for item in [*board.get_pads(), *board.get_tracks(), *board.get_vias(), *board.get_shapes()]:
         if getattr(item, "net", None) is not None:  # graphics have one only on copper
             nets[item.id.value] = item.net.name
@@ -194,9 +196,11 @@ def check_inputs(board):
         if zone.is_rule_area() or not layers:
             continue
         nets[zone.id.value] = zone.net.name
-        if not zone.filled and not any(zone.filled_polygons.values()):
+        if any(zone.filled_polygons.values()):
+            filled.append(zone.id.value)
+        elif not zone.filled:
             unfilled.append({"name": zone.name or zone.net.name, "layers": layers})
-    return nets, unfilled
+    return nets, unfilled, filled
 
 
 def _via_span(v):

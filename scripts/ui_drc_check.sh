@@ -93,6 +93,43 @@ run clean board --ui-click 180,19
 need clean 'button "Stop"'
 never clean 'button "Simulate anyway"'
 
+# Zones filled on the check's copy (filled in the open board, not saved): a line in the notes, no dialog. A zone
+# that fill reached with no copper in the open board either: a stop, its connections were not checked.
+zones() { # file refilled unjudged: a finished result with no findings and these zone lists
+  mkdir -p "$(dirname "$1")"
+  printf '{"schema":1,"key":"k1","state":"done","started":%s,"off":[],"findings":[],"refilled":%s,"unjudged":%s}' \
+    "$(date +%s)" "$2" "$3" > "$1.part"
+  mv "$1.part" "$1"
+}
+project refilled; zones "$OUT/refilled/em-fdtd/drc/k1.json" '[{"name":"GND","layers":["F.Cu","B.Cu"]}]' '[]'
+run refilled board --ui-click 180,19
+need refilled 'button "Stop"'
+never refilled 'button "Simulate anyway"'
+grep -q "note: The saved board's zone 'GND' on F.Cu, B.Cu holds no copper: DRC filled it on a copy before checking" \
+  "$OUT"/refilled/em-fdtd/results/*/summary.txt || fail "the zones filled on the copy are not in summary.txt"
+
+project unjudged
+zones "$OUT/unjudged/em-fdtd/drc/k1.json" '[{"name":"GND","layers":["F.Cu"]}]' '[{"name":"VDD","layers":["B.Cu"]}]'
+run unjudged board --ui-run
+need unjudged 'status "Check this board before simulating"'
+need unjudged "Zone 'VDD' on B.Cu holds no copper in the open board: DRC filled it on its copy"
+need unjudged 'button "Simulate anyway"'
+[ "$(runs unjudged)" = 0 ] || fail "a run started although a zone's connections were not checked"
+
+# The open board was checked (2026-12-11): a zone a refill would change is a note, and nothing is said about
+# the saved file.
+project stale
+mkdir -p "$OUT/stale/em-fdtd/drc"
+printf '{"schema":1,"key":"k1","state":"done","started":%s,"off":[],"findings":[],"source":"open",%s}' "$(date +%s)" \
+  '"stale":[{"name":"GND","layers":["B.Cu"],"mm2":9.65,"of_mm2":2828.9}],"stale_problem":""' > "$OUT/stale/em-fdtd/drc/k1.json"
+run stale board --ui-click 180,19
+need stale 'button "Stop"'
+never stale 'button "Simulate anyway"'
+grep -q "note: A refill would change the copper of 'GND' on B.Cu by 9.7 of 2829 mm2; the run uses the copper the open" \
+  "$OUT"/stale/em-fdtd/results/*/summary.txt || fail "the zone a refill would change is not in summary.txt"
+grep -q "DRC ran on the saved file" "$OUT"/stale/em-fdtd/results/*/summary.txt &&
+  fail "a check of the open board is said to be of the saved file"
+
 project missing
 run missing board --ui-click 180,19
 need missing 'button "Stop"'

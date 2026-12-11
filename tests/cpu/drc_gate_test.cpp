@@ -219,6 +219,140 @@ SCENARIO("What the user overrode holds for that board, those stops and that port
   }
 }
 
+SCENARIO("Zones the saved board has no copper in were filled on the copy, and that is said, not hidden") {
+  GIVEN("a check that filled GND on F.Cu, B.Cu and four more zones on the copy, and found nothing else") {
+    auto r = done({});
+    r.refilled = {
+        {"GND", {"F.Cu", "B.Cu"}}, {"A", {"F.Cu"}}, {"B", {"F.Cu"}}, {"C", {"F.Cu"}}, {"D", {"F.Cu"}}};
+    const auto v = drc::judge(r, fed(), {});
+    THEN("nothing stops, and one line names three zones, counts the rest and says what to do") {
+      REQUIRE(v.stops.empty());
+      REQUIRE(with(v.lines,
+                   "The saved board's zones 'GND' on F.Cu, B.Cu, 'A' on F.Cu, 'B' on F.Cu (and 2 more) "
+                   "hold no copper: DRC filled them on a copy before checking (fill the zones in "
+                   "KiCad and save the board)") == 1);
+    }
+  }
+  GIVEN("one zone filled on the copy, and a missing connection on the port's net that the fill left") {
+    auto r = done({finding("unconnected_items", "ANT")});
+    r.refilled = {{"GND", {"B.Cu"}}};
+    const auto v = drc::judge(r, fed(), {});
+    THEN("the missing connection still stops: after the fill it is real, and the zone is in the singular") {
+      REQUIRE(with(v.stops, "Net ANT: 2 items are not connected") == 1);
+      REQUIRE(with(v.lines,
+                   "The saved board's zone 'GND' on B.Cu holds no copper: DRC filled it on a copy") == 1);
+    }
+  }
+  GIVEN("a zone the fill reached that has no copper in the open board either, and one the open board lists") {
+    auto r = done({});
+    r.refilled = {{"GND", {"F.Cu"}}};
+    r.unjudged = {{"VDD", {"B.Cu"}}, {"AUX", {"In1.Cu"}}};
+    auto s = fed();
+    s.unfilledZones = {{"AUX", {"In1.Cu"}}};
+    const auto v = drc::judge(r, s, {});
+    THEN("the first stops the run: its missing connections were hidden by the fill; the second stops once") {
+      REQUIRE(with(v.stops,
+                   "Zone 'VDD' on B.Cu holds no copper in the open board: DRC filled it on its copy, "
+                   "so the connections through it were not checked (fill the zones in KiCad)") == 1);
+      REQUIRE(with(v.stops, "'AUX'") == 1);
+      REQUIRE(with(v.stops, "Zone 'AUX' on In1.Cu has no copper fill") == 1);
+    }
+  }
+  GIVEN("a result written before the plugin filled anything, and one that names its zones") {
+    const std::string head = R"({"schema":1,"key":"k1","state":"done","started":999999990,"off":[],)";
+    const auto before = read(head + R"("findings":[]})", "k1");
+    const auto after = read(head + R"("findings":[],"refilled":[{"name":"GND","layers":["F.Cu","B.Cu"]}],)" +
+                                R"("unjudged":[{"name":"VDD","layers":["B.Cu"]}]})",
+                            "k1");
+    THEN("the first fills none, the second its zone with its layers") {
+      REQUIRE(before.state == drc::State::Done);
+      REQUIRE(before.refilled.empty());
+      REQUIRE(after.refilled.size() == 1);
+      REQUIRE(after.refilled[0].name == "GND");
+      REQUIRE(after.refilled[0].layers == std::vector<std::string>{"F.Cu", "B.Cu"});
+      REQUIRE(before.unjudged.empty());
+      REQUIRE(after.unjudged.size() == 1);
+      REQUIRE(after.unjudged[0].name == "VDD");
+    }
+  }
+}
+
+SCENARIO("A check of the open board names where a refill would change the copper, as one line, and says when "
+         "it could not read the open board") {
+  GIVEN("a check of the open board whose refill changes the copper of four zones and layers") {
+    auto r = done({});
+    r.openBoard = true;
+    r.stale = {{"+3V3", "In2.Cu", 191.66, 13462.4},
+               {"VCC", "In5.Cu", 15.0, 2754.0},
+               {"GND", "B.Cu", 2.44, 93.0},
+               {"teardrop", "F.Cu", 1.2, 0.0}};
+    const auto v = drc::judge(r, fed(), {});
+    THEN("nothing stops (a refill moves some copper on nearly every board), and one line names the first "
+         "three with their sizes") {
+      REQUIRE(v.stops.empty());
+      REQUIRE(with(v.lines, "A refill would change the copper of '+3V3' on In2.Cu by 191.7 of 13462 mm2, "
+                            "'VCC' on In5.Cu by 15.0 of 2754 mm2, 'GND' on B.Cu by 2.4 of 93 mm2 (and 1 "
+                            "more); the run uses the copper the open board has (refill the zones in KiCad if "
+                            "the board changed after the last fill)") == 1);
+    }
+    THEN("nothing is said about the saved file") {
+      REQUIRE(with(v.lines, "saved") == 0);
+    }
+  }
+  GIVEN("one zone a refill would change, and one the open board already lists as unfilled") {
+    auto r = done({});
+    r.openBoard = true;
+    r.stale = {{"AUX", "In1.Cu", 50.0, 0.0}, {"GND", "B.Cu", 9.65, 2828.9}};
+    auto s = fed();
+    s.unfilledZones = {{"AUX", {"F.Cu", "In1.Cu"}}};
+    const auto v = drc::judge(r, s, {});
+    THEN("the first is named; the second keeps only its stop") {
+      REQUIRE(with(v.lines, "A refill would change the copper of 'GND' on B.Cu by 9.7 of 2829 mm2; the run "
+                            "uses the copper the open board has") == 1);
+      REQUIRE(with(v.lines, "'AUX'") == 0);
+      REQUIRE(with(v.stops, "Zone 'AUX' on F.Cu, In1.Cu has no copper fill") == 1);
+    }
+  }
+  GIVEN("a check of the open board whose refill could not be made") {
+    auto r = done({});
+    r.openBoard = true;
+    r.staleProblem = "kicad-cli ended with code 3";
+    const auto v = drc::judge(r, fed(), {});
+    THEN("a line says that the fill was not compared, and why") {
+      REQUIRE(with(v.lines,
+                   "not checked: whether the zones' fill is current (kicad-cli ended with code 3)") == 1);
+    }
+  }
+  GIVEN("a check of the saved file because KiCad could not hand over the open board") {
+    auto r = done({});
+    r.openProblem = "ApiError: KiCad returned error: no handler";
+    const auto v = drc::judge(r, fed(), {});
+    THEN("the saved-file line gives the reason") {
+      REQUIRE(with(v.lines, "DRC ran on the saved file; unsaved edits are not checked (the open board "
+                            "could not be read: ApiError: KiCad returned error: no handler)") == 1);
+    }
+  }
+  GIVEN("a result of the open board, and one of the saved file that says why") {
+    const std::string head = R"({"schema":1,"key":"k1","state":"done","started":999999990,"off":[],)";
+    const auto open =
+        read(head + R"("findings":[],"source":"open","stale":[{"name":"GND","layers":["F.Cu"],)" +
+                 R"("mm2":2.5,"of_mm2":100.0}],"stale_problem":""})",
+             "k1");
+    const auto saved = read(head + R"("findings":[],"source":"saved","open_problem":"no handler"})", "k1");
+    THEN("the first is the open board's with its change, the second the saved file's with its reason") {
+      REQUIRE(open.openBoard);
+      REQUIRE(open.stale.size() == 1);
+      REQUIRE(open.stale[0].name == "GND");
+      REQUIRE(open.stale[0].layer == "F.Cu");
+      REQUIRE(open.stale[0].mm2 == 2.5);
+      REQUIRE(open.stale[0].ofMm2 == 100.0);
+      REQUIRE(open.staleProblem.empty());
+      REQUIRE_FALSE(saved.openBoard);
+      REQUIRE(saved.openProblem == "no handler");
+    }
+  }
+}
+
 SCENARIO("Findings that change the copper are lines, not stops, whatever their net") {
   GIVEN("four dangling vias, a clearance of 0.2 mm, one of 0.001 mm and a silkscreen overlap") {
     auto wide = finding("clearance", "SIG"), touching = finding("clearance", "SIG");

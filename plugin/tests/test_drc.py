@@ -42,10 +42,24 @@ class Tool:
     """A stand-in for kicad-cli: writes the report it is given, and litter into the board's folder as the
     real one does (lock and preference files). Remembers the files it was given."""
 
-    def __init__(self, report=FOREIGN, code=0, text=None, hang=False, forbidden=False):
+    def __init__(
+        self,
+        report=FOREIGN,
+        code=0,
+        text=None,
+        hang=False,
+        forbidden=False,
+        refill=None,
+        refill_code=0,
+        refill_hangs=False,
+    ):
         self.report, self.code, self.text, self.hang, self.given = report, code, text, hang, None
         self.forbidden = forbidden
         self.watch = None  # a result file to look at while the tool works
+        # what a refill that is saved makes of a board's text (None: leaves it as it is), and its exit code
+        self.refill, self.refill_code, self.refilled = refill, refill_code, None
+        self.refill_hangs = refill_hangs  # the refill alone does not end in time; the limit it was given
+        self.refill_limit = None
 
     def __call__(self, command, cwd, timeout, capture_output, check):
         """What subprocess.run would do with this command."""
@@ -54,10 +68,13 @@ class Tool:
         if self.hang:
             raise subprocess.TimeoutExpired(command, timeout)
         board = Path(command[-1])
+        if "--save-board" in command:  # the refill that is compared with the open board's fill
+            return self._refill(command, board, timeout)
         self.given = sorted(
             p.relative_to(board.parent).as_posix() for p in board.parent.rglob("*") if p.is_file()
         )
-        assert "--refill-zones" not in command and "--save-board" not in command
+        self.judged = board
+        self.judged_text = board.read_text()
         self.command, self.seen = command, drc.load(self.watch) if self.watch else {}
         (board.parent / "~board.kicad_pcb.lck").write_text("lock")
         board.write_text("overwritten by the tool")
@@ -66,6 +83,19 @@ class Tool:
         elif self.report is not None:
             Path(command[command.index("--output") + 1]).write_text(json.dumps(self.report))
         return subprocess.CompletedProcess(command, self.code)
+
+    def _refill(self, command, board, timeout):
+        """A refill saved into the board it is given: only ever with the refill, on a copy."""
+        assert "--refill-zones" in command
+        self.refilled, self.refill_command = board, command
+        if self.refill_hangs:
+            self.refill_limit = timeout
+            raise subprocess.TimeoutExpired(command, timeout)
+        if self.refill is not None:
+            board.write_text(self.refill(board.read_text()))
+        (board.parent / "~board.kicad_pcb.lck").write_text("lock")
+        Path(command[command.index("--output") + 1]).write_text(json.dumps(self.report))
+        return subprocess.CompletedProcess(command, self.refill_code)
 
 
 @pytest.fixture
@@ -83,8 +113,10 @@ def _state(root):
     }
 
 
-def _start(context):
-    """Starts a check as the plugin does, with a spawn that only remembers."""
+def _start(context, filled=(), open_text=None):
+    """Starts a check as the plugin does, with a spawn that only remembers; `filled`: the ids of the zones
+    that hold copper in the open board; `open_text`: the open board as KiCad hands it over (None: the saved
+    file is checked)."""
     context["started"].clear()
 
     def spawn(command, **how):
@@ -92,7 +124,17 @@ def _start(context):
         assert how["start_new_session"] is True and how["stdout"] == subprocess.DEVNULL
         context["started"].append(command)
 
-    context["key"] = drc.start(context["board"], context["work"], "kicad-cli", NETS, "worker.py", spawn)
+    key = drc.start(
+        context["board"],
+        context["work"],
+        "kicad-cli",
+        NETS,
+        "worker.py",
+        spawn,
+        filled=filled,
+        open_text=open_text,
+    )
+    context["key"] = key
 
 
 def _file(context, key=None):
@@ -175,11 +217,324 @@ def _libraries(context):
     context["report"] = {"violations": [{"type": t, "items": []} for t in types], "unconnected_items": []}
 
 
+# Zones as they are written in a saved board: KiCad 10's own format, and the one before it (net by number and
+# name, all on one line) that the generator still writes.
+ZONE_UNFILLED = """	(zone
+		(net "GND")
+		(net_name "GND")
+		(layers "F.Cu" "B.Cu")
+		(uuid "z1")
+		(name "GND")
+		(fill
+			(thermal_gap 0.5)
+		)
+		(polygon (pts (xy 0 0) (xy 10 0) (xy 10 10)))
+	)
+"""
+ZONE_CLAIMED = (
+    '\t(zone (net 1) (net_name "GND") (layer "F.Cu") (uuid "z2") (fill yes (thermal_gap 0.3)) '
+    "(polygon (pts (xy 0 0) (xy 10 0) (xy 10 10))))\n"
+)
+ZONE_UNNAMED = '\t(zone (net "ANT") (layer "F.Cu") (uuid "z3") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))\n'
+ZONE_FILLED = (
+    '\t(zone (net "GND") (layer "F.Cu") (uuid "z4") (name "GND") (fill yes) (polygon (pts (xy 0 0))) '
+    '(filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1))))\n'
+)
+# A rule area (no fill by nature) and a zone on the silkscreen (no copper): neither is a zone to fill. The
+# rule area's name has a parenthesis in it, which a reader that does not skip strings would count.
+OTHERS = (
+    '\t(zone (net "") (layer "F.Cu") (uuid "r") (name "keep (out)") (keepout (tracks not_allowed)) '
+    "(polygon (pts (xy 0 0))))\n"
+    '\t(zone (net "") (layer "F.SilkS") (uuid "s") (name "logo") (polygon (pts (xy 0 0))))\n'
+)
+ZONE_VDD = '\t(zone (net "VDD") (layer "B.Cu") (uuid "z5") (name "VDD") (polygon (pts (xy 0 0))))\n'
+ZONE_IDS = {ZONE_UNFILLED: "z1", ZONE_CLAIMED: "z2", ZONE_UNNAMED: "z3", ZONE_FILLED: "z4"}
+ZONES = {
+    "a zone GND on F.Cu and B.Cu that KiCad never filled": ZONE_UNFILLED,
+    "a zone written as filled with no copper (as a generator writes it), in the format before KiCad 10": (
+        ZONE_CLAIMED
+    ),
+    "an unnamed zone of net ANT with no copper": ZONE_UNNAMED,
+    "a zone GND with copper": ZONE_FILLED,
+}
+
+
+@given(parsers.parse("a project whose saved board has {zone}, a rule area and a zone on the silkscreen"))
+def _zoned(context, tmp_path, zone):
+    _project(context, tmp_path)
+    text = '(kicad_pcb (version 20250000) (generator "pcbnew")\n' + ZONES[zone] + OTHERS + ")\n"
+    context["board"].write_text(text)
+    context["zone_id"] = ZONE_IDS[ZONES[zone]]
+
+
+@given(
+    "a project whose saved board has a zone GND with no copper that the open board has filled, and a zone "
+    "VDD with no copper in either"
+)
+def _zoned_two(context, tmp_path):
+    _project(context, tmp_path)
+    text = '(kicad_pcb (version 20250000) (generator "pcbnew")\n' + ZONE_CLAIMED + ZONE_VDD + ")\n"
+    context["board"].write_text(text)
+
+
+@when(parsers.parse("the check runs, the open board having {copper} in {which}"))
+def _run_open(context, copper, which):
+    """The check of the saved board, the open board holding copper in the zone the scenario names, or not."""
+    zone = ["z2"] if which == "GND only" else [context["zone_id"]]
+    filled = zone if copper == "copper" else []
+    context["before"] = _state(context["root"])
+    context["tool"] = Tool(code=3 if which.endswith("an error") else 0)
+    key = drc.files_key(context["board"])
+    found = drc.check(context["board"], "kicad-cli", NETS, key, context["tool"], filled=filled)
+    context["done"] = context["bad"] = found
+
+
+@when("the open board's zone GND gets copper and the plugin starts the check again")
+def _gets_copper(context):
+    _start(context, filled=["z4"])
+
+
+@then("no zone is said to be unjudged")
+def _none_unjudged(context):
+    assert context["done"]["unjudged"] == []
+
+
+@then(parsers.parse("the result names the zone {name} on {layers} as unjudged"))
+def _unjudged(context, name, layers):
+    assert context["done"]["unjudged"] == [{"name": name, "layers": layers.split(", ")}]
+
+
+@then("only the filled zone is named as holding copper")
+def _holding(context):
+    assert context["filled"] == ["f"]
+
+
+@then("the tool was asked to fill the zones of the copy and not to save it")
+def _asked_fill(context):
+    assert "--refill-zones" in context["tool"].command and context["tool"].refilled is None
+
+
+@then(parsers.parse("the result names the zone {name} on {layers} as filled on the copy, and no other"))
+def _named_fill(context, name, layers):
+    assert context["done"]["refilled"] == [{"name": name, "layers": layers.split(", ")}]
+
+
+@then("the tool was not asked to fill the zones, and the result names no zone")
+def _not_asked_fill(context):
+    assert "--refill-zones" not in context["tool"].command
+    assert context["done"]["refilled"] == []
+
+
+@when("the key of its result is made without the version of the check")
+def _unversioned(context):
+    files = drc.files_key(context["board"])
+    context["old_key"] = drc.result_key(files, NETS, "kicad-cli\0", method="")
+
+
+@then("it is another key")
+def _another_key(context):
+    assert context["old_key"] != context["key"]
+
+
+# The open board as KiCad hands it over: a zone GND on two layers with copper on both (the saved file is
+# older and has none). A refill that changes its copper moves one corner.
+ZONE_GND_COPPER = (
+    '\t(zone (net "GND") (layers "F.Cu" "B.Cu") (uuid "z6") (name "GND") (fill yes) (polygon (pts (xy 0 0))) '
+    '(filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1))) '
+    '(filled_polygon (layer "B.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1))))\n'
+)
+# A teardrop: KiCad makes it as a zone of its own, here with no copper yet.
+TEARDROP = (
+    '\t(zone (net "ANT") (layer "F.Cu") (uuid "t1") (name "$teardrop_padvia$") '
+    "(attr (teardrop (type padvia))) (fill yes) (polygon (pts (xy 0 0))))\n"
+)
+OPEN_TEXT = (
+    '(kicad_pcb (version 20250000) (generator "pcbnew")\n' + ZONE_GND_COPPER + TEARDROP + OTHERS + ")\n"
+)
+# Each layer's piece of GND is a triangle of 0.5 mm2: (1, 5) for (1, 1) makes it 2.5 mm2, (1, 2) 1 mm2.
+REFILLS = {
+    "growing that zone's copper by 2 mm2 on each layer": lambda text: text.replace(
+        "(xy 1 1)))", "(xy 1 5)))"
+    ),
+    "growing it by 2 mm2 on B.Cu and a teardrop's by 3 mm2": lambda text: (
+        text[::-1]
+        .replace(")))1 1 yx(", ")))5 1 yx(", 1)[::-1]
+        .replace(
+            "(attr (teardrop (type padvia))) ",
+            "(attr (teardrop (type padvia))) "
+            '(filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 3 0) (xy 3 2))) ',
+        )
+    ),
+    "growing that zone's copper by 0.5 mm2 on each layer": lambda text: text.replace(
+        "(xy 1 1)))", "(xy 1 2)))"
+    ),
+    "changing nothing": None,
+}
+NAMED = {
+    "GND on F.Cu and GND on B.Cu, by 2 of 0.5 mm2": [
+        {"name": "GND", "layers": ["F.Cu"], "mm2": 2.0, "of_mm2": 0.5},
+        {"name": "GND", "layers": ["B.Cu"], "mm2": 2.0, "of_mm2": 0.5},
+    ],
+    "the teardrop on F.Cu by 3 of 0, then GND on B.Cu": [
+        {"name": "teardrop", "layers": ["F.Cu"], "mm2": 3.0, "of_mm2": 0.0},
+        {"name": "GND", "layers": ["B.Cu"], "mm2": 2.0, "of_mm2": 0.5},
+    ],
+    "no zone": [],
+}
+
+
+@given(
+    "a project whose open board has a zone GND on F.Cu and B.Cu with copper, and whose saved file is older"
+)
+def _open_zoned(context, tmp_path):
+    _project(context, tmp_path)
+    context["open_text"] = OPEN_TEXT
+
+
+def _start_open(context, text):
+    """Starts a check of the open board `text` as the plugin does; returns its key."""
+    _start(context, open_text=text)
+    return context["key"]
+
+
+def _work_open(context, tool):
+    """Starts the check of the open board and runs its worker with `tool`."""
+    context["before"], context["tool"] = _state(context["root"]), tool
+    _start_open(context, context["open_text"])
+    drc.work_on(_job(context), tool)
+    context["done"] = _result(context)
+
+
+@when("the plugin starts the check of the open board and the worker runs it")
+def _open_run(context):
+    _work_open(context, Tool())
+
+
+@when(
+    parsers.parse("the plugin starts the check of the open board and the worker runs it, a refill {change}")
+)
+def _open_refill(context, change):
+    _work_open(context, Tool(refill=REFILLS[change]))
+
+
+@when("the plugin starts the check of the open board and the worker runs it, the refill ending with an error")
+def _open_refill_fails(context):
+    _work_open(context, Tool(refill_code=3))
+
+
+@when("the plugin starts the check of the open board and the worker runs it, the refill not ending in time")
+def _open_refill_hangs(context):
+    _work_open(context, Tool(refill_hangs=True))
+
+
+@then(
+    "the result is done with its findings, names no zone, and says the fill was not compared because it took "
+    "longer than half the time the window waits"
+)
+def _stale_late(context):
+    done, half = context["done"], drc.TIMEOUT_S / 2
+    assert done["state"] == "done" and len(done["findings"]) == 1 and done["stale"] == []
+    assert context["tool"].refill_limit == half and done["stale_problem"] == f"it took longer than {half:g} s"
+
+
+@then(
+    "the board the tool judged is the open board's text, next to the project file, the rules and the "
+    "schematic"
+)
+def _judged_open(context):
+    assert context["tool"].judged_text == OPEN_TEXT
+    assert context["tool"].given == FILES
+
+
+@then("the tool was not asked to fill the zones of the board it judged")
+def _judged_as_is(context):
+    assert "--refill-zones" not in context["tool"].command
+
+
+@then("the result says that it read the open board")
+def _read_open(context):
+    assert context["done"]["state"] == "done" and context["done"]["source"] == "open"
+
+
+@then("the open board's text is gone from the project's em-fdtd folder")
+def _text_gone(context):
+    assert not [p.name for p in context["work"].rglob("*.kicad_pcb")]
+
+
+@then(parsers.parse("the result names {named} as changed by a refill, the biggest change first"))
+def _stale(context, named):
+    assert context["done"]["stale"] == NAMED[named] and context["done"]["stale_problem"] == ""
+
+
+@then("the refill was made and saved on another copy than the board the tool judged")
+def _second_copy(context):
+    tool = context["tool"]
+    assert tool.refilled is not None and tool.refilled.parent != tool.judged.parent
+    assert "--refill-zones" in tool.refill_command and "--save-board" in tool.refill_command
+
+
+@then(
+    "the result is done with its findings, names no zone, and says the fill was not compared because "
+    "kicad-cli ended with code 3"
+)
+def _stale_failed(context):
+    done = context["done"]
+    assert done["state"] == "done" and len(done["findings"]) == 1 and done["stale"] == []
+    assert done["stale_problem"] == "kicad-cli ended with code 3"
+
+
+@when(
+    "the plugin starts the check of the open board, of the same open board again, and of it after an edit "
+    "not saved"
+)
+def _three_starts(context):
+    keys, started = [], []
+    for text in (OPEN_TEXT, OPEN_TEXT, OPEN_TEXT.replace("(xy 0 0) (xy 1 0)", "(xy 0 0) (xy 3 0)", 1)):
+        keys.append(_start_open(context, text))
+        started.append(len(context["started"]))
+    context["keys"], context["counts"] = keys, started
+
+
+@then("the first two have one key and one process, and the edit has another key and a process of its own")
+def _keys_by_text(context):
+    first, again, edited = context["keys"]
+    assert first == again != edited and context["counts"] == [1, 0, 1]
+
+
+@given("an open board of a project with a saved file, which KiCad hands over as text")
+def _hands_text(context, tmp_path):
+    _saved(context, tmp_path)
+    context["open"].text = OPEN_TEXT
+
+
+@given("an open board of a project with a saved file, which KiCad cannot hand over as text")
+def _keeps_text(context, tmp_path):
+    _saved(context, tmp_path)
+    context["open"].text = RuntimeError("KiCad returned error: no such command")
+
+
+@then("the job holds the open board's text, and the saved file is not what it judges")
+def _job_open(context):
+    context["key"] = context["snapshot"]["drc_key"]
+    job = drc.load(_job(context))
+    assert Path(job["open_board"]).read_text(encoding="utf-8") == OPEN_TEXT
+    assert job["files"] != drc.files_key(context["board"]) and job["open_problem"] == ""
+
+
+@then("the job is the saved file's, and says why the open board was not read")
+def _job_saved(context):
+    context["key"] = context["snapshot"]["drc_key"]
+    job = drc.load(_job(context))
+    assert job["open_board"] is None and job["files"] == drc.files_key(context["board"])
+    assert job["open_problem"] == "RuntimeError: KiCad returned error: no such command"
+
+
 @when("the check runs with a tool that writes into the folder of the board it is given")
 def _run(context):
     context["before"], context["tool"] = _state(context["root"]), Tool()
     found = drc.check(context["board"], "kicad-cli", NETS, drc.files_key(context["board"]), context["tool"])
     assert found["state"] == "done", found
+    context["done"] = found
 
 
 @when("it is read with the nets of the open board")
@@ -324,6 +679,15 @@ class OpenBoard:
 
     def __init__(self, zones, name="board.kicad_pcb"):
         self.zones, self.name, self.shapes = zones, name, []
+        self.text = None  # what get_as_string hands over: text, an error to raise, or None for an older KiCad
+
+    def get_as_string(self):
+        """The open board as KiCad would save it, or the error the scenario gave."""
+        if isinstance(self.text, Exception):
+            raise self.text
+        if self.text is None:
+            raise AttributeError("this KiCad cannot")
+        return self.text
 
     def get_pads(self):
         """One pad of net ANT."""
@@ -382,7 +746,7 @@ def _mute(context, tmp_path):
 
 @when("the plugin reads what the check needs from it")
 def _inputs(context):
-    context["nets"], context["unfilled"] = kicad_reader.check_inputs(context["open"])
+    context["nets"], context["unfilled"], context["filled"] = kicad_reader.check_inputs(context["open"])
 
 
 @when("the plugin prepares the check")
@@ -453,7 +817,7 @@ def _act(context, monkeypatch, port=None, **how):
 
     board = context["open"]
     kicad = SimpleNamespace(get_board=lambda: board, get_kicad_binary_path=lambda n: "/somewhere/" + n)
-    monkeypatch.setattr(actions, "KiCad", lambda: kicad)
+    monkeypatch.setattr(actions, "KiCad", lambda **how: kicad)
     monkeypatch.setattr(actions.kicad_reader, "read_board", lambda k: {"board": {"name": board.name}})
     monkeypatch.setattr(actions, "port_from_selection", lambda b, s: port)
     monkeypatch.setattr(actions.launcher, "find_solver", lambda d: "emfdtd")
@@ -607,8 +971,19 @@ def _told_so(context):
 
 @when("the real worker script runs with a tool that takes long, and is asked to end")
 def _ended(context, tmp_path):
+    _ended_on(context, tmp_path, None, 1)
+
+
+@when("the real worker script runs on the open board with a tool that takes long, and is asked to end")
+def _ended_open(context, tmp_path):
+    _ended_on(context, tmp_path, OPEN_TEXT, 2)
+
+
+def _ended_on(context, tmp_path, open_text, tools):
+    """Starts the real worker on the saved file or on `open_text`, waits until its `tools` slow kicad-cli
+    run, and asks it to end."""
     slow = tmp_path / "kicad-cli"
-    slow.write_text(f"#!/bin/sh\necho $$ > {tmp_path}/tool.pid\nexec sleep 60\n")
+    slow.write_text(f"#!/bin/sh\necho $$ >> {tmp_path}/tool.pid\nexec sleep 60\n")
     slow.chmod(0o755)
     (tmp_path / "temp").mkdir()
     env = {**os.environ, "TMPDIR": str(tmp_path / "temp")}
@@ -621,10 +996,11 @@ def _ended(context, tmp_path):
         NETS,
         worker,
         lambda c, **kw: started.append(subprocess.Popen(c, env=env, **kw)),
+        open_text=open_text,
     )
     context.update(key=key, temp=tmp_path / "temp", tool_pid=tmp_path / "tool.pid")
     for _ in range(200):
-        if context["tool_pid"].is_file() and context["tool_pid"].read_text().strip():
+        if context["tool_pid"].is_file() and len(context["tool_pid"].read_text().split()) == tools:
             break
         time.sleep(0.05)
     context["while"] = (_result(context), _job(context).exists(), started[0].pid)
@@ -641,8 +1017,9 @@ def _said(context):
 @then("neither a copy of the board nor the tool is left")
 def _clean(context):
     assert list(context["temp"].iterdir()) == []
+    assert not list(context["work"].rglob("*.kicad_pcb"))  # the open board's text, as big as the board
     time.sleep(0.2)
-    assert not drc.alive(int(context["tool_pid"].read_text()))
+    assert not any(drc.alive(int(pid)) for pid in context["tool_pid"].read_text().split())
 
 
 @when("the real worker script runs with a tool that writes a report")
