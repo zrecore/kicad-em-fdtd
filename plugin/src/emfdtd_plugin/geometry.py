@@ -84,6 +84,17 @@ def on_copper(shape, x, y):
     )
 
 
+def _zones_phrase(names):
+    """Zone names for a message, each quoted as the DRC texts quote them ('GND' on B.Cu), so a name that ends
+    in a layer ('GND B.Cu') does not read as part of the sentence; a zone with neither a name nor a net is
+    "an unnamed zone". One name gives "the zone 'X'" (or "an unnamed zone"), several "the zones 'X', 'Y' and
+    ..."."""
+    shown = [f"'{n}'" if n else "an unnamed zone" for n in names]
+    if len(shown) == 1:
+        return shown[0] if not names[0] else f"the zone {shown[0]}"
+    return "the zones " + ", ".join(shown[:-1]) + " and " + shown[-1]
+
+
 def vertical_port_at(snapshot, owner, net, x, y, name="P1", impedance=50.0, empty_zones=()):
     """The one-pad port (docs/ux.md, Port definition): from the pad at (x, y) metres (its footprint reference
     `owner` and its `net`) to the reference copper on the next copper layer toward the inside of the board.
@@ -119,8 +130,9 @@ def vertical_port_at(snapshot, owner, net, x, y, name="P1", impedance=50.0, empt
     empty = [z["name"] for z in empty_zones if layer_b in z["layers"]]
     if not under and empty:  # a saved board whose zones were never filled reads as bare (2026-12-09)
         raise PortError(
-            f"no copper on {layer_b} under the pad at {where}, and the zone {', '.join(empty)} on {layer_b} "
-            "holds no copper in the open board: if the zones have not been filled, fill them in KiCad "
+            f"no copper on {layer_b} under the pad at {where}, and {_zones_phrase(empty)} on {layer_b} "
+            f"{'holds' if len(empty) == 1 else 'hold'} no copper in the open board: if the zones have not "
+            "been filled, fill them in KiCad "
             "(Edit > Fill All Zones) and run the action again; if they have, select two pads (the RF pad, "
             "then its ground pad) instead"
         )

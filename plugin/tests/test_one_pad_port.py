@@ -89,6 +89,16 @@ def _g_unfilled(context):
     context["empty_zones"] = [{"name": "GND", "layers": ["B.Cu"]}]
 
 
+@given(
+    "a 2-layer board with a 1 mm pad of net RF on F.Cu at 5,5 mm over an unfilled zone with no name or net "
+    "on B.Cu"
+)
+def _g_unfilled_unnamed(context):
+    """As the unfilled GND zone, but with no name and no net, so `actions.empty_zones` lists it as ""."""
+    context["snap"] = _board(["F.Cu", "B.Cu"], [_pad("F.Cu")])
+    context["empty_zones"] = [{"name": "", "layers": ["B.Cu"]}]
+
+
 def _zone(name, layer, polygons, rule_area=False):
     """A stand-in KiCad zone that KiCad marks filled, with `polygons` fill polygons on `layer`."""
     bl = BoardLayer.Value("BL_" + layer.replace(".", "_"))

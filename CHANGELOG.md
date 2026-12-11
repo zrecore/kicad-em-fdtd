@@ -10,6 +10,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - The Preview tab draws the board with y down, as KiCad does (it was upside down). The field slice is unchanged.
 - New user guide `docs/speed-and-quality.md`: what makes a run slow or accurate, each control's cost and measured effect, a fast and a quality recipe, and how to check a result, with screenshots; written for people new to antenna design.
 
+### Changed (one-pad refusal names zones in quotes, 2026-12-11)
+- A one-pad port refused over a zone without copper names the zone in quotes, as the DRC lines do ("the zone 'GND B.Cu' on B.Cu"), and a zone with neither a name nor a net as "an unnamed zone".
+
 ### Changed (KiCad's check reads the open board, 2026-12-11)
 - The DRC before a run now checks the open board as KiCad holds it (kipy's `get_as_string`, which writes no file), with its unsaved edits and its fill as they are, so it judges the copper the run uses: a board filled but not saved is checked correctly without any refill, and a fill that went stale in memory (copper moved after the last fill) is judged as it is (a track through a pour is a clearance of 0, a cut a missing connection). A second copy is refilled at the same time, only to name in the run's notes where a refill would change a zone's copper by 1 mm2 or more, with the sizes (a line, not a stop; the refill has half the time the window waits). A worker asked to end stops both kicad-cli runs. The project's files are still never refilled, saved or written. A KiCad that cannot hand the board over gets the saved-file check below, and the notes say why. The plugin waits up to 60 s for KiCad's answers (an 83 MB board takes 2.3 s; kipy's own limit is 2 s).
 

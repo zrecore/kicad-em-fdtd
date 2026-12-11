@@ -29,7 +29,12 @@ Feature: One selected pad is a port against the copper under it (docs/ux.md, Por
   Scenario: A pour KiCad has not filled is named, not reported as missing copper
     Given a 2-layer board with a 1 mm pad of net RF on F.Cu at 5,5 mm over an unfilled GND zone on B.Cu
     When a port is made from that pad
-    Then it is refused with a reason that names "GND" and "Fill All Zones"
+    Then it is refused with a reason that names "the zone 'GND' on B.Cu holds" and "Fill All Zones"
+
+  Scenario: A pour with neither a name nor a net is called an unnamed zone, not an empty name
+    Given a 2-layer board with a 1 mm pad of net RF on F.Cu at 5,5 mm over an unfilled zone with no name or net on B.Cu
+    When a port is made from that pad
+    Then it is refused with a reason that names "and an unnamed zone on B.Cu holds" and "Fill All Zones"
 
   Scenario: A zone marked filled that holds no copper counts as without fill
     Given an open board whose GND zone on B.Cu is marked filled but has no fill polygons, and a rule area
