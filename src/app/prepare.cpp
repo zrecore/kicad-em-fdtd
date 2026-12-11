@@ -156,7 +156,9 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
       refine.push_back(g.box);
       endNotes.push_back("refinement (refine_copper_edges_mm): " + g.reason);
     }
-  else if (!ends.empty())
+  for (const std::string& why : selection.refineNotes) // the window's narrow-gap boxes, on by default
+    endNotes.push_back("refinement (fine cells in narrow gaps): " + why);
+  if (endCell <= 0 && !ends.empty())
     endNotes.push_back(
         "WARNING: refine_copper_edges_mm is 0 (off), so " + std::to_string(ends.size()) +
         " open copper end(s) of the copper a port feeds use the coarse cell. That is faster and far smaller, "

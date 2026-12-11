@@ -681,14 +681,15 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     std::sort(worst.begin(), worst.end());
     for (std::size_t n = 0; n < worst.size() && n < 3; ++n) {
       const Gap& gap = gaps[worst[n].second];
-      m.notes.push_back("the gap between nets '" + worst[n].second.first + "' and '" +
-                        worst[n].second.second + "' on " + gap.layer + " near (" +
-                        std::to_string(gap.xMm).substr(0, 6) + ", " + std::to_string(gap.yMm).substr(0, 6) +
-                        ") mm is " + std::to_string(gap.cells) + " cells wide (" +
-                        std::to_string(gap.mm * 1e3).substr(0, 5) +
-                        " mm) near a port: the field in it is under-resolved and a coplanar feed reads its "
-                        "impedance low (measured: 15 percent at 3 cells, 8 percent at 5); refine the grid "
-                        "there with cells of at most a tenth of the gap (--refine, or Fine cell near ports)");
+      m.notes.push_back(
+          "the gap between nets '" + worst[n].second.first + "' and '" + worst[n].second.second + "' on " +
+          gap.layer + " near (" + std::to_string(gap.xMm).substr(0, 6) + ", " +
+          std::to_string(gap.yMm).substr(0, 6) + ") mm is " + std::to_string(gap.cells) + " cells wide (" +
+          std::to_string(gap.mm * 1e3).substr(0, 5) +
+          " mm) near a port: the field in it is under-resolved and a coplanar feed reads its "
+          "impedance low (measured: 15 percent at 3 cells, 8 percent at 5); refine the grid "
+          "there with six or more cells across the gap (--refine-gaps 6; the window does it unless its "
+          "\"Fine cells in narrow gaps\" box is switched off)");
     }
   }
   {

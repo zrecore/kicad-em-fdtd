@@ -36,6 +36,26 @@ board::BodyKind bodyFrom(const std::string& s) {
 }
 } // namespace
 
+std::vector<board::RefineSuggestion>
+appliedRefinement(const std::vector<board::RefineSuggestion>& suggestions,
+                  const std::map<std::string, RefineChoice>& choices) {
+  std::vector<board::RefineSuggestion> applied;
+  for (const board::RefineSuggestion& g : suggestions) {
+    const auto it = choices.find(g.id);
+    const RefineChoice choice = it == choices.end() ? RefineChoice{} : it->second;
+    if (!choice.enabled)
+      continue;
+    board::RefineSuggestion one = g;
+    if (choice.cellMm > 0) {
+      one.box.cell = choice.cellMm * 1e-3;
+      one.cellMm = choice.cellMm;
+      one.reason += " (cell set to " + std::to_string(choice.cellMm).substr(0, 5) + " mm)";
+    }
+    applied.push_back(one);
+  }
+  return applied;
+}
+
 void saveSelection(const std::filesystem::path& file, const StoredSelection& s) {
   Json j;
   j["format"] = "kicad-em-fdtd.selection";
@@ -69,7 +89,7 @@ void saveSelection(const std::filesystem::path& file, const StoredSelection& s) 
   j["default_body"] = {{"kind", bodyName(s.defaultBody.kind)}, {"epsilon_r", s.defaultBody.epsilonR}};
   j["refinement"] = Json::object();
   for (const auto& [id, c] : s.refinement)
-    j["refinement"][id] = {{"enabled", c.enabled}, {"cell_mm", c.cellMm}};
+    j["refinement"][id] = {{"enabled", c.enabled}, {"cell_mm", c.cellMm}, {"chosen", true}};
   std::filesystem::create_directories(file.parent_path());
   const auto tmp = std::filesystem::path(file).concat(".tmp"); // write whole or not at all
   {
@@ -111,7 +131,8 @@ StoredSelection loadSelection(const std::filesystem::path& file) {
     }
     const Json refinement = j.value("refinement", Json::object()); // named: items() of a temporary dangles
     for (const auto& [id, c] : refinement.items())
-      s.refinement[id] = {c.value("enabled", false), c.value("cell_mm", 0.0)};
+      if (c.value("chosen", false)) // before 2026-12-11 the window wrote "off" for every gap it showed
+        s.refinement[id] = {c.value("enabled", true), c.value("cell_mm", 0.0)};
     const Json bodies = j.value("bodies", Json::object());
     for (const auto& [ref, b] : bodies.items())
       s.bodies[ref] = {bodyFrom(b.value("kind", "ignore")), b.value("epsilon_r", 4.0),

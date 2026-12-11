@@ -43,7 +43,7 @@
   ],
   "notes": [
     "component U1: metal body covers no cell (too thin or too small for the grid), left out",
-    "the gap between nets 'GND' and 'RF' on F.Cu near (2.0561, 6.0000) mm is 1 cells wide (0.125 mm) near a port: the field in it is under-resolved and a coplanar feed reads its impedance low (measured: 15 percent at 3 cells, 8 percent at 5); refine the grid there with cells of at most a tenth of the gap (--refine, or Fine cell near ports)",
+    "the gap between nets 'GND' and 'RF' on F.Cu near (2.0561, 6.0000) mm is 1 cells wide (0.125 mm) near a port: the field in it is under-resolved and a coplanar feed reads its impedance low (measured: 15 percent at 3 cells, 8 percent at 5); refine the grid there with six or more cells across the gap (--refine-gaps 6; the window does it unless its \"Fine cells in narrow gaps\" box is switched off)",
     "copper of nets 'GND' and 'RF' touch on F.Cu near (2.0000, 6.0625) mm, 135 grid edges: the model treats them as one conductor",
     "via of net 'GND' at (10.00, 5.00) mm lands on copper of net 'RF' on F.Cu: it short-circuits them",
     "copper is modelled as zero-thickness PEC sheets; dielectric thickness is used as given",
@@ -54,7 +54,7 @@
     "refinement (refine_copper_edges_mm): open copper end (right side) on F.Cu at 18.0 mm: 0.12 mm cells within 3 mm of the edge",
     "refinement (refine_copper_edges_mm): open copper end (bottom side) on F.Cu at 4.0 mm: 0.12 mm cells within 3 mm of the edge",
     "refinement (refine_copper_edges_mm): open copper end (top side) on F.Cu at 9.0 mm: 0.12 mm cells within 3 mm of the edge",
-    "refinement suggestion, not applied: 0.02 mm gap between GND and RF on F.Cu near (2.0, 6.0) mm: 0.02 mm cells across it (1 cells) (apply with --refine-gaps 6, or switch it on in the window)"
+    "refinement suggestion, not applied: 0.02 mm gap between GND and RF on F.Cu near (2.0, 6.0) mm: 0.02 mm cells across it (1 cells) (apply with --refine-gaps 6; the window applies it unless switched off)"
   ],
   "mesh": {
     "lines_mm": {

@@ -501,6 +501,51 @@ SCENARIO("Component bodies are an option that defaults to off and follows the se
   }
 }
 
+SCENARIO("Every narrow-gap suggestion is applied unless the user switched it off") {
+  // on by default since 2026-12-11 (the user: "the plugin should automatically handle the fine cell near
+  // ports fix. we shouldn't have to ask a user"); a choice is kept only once the user made one
+  GIVEN("two suggested boxes, 0.025 and 0.03 mm cells") {
+    std::vector<board::RefineSuggestion> found(2);
+    found[0].id = "gap|F.Cu|RF|GND|1.0|1.0";
+    found[0].box = {0.001, 0.001, 0.002, 0.002, 0.025e-3};
+    found[1].id = "gap|F.Cu|RF|GND|5.0|5.0";
+    found[1].box = {0.005, 0.005, 0.006, 0.006, 0.03e-3};
+    WHEN("the user chose nothing") {
+      const auto boxes = app::appliedRefinement(found, {});
+      THEN("both boxes are applied with their own cells") {
+        REQUIRE(boxes.size() == 2);
+        REQUIRE(boxes[0].box.cell == 0.025e-3);
+        REQUIRE(boxes[1].box.cell == 0.03e-3);
+      }
+    }
+    WHEN("the user switched the first off and typed 0.04 mm for the second") {
+      std::map<std::string, app::RefineChoice> chosen;
+      chosen[found[0].id] = {false, 0.0};
+      chosen[found[1].id] = {true, 0.04};
+      const auto boxes = app::appliedRefinement(found, chosen);
+      THEN("only the second is applied, with the typed cell") {
+        REQUIRE(boxes.size() == 1);
+        REQUIRE(boxes[0].box.x0 == 0.005);
+        REQUIRE(boxes[0].box.cell == 0.04e-3);
+        REQUIRE(boxes[0].reason.find("cell set to 0.04") != std::string::npos);
+      }
+    }
+  }
+  GIVEN("a selection file written before 2026-12-11, whose window saved 'off' for every gap it showed") {
+    const auto dir = std::filesystem::path(FDTD_TEST_TMP) / "selection-old-refinement" / "em-fdtd";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "selection.json")
+        << R"({"format":"kicad-em-fdtd.selection",)"
+        << R"("refinement":{"gap|F.Cu|RF|GND|1.0|1.0":{"enabled":false,"cell_mm":0.0}}})";
+    WHEN("it is read") {
+      const auto back = app::loadSelection(dir / "selection.json");
+      THEN("that entry is not a choice: the old window wrote it without one being made") {
+        REQUIRE(back.refinement.empty());
+      }
+    }
+  }
+}
+
 SCENARIO("The model selection is saved next to the board and restored exactly") {
   GIVEN("a selection with picked nets, a bead's values, an open part and a metal body") {
     app::StoredSelection sel;

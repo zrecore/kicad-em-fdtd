@@ -42,7 +42,8 @@ struct Selection {
   std::set<std::string> nets;                 // the nets kept: the walk's plus ground
   std::set<std::string> pickedNets;           // what the user picked (the walk starts here)
   std::vector<std::string> netNotes;          // why each part and net is in, for the run summary
-  std::vector<RefineBox> refine; // extra fine-cell boxes the user switched on (suggestions or typed)
+  std::vector<RefineBox> refine;        // extra fine-cell boxes the user switched on (suggestions or typed)
+  std::vector<std::string> refineNotes; // why each suggested box in `refine` is there, for the run summary
   bool netIncluded(const std::string& net) const { return !netFilter || nets.count(net) > 0; }
   bool includes(const std::string& owner) const { return owner.empty() || all || owners.count(owner) > 0; }
   BodyTreatment bodyOf(const std::string& ref) const {

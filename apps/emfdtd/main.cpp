@@ -719,7 +719,7 @@ int main(int argc, char** argv) {
                               "): " + g.reason);
         } else {
           refineNotes.push_back("refinement suggestion, not applied: " + g.reason +
-                                " (apply with --refine-gaps 6, or switch it on in the window)");
+                                " (apply with --refine-gaps 6; the window applies it unless switched off)");
         }
       }
     }

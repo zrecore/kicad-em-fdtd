@@ -552,11 +552,15 @@ std::string Ui::blockedReason() const {
 
 void Ui::refreshPrepared(double now) {
   // not during a sweep: its thread reads the board, the settings and the backend this would replace
-  if (!dirty_ || now - lastEdit_ < 0.3 || screen_ != Screen::Preview || sweepRunning_)
+  if (sweepRunning_)
+    return;
+  // here and not only in the Preview tab: Simulate starts a run before that tab is ever drawn, and the fine
+  // cells in narrow gaps apply by default
+  ensureRefinement();
+  if (!dirty_ || now - lastEdit_ < 0.3 || screen_ != Screen::Preview)
     return;
   dirty_ = false;
   try {
-    loadSelectionOnce();
     prepared_ = std::make_unique<app::Prepared>(app::prepare(snapshot_, env_.settings, env_.selection));
     gateNoteCount_ = 0;
     prepareError_.clear();
@@ -1438,14 +1442,10 @@ void Ui::applyRefinement() {
     typedRefineKept_ = true;
   }
   env_.selection.refine = typedRefine_;
-  for (const board::RefineSuggestion& g : refineSuggestions_) {
-    const auto it = refineChoices_.find(g.id);
-    if (it == refineChoices_.end() || !it->second.enabled)
-      continue;
-    board::RefineBox box = g.box;
-    if (it->second.cellMm > 0)
-      box.cell = it->second.cellMm * 1e-3;
-    env_.selection.refine.push_back(box);
+  env_.selection.refineNotes.clear();
+  for (const board::RefineSuggestion& g : app::appliedRefinement(refineSuggestions_, refineChoices_)) {
+    env_.selection.refine.push_back(g.box);
+    env_.selection.refineNotes.push_back(g.reason);
   }
 }
 
@@ -1464,23 +1464,20 @@ void Ui::ensureRefinement() {
     board::restrictToBoardProper(s);
   refineSuggestions_ = board::suggestRefinement(s, env_.selection);
   applyRefinement();
-  if (std::any_of(refineSuggestions_.begin(), refineSuggestions_.end(),
-                  [&](const board::RefineSuggestion& g) {
-                    const auto it = refineChoices_.find(g.id);
-                    return it != refineChoices_.end() && it->second.enabled;
-                  })) {
-    dirty_ = true; // a saved choice changes the model
+  if (!app::appliedRefinement(refineSuggestions_, refineChoices_).empty()) {
+    dirty_ = true; // a box applied by default or by a saved choice changes the model
     lastEdit_ = now_;
   }
 }
 
-// Fine cells in narrow gaps: each suggestion is a box with its reason; switching it on adds cells (the
-// estimate above updates), and the cell is editable. Off by default: the default mesh is unchanged.
+// Fine cells in narrow gaps: each suggestion is a box with its reason, applied unless switched off (since
+// 2026-12-11, the user's decision: a run should not need the user to find this); it adds cells (the estimate
+// above shows them), and the cell is editable. A choice is stored only once the user makes one.
 void Ui::drawRefinement() {
   ensureRefinement();
   if (openRefineOnce_ || refineScrollFrames_ > 0) // a screenshot request: open it and bring it into view
     ImGui::SetNextItemOpen(true);
-  if (!ImGui::CollapsingHeader("Fine cells in narrow gaps (optional)"))
+  if (!ImGui::CollapsingHeader("Fine cells in narrow gaps"))
     return;
   if (refineScrollFrames_ > 0) {
     ImGui::SetScrollHereY(0.0f);
@@ -1491,8 +1488,8 @@ void Ui::drawRefinement() {
       "Where two nets' copper is only a small gap apart close to a port (a coplanar feed's gap to its "
       "ground, a feed to a pour), the field in the gap needs several cells across it, and the mesh presets "
       "do not give them: three cells across such a gap read the line's impedance 15 percent low, five "
-      "cells 8 percent low. Each suggestion below is off until you switch it on; switching it on adds "
-      "cells and time, which the estimate above shows.");
+      "cells 8 percent low. Each suggestion below is on unless you switch it off: it adds cells and time, "
+      "which the estimate above shows. Switch it off for a quick look, not for a result you trust.");
   if (refineSuggestions_.empty()) {
     wrapped("No narrow gap between two nets was found near a port.");
     return;
@@ -1500,11 +1497,14 @@ void Ui::drawRefinement() {
   bool changed = false;
   for (const board::RefineSuggestion& g : refineSuggestions_) {
     ImGui::PushID(g.id.c_str());
-    app::RefineChoice& choice = refineChoices_[g.id];
+    // a copy: an entry is made only when the user chooses (a missing one is on, the default)
+    const auto found = refineChoices_.find(g.id);
+    app::RefineChoice choice = found == refineChoices_.end() ? app::RefineChoice{} : found->second;
+    bool chose = false;
     bool on = choice.enabled;
     if (checkbox(g.reason.c_str(), &on)) {
       choice.enabled = on;
-      changed = true;
+      chose = true;
     }
     if (choice.enabled) {
       std::string& text = refineText_[g.id];
@@ -1528,7 +1528,7 @@ void Ui::drawRefinement() {
         if (end != buf && v > 0) {
           choice.cellMm = std::clamp(
               v, 0.01, g.gapMm); // below 0.01 mm the gap measurement stops; above the gap is no refinement
-          changed = true;
+          chose = true;
         }
       }
       const double cell = choice.cellMm > 0 ? choice.cellMm : g.cellMm;
@@ -1536,6 +1536,10 @@ void Ui::drawRefinement() {
       wrapped(strf("%.1f cells across the %.2f mm gap; box %.1f x %.1f mm.", g.gapMm / cell, g.gapMm,
                    (g.box.x1 - g.box.x0) * 1e3, (g.box.y1 - g.box.y0) * 1e3));
       ImGui::PopStyleColor();
+    }
+    if (chose) {
+      refineChoices_[g.id] = choice;
+      changed = true;
     }
     ImGui::PopID();
   }
@@ -1763,9 +1767,11 @@ void Ui::drawPreviewTab(float w, float h) {
     const auto& m = prepared_->model;
     const double x0 = m.originX, y0 = m.originY, dx = m.grid.length(fdtd::X), dy = m.grid.length(fdtd::Y);
     const double scale = std::min((w - 20) / dx, (drawH - 20) / dy);
+    // y points down, as in KiCad (the snapshot keeps KiCad's coordinates): drawn with y up, the preview
+    // showed the board upside down next to the editor (the user, 2026-12-11)
     auto P = [&](double x, double y) {
       return ImVec2(origin.x + 10 + static_cast<float>((x - x0) * scale),
-                    origin.y + drawH - 10 - static_cast<float>((y - y0) * scale));
+                    origin.y + 10 + static_cast<float>((y - y0) * scale));
     };
     // domain, with the absorbing layer shaded
     dl->AddRect(P(x0, y0), P(x0 + dx, y0 + dy), pal.geoBox, 0, 0, 1.0f);
