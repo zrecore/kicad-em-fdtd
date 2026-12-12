@@ -5,6 +5,10 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (the farm bundle script and the keep-fields check under Git Bash on Windows, 2026-12-12)
+- `scripts/package_farm_agent.sh` passes its own check under Git Bash: paths inside the Python checks are given in Windows form (`cygpath -m`), the standard library's `DLLs` folder counts as standard library, the agent revision is compared without the CR Windows Python prints, the status line is compared with forward slashes and lowered with `tr` (Git for Windows' grep 3.0 aborts on `-i -F`), and the launchers' CRLF line ends are counted byte for byte.
+- `scripts/keep_fields_check.sh` compares the recorded far field without carriage returns (on Windows the solver's stdout ends lines in CRLF).
+
 ### Changed (fine cells in narrow gaps on by default in the window; the preview the same way up as KiCad; a guide to speed and quality, 2026-12-11)
 - The window now refines every narrow gap between two nets near a port by default (6 cells across, the box it already suggested), so a run from the plugin no longer reads a coplanar feed's impedance low (3 cells across: 15 % low, 5 cells: 8 %) unless the user switches a gap off. It costs time (on a coplanar-fed test board about 9 times: the smallest cell sets the time step), and the estimate shows it before the run. A run started at once by Simulate gets the boxes too, and each applied box is a run note. A choice is saved only when the user makes one; entries saved before, which the old window wrote as off for every gap it showed, are not read as choices. The command line keeps `--refine-gaps` off by default for now. The gap note's advice now says six cells across, as applied.
 - The Preview tab draws the board with y down, as KiCad does (it was upside down). The field slice is unchanged.

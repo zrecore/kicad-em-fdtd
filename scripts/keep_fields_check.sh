@@ -109,7 +109,10 @@ sed -n 's/^progress: .* about \([0-9]*\)%.*/\1/p' "$T/ff_resonance/log" | sort -
 [ "$(grep -c '^far field at ' "$T/ff_resonance/log")" = 1 ] || fail "resonance did not give the one dip"
 grep '^far field at 4.2 GHz' "$T/ff_list/log" > "$T/want.txt" || fail "list did not give 4.2 GHz"
 "$BIN" --far-field-at "$T"/ff_record/em-fdtd/results/run-* 4.2 > "$T/got.txt" || fail "--far-field-at failed"
-cmp "$T/want.txt" "$T/got.txt" || fail "the recorded far field differs: $(cat "$T/want.txt" "$T/got.txt")"
+# Compared without carriage returns: on Windows the solver's stdout ends lines in CRLF while the line grep took
+# from the log may not (seen on the PC 2026-12-12: the same text, 126 against 127 bytes); the numbers must match.
+tr -d '\r' < "$T/want.txt" > "$T/want.lf"; tr -d '\r' < "$T/got.txt" > "$T/got.lf"
+cmp "$T/want.lf" "$T/got.lf" || fail "the recorded far field differs: $(cat "$T/want.lf" "$T/got.lf")"
 "$BIN" "$T/ff_list/snap.json" $DIPOLE --dry-run --far-field list:9 > "$T/ff9.out" 2>&1 && fail "9 GHz was not refused"
 grep -q "outside the band the source covers" "$T/ff9.out" || fail "the refusal does not give the reason"
 "$BIN" "$T/ff_list/snap.json" $DIPOLE --far-field even > "$T/ffk.out" 2>&1 && fail "--far-field without --keep-fields ran"
