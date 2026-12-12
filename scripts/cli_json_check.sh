@@ -2,6 +2,7 @@
 # End-to-end check of `emfdtd --json` against the built binary (docs/cli-json.md): the list commands, a saved
 # run folder made in the scratch folder, and the error documents. No GPU, no window. Usage:
 #   scripts/cli_json_check.sh PATH/TO/emfdtd SCRATCH_DIR
+# PYTHON names the Python to use (default python3; ctest sets it on Windows, where python3 is a Store stub).
 set -eu
 EMFDTD=${1:?path to emfdtd}
 SCRATCH=${2:?scratch folder}
@@ -25,7 +26,7 @@ cat > "$SCRATCH/run/s11.s1p" <<'EOF'
 2.6e9 -0.3 0
 2.8e9 -0.6 0
 EOF
-EMFDTD="$EMFDTD" SCRATCH="$SCRATCH" python3 -I - <<'EOF'
+EMFDTD="$EMFDTD" SCRATCH="$SCRATCH" "${PYTHON:-python3}" -I - <<'EOF'
 import json, os, subprocess, sys
 
 exe, scratch = os.environ["EMFDTD"], os.environ["SCRATCH"]

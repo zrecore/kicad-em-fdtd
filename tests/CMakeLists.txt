@@ -9,17 +9,46 @@ target_link_libraries(tests_cpu PRIVATE vkcore fdtd_solver board sim viz viz_vk 
 # Long numerical scenarios are tagged [slow] and run from the optimised preset (the sanitizer build is ~50x slower).
 add_test(NAME cpu COMMAND tests_cpu "~[slow]")
 set_tests_properties(cpu PROPERTIES LABELS cpu)
-add_test(NAME cli_json COMMAND ${CMAKE_SOURCE_DIR}/scripts/cli_json_check.sh $<TARGET_FILE:emfdtd>
-         ${CMAKE_BINARY_DIR}/test-tmp/cli_json_e2e)
-set_tests_properties(cli_json PROPERTIES LABELS cpu)
-add_test(NAME checkpoint_cli COMMAND ${CMAKE_SOURCE_DIR}/scripts/checkpoint_check.sh $<TARGET_FILE:emfdtd>
-         ${CMAKE_BINARY_DIR}/test-tmp/checkpoint_e2e)
+# Windows cannot start a .sh file (ctest reports BAD_COMMAND), so there the shell tests run through Git's
+# bin/sh.exe, the launcher that puts Git's tools on PATH: found next to git.exe, never a bare `sh` or `bash`
+# (on Windows those can be the WSL launcher or a Store stub). Their Python is passed in PYTHON, since python3
+# there is usually a Store stub. Override with -DFDTD_TEST_SH=... and -DPython3_EXECUTABLE=...
+if(WIN32)
+  find_package(Git QUIET)
+  if(GIT_FOUND)
+    get_filename_component(_fdtd_git_root "${GIT_EXECUTABLE}" DIRECTORY) # <Git>/cmd or <Git>/bin
+    get_filename_component(_fdtd_git_root "${_fdtd_git_root}" DIRECTORY)
+  endif()
+  find_program(FDTD_TEST_SH sh HINTS "${_fdtd_git_root}/bin" NO_DEFAULT_PATH
+               DOC "Git for Windows' bin/sh.exe, which runs the shell tests")
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+endif()
+
+# Registers the shell-script test NAME (SCRIPT ARGS...) with LABEL: run directly on macOS and Linux; on Windows
+# through FDTD_TEST_SH with PYTHON set, or registered but disabled (shown as "Not Run (Disabled)", not as a
+# failure) when Git's sh or a Python is missing.
+function(fdtd_sh_test name label script)
+  if(NOT WIN32)
+    add_test(NAME ${name} COMMAND ${script} ${ARGN})
+  elseif(FDTD_TEST_SH AND Python3_EXECUTABLE)
+    add_test(NAME ${name} COMMAND ${FDTD_TEST_SH} ${script} ${ARGN})
+    set_tests_properties(${name} PROPERTIES ENVIRONMENT "PYTHON=${Python3_EXECUTABLE}")
+  else()
+    add_test(NAME ${name} COMMAND ${script} ${ARGN})
+    set_tests_properties(${name} PROPERTIES DISABLED TRUE)
+    message(STATUS "${name}: disabled (no Git sh.exe or no Python 3 found; set FDTD_TEST_SH and Python3_EXECUTABLE)")
+  endif()
+  set_tests_properties(${name} PROPERTIES LABELS ${label})
+endfunction()
+
+fdtd_sh_test(cli_json cpu ${CMAKE_SOURCE_DIR}/scripts/cli_json_check.sh $<TARGET_FILE:emfdtd>
+             ${CMAKE_BINARY_DIR}/test-tmp/cli_json_e2e)
 # end to end with several solver runs: about 28 minutes under the sanitizers on a CI runner, seconds in release
-set_tests_properties(checkpoint_cli PROPERTIES LABELS cpu_slow)
-add_test(NAME keep_fields_cli COMMAND ${CMAKE_SOURCE_DIR}/scripts/keep_fields_check.sh $<TARGET_FILE:emfdtd>
-         ${CMAKE_BINARY_DIR}/test-tmp/keep_fields_e2e)
+fdtd_sh_test(checkpoint_cli cpu_slow ${CMAKE_SOURCE_DIR}/scripts/checkpoint_check.sh $<TARGET_FILE:emfdtd>
+             ${CMAKE_BINARY_DIR}/test-tmp/checkpoint_e2e)
 # several solver runs end to end (release: seconds, the CI sanitizers: many minutes)
-set_tests_properties(keep_fields_cli PROPERTIES LABELS cpu_slow)
+fdtd_sh_test(keep_fields_cli cpu_slow ${CMAKE_SOURCE_DIR}/scripts/keep_fields_check.sh $<TARGET_FILE:emfdtd>
+             ${CMAKE_BINARY_DIR}/test-tmp/keep_fields_e2e)
 add_test(NAME cpu_slow COMMAND tests_cpu "[slow]")
 set_tests_properties(cpu_slow PROPERTIES LABELS cpu_slow)
 

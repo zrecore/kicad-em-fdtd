@@ -5,6 +5,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (ctest runs the shell-script tests on Windows, 2026-12-12)
+- `cli_json`, `checkpoint_cli` and `keep_fields_cli` ran as bare `.sh` files, which ctest on Windows cannot start (BAD_COMMAND). On Windows they now run through Git for Windows' `bin/sh.exe` (found next to `git.exe`, override with `-DFDTD_TEST_SH`), with the Python passed in `PYTHON` (`-DPython3_EXECUTABLE`); without either they show as disabled, not failed. The three scripts call `${PYTHON:-python3}`, so macOS and Linux are unchanged.
+
 ### Fixed (the farm bundle script and the keep-fields check under Git Bash on Windows, 2026-12-12)
 - `scripts/package_farm_agent.sh` passes its own check under Git Bash: paths inside the Python checks are given in Windows form (`cygpath -m`), the standard library's `DLLs` folder counts as standard library, the agent revision is compared without the CR Windows Python prints, the status line is compared with forward slashes and lowered with `tr` (Git for Windows' grep 3.0 aborts on `-i -F`), and the launchers' CRLF line ends are counted byte for byte.
 - `scripts/keep_fields_check.sh` compares the recorded far field without carriage returns (on Windows the solver's stdout ends lines in CRLF).

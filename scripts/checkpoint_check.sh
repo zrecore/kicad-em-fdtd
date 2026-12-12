@@ -2,6 +2,7 @@
 # End to end, on the CPU backend: a run that is paused by DIR/stop, then resumed, writes exactly the S11 an
 # uninterrupted run writes; and the refusals say why. Usage: checkpoint_check.sh EMFDTD SCRATCH_DIR
 # (ctest runs it; the scratch folder is recreated). The board is the small two-pad load of the unit tests.
+# PYTHON names the Python to use (default python3; ctest sets it on Windows, where python3 is a Store stub).
 set -eu
 BIN=$1
 T=$2
@@ -75,7 +76,7 @@ code=$?
 set -e
 wait
 [ "$code" = 75 ] || fail "the paused JSON run exited $code, not 75"
-python3 -c "
+"${PYTHON:-python3}" -c "
 import json
 d=json.load(open('$T/js.out'))
 assert d['paused'] is True and d['exit_status']==75 and d['checkpoint_step']>0 and d['schema']==1, d
@@ -86,7 +87,7 @@ set +e
 code=$?
 set -e
 [ "$code" = 0 ] || fail "the resumed JSON run exited $code"
-python3 -c "
+"${PYTHON:-python3}" -c "
 import json
 d=json.load(open('$T/js2.out'))
 assert d['mode']=='run' and d['resumed_from_step']>0 and d['exit_status']==0, d

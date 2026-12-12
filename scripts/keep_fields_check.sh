@@ -3,6 +3,7 @@
 # leaves exactly the files it always left; a run with it also leaves the field data and a manifest, with the
 # same S11 to the byte; the saved run reopens; a run resumed from a checkpoint keeps none and says why.
 # Usage: keep_fields_check.sh EMFDTD SCRATCH_DIR (ctest runs it; the scratch folder is recreated).
+# PYTHON names the Python to use (default python3; ctest sets it on Windows, where python3 is a Store stub).
 set -eu
 BIN=$1
 T=$2
@@ -50,7 +51,7 @@ grep -q "^fields: kept" "$T/kept.out" || fail "the log does not say the fields w
 # 3. The dry run says how big the field data would be, and the run's JSON says what happened.
 "$BIN" "$T/js/snap.json" $FLAGS --dry-run --json > "$T/dry.json" 2> /dev/null || fail "the dry run failed"
 "$BIN" "$T/js/snap.json" $FLAGS --keep-fields --json > "$T/run.json" 2> /dev/null || fail "the JSON run failed"
-python3 -I - "$T/dry.json" "$T/run.json" "$T/js/em-fdtd/results" <<'PY' || fail "the JSON documents are wrong"
+"${PYTHON:-python3}" -I - "$T/dry.json" "$T/run.json" "$T/js/em-fdtd/results" <<'PY' || fail "the JSON documents are wrong"
 import glob, json, os, sys
 dry, run, results = (json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3])
 size = dry["estimate"]["field_bytes"]
@@ -61,7 +62,7 @@ assert 0.9 * real - 1e6 <= size <= 1.1 * real + 1e6, (size, real)
 assert run["fields"]["kept"] is True and run["fields"]["bytes"] == real, run["fields"]
 PY
 "$BIN" "$T/js/snap.json" $FLAGS --json > "$T/run2.json" 2> /dev/null || fail "the second JSON run failed"
-python3 -I -c "import json,sys; assert json.load(open(sys.argv[1]))['fields'] is None" "$T/run2.json" ||
+"${PYTHON:-python3}" -I -c "import json,sys; assert json.load(open(sys.argv[1]))['fields'] is None" "$T/run2.json" ||
   fail "a run without the flag reports fields"
 
 # 4. Checkpoints and field accumulators exclude each other (the solver refuses phasor lists with a checkpoint):
