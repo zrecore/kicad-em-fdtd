@@ -3591,6 +3591,15 @@ void Ui::refreshCurrent() {
   currentFreq_ = freq_;
 }
 
+void Ui::sliceToScreen(double u, double v, float& sx, float& sy) const {
+  const double lenU = sliceCrop_[1] - sliceCrop_[0], lenV = sliceCrop_[3] - sliceCrop_[2];
+  const double ppm = std::min(sliceRect_.w / lenU, sliceRect_.h / lenV);
+  const double offX = sliceRect_.x + 0.5 * (sliceRect_.w - lenU * ppm),
+               offY = sliceRect_.y + 0.5 * (sliceRect_.h - lenV * ppm);
+  sx = static_cast<float>(offX + (u - sliceCrop_[0]) * ppm);
+  sy = static_cast<float>(offY + (viz::rowsDown(rec_.plane) ? v - sliceCrop_[2] : sliceCrop_[3] - v) * ppm);
+}
+
 void Ui::drawCurrent(ImDrawList* dl, const std::function<bool(double, double, double, ImVec2&)>& project,
                      bool light, std::size_t onlyK) {
   refreshCurrent();
@@ -3759,7 +3768,8 @@ void Ui::drawSliceTab(float w, float /*h*/) {
     ImGuiIO& sio = ImGui::GetIO();
     if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f) && sliceMPerPx_ > 0) {
       slicePanU_ -= sio.MouseDelta.x * sliceMPerPx_;
-      slicePanV_ += sio.MouseDelta.y * sliceMPerPx_; // screen y points down, v up
+      // the picture follows the mouse: screen y points down, like v on a plane across z (y) but unlike z
+      slicePanV_ += (viz::rowsDown(rec_.plane) ? -1.0 : 1.0) * sio.MouseDelta.y * sliceMPerPx_;
     }
     if (ImGui::IsItemHovered() && sio.MouseWheel != 0)
       sliceZoom_ = std::clamp(sliceZoom_ * std::pow(1.15, sio.MouseWheel), 0.5, 40.0);
@@ -3790,19 +3800,16 @@ void Ui::drawSliceTab(float w, float /*h*/) {
         "negative", "0", "positive", "legendSlice", legendOpen_[2]);
   }
   if (showOutline_ && sliceCrop_[1] > sliceCrop_[0] && snapshot_.outline.size() > 1) {
-    // same fit as renderFrame: uniform scale, window centred in the rectangle
-    const double lenU = sliceCrop_[1] - sliceCrop_[0], lenV = sliceCrop_[3] - sliceCrop_[2];
-    const double ppm = std::min(sliceRect_.w / lenU, sliceRect_.h / lenV);
-    const double offX = sliceRect_.x + 0.5 * (sliceRect_.w - lenU * ppm),
-                 offY = sliceRect_.y + 0.5 * (sliceRect_.h - lenV * ppm);
     const auto& m = prepared_->model;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->PushClipRect({sliceRect_.x, sliceRect_.y}, {sliceRect_.x + sliceRect_.w, sliceRect_.y + sliceRect_.h},
                      true);
     std::vector<ImVec2> pts;
-    for (const auto& pt : snapshot_.outline)
-      pts.push_back({static_cast<float>(offX + (pt.x - m.originX - sliceCrop_[0]) * ppm),
-                     static_cast<float>(offY + (sliceCrop_[3] - (pt.y - m.originY)) * ppm)});
+    for (const auto& pt : snapshot_.outline) {
+      ImVec2 q;
+      sliceToScreen(pt.x - m.originX, pt.y - m.originY, q.x, q.y);
+      pts.push_back(q);
+    }
     dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), pal.geoOutline, ImDrawFlags_Closed, 2.0f);
     dl->PopClipRect();
   }
@@ -3811,9 +3818,7 @@ void Ui::drawSliceTab(float w, float /*h*/) {
     // direction of S, length and opacity follow |S|, full length at the 95th percentile.
     refreshPoynting();
     const double lenU = sliceCrop_[1] - sliceCrop_[0], lenV = sliceCrop_[3] - sliceCrop_[2];
-    const double ppm = std::min(sliceRect_.w / lenU, sliceRect_.h / lenV);
-    const double offX = sliceRect_.x + 0.5 * (sliceRect_.w - lenU * ppm),
-                 offY = sliceRect_.y + 0.5 * (sliceRect_.h - lenV * ppm);
+    const double ppm = std::min(sliceRect_.w / lenU, sliceRect_.h / lenV); // for the arrow spacing
     const auto& grid = prepared_->model.grid;
     ImDrawList* pdl = ImGui::GetWindowDrawList();
     pdl->PushClipRect({sliceRect_.x, sliceRect_.y},
@@ -3836,11 +3841,13 @@ void Ui::drawSliceTab(float w, float /*h*/) {
         if (mag < 0.05)
           continue;
         lastU = u;
-        const ImVec2 c{static_cast<float>(offX + (u - sliceCrop_[0]) * ppm),
-                       static_cast<float>(offY + (sliceCrop_[3] - v) * ppm)};
+        ImVec2 c;
+        sliceToScreen(u, v, c.x, c.y);
         const double len = std::min(1.0, mag) * 0.9 * spacing;
+        // screen y points down: a v that grows upward (z) flips sign, a v that grows downward (y) does not
+        const double swScreen = viz::rowsDown(rec_.plane) ? sw : -sw;
         const ImVec2 dir{static_cast<float>(su / std::hypot(su, sw)),
-                         static_cast<float>(-sw / std::hypot(su, sw))}; // screen y points down
+                         static_cast<float>(swScreen / std::hypot(su, sw))};
         const ImVec2 tip{c.x + dir.x * static_cast<float>(len), c.y + dir.y * static_cast<float>(len)};
         const int a8 = static_cast<int>(110 + 145 * std::min(1.0, mag));
         const ImU32 col = lightSlice_ ? IM_COL32(20, 20, 30, a8) : IM_COL32(255, 255, 255, a8);
@@ -3855,10 +3862,6 @@ void Ui::drawSliceTab(float w, float /*h*/) {
     pdl->PopClipRect();
   }
   if (showCurrentSlice_ && rec_.currentH && sliceCrop_[1] > sliceCrop_[0]) {
-    const double lenU = sliceCrop_[1] - sliceCrop_[0], lenV = sliceCrop_[3] - sliceCrop_[2];
-    const double ppm = std::min(sliceRect_.w / lenU, sliceRect_.h / lenV);
-    const double offX = sliceRect_.x + 0.5 * (sliceRect_.w - lenU * ppm),
-                 offY = sliceRect_.y + 0.5 * (sliceRect_.h - lenV * ppm);
     std::size_t layerK = currentBottom_ ? ~std::size_t(0) : 0, lo = ~std::size_t(0);
     for (std::size_t i = 0; i < snapshot_.stackup.size(); ++i)
       if (snapshot_.stackup[i].copper) {
@@ -3872,8 +3875,7 @@ void Ui::drawSliceTab(float w, float /*h*/) {
     drawCurrent(
         dl,
         [&](double gx, double gy, double, ImVec2& out) {
-          out = {static_cast<float>(offX + (gx - sliceCrop_[0]) * ppm),
-                 static_cast<float>(offY + (sliceCrop_[3] - gy) * ppm)};
+          sliceToScreen(gx, gy, out.x, out.y);
           return true;
         },
         lightSlice_, layerK);

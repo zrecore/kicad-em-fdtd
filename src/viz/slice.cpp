@@ -86,8 +86,10 @@ SliceMap makeSliceMap(const fdtd::Grid& g, const Plane& p, const FrameSpec& spec
     m.colNode[x] = static_cast<long>(nearestNode(g, p.u, u0 + u));
     lower(p.u, u0 + u, m.colLo[x], m.colT[x]);
   }
-  for (std::uint32_t y = 0; y < m.height; ++y) { // image row 0 is the top: largest v
-    const double v = lenV - (y + 0.5 - offY) / ppm;
+  const bool down = rowsDown(p);
+  for (std::uint32_t y = 0; y < m.height; ++y) { // image row 0 is the top: the smallest y, or the largest z
+    const double fromTop = (y + 0.5 - offY) / ppm;
+    const double v = down ? fromTop : lenV - fromTop;
     if (v < 0 || v > lenV || v0 + v < 0 || v0 + v > g.length(p.v))
       continue;
     m.rowNode[y] = static_cast<long>(nearestNode(g, p.v, v0 + v));

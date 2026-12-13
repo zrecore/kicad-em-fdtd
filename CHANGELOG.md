@@ -5,6 +5,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (the field slice the same way up as KiCad, 2026-12-12)
+- The Field slice tab draws the board with y down, as the Preview tab and KiCad do (it was upside down). The board outline, power-flow arrows, surface current and drag-to-pan follow; the CPU and GPU renderers share the change. No solver number changes.
+
 ### Fixed (ctest runs the shell-script tests on Windows, 2026-12-12)
 - `cli_json`, `checkpoint_cli` and `keep_fields_cli` ran as bare `.sh` files, which ctest on Windows cannot start (BAD_COMMAND). On Windows they now run through Git for Windows' `bin/sh.exe` (found next to `git.exe`, override with `-DFDTD_TEST_SH`), with the Python passed in `PYTHON` (`-DPython3_EXECUTABLE`); without either they show as disabled, not failed. The three scripts call `${PYTHON:-python3}`, so macOS and Linux are unchanged.
 

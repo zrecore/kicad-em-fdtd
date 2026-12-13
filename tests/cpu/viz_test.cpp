@@ -111,8 +111,26 @@ SCENARIO("A field plane is extracted from the grid and rendered with the right o
         REQUIRE(px(1, 6)[2] > px(1, 6)[0]);
         REQUIRE(px(12, 6)[0] > px(12, 6)[2]);
       }
-      AND_THEN("the masked node is drawn grey in the top-right corner (row 0 is the largest y)") {
-        const auto* p = &rgb[(0 * w + (w - 1)) * 3];
+      AND_THEN("the masked node (x = 4, y = 3) is drawn grey in the bottom-right corner: a plane across z "
+               "draws y down, as KiCad does (row 0 is the smallest y), and its top-right corner is field") {
+        REQUIRE(viz::rowsDown(plane));
+        const auto* p = &rgb[((h - 1) * w + (w - 1)) * 3];
+        REQUIRE(p[0] == 110);
+        REQUIRE(p[1] == 110);
+        const auto* top = &rgb[(0 * w + (w - 1)) * 3];
+        REQUIRE_FALSE((top[0] == 110 && top[1] == 110));
+      }
+    }
+    WHEN("a plane across x (u = y, v = z) is rendered with its node at the largest z masked") {
+      const auto side = viz::makePlane(grid, fdtd::X, 2);
+      viz::PhasorAccumulator acc({1e9}, side.nu * side.nv);
+      std::vector<std::uint8_t> mask(side.nu * side.nv, 0);
+      mask[0 + side.nu * (side.nv - 1)] = 1; // y = 0, z = 2
+      std::uint32_t w = 0, h = 0;
+      const auto rgb = viz::renderFrame(grid, side, acc, 0, 0.0, {.pixelsPerMetre = 4}, mask, w, h);
+      THEN("z stays up: the masked node is in the top-left corner (row 0 is the largest z)") {
+        REQUIRE_FALSE(viz::rowsDown(side));
+        const auto* p = &rgb[0];
         REQUIRE(p[0] == 110);
         REQUIRE(p[1] == 110);
       }

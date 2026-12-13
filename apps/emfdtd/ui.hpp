@@ -352,6 +352,9 @@ private:
   bool showPowerSlice_ = false;
   double animCyclesPerSecond_ = 0.5; // phase animation speed
   void refreshPoynting();
+  // Screen position of plane point (u, v) (grid metres) in the last slice frame: the same fit as renderFrame
+  // (uniform scale, centred in sliceRect_) and the same way up (viz::rowsDown: y down, as in KiCad).
+  void sliceToScreen(double u, double v, float& sx, float& sy) const;
   // Far field (docs/PLAN.md, Next steps 11f): a Huygens box around the board, accumulated at a few
   // frequencies of the sweep, transformed after the run.
   using FarResult = app::FarResult;

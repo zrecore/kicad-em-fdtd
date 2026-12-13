@@ -299,3 +299,19 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     note now starts with `WARNING:` and says how to give the thickness (`tests/cpu/board_test.cpp`, the slab model
     asked for on a layer with no thickness); the farm preflight's strict list names it ("copper asked for as a slab
     that stays a sheet", `plugin/tests/features/farm_preflight.feature`, on a real dry run of the clean test board).
+
+46. **A shell script "portable" from macOS took four round trips to pass on Windows (2026-12-11 to 12-12).** The farm
+    bundle script and the keep-fields check had only run on macOS and Linux; under Git Bash on the Windows box each
+    PC run found one more fault, a few hours in all: (1) MSYS turns `/c/...` into `C:\...` only when the path is a
+    whole argument, never inside `python -c` code, so Python could not find the folder; (2) the Windows solver and
+    Python print CRLF, and `$(...)` strips only the LF, so equal values compared unequal; (3) a stdlib check missed
+    the `DLLs` folder that holds Windows' `.pyd` modules; (4) Git for Windows' GNU grep 3.0 aborts (exit 134) on
+    `grep -i -F`. Meanwhile ctest could not start any `.sh` test on Windows (BAD_COMMAND), so nothing had ever
+    caught these. *Rule:* a shell script meant for Windows is run there, under Git Bash, before it is called
+    portable, and is written against the four faults above (`cygpath -m` for paths handed to native programs, `tr -d
+    '\r'` on captured output, lowering with `tr` instead of `grep -i`, no assumption about where the stdlib lives);
+    on Windows, never a bare `sh`, `bash` or `python3` (the WSL launcher and Store stubs answer to those names).
+    *Enforced:* partly. ctest on Windows runs the three solver scripts through Git's `bin/sh.exe` with the Python in
+    `PYTHON` (`tests/CMakeLists.txt`, `fdtd_sh_test`; disabled, not failed, without them), so a PC build configured
+    with `-DPython3_EXECUTABLE` runs them; `scripts/package_farm_agent.sh` is checked only by hand on the PC, and the
+    list of faults is a written rule.

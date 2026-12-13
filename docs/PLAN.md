@@ -145,6 +145,8 @@ Run time = cells x steps / cell-updates per second. FDTD is bandwidth-bound: the
 7. Measure with timestamp queries, warm runs, medians, against the measured copy bandwidth, under the GPU lock.
 
 ### Performance plan after the trustworthy model (written 2026-12-08)
+**GPU memory measured (2026-12-12, docs/trust.md):** the solver's estimate is the VRAM a job takes (1.01 to 1.10 x on the RTX 4060 Ti and the Radeon), but on a discrete GPU the host RAM is the limit (one finished job: 5.3 x the estimate); a 6.5 GiB job the farm admits failed twice on the 32 GB box for lack of RAM. Open: a host-memory term in the farm's admission rule; a smaller host footprint in the solver (after the bench, like the items below).
+
 **Gate.** None of this starts before the inverted-F coupon's prediction is judged against the bench and the verdict is in `docs/trust.md` (or the model is corrected and judged again). Until then the solver and mesher stay frozen: a faster grid is a different model, and we would lose the result that tells us whether the model is right.
 
 **Accuracy guard for every item.** The frozen coupon runs are the golden set: the calibration coupon's OPEN, SHORT, LOAD and STUB, plus the inverted-F, on slab copper at the 60-cell recipe, each de-embedded the way the prediction was.

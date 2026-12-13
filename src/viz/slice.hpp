@@ -20,6 +20,13 @@ struct Plane {
 
 Plane makePlane(const fdtd::Grid& g, fdtd::Axis normal, std::size_t index);
 
+// True when the plane's v axis is y: its image rows then run with y increasing downward, as KiCad draws the
+// board (the snapshot keeps KiCad's coordinates; the user, 2026-12-11, for the preview, and the slice follows
+// it). A vertical cut (v = z) keeps z up.
+inline bool rowsDown(const Plane& p) {
+  return p.v == fdtd::Y;
+}
+
 // Values of a node-sized field on the plane, u fastest.
 std::vector<float> extractPlane(const fdtd::Grid& g, const Plane& p, std::span<const float> field);
 
