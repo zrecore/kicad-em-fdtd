@@ -33,6 +33,7 @@
 #include "app/far_field.hpp"
 #include "app/far_record.hpp"
 #include "app/field_recorder.hpp"
+#include "app/host_memory.hpp"
 #include "app/mesh_report.hpp"
 #include "app/part_sensitivity.hpp"
 #include "app/paths.hpp"
@@ -1006,6 +1007,8 @@ int main(int argc, char** argv) {
     std::printf("estimate: ~%zu steps, %.0f MB, about %.0f s on the %s%s\n", est.steps,
                 est.memoryBytes * 1e-6, est.seconds, gpu ? "GPU" : "CPU",
                 est.exceedsMemory ? "  ** exceeds the device memory budget **" : "");
+    const double hostNeed = app::hostBytesFor(est, gpu, ctx && ctx->unifiedMemory(), !checkpointDir.empty());
+    std::printf("host memory: about %.1f GiB at the peak\n", hostNeed / (1024.0 * 1024.0 * 1024.0));
     for (const auto& key : settings.modifiedKeys())
       std::printf("changed from default: %s\n", key.c_str());
     for (const auto& n : prepared.model.notes)
@@ -1055,6 +1058,8 @@ int main(int argc, char** argv) {
     if (est.exceedsMemory)
       throw std::runtime_error(
           "the model would not fit in device memory; choose a coarser mesh preset or a smaller region");
+    if (const std::string w = app::hostMemoryWarning(hostNeed, app::hostRam()); !w.empty())
+      std::printf("%s\n", w.c_str());
 
     sim::EngineFactory factory = sim::makeCpuEngine;
     if (gpu) {
@@ -1309,6 +1314,8 @@ int main(int argc, char** argv) {
     if (gpuBytes)
       std::printf("device memory: %.1f MB in buffers at the peak (estimate %.1f MB)\n", gpuBytes * 1e-6,
                   est.memoryBytes * 1e-6);
+    const app::HostMemory hostPeak = app::hostMemoryPeak();
+    std::printf("%s\n", app::hostMemoryLine(hostPeak).c_str());
     std::ofstream out(runDir / "s11.s1p");
     fdtd::writeTouchstone(
         out, r.s, "kicad-em-fdtd S11, board " + snap.boardName + ", profile " + settings.text("profile"));
@@ -1322,6 +1329,7 @@ int main(int argc, char** argv) {
           << g.cells(fdtd::Y) << " x " << g.cells(fdtd::Z) << " cells, smallest cell "
           << est.smallestCell * 1e3 << " mm\nsolver build: " << app::buildInfoLine() << "\nsteps: " << r.steps
           << ", dt " << r.dt * 1e12 << " ps, backend " << (gpu ? "GPU" : "CPU") << "\n";
+      sum << app::hostMemoryLine(hostPeak) << "\n";
       if (r.resumedFromStep)
         sum << "resumed at step " << r.resumedFromStep
             << " from a checkpoint (the earlier part ran on the same "
@@ -1435,6 +1443,8 @@ int main(int argc, char** argv) {
       outcome.mcellsPerSecond = mcells;
       outcome.resumedFromStep = r.resumedFromStep;
       outcome.gpuBytesAllocated = gpuBytes;
+      outcome.hostPeakBytes = hostPeak.peakBytes;
+      outcome.hostPeakResidentBytes = hostPeak.peakResidentBytes;
       outcome.fieldsRequested = keepFields;
       outcome.fieldsKept = fieldsKept;
       outcome.fieldsBytes = fieldsBytes;

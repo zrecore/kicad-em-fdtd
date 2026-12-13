@@ -242,6 +242,11 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
   return p;
 }
 
+double hostBytesFor(const Estimate& e, bool gpu, bool unified, bool checkpoints) {
+  const double run = !gpu ? e.hostCpuBytes : unified ? e.hostGpuUnifiedBytes : e.hostGpuDiscreteBytes;
+  return run + (checkpoints ? (gpu ? e.hostCheckpointGpuBytes : e.hostCheckpointCpuBytes) : 0.0);
+}
+
 Estimate estimate(const Prepared& p, bool gpu, double deviceBytes) {
   Estimate e;
   const fdtd::Grid& g = p.model.grid;
@@ -257,6 +262,20 @@ Estimate estimate(const Prepared& p, bool gpu, double deviceBytes) {
                                g.nodes(fdtd::X) * g.nodes(fdtd::Z));
   e.memoryBytes = nodes * 28.0 + 8.0 * n * faces * 4.0;
   e.exceedsMemory = deviceBytes > 0 && e.memoryBytes > 0.8 * deviceBytes;
+  // Host: E, H, ca, cb are 4 floats x 3 x 4 B = 48 B per node and the 12 CPML psi arrays another 48 B; the
+  // material ids are 1 B per cell in the model and again in the solver (fdtd::Solver, sim::buildSolver).
+  const auto cellIds = static_cast<double>(e.cells);
+  e.hostCpuBytes = nodes * (48.0 + (p.plan.pmlCells ? 48.0 : 0.0)) + 2 * cellIds;
+  // A GPU run's peak is the later of: the coefficients (24 B per node) and both id copies next to the packed
+  // material buffer (4 B per node; on a discrete GPU also its staging copy), or the device buffers and the
+  // model's ids once the coefficients are gone (fdtd_vk::GpuSolver with ReleaseHost). A discrete GPU's large
+  // buffers keep no host copy (vkcore::Staging::OnDemand), but Windows charges their device memory to the
+  // process's commit (measured on the PC), so they still count once there.
+  e.hostGpuUnifiedBytes = std::max(nodes * (24.0 + 4.0) + 2 * cellIds, e.memoryBytes + cellIds);
+  e.hostGpuDiscreteBytes = std::max(nodes * (24.0 + 8.0) + 2 * cellIds, e.memoryBytes + cellIds);
+  // Two copies of the serialized state (the writer's bytes, then the file's): fields and CPML, no materials.
+  e.hostCheckpointCpuBytes = 2 * nodes * (24.0 + (p.plan.pmlCells ? 48.0 : 0.0));
+  e.hostCheckpointGpuBytes = 2 * (e.memoryBytes - 4.0 * nodes);
   // as runOnePort has them: an excitation that would start below 0 Hz starts where the sweep does
   const double exMin = p.options.excitationMinHz > 0 ? p.options.excitationMinHz : p.options.fMinHz;
   const double exMax = p.options.excitationMaxHz > 0 ? p.options.excitationMaxHz : p.options.fMaxHz;

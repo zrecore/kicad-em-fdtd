@@ -284,8 +284,7 @@ Context::~Context() {
     vkDestroyInstance(instance_, nullptr);
 }
 
-void Context::copyBuffer(VkBuffer src, VkBuffer dst, VkDeviceSize srcOffset, VkDeviceSize dstOffset,
-                         VkDeviceSize size) {
+void Context::submitTransfer(const std::function<void(VkCommandBuffer)>& record) {
   if (!copyPool_) {
     VkCommandPoolCreateInfo cpi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     cpi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -303,9 +302,8 @@ void Context::copyBuffer(VkBuffer src, VkBuffer dst, VkDeviceSize srcOffset, VkD
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   VK_CHECK(vkBeginCommandBuffer(copyCmd_, &bi));
-  const VkBufferCopy region{srcOffset, dstOffset, size};
-  vkCmdCopyBuffer(copyCmd_, src, dst, 1, &region);
-  // Make the copy visible to later shader work and to the host (the next submit also waits on the fence).
+  record(copyCmd_);
+  // Make the transfer visible to later shader work and to the host (the next submit also waits on the fence).
   const VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT,
                                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
                                     VK_ACCESS_HOST_READ_BIT};
@@ -322,6 +320,18 @@ void Context::copyBuffer(VkBuffer src, VkBuffer dst, VkDeviceSize srcOffset, VkD
     std::fprintf(stderr, "vkcore: copy fence wait failed or timed out; context is poisoned, aborting\n");
     std::abort();
   }
+}
+
+void Context::copyBuffer(VkBuffer src, VkBuffer dst, VkDeviceSize srcOffset, VkDeviceSize dstOffset,
+                         VkDeviceSize size) {
+  submitTransfer([&](VkCommandBuffer cmd) {
+    const VkBufferCopy region{srcOffset, dstOffset, size};
+    vkCmdCopyBuffer(cmd, src, dst, 1, &region);
+  });
+}
+
+void Context::fillBuffer(VkBuffer dst, VkDeviceSize offset, VkDeviceSize size, std::uint32_t value) {
+  submitTransfer([&](VkCommandBuffer cmd) { vkCmdFillBuffer(cmd, dst, offset, size, value); });
 }
 
 VkMemoryPropertyFlags Context::memoryTypeFlags(std::uint32_t index) const {
@@ -342,6 +352,15 @@ std::uint32_t Context::findMemoryType(std::uint32_t typeBits, VkMemoryPropertyFl
 } // namespace vkcore
 
 namespace vkcore {
+// Adds `delta` bytes to the staging total and raises the peak if the total passed it (atomic: any thread).
+void Context::noteStaging(std::int64_t delta) {
+  const auto now =
+      stagingBytes_.fetch_add(static_cast<std::uint64_t>(delta)) + static_cast<std::uint64_t>(delta);
+  auto peak = peakStagingBytes_.load();
+  while (now > peak && !peakStagingBytes_.compare_exchange_weak(peak, now)) {
+  }
+}
+
 void Context::noteBuffer(std::int64_t delta) {
   const auto now =
       bufferBytes_.fetch_add(static_cast<std::uint64_t>(delta)) + static_cast<std::uint64_t>(delta);

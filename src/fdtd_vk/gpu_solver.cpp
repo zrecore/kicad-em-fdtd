@@ -23,17 +23,31 @@ std::array<fdtd::Axis, 2> otherAxes(fdtd::Axis d) {
 }
 } // namespace
 
-GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init)
+// Leaves `init` untouched (tests compare against it).
+GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init) : GpuSolver(ctx, init, nullptr) {}
+
+// Frees `init`'s coefficients during the setup and the rest of its arrays after it.
+GpuSolver::GpuSolver(vkcore::Context& ctx, fdtd::Solver<float>& init, ReleaseHost)
+    : GpuSolver(ctx, init, &init) {
+  init.releaseHostState();
+}
+
+// The setup itself, in an order that never holds the CPU coefficients and the field buffers at once.
+GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd::Solver<float>* release)
     : ctx_(ctx), nodeCount_(init.grid().nodeCount()), ports_(init.ports()), dt_(init.dt()) {
   const fdtd::Grid& g = init.grid();
   const std::size_t fieldBytes = nodeCount_ * sizeof(float);
   // The simulation state is device-resident: in VRAM on a discrete GPU (a staging copy brings the initial
   // data in and the few read-backs out), the plain host-visible buffer on unified memory.
   const auto resident = vkcore::Residency::Device;
-  for (int i = 0; i < 6; ++i)
-    buffers_.push_back(std::make_unique<vkcore::Buffer>(ctx, fieldBytes, resident));
-  buffers_.push_back(
-      std::make_unique<vkcore::Buffer>(ctx, fieldBytes, resident)); // 6: packed material indices
+  // Buffers 0-9 keep no host copy on a discrete GPU once their data is in VRAM (the copies were the estimate
+  // again in host memory: out/perf-mem-20261213); only the port buffer (10), read every submit, keeps one.
+  const auto onDemand = vkcore::Staging::OnDemand;
+  // Buffers 0-5 are the fields and 6 the packed material indices; 6 is made and filled first so that a
+  // releasing caller's coefficients are gone before the six field buffers exist.
+  buffers_.resize(7);
+  buffers_[6] = std::make_unique<vkcore::Buffer>(ctx, fieldBytes, resident, onDemand);
+  buffers_[6]->ensureStaging();
 
   // 7: tables: 1/cell and 1/dual sizes, then (with CPML) b and a at cells (H) and at nodes (E), per axis.
   // Keep one submit near 25 ms (macOS GPU watchdog) at the measured ~2000 Mcells/s: steps = 5e7 / nodes.
@@ -43,12 +57,9 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init)
   std::size_t tableFloats = 0;
   for (fdtd::Axis a : {fdtd::X, fdtd::Y, fdtd::Z})
     tableFloats += g.cells(a) + g.nodes(a) + (pml ? 2 * (g.cells(a) + g.nodes(a)) : 0);
-  buffers_.push_back(std::make_unique<vkcore::Buffer>(ctx, tableFloats * sizeof(float), resident));
+  buffers_.push_back(std::make_unique<vkcore::Buffer>(ctx, tableFloats * sizeof(float), resident, onDemand));
+  buffers_[7]->ensureStaging();
 
-  for (fdtd::Axis a : {fdtd::X, fdtd::Y, fdtd::Z}) {
-    upload<float>(*buffers_[a], 0, init.field(fdtd::Kind::E, a));
-    upload<float>(*buffers_[3 + a], 0, init.field(fdtd::Kind::H, a));
-  }
   // Edge coefficients depend only on (ca, cb), and few distinct pairs exist: store a 1-byte palette index per
   // edge (3 per node, packed in one word) instead of six floats per node.
   std::map<std::pair<float, float>, std::uint32_t> palette;
@@ -69,6 +80,29 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init)
     }
   }
   paletteMaterials_ = palette.size();
+  buffers_[6]->upload();
+  buffers_[6]->releaseStaging();
+  if (release)
+    release->releaseCoefficients();
+
+  // A solver that never touched its fields holds none (they are zero): fill the buffers instead of reading
+  // them, which would allocate the six CPU arrays only to copy zeros.
+  // Zeros are written on the device (no host copy at all); given fields go through a copy one buffer at a
+  // time.
+  for (int i = 0; i < 6; ++i)
+    buffers_[i] = std::make_unique<vkcore::Buffer>(ctx, fieldBytes, resident, onDemand);
+  for (fdtd::Axis a : {fdtd::X, fdtd::Y, fdtd::Z})
+    for (fdtd::Kind kind : {fdtd::Kind::E, fdtd::Kind::H}) {
+      vkcore::Buffer& b = *buffers_[(kind == fdtd::Kind::E ? 0 : 3) + a];
+      if (init.hasFields()) {
+        b.ensureStaging();
+        upload<float>(b, 0, init.field(kind, a));
+        b.upload();
+        b.releaseStaging();
+      } else {
+        b.fill(0u); // the bit pattern of 0.0f
+      }
+    }
 
   std::array<std::uint32_t, 3> cellOff{}, dualOff{};
   std::size_t off = 0;
@@ -111,8 +145,9 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init)
     }
   }
 
-  buffers_.push_back(
-      std::make_unique<vkcore::Buffer>(ctx, kMaxPalette * 2 * sizeof(float), resident)); // 8: palette
+  buffers_.push_back(std::make_unique<vkcore::Buffer>(ctx, kMaxPalette * 2 * sizeof(float), resident,
+                                                      onDemand)); // 8: palette
+  buffers_[8]->ensureStaging();
   std::copy(&paletteData[0][0], &paletteData[0][0] + 2 * paletteData.size(),
             buffers_[8]->as<float>().begin());
 
@@ -125,8 +160,8 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init)
       psiFloats += 4 * 2 * pml * g.nodes(u) * g.nodes(v); // (H + E) * 2 terms * 2*pml layers
     }
   }
-  buffers_.push_back(std::make_unique<vkcore::Buffer>(ctx, psiFloats * sizeof(float), resident));
-  std::fill(buffers_[9]->as<float>().begin(), buffers_[9]->as<float>().end(), 0.0f);
+  buffers_.push_back(std::make_unique<vkcore::Buffer>(ctx, psiFloats * sizeof(float), resident, onDemand));
+  buffers_[9]->fill(0u);
 
   // 10: ports: counter header, port table, then the per-submit waveform and E log.
   const std::size_t portCount = ports_.size();
@@ -175,7 +210,9 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init)
     pushes_.push_back(&s);
 
   for (auto& b : buffers_) {
-    b->upload(); // staged buffers: the initial state goes to VRAM once
+    if (b->hasHostView())
+      b->upload();       // staged buffers still holding a copy (tables, palette, ports) send it to VRAM once
+    b->releaseStaging(); // and every on-demand one gives its copy back
     bound_.push_back(b.get());
   }
   pipeline_ = std::make_unique<vkcore::ComputePipeline>(
@@ -243,14 +280,20 @@ void GpuSolver::saveState(core::ByteWriter& w) const {
   w.put(kGpuVersion);
   w.put<std::uint64_t>(nodeCount_);
   w.put<std::uint64_t>(ports_.size());
-  w.put<std::uint64_t>(buffers_[9]->as<float>().size());
+  w.put<std::uint64_t>(buffers_[9]->size() / sizeof(float));
   w.put<std::uint64_t>(stepsDone_);
+  // One buffer at a time, each copy given back once the writer has its bytes (the writer is the only full
+  // copy); a field read later brings its own copy back.
   for (int i = 0; i < 6; ++i) {
     buffers_[i]->download();
     w.putArray<float>(buffers_[i]->as<float>().first(nodeCount_));
+    buffers_[i]->releaseStaging();
+    if (!buffers_[i]->hasHostView())
+      fieldSynced_[static_cast<std::size_t>(i)] = ~0ull;
   }
   buffers_[9]->download();
   w.putArray<float>(buffers_[9]->as<float>());
+  buffers_[9]->releaseStaging();
   buffers_[10]->download();
   const auto words = buffers_[10]->as<float>();
   for (std::size_t p = 0; p < ports_.size(); ++p) {
@@ -265,6 +308,7 @@ void GpuSolver::saveState(core::ByteWriter& w) const {
       w.putArray(portVs_[p]);
 }
 
+// Reads what saveState wrote, after the same checks of size, ports and CPML.
 void GpuSolver::restoreState(core::ByteReader& r) {
   if (!lists_.empty())
     throw std::runtime_error("checkpoints do not cover phasor lists (animation views)");
@@ -274,18 +318,22 @@ void GpuSolver::restoreState(core::ByteReader& r) {
     throw std::runtime_error("the checkpoint was written for a grid of another size");
   if (r.get<std::uint64_t>() != ports_.size())
     throw std::runtime_error("the checkpoint was written for another number of ports");
-  if (r.get<std::uint64_t>() != buffers_[9]->as<float>().size())
+  if (r.get<std::uint64_t>() != buffers_[9]->size() / sizeof(float))
     throw std::runtime_error("the checkpoint was written with another number of CPML layers");
   const std::uint64_t steps = r.get<std::uint64_t>();
   std::vector<float> tmp;
   for (int i = 0; i < 6; ++i) {
     r.getArray(tmp, nodeCount_);
+    buffers_[i]->ensureStaging();
     std::copy(tmp.begin(), tmp.end(), buffers_[i]->as<float>().begin());
     buffers_[i]->upload();
+    buffers_[i]->releaseStaging();
   }
-  r.getArray(tmp, buffers_[9]->as<float>().size());
+  r.getArray(tmp, buffers_[9]->size() / sizeof(float));
+  buffers_[9]->ensureStaging();
   std::copy(tmp.begin(), tmp.end(), buffers_[9]->as<float>().begin());
   buffers_[9]->upload();
+  buffers_[9]->releaseStaging();
   auto words = buffers_[10]->as<float>();
   for (std::size_t p = 0; p < ports_.size(); ++p) {
     words[4 + 8 * p + 6] = r.get<float>();

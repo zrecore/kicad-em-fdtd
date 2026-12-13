@@ -1,8 +1,8 @@
 #include "app/results.hpp"
 
-#include "app/mesh_report.hpp"
-
 #include "app/build_info.hpp"
+#include "app/host_memory.hpp"
+#include "app/mesh_report.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -49,6 +49,7 @@ void writeResults(const fs::path& runDir, const std::string& boardText, const bo
       << "solver build: " << buildInfoLine() << "\n"
       << "steps: " << result.steps << ", time step " << result.dt * 1e12 << " ps, backend " << backendName
       << "\n";
+  sum << hostMemoryLine(hostMemoryPeak()) << "\n";
   for (const std::string& key : settings.modifiedKeys())
     sum << "changed from default: " << key << "\n";
   sum << endLine(result) << "\n";

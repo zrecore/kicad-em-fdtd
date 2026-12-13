@@ -18,7 +18,16 @@ using fdtd::PhasorChannel;
 
 class GpuSolver {
 public:
+  // Copies the run from the CPU solver `init` (fields, coefficients, CPML tables, ports) into device buffers;
+  // `init` is left as it was.
   GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init);
+  // The same, but `init` gives its arrays back as the GPU takes them over (GpuEngine uses this): its
+  // coefficients once the material indices are packed, before the field buffers exist, and everything else at
+  // the end, so the host never holds the CPU copy and the GPU buffers at once (out/host-mem-20261213). `init`
+  // is released after.
+  struct ReleaseHost {};
+  // The releasing variant described above.
+  GpuSolver(vkcore::Context& ctx, fdtd::Solver<float>& init, ReleaseHost);
   // n leapfrog steps in one submission (keep a submit to tens of ms; see docs/PLAN.md watchdog notes).
   // Ports and CPML configured on the CPU solver are carried over. Long calls are split into submits of at
   // most kMaxStepsPerSubmit steps.
@@ -51,6 +60,8 @@ public:
   void restoreState(core::ByteReader& r);
 
 private:
+  // Both public constructors: `release`, if not null, is `init` itself, freed as the buffers take over.
+  GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd::Solver<float>* release);
   struct PhasorList {
     std::size_t channels = 0;
     std::vector<double> frequencies;

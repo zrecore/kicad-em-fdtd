@@ -46,7 +46,21 @@ struct Estimate {
   double memoryBytes = 0, seconds = 0;
   double smallestCell = 0, timeStep = 0;
   bool exceedsMemory = false;
+  // Host (system) memory at the run's peak, from the arrays the code allocates (out/host-mem-20261213): a CPU
+  // run holds fields, coefficients and CPML arrays (96 B per node with CPML) and the material ids twice; a
+  // GPU run holds the coefficients only until the material indices are packed, then the device buffers: on
+  // unified memory they are host memory, and on a discrete GPU Windows charges them to the process's commit
+  // (they keep no staging copy). Leaves out the process's own base (about 0.4 GB measured) and --keep-fields
+  // (which brings back a staging copy of each field it reads, up to the six field buffers).
+  double hostCpuBytes = 0, hostGpuUnifiedBytes = 0, hostGpuDiscreteBytes = 0;
+  // What writing a checkpoint adds while it lasts: the run's state serialized into memory, then copied on its
+  // way to the file (measured: +1.9 GB on a GPU run of 41 M nodes, about 1.5 times the state). The CPU state
+  // holds full-size CPML arrays (72 B per node), the GPU state only the slabs.
+  double hostCheckpointCpuBytes = 0, hostCheckpointGpuBytes = 0;
 };
+// The host estimate for a backend: the CPU, or a GPU with unified memory or a discrete one; `checkpoints`
+// adds the transient of writing one.
+double hostBytesFor(const Estimate& e, bool gpu, bool unified, bool checkpoints = false);
 // Rough, and labelled so in the UI: the steps are sim/ring_down.hpp's expectedSeconds (the pulse, an
 // antenna's ring-down, the span it is judged over), the speed is the throughput measured on the M1 Pro
 // (docs/PLAN.md, Measured so far). `deviceBytes` is the memory budget.

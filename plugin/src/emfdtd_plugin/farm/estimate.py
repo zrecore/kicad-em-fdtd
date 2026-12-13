@@ -56,8 +56,8 @@ def dry_run(solver, snapshot, spec, timeout=DRY_RUN_TIMEOUT_S):
 
 
 def estimate_from(doc):
-    """(estimate, why): {"cells", "steps", "bound_steps", "memory_bytes"?, "field_bytes"?} from a dry run's
-    document, or (None, why not)."""
+    """(estimate, why): {"cells", "steps", "bound_steps", "memory_bytes"?, "host_bytes"?, "field_bytes"?}
+    from a dry run's document, or (None, why not)."""
     try:
         cells = float(doc["grid"]["cell_count"])
         bound = float(doc["estimate"]["steps"])
@@ -69,6 +69,20 @@ def estimate_from(doc):
     memory = doc["estimate"].get("memory_bytes")  # the solver's own estimate of the device memory it needs
     if isinstance(memory, (int, float)) and not isinstance(memory, bool) and memory > 0:
         est["memory_bytes"] = float(memory)
+    host = doc["estimate"].get(
+        "host_bytes"
+    )  # host memory at the peak per backend (cpu, gpu_unified, gpu_discrete)
+    if isinstance(host, dict):
+        clean = {
+            k: float(v)
+            for k, v in host.items()
+            if k in ("cpu", "gpu_unified", "gpu_discrete", "checkpoint_cpu", "checkpoint_gpu")
+            and isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and v > 0
+        }
+        if clean:
+            est["host_bytes"] = clean
     fields = doc["estimate"].get("field_bytes")  # what --keep-fields would add to the result
     if isinstance(fields, (int, float)) and not isinstance(fields, bool) and fields > 0:
         est["field_bytes"] = float(fields)

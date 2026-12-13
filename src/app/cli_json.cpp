@@ -59,6 +59,12 @@ Json facts(const RunFacts& f) {
                    {"exceeds_memory", f.exceedsMemory}};
   if (f.fieldBytes)
     j["estimate"]["field_bytes"] = f.fieldBytes;
+  // per backend, so a farm can judge the device it picks (docs/cli-json.md)
+  j["estimate"]["host_bytes"] = {{"cpu", f.hostCpuBytes},
+                                 {"gpu_unified", f.hostGpuUnifiedBytes},
+                                 {"gpu_discrete", f.hostGpuDiscreteBytes},
+                                 {"checkpoint_cpu", f.hostCheckpointCpuBytes},
+                                 {"checkpoint_gpu", f.hostCheckpointGpuBytes}};
   j["backend"] = f.backend;
   j["device"] = f.device;
   j["changed_settings"] = f.changedSettings;
@@ -231,6 +237,11 @@ RunFacts runFacts(const Settings& settings, const Prepared& prepared, const Esti
   f.estimatedMemoryBytes = estimate.memoryBytes;
   f.estimatedSeconds = estimate.seconds;
   f.exceedsMemory = estimate.exceedsMemory;
+  f.hostCpuBytes = estimate.hostCpuBytes;
+  f.hostGpuUnifiedBytes = estimate.hostGpuUnifiedBytes;
+  f.hostGpuDiscreteBytes = estimate.hostGpuDiscreteBytes;
+  f.hostCheckpointCpuBytes = estimate.hostCheckpointCpuBytes;
+  f.hostCheckpointGpuBytes = estimate.hostCheckpointGpuBytes;
   f.backend = gpu ? "gpu" : "cpu";
   f.device = gpu ? device : "";
   f.changedSettings = settings.modifiedKeys();
@@ -269,6 +280,8 @@ std::string run(const std::string& version, const RunFacts& f, const RunOutcome&
     j["gpu_bytes_allocated"] = o.gpuBytesAllocated;
   else
     j["gpu_bytes_allocated"] = nullptr;
+  j["host_peak_bytes"] = o.hostPeakBytes ? Json(o.hostPeakBytes) : Json(nullptr);
+  j["host_peak_resident_bytes"] = o.hostPeakResidentBytes ? Json(o.hostPeakResidentBytes) : Json(nullptr);
   if (o.resumedFromStep)
     j["resumed_from_step"] = o.resumedFromStep;
   else

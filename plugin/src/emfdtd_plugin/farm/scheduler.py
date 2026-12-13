@@ -14,6 +14,8 @@ import uuid
 
 from .jobs import CPU_DEVICE, can_pause, is_task, task_needs, wants_cpu, why_no_pause
 
+GIB = 1 << 30  # bytes
+
 MAX_ATTEMPTS = 2
 HEARTBEAT_TIMEOUT = 45.0  # seconds without a heartbeat before a worker's leases are lost
 DEFAULT_MAX_QUEUED = 100
@@ -66,6 +68,9 @@ class Job:
         self.deadline = None
         self.created = now
         self.started = None  # when the current attempt began running (for "running 6 min")
+        # the worker's last RAM report time when the solver's first step line came: a later report shows the
+        # job's memory (the peak is the setup, before stepping), so its reservation can end (None: not yet)
+        self.stepping_host_at = None
         self.finished = None
         self.progress = ""
         self.percent = None  # from the solver's progress line when it prints one (an estimate)
@@ -173,7 +178,7 @@ class Scheduler:
     # --- workers ------------------------------------------------------------------------------
 
     def worker_hello(
-        self, name, devices, now, max_minutes=None, features=(), checkpoints=(), capabilities=()
+        self, name, devices, now, max_minutes=None, features=(), checkpoints=(), capabilities=(), host=None
     ):
         """Register (or re-register) a worker. Jobs it held before are lost: a reconnect starts clean (a job
         with a checkpoint on this worker waits for it instead, see _requeue). `capabilities` is what a worker
@@ -191,8 +196,22 @@ class Scheduler:
             "learned": learned,
             "features": set(features),
             "capabilities": set(capabilities),
+            "host": None,
+            "host_at": now,
         }
+        self._take_host(self.workers[name], host, now)
         return self._reconcile_checkpoints(name, checkpoints, now)
+
+    @staticmethod
+    def _take_host(w, host, now):
+        """Keeps a worker's report of its RAM ({"available_bytes", "total_bytes"}) and when it came; a report
+        that is missing or malformed leaves the last one (an older worker never sends one)."""
+        if not isinstance(host, dict):
+            return
+        avail = host.get("available_bytes")
+        if isinstance(avail, (int, float)) and not isinstance(avail, bool) and avail > 0:
+            w["host"] = {"available_bytes": float(avail), "total_bytes": float(host.get("total_bytes") or 0)}
+            w["host_at"] = now
 
     def _reconcile_checkpoints(self, name, checkpoints, now):
         discard, wanted = [], set()
@@ -237,11 +256,12 @@ class Scheduler:
             w["ceiling"] = max_minutes
             w["cpu_ceiling"] = cpu_minutes
 
-    def heartbeat(self, name, devices, now):
+    def heartbeat(self, name, devices, now, host=None):
         w = self.workers.get(name)
         if not w or not w["online"]:
             return
         w["last"] = now
+        self._take_host(w, host, now)
         for d in devices:
             known = w["devices"].get(d.get("uuid"))
             if known is not None:
@@ -541,6 +561,10 @@ class Scheduler:
         every = [d for ds in cands.values() for d in ds]
         if not any(self._fits_memory(job, d) for d in every):
             return self._memory_reason(job, every, "the largest online GPU")
+        short = [n for n, ds in cands.items() if not any(self._fits_host(job, online[n], d) for d in ds)]
+        if len(short) == len(cands):
+            name = max(short, key=lambda n: (self._host_have(online[n], exclude=job) or (0.0,))[0])
+            return self._host_reason(job, online[name], cands[name], name)
         need = min((n for d in every if (n := self._need_seconds(job, d))), default=None)
         allow = [
             f"{self._ceiling(online[n], ds[0]):g} ({n})"
@@ -578,6 +602,8 @@ class Scheduler:
         if not ok:
             if not any(self._fits_memory(job, d) for d in devs):
                 return self._memory_reason(job, devs, f"'{pin_device or pin_worker}'")
+            if not any(self._fits_host(job, w, d) for d in devs):
+                return self._host_reason(job, w, devs, pin_worker)
             need = min((n for n in (self._need_seconds(job, d) for d in devs) if n), default=None)
             ceiling = self._ceiling(w, devs[0])
             if need and ceiling:
@@ -695,6 +721,67 @@ class Scheduler:
             f"of which a job may use {self.MEMORY_BUDGET:.0%}"
         )
 
+    HOST_BUDGET = 0.9  # the share of a worker's available RAM a job may take (the rest: the figure moves)
+    HOST_BASE = (
+        0.5 * GIB
+    )  # the solver process itself, on top of its arrays (about 0.4 GB measured on the Mac)
+
+    def _host_need(self, job, dev, w=None):
+        """Host bytes the job needs at its peak on `dev` (the dry run's figure for that backend, plus the
+        process's base, plus the checkpoint transient when worker `w` writes checkpoints and the job can pause
+        at one), or None when the job did not say."""
+        figures = (job.spec.get("estimate") or {}).get("host_bytes")
+        if not isinstance(figures, dict):
+            return None
+        cpu = self._is_cpu(dev)
+        key = "cpu" if cpu else ("gpu_discrete" if dev.get("discrete", True) else "gpu_unified")
+        need = figures.get(key)
+        if not isinstance(need, (int, float)) or isinstance(need, bool) or need <= 0:
+            return None
+        extra = 0.0
+        if w is not None and self._can_pause(job, w):
+            ckpt = figures.get("checkpoint_cpu" if cpu else "checkpoint_gpu")
+            if isinstance(ckpt, (int, float)) and not isinstance(ckpt, bool) and ckpt > 0:
+                extra = float(ckpt)
+        return float(need) + extra + self.HOST_BASE
+
+    def _host_have(self, w, exclude=None):
+        """(available, reported, pending): the RAM worker `w` reported, less the needs of its running jobs
+        whose memory that report may not show yet: every job until a report comes after its first step line
+        (the setup, where the peak is, took 2 to 4 minutes on the PC: out/host-mem-20261213); None when it
+        never reported."""
+        host = w.get("host")
+        if not host:
+            return None
+        pending = 0.0
+        for job in self.jobs.values():
+            if job is exclude or job.state != "running" or self.workers.get(job.worker) is not w:
+                continue
+            if job.stepping_host_at is None or w["host_at"] <= job.stepping_host_at:
+                pending += self._host_need(job, w["devices"].get(job.device, {}), w) or 0.0
+        return host["available_bytes"] - pending, host["available_bytes"], pending
+
+    def _fits_host(self, job, w, dev):
+        """False when the job's host need is over HOST_BUDGET of what the worker has available. A job without
+        the figure, or a worker that did not report its RAM, is not refused."""
+        need = self._host_need(job, dev, w)
+        have = self._host_have(w, exclude=job)
+        return need is None or have is None or need <= self.HOST_BUDGET * have[0]
+
+    def _host_reason(self, job, w, devs, name):
+        """Why the job waits for host memory on worker `name`: its need, what is available, the budget."""
+        need = min((n for d in devs if (n := self._host_need(job, d, w))), default=0.0)
+        have, reported, pending = self._host_have(w, exclude=job)
+        since = (
+            f" ({reported / GIB:.1f} GiB reported, less {pending / GIB:.1f} GiB for jobs it started since)"
+            if pending
+            else ""
+        )
+        return (
+            f"needs about {need / GIB:.1f} GiB of host memory; {name} has about {have / GIB:.1f} GiB "
+            f"available{since}, of which a job may use {self.HOST_BUDGET:.0%}"
+        )
+
     MEMORY_BUDGET = 0.8  # the share of a GPU's memory a job may need: the solver's own rule (exceedsMemory)
     MEMORY_MARGIN = 1.5  # the solver's estimate counts fields, materials and CPML only: a lower bound
 
@@ -725,7 +812,11 @@ class Scheduler:
         if not self._backend_ok(job, dev):
             return False
         over = self._over_ceiling(job, w, dev) is not None
-        return self._fits_memory(job, dev) and (not over or self._can_pause(job, w))
+        return (
+            self._fits_memory(job, dev)
+            and self._fits_host(job, w, dev)
+            and (not over or self._can_pause(job, w))
+        )
 
     @staticmethod
     def _pin_parts(job):
@@ -938,6 +1029,8 @@ class Scheduler:
             m = SOLVER_PROGRESS.match(line)
             if m:
                 job.percent = min(100, int(m.group(2)))
+                if job.stepping_host_at is None:
+                    job.stepping_host_at = (self.workers.get(job.worker) or {}).get("host_at", 0.0)
         return job is not None
 
     def finish(self, job_id, lease, files, now):

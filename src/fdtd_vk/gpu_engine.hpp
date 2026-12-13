@@ -7,7 +7,12 @@ namespace fdtd_vk {
 
 class GpuEngine : public sim::Engine {
 public:
-  GpuEngine(vkcore::Context& ctx, const fdtd::Solver<float>& init) : gpu_(ctx, init), dt_(init.dt()) {}
+  // Builds the GPU run from `init`, which gives its node-sized arrays back on the way
+  // (GpuSolver::ReleaseHost): the GPU holds the run from here, and the CPU copy was 96 bytes per node of host
+  // memory for nothing (out/host-mem-20261213). A plain GpuSolver never releases, so tests can still compare
+  // against `init`.
+  GpuEngine(vkcore::Context& ctx, fdtd::Solver<float>& init)
+      : gpu_(ctx, init, GpuSolver::ReleaseHost{}), dt_(init.dt()) {}
   void advance(std::uint32_t steps) override { gpu_.step(steps); }
   const std::vector<double>& edgeVoltage(std::size_t edge) const override { return gpu_.portVoltage(edge); }
   std::span<const float> field(fdtd::Kind kind, fdtd::Axis a) const override { return gpu_.field(kind, a); }

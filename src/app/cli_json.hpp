@@ -40,6 +40,8 @@ struct RunFacts {
   std::array<std::size_t, 3> cells{};
   std::size_t cellCount = 0, estimatedSteps = 0;
   double smallestCellM = 0, timeStepS = 0, estimatedMemoryBytes = 0, estimatedSeconds = 0;
+  double hostCpuBytes = 0, hostGpuUnifiedBytes = 0, hostGpuDiscreteBytes = 0; // Estimate's host figures
+  double hostCheckpointCpuBytes = 0, hostCheckpointGpuBytes = 0;
   bool exceedsMemory = false;
   std::uint64_t fieldBytes = 0; // size of the saved field data a --keep-fields run would write; 0: not known
   std::string backend, device;  // backend: "gpu" or "cpu"; device: the GPU's name, empty on the CPU
@@ -61,6 +63,8 @@ struct RunOutcome {
   int exitStatus = 0;
   // peak kernel-bound buffer bytes (0 on the CPU: the document then has null)
   std::uint64_t gpuBytesAllocated = 0;
+  // this process's host memory peak (app::hostMemoryPeak); 0: not known (the document then has null)
+  std::uint64_t hostPeakBytes = 0, hostPeakResidentBytes = 0;
   std::size_t resumedFromStep = 0; // 0: not a resumed run (the document then has "resumed_from_step": null)
   // --keep-fields: asked for, and whether the field data was kept (with its size, or the reason it was not)
   bool fieldsRequested = false, fieldsKept = false;

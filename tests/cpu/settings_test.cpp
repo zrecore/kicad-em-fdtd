@@ -16,6 +16,7 @@
 #include "app/selection_store.hpp"
 #include "app/settings.hpp"
 #include "board/snapshot.hpp"
+#include "sim/simulation.hpp"
 
 using Catch::Approx;
 using Catch::Matchers::ContainsSubstring;
@@ -296,6 +297,26 @@ SCENARIO("A board is prepared and estimated from the settings alone") {
       REQUIRE(e.memoryBytes > 28.0 * static_cast<double>(e.cells));
       REQUIRE(!e.exceedsMemory);
       REQUIRE(app::estimate(p, true, 1e5).exceedsMemory);
+    }
+    THEN("the host memory estimate matches what a CPU solver built from the model allocates, within 2 "
+         "percent, and a GPU run needs about the device memory once, unified or discrete") {
+      const auto e = app::estimate(p, true, 16e9);
+      auto solver = sim::buildSolver(p.model, p.options, sim::excitationPulse(p.options));
+      solver.materialize();
+      const double model = static_cast<double>(p.model.cellMaterial.size());
+      REQUIRE(e.hostCpuBytes == Approx(static_cast<double>(solver.hostBytes()) + model).epsilon(0.02));
+      REQUIRE(e.hostGpuUnifiedBytes >= e.memoryBytes);
+      REQUIRE(e.hostGpuUnifiedBytes < 1.2 * e.memoryBytes + 2 * model);
+      REQUIRE(e.hostGpuDiscreteBytes >= e.memoryBytes);
+      REQUIRE(e.hostGpuDiscreteBytes < 1.3 * e.memoryBytes + 2 * model);
+      REQUIRE(app::hostBytesFor(e, false, false) == e.hostCpuBytes);
+      REQUIRE(app::hostBytesFor(e, true, true) == e.hostGpuUnifiedBytes);
+      REQUIRE(app::hostBytesFor(e, true, false) == e.hostGpuDiscreteBytes);
+      // a checkpoint holds the state twice for a moment: fields (and CPML) but no materials
+      REQUIRE(e.hostCheckpointGpuBytes > 1.5 * e.memoryBytes);
+      REQUIRE(e.hostCheckpointGpuBytes < 2 * e.memoryBytes);
+      REQUIRE(app::hostBytesFor(e, true, false, true) == e.hostGpuDiscreteBytes + e.hostCheckpointGpuBytes);
+      REQUIRE(app::hostBytesFor(e, false, false, true) == e.hostCpuBytes + e.hostCheckpointCpuBytes);
     }
   }
 }

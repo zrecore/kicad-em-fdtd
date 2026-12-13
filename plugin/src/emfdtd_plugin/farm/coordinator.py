@@ -377,6 +377,7 @@ class Coordinator:
             name, devices, self.clock(), max_minutes=sess.advertised_minutes,
             features=features, checkpoints=self._clean_checkpoints(hello.get("checkpoints")),
             capabilities=self._clean_capabilities(hello.get("capabilities")),
+            host=hello.get("host"),
         )  # fmt: skip
         for job_id in discard:  # checkpoints of jobs that were cancelled, finished, or restart from step 0
             sess.outbox.put_nowait({"type": "discard", "job": job_id})
@@ -467,6 +468,10 @@ class Coordinator:
                     "ok": True,
                 }
             )
+            if isinstance(
+                d.get("discrete"), bool
+            ):  # absent from an older worker: judged as discrete (more RAM)
+                out[-1]["discrete"] = d["discrete"]
             if cpu:  # how long a CPU job may wait in the worker machine's own CPU queue (seconds, <= 1 day)
                 wait = d.get("queue_wait_s")
                 ok = isinstance(wait, (int, float)) and not isinstance(wait, bool) and 0 <= wait <= 86400
@@ -494,7 +499,9 @@ class Coordinator:
         now = self.clock()
         kind = msg["type"]
         if kind == "heartbeat":
-            self.sched.heartbeat(name, [d for d in msg["devices"] if isinstance(d, dict)], now)
+            self.sched.heartbeat(
+                name, [d for d in msg["devices"] if isinstance(d, dict)], now, host=msg.get("host")
+            )
             self._dispatch()
         elif kind == "progress":
             self.sched.progress(msg["job"], msg["lease"], str(msg["line"]))

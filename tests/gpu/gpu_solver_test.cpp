@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <cmath>
@@ -551,6 +552,87 @@ SCENARIO(
       }
       AND_THEN("the validation layer reported no errors") {
         REQUIRE(ctx.validationErrors() == 0);
+      }
+    }
+  }
+}
+
+SCENARIO("A GPU engine frees the CPU solver it was built from and still runs the same", "[gpu][memory]") {
+  GIVEN("two identical solvers with CPML and a seeded pulse, one for a GpuSolver and one for a GpuEngine") {
+    vkcore::Context ctx({.validation = kValidation});
+    std::array<std::vector<double>, 3> edges;
+    for (auto& e : edges)
+      for (int i = 0; i <= 20; ++i)
+        e.push_back(1e-3 * i);
+    fdtd::Solver<float> kept(fdtd::Grid(edges), 0.95), freed(fdtd::Grid(edges), 0.95);
+    for (auto* s : {&kept, &freed}) {
+      s->enableCpml({.cells = 4});
+      s->mutableField(fdtd::Kind::E, fdtd::Z)[s->grid().nodeIndex(10, 10, 10)] = 1.0f;
+    }
+    fdtd_vk::GpuSolver plain(ctx, kept);
+    fdtd_vk::GpuEngine engine(ctx, freed);
+    WHEN("both run 200 steps") {
+      plain.step(200);
+      engine.advance(200);
+      THEN("the engine's solver is released, the plain one is not, and Ez is identical, bit for bit") {
+        REQUIRE(freed.released());
+        REQUIRE_FALSE(kept.released());
+        REQUIRE(freed.hostBytes() < freed.grid().nodeCount());
+        const auto a = plain.field(fdtd::Kind::E, fdtd::Z), b = engine.field(fdtd::Kind::E, fdtd::Z);
+        REQUIRE(std::equal(a.begin(), a.end(), b.begin(), b.end()));
+      }
+      AND_THEN("the validation layer reported no errors") {
+        REQUIRE(ctx.validationErrors() == 0);
+      }
+    }
+  }
+}
+
+SCENARIO("On a discrete GPU a run keeps no staging copy of its large buffers", "[gpu][memory]") {
+  GIVEN("the PTFE line with a passive load, run on a context that stages like a discrete GPU and on one that "
+        "does not") {
+    vkcore::Context staged({.validation = kValidation, .stagedBuffers = true});
+    vkcore::Context plain({.validation = kValidation});
+    const auto model = line_test::model(line_test::ptfeFill(), 10e-3, true);
+    const std::size_t fieldBytes = model.grid.nodeCount() * sizeof(float);
+    std::uint64_t duringRun = 0, afterRead = 0, afterSave = 0;
+    sim::RunOptions opt = line_test::options();
+    opt.onSample = [&](sim::Engine&, double, double) {
+      duringRun = std::max<std::uint64_t>(duringRun, staged.stagingBytes());
+    };
+    opt.onFinish = [&](sim::Engine& e) {
+      (void)e.field(fdtd::Kind::E, fdtd::Z); // a field read brings that one component's copy back
+      afterRead = staged.stagingBytes();
+      core::ByteWriter w;
+      e.saveState(w); // and a checkpoint gives every copy back once it has the bytes
+      afterSave = staged.stagingBytes();
+    };
+    WHEN("the same run is made on both") {
+      const auto a = sim::runOnePort(model, opt, [&](fdtd::Solver<float>& s) {
+        return std::make_unique<fdtd_vk::GpuEngine>(staged, s);
+      });
+      sim::RunOptions plainOpt = line_test::options();
+      const auto b = sim::runOnePort(model, plainOpt, [&](fdtd::Solver<float>& s) {
+        return std::make_unique<fdtd_vk::GpuEngine>(plain, s);
+      });
+      THEN("while stepping it holds staging for the small port buffer only, and its peak stays under one "
+           "field buffer") {
+        REQUIRE(duringRun > 0);
+        REQUIRE(duringRun < 1u << 20);
+        REQUIRE(staged.peakStagingBytes() < fieldBytes + (1u << 20));
+      }
+      AND_THEN("a field read adds one field buffer's copy, and a checkpoint gives it back") {
+        REQUIRE(afterRead >= duringRun + fieldBytes);
+        REQUIRE(afterSave == duringRun);
+      }
+      AND_THEN("S11 is identical to the unstaged run, bit for bit") {
+        REQUIRE(a.s.s11.size() == b.s.s11.size());
+        for (std::size_t i = 0; i < a.s.s11.size(); ++i)
+          REQUIRE(a.s.s11[i] == b.s.s11[i]);
+      }
+      AND_THEN("the validation layer reported no errors") {
+        REQUIRE(staged.validationErrors() == 0);
+        REQUIRE(plain.validationErrors() == 0);
       }
     }
   }

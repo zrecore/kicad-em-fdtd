@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -55,6 +56,9 @@ public:
   // paths.
   void copyBuffer(VkBuffer src, VkBuffer dst, VkDeviceSize srcOffset, VkDeviceSize dstOffset,
                   VkDeviceSize size);
+  // Synchronous fill of `size` bytes (a multiple of 4) at `offset` with a 32-bit value on the compute queue:
+  // clears a VRAM buffer without a host copy of it. Not for hot paths.
+  void fillBuffer(VkBuffer dst, VkDeviceSize offset, VkDeviceSize size, std::uint32_t value);
 
   VkMemoryPropertyFlags memoryTypeFlags(std::uint32_t index) const;
   std::uint32_t findMemoryType(std::uint32_t typeBits, VkMemoryPropertyFlags wanted) const;
@@ -64,6 +68,11 @@ public:
   std::uint64_t bufferBytes() const { return bufferBytes_.load(); }
   std::uint64_t peakBufferBytes() const { return peakBufferBytes_.load(); }
   void noteBuffer(std::int64_t delta); // called by Buffer only
+  // Bytes of host staging copies (discrete GPUs) alive now and the most alive at once: the host memory the
+  // device buffers cost besides themselves (out/perf-mem-20261213).
+  std::uint64_t stagingBytes() const { return stagingBytes_.load(); }
+  std::uint64_t peakStagingBytes() const { return peakStagingBytes_.load(); } // the most at once
+  void noteStaging(std::int64_t delta);                                       // called by Buffer only
 
   bool validationEnabled() const { return messenger_ != VK_NULL_HANDLE; }
   unsigned validationErrors() const { return validationErrors_.load(); }
@@ -85,6 +94,9 @@ private:
   VkFence copyFence_ = VK_NULL_HANDLE;
   std::atomic<unsigned> validationErrors_{0};
   std::atomic<std::uint64_t> bufferBytes_{0}, peakBufferBytes_{0};
+  std::atomic<std::uint64_t> stagingBytes_{0}, peakStagingBytes_{0};
+  // Records commands with `record` into the one transfer command buffer, submits and waits (copy, fill).
+  void submitTransfer(const std::function<void(VkCommandBuffer)>& record);
 };
 
 } // namespace vkcore

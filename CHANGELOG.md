@@ -5,6 +5,13 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (much less host memory for a GPU run; the run states its memory, 2026-12-13)
+- A GPU run no longer keeps the CPU solver's arrays: the fields and CPML arrays are allocated on first use, and the GPU setup frees the coefficients once it has packed them. On the Mac a 41 M-node run went from 5.73 GB to 1.65 GB of host memory at its peak, at the same speed and with bit-identical results (`scripts/bit_identical.sh`, new: compares two solver builds byte for byte).
+- Every run's summary and `--json` state the process's host memory peak; the dry run states the host memory a run needs per backend (`estimate.host_bytes`), and a headless run warns when that is more than the computer has available.
+- On a separate GPU the large buffers no longer keep a full copy in system memory (it is made only to read a field back or write a checkpoint, then given back); small buffers read every step keep theirs. Results are bit-identical; with the separate-GPU path forced on the Mac, a checkpointed 41 M-node run took 4.09 GB instead of 9.25 GB with the previous release.
+- The farm holds a job a worker does not have the RAM for (workers report their available RAM).
+- Fixed: the far-field recording wrote unset padding bytes, so two identical runs wrote different files.
+
 ### Changed (the field slice the same way up as KiCad, 2026-12-12)
 - The Field slice tab draws the board with y down, as the Preview tab and KiCad do (it was upside down). The board outline, power-flow arrows, surface current and drag-to-pan follow; the CPU and GPU renderers share the change. No solver number changes.
 

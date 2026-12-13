@@ -355,10 +355,24 @@ def _estimate(value):
         "steps",
         "bound_steps",
         "memory_bytes",
+        "host_bytes",
         "field_bytes",
     }:
         raise JobError("an estimate is {cells, steps}")
     out = {}
+    if "host_bytes" in value:  # host memory at the peak per backend (the solver's dry run): a placement hint
+        host = value["host_bytes"]
+        keys = {"cpu", "gpu_unified", "gpu_discrete", "checkpoint_cpu", "checkpoint_gpu"}
+        if not isinstance(host, dict) or not host or set(host) - keys:
+            raise JobError(
+                "estimate host_bytes is {cpu, gpu_unified, gpu_discrete, checkpoint_cpu, checkpoint_gpu}"
+            )
+        out["host_bytes"] = {}
+        for k, v in host.items():
+            n = _number(v, "estimate host_bytes " + k)
+            if not 0 < n <= 1 << 46:
+                raise JobError(f"estimate host_bytes {k} is outside the allowed range")
+            out["host_bytes"][k] = n
     for key, cap in (
         ("cells", MAX_CELLS),
         ("steps", MAX_ESTIMATE_STEPS),

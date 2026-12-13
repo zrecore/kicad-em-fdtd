@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <span>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -67,8 +68,33 @@ public:
   void addSource(SoftSource s);
   void forcePecEdges(std::vector<PecEdge> edges); // survive setMaterials
   void addLumpedPort(LumpedPort p);               // port indices follow the order of addition
+  // The 12 psi arrays are allocated by the first step() or restoreState(), not here: a GPU run never steps
+  // this solver, and they are 48 bytes per node (out/host-mem-20261213). The six field arrays are allocated
+  // the same way, on the first read or write of a field (they start at zero, which a GPU run fills itself).
   void enableCpml(const CpmlSpec& spec);
   void step(); // one leapfrog step: H, then E, then sources
+
+  // Frees the node-sized arrays (fields, coefficients, CPML psi, the material copy) once another engine holds
+  // the run (GpuEngine calls it after uploading): a GPU run kept them for nothing, 96 bytes per node with
+  // CPML. Afterwards step(), field(), mutableField(), ca(), cb(), e(), saveState() and restoreState() throw
+  // std::logic_error; dt(), time(), grid(), ports(), portArea(), invCell(), invDual() and the CPML tables
+  // still answer.
+  void releaseHostState();
+  bool released() const { return released_; }
+  // Frees only the update coefficients and the material copy (ca, cb, cellMaterial, the PEC edges): the GPU
+  // setup calls it once it has packed them, before it allocates its field buffers, so both are never held at
+  // once. The fields stay readable; step() and the coefficient accessors throw std::logic_error afterwards.
+  void releaseCoefficients();
+  // Allocates the fields and the CPML arrays now (the CPU engine calls it, so it never allocates mid-run).
+  void materialize() {
+    requireStorage();
+    ensureFields();
+    ensurePsi();
+  }
+  // True once the field arrays exist (something read, wrote or stepped them); false: all six are zero.
+  bool hasFields() const { return !e_[0].empty(); }
+  // Bytes held in the solver's arrays and lists (capacities; the hash containers counted by element only).
+  std::size_t hostBytes() const;
 
   double dt() const { return dt_; }
   double time() const { return time_; }
@@ -81,11 +107,19 @@ public:
   double inductorCurrent(std::size_t port) const { return portState_[port].inductorCurrent; } // A, at n - 1/2
   std::span<const T> field(Kind kind, Axis component) const; // node-sized, see grid.hpp
   std::span<T> mutableField(Kind kind, Axis component) {     // for initial conditions
+    requireStorage();
+    ensureFields();
     return kind == Kind::E ? std::span<T>(e_[component]) : std::span<T>(h_[component]);
   }
   // Update coefficients and spacing tables, shared with the GPU backend (E = ca*E + cb*curl(H)).
-  std::span<const T> ca(Axis a) const { return ca_[a]; }
-  std::span<const T> cb(Axis a) const { return cb_[a]; }
+  std::span<const T> ca(Axis a) const {
+    requireCoefficients();
+    return ca_[a];
+  }
+  std::span<const T> cb(Axis a) const {
+    requireCoefficients();
+    return cb_[a];
+  }
   std::span<const T> invCell(Axis a) const { return invCell_[a]; }
   std::span<const T> invDual(Axis a) const { return invDual_[a]; }
   // CPML state shared with the GPU backend: layer count (0 = off) and recursive-convolution coefficients.
@@ -103,10 +137,28 @@ public:
   // Transverse dual area dA and edge length dl of a port, for the GPU port kernel.
   double portArea(const LumpedPort& p) const;
   T e(Axis component, std::size_t i, std::size_t j, std::size_t k) const {
+    requireStorage();
+    ensureFields();
     return e_[component][grid_.nodeIndex(i, j, k)];
   }
 
 private:
+  // Throws std::logic_error once releaseHostState() gave the arrays back (a late reader is a bug, not a
+  // zero).
+  void requireStorage() const {
+    if (released_)
+      throw std::logic_error("the solver's arrays were released: another engine holds this run");
+  }
+  // Throws std::logic_error once the coefficients are gone (releaseCoefficients or releaseHostState).
+  void requireCoefficients() const {
+    requireStorage();
+    if (coefficientsReleased_)
+      throw std::logic_error("the solver's update coefficients were released: the GPU holds this run");
+  }
+  // Allocate (zero) the six field arrays, or the 12 CPML psi arrays if CPML is on, when they do not exist
+  // yet. const because a read of a never-written field is a read of zeros: the arrays are mutable for this.
+  void ensureFields() const;
+  void ensurePsi() const;   // the same for the CPML psi arrays
   void buildCoefficients(); // every edge, from table_, cellMaterial_, ports_ and pecKeys_
 
   struct PortState {
@@ -134,14 +186,14 @@ private:
   std::unordered_set<std::uint64_t> pecKeys_; // edgeKey of every forced PEC edge
   std::vector<PortState> portState_;
   std::vector<T> portEOld_; // port edge E before the step's update
-  bool cpml_ = false;
+  bool cpml_ = false, released_ = false, coefficientsReleased_ = false;
   std::size_t cpmlCells_ = 0;
   // CPML: per axis and index, recursive-convolution coefficients at cell centres (H) and nodes (E), plus the
   // 12 psi arrays (H: Hxy Hxz Hyz Hyx Hzx Hzy; E: Exy Exz Eyz Eyx Ezx Ezy, named by field and derivative
   // axis).
   std::array<std::vector<T>, 3> bH_, aH_, bE_, aE_;
-  std::array<std::vector<T>, 12> psi_;
-  std::array<std::vector<T>, 3> e_, h_;
+  mutable std::array<std::vector<T>, 12> psi_;
+  mutable std::array<std::vector<T>, 3> e_, h_;
   std::array<std::vector<T>, 3> ca_, cb_; // per E sample: E = ca*E + cb*curl(H)
   // 1/cell size and 1/dual size per axis and node, computed once (the GPU kernels use the same tables).
   std::array<std::vector<T>, 3> invCell_, invDual_;

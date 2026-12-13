@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import jobs, pki, policy, preflight, procs, protocol, solver_rev, store, tasks
+from . import hostmem, jobs, pki, policy, preflight, procs, protocol, solver_rev, store, tasks
 
 DEVICE_LINE = re.compile(
     r"^(?P<index>\d+|-)\s{2}(?P<name>.+?)\s{2}uuid (?P<uuid>[0-9a-f]*)\s{2}(?P<kind>\S+)\s{2}"
@@ -532,6 +532,8 @@ class Worker:
                 "name": d["name"],
                 "driver": d["driver"],
                 "memory_bytes": d["memory_bytes"],
+                # a discrete GPU's buffers count twice in host memory (staging copy + device charge)
+                "discrete": bool(d.get("discrete", False)),
                 "mcells_per_s": self._speed.get(d["uuid"], 0.0),
                 "solver_rev": self.build[0],
                 "solver_dirty": self.build[1],
@@ -751,6 +753,8 @@ class Worker:
             + (["fingerprint"] if self.fingerprint_check else [])
             + (["task"] if self.task_jobs else []),
             "checkpoints": self.held_checkpoints() if self.checkpoint else [],
+            # the RAM available now, so a job too big for it waits (hostmem.py; {}: the system did not say)
+            "host": hostmem.available(),
         }
         if self.task_jobs:
             hello["capabilities"] = self.task_capabilities()
@@ -791,7 +795,7 @@ class Worker:
                 {"uuid": u, "ok": u not in self.bad_devices, "mcells_per_s": self._speed.get(u, 0.0)}
                 for u in known
             ]
-            await self._send(writer, {"type": "heartbeat", "devices": payload})
+            await self._send(writer, {"type": "heartbeat", "devices": payload, "host": hostmem.available()})
             self._status()  # the file's "updated" time is the agent's proof of life
             await self._maybe_switch_solver(writer)
 

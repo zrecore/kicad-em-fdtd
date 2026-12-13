@@ -3,7 +3,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 
 #include "../checkpoint_model.hpp"
@@ -478,6 +481,60 @@ SCENARIO("A weak H sample keeps its precision next to a strong E in the recordin
       REQUIRE(x[0].real() == Catch::Approx(1e-11).epsilon(1e-3));
       REQUIRE(x[1].real() == Catch::Approx(1e-11 / 377).epsilon(1e-3));
       REQUIRE(x[2].real() == Catch::Approx(1e-14 / 377).epsilon(1e-3));
+    }
+  }
+}
+
+SCENARIO("Two recordings of the same plan are the same bytes, whatever the plan's padding held",
+         "[far_record]") {
+  GIVEN("one plan built twice into memory filled first with 0xAB and then with 0xCD") {
+    FieldEngine e;
+    e.v = {std::vector<float>{1.0f, 0.5f}, std::vector<float>{0.25f, 0.125f}};
+    // a plan whose element and flux structs carry `fill` in their padding bytes
+    auto planWith = [](unsigned char fill) {
+      fdtd::NtffPlan plan;
+      plan.channels = {{fdtd::Kind::E, fdtd::X, 0}, {fdtd::Kind::H, fdtd::Y, 1}};
+      plan.elements.resize(2);
+      plan.flux.resize(2);
+      std::memset(plan.elements.data(), fill, plan.elements.size() * sizeof(fdtd::NtffElement));
+      std::memset(plan.flux.data(), fill, plan.flux.size() * sizeof(fdtd::NtffFluxTerm));
+      for (std::uint32_t i = 0; i < 2; ++i) {
+        auto& el = plan.elements[i];
+        el.type = i ? 'M' : 'J';
+        el.axis = static_cast<int>(i);
+        el.pos = {1e-3 * i, 2e-3, 3e-3};
+        el.weight = 1e-6;
+        el.sign = 1;
+        el.chanA = i;
+        el.chanB = UINT32_MAX;
+        auto& f = plan.flux[i];
+        f.sign = -1;
+        f.weight = 2e-6;
+        f.chanE = 0;
+        f.chanHa = 1;
+        f.chanHb = 1;
+      }
+      return plan;
+    };
+    // records one sample of `plan` into a new folder named `tag`; returns the file's bytes
+    auto record = [&](const char* tag, const fdtd::NtffPlan& plan) {
+      const fs::path file = scratch(tag) / "fields" / "ntff_time.f16";
+      {
+        app::FarRecorder rec(file, plan, 10);
+        rec.sample(e, 10);
+        sim::RunResult r;
+        r.dt = 1e-12;
+        rec.finish(r, 50);
+      }
+      std::ifstream in(file, std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    WHEN("each is recorded") {
+      const std::string a = record("padAB", planWith(0xAB)), b = record("padCD", planWith(0xCD));
+      THEN("the two files are identical") {
+        REQUIRE(!a.empty());
+        REQUIRE(a == b);
+      }
     }
   }
 }

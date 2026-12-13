@@ -13,6 +13,8 @@ namespace {
 class CpuEngine : public Engine {
 public:
   explicit CpuEngine(fdtd::Solver<float>& s) : s_(s) {
+    s_.materialize(); // the solver allocates its fields and CPML arrays lazily; the CPU run needs them all
+                      // now
     for (const fdtd::LumpedPort& p : s.ports()) {
       const std::array<std::size_t, 3> idx{p.i, p.j, p.k};
       dl_.push_back(s.grid().cellSize(p.component, idx[p.component]));

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 
 #include "app/run_archive.hpp"
@@ -29,8 +30,34 @@ void putPlan(core::ByteWriter& w, const fdtd::NtffPlan& p) {
   w.put<std::uint32_t>(sizeof(fdtd::NtffFluxTerm));
   w.put(p.centre);
   w.putArray(p.channels);
-  w.putArray(p.elements);
-  w.putArray(p.flux);
+  // Copied member by member into zeroed structs: the padding bytes of the plan's own structs are unset, and
+  // written as they lay they made two runs of one binary write different files (found 2026-12-13).
+  std::vector<fdtd::NtffElement> elements(p.elements.size());
+  std::memset(elements.data(), 0, elements.size() * sizeof(fdtd::NtffElement));
+  for (std::size_t i = 0; i < elements.size(); ++i) {
+    const fdtd::NtffElement& e = p.elements[i];
+    fdtd::NtffElement& z = elements[i];
+    z.type = e.type;
+    z.axis = e.axis;
+    z.pos = e.pos;
+    z.weight = e.weight;
+    z.sign = e.sign;
+    z.chanA = e.chanA;
+    z.chanB = e.chanB;
+  }
+  w.putArray(elements);
+  std::vector<fdtd::NtffFluxTerm> flux(p.flux.size());
+  std::memset(flux.data(), 0, flux.size() * sizeof(fdtd::NtffFluxTerm));
+  for (std::size_t i = 0; i < flux.size(); ++i) {
+    const fdtd::NtffFluxTerm& f = p.flux[i];
+    fdtd::NtffFluxTerm& z = flux[i];
+    z.sign = f.sign;
+    z.weight = f.weight;
+    z.chanE = f.chanE;
+    z.chanHa = f.chanHa;
+    z.chanHb = f.chanHb;
+  }
+  w.putArray(flux);
 }
 
 // Reads what putPlan wrote. Throws if a build with other structure sizes wrote it (another compiler or

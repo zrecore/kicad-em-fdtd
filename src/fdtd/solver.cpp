@@ -38,10 +38,7 @@ void forEdgeCells(const Grid& g, Axis axis, std::size_t i, std::size_t j, std::s
 template <class T>
 Solver<T>::Solver(const Grid& grid, double courant, double dtOverride)
     : grid_(grid), dt_(dtOverride > 0 ? dtOverride : courant * maxStableDt(grid)) {
-  for (int a = 0; a < 3; ++a) {
-    e_[a].assign(grid_.nodeCount(), T(0));
-    h_[a].assign(grid_.nodeCount(), T(0));
-  }
+  // e_ and h_ come with their first use (ensureFields)
   for (Axis a : {X, Y, Z}) {
     invCell_[a].resize(grid_.cells(a));
     invDual_[a].resize(grid_.nodes(a));
@@ -55,6 +52,7 @@ Solver<T>::Solver(const Grid& grid, double courant, double dtOverride)
 
 template <class T>
 void Solver<T>::setMaterials(std::vector<Material> table, std::vector<std::uint8_t> cellMaterial) {
+  requireCoefficients();
   if (cellMaterial.size() != grid_.cellCount())
     throw std::invalid_argument("one material id per cell");
   for (auto id : cellMaterial)
@@ -66,6 +64,7 @@ void Solver<T>::setMaterials(std::vector<Material> table, std::vector<std::uint8
 }
 
 template <class T> void Solver<T>::forcePecEdges(std::vector<PecEdge> edges) {
+  requireCoefficients();
   for (const PecEdge& e : edges)
     if (e.node >= grid_.nodeCount())
       throw std::invalid_argument("PEC edge outside the grid");
@@ -86,6 +85,7 @@ template <class T> double Solver<T>::portArea(const LumpedPort& p) const {
 }
 
 template <class T> void Solver<T>::addLumpedPort(LumpedPort p) {
+  requireCoefficients();
   checkInteriorSample(p.component, p.i, p.j, p.k);
   if (!(p.resistance > 0))
     throw std::invalid_argument("port resistance must be positive");
@@ -192,13 +192,71 @@ template <class T> void Solver<T>::enableCpml(const CpmlSpec& spec) {
     fill(bH_[a], aH_[a], n, [&](std::size_t i) { return 0.5 * (grid_.edge(a, i) + grid_.edge(a, i + 1)); });
     fill(bE_[a], aE_[a], n + 1, [&](std::size_t i) { return grid_.edge(a, i); });
   }
-  for (auto& p : psi_)
-    p.assign(grid_.nodeCount(), T(0));
-  cpml_ = true;
+  cpml_ = true; // the psi arrays come with the first step or restore (ensurePsi)
   cpmlCells_ = spec.cells;
 }
 
+template <class T> void Solver<T>::ensureFields() const {
+  if (!e_[0].empty())
+    return;
+  for (int a = 0; a < 3; ++a) {
+    e_[a].assign(grid_.nodeCount(), T(0));
+    h_[a].assign(grid_.nodeCount(), T(0));
+  }
+}
+
+template <class T> void Solver<T>::ensurePsi() const {
+  if (!cpml_ || !psi_[0].empty())
+    return;
+  for (auto& p : psi_)
+    p.assign(grid_.nodeCount(), T(0));
+}
+
+template <class T> void Solver<T>::releaseCoefficients() {
+  for (auto* group : {&ca_, &cb_})
+    for (auto& v : *group)
+      std::vector<T>().swap(v);
+  std::vector<std::uint8_t>().swap(cellMaterial_);
+  std::vector<PecEdge>().swap(pecEdges_);
+  std::unordered_set<std::uint64_t>().swap(pecKeys_);
+  coefficientsReleased_ = true;
+}
+
+template <class T> void Solver<T>::releaseHostState() {
+  // swap with empty vectors: clear() keeps the capacity
+  for (auto* group : {&e_, &h_, &ca_, &cb_})
+    for (auto& v : *group)
+      std::vector<T>().swap(v);
+  for (auto& v : psi_)
+    std::vector<T>().swap(v);
+  std::vector<std::uint8_t>().swap(cellMaterial_);
+  std::vector<PecEdge>().swap(pecEdges_);
+  std::unordered_set<std::uint64_t>().swap(pecKeys_);
+  std::vector<T>().swap(portEOld_);
+  released_ = true;
+}
+
+template <class T> std::size_t Solver<T>::hostBytes() const {
+  std::size_t n = 0;
+  auto add = [&n](const auto& v) { n += v.capacity() * sizeof(v[0]); };
+  using Group = std::array<std::vector<T>, 3>;
+  for (const Group* group : std::initializer_list<const Group*>{&e_, &h_, &ca_, &cb_, &invCell_, &invDual_,
+                                                                &bH_, &aH_, &bE_, &aE_})
+    for (const auto& v : *group)
+      add(v);
+  for (const auto& v : psi_)
+    add(v);
+  add(cellMaterial_);
+  add(pecEdges_);
+  add(portEOld_);
+  n += pecKeys_.size() * sizeof(std::uint64_t);
+  return n;
+}
+
 template <class T> void Solver<T>::step() {
+  requireCoefficients();
+  ensureFields();
+  ensurePsi();
   const Grid& g = grid_;
   const std::size_t nx = g.cells(X), ny = g.cells(Y), nz = g.cells(Z);
   const T mu = static_cast<T>(dt_ / kMu0);
@@ -395,6 +453,8 @@ template <class T> void Solver<T>::applyCpmlE() {
 }
 
 template <class T> double Solver<T>::energy() const {
+  requireStorage();
+  ensureFields();
   // Each sample is weighted by the volume of the cell it belongs to (clamped at the far walls): an
   // approximation, adequate for bounded-versus-diverging checks.
   const Grid& g = grid_;
@@ -415,6 +475,8 @@ template <class T> double Solver<T>::energy() const {
 }
 
 template <class T> std::span<const T> Solver<T>::field(Kind kind, Axis component) const {
+  requireStorage();
+  ensureFields();
   return kind == Kind::E ? std::span<const T>(e_[component]) : std::span<const T>(h_[component]);
 }
 
@@ -424,6 +486,9 @@ constexpr std::uint32_t kStateVersion = 1;
 } // namespace
 
 template <class T> void Solver<T>::saveState(core::ByteWriter& w) const {
+  requireStorage();
+  ensureFields(); // zeros if never stepped: the format always holds them full size
+  ensurePsi();
   w.put(kStateTag);
   w.put(kStateVersion);
   w.put<std::uint32_t>(sizeof(T));
@@ -445,6 +510,9 @@ template <class T> void Solver<T>::saveState(core::ByteWriter& w) const {
 }
 
 template <class T> void Solver<T>::restoreState(core::ByteReader& r) {
+  requireStorage();
+  ensureFields(); // the checkpoint holds them full size
+  ensurePsi();
   if (r.get<std::uint32_t>() != kStateTag || r.get<std::uint32_t>() != kStateVersion)
     throw std::runtime_error("the checkpoint's solver state has another format");
   if (r.get<std::uint32_t>() != sizeof(T))

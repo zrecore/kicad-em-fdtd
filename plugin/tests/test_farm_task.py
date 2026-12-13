@@ -201,10 +201,12 @@ def _worker(tmp, **kw):
     return Worker({}, "", 0, STUB, tmp / "w", [], no_lock=True, **kw)
 
 
+# Recorded from the code before task jobs existed (2026-12-05); "host" (the RAM available, for the host-memory
+# rule) added 2026-12-13: a coordinator ignores fields it does not know.
 HELLO_KEYS = {
     "type", "protocol", "name", "devices", "solver_version", "data_hash", "watchdog_s", "limits",
-    "agent_rev", "agent_dirty", "features", "checkpoints",
-}  # recorded from the code before task jobs existed (2026-12-05)  # fmt: skip
+    "agent_rev", "agent_dirty", "features", "checkpoints", "host",
+}  # fmt: skip
 
 
 @then("a worker's hello says nothing about task jobs unless they are on")
