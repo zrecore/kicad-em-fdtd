@@ -7,6 +7,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "core/bytes.hpp"
 
@@ -24,6 +25,12 @@ constexpr std::uint32_t kFormat = 1;
 constexpr std::uint32_t kMeta = 0x4154454D; // "META"
 constexpr std::uint32_t kHost = 0x54534F48; // "HOST"
 constexpr std::uint32_t kEngn = 0x4E474E45; // "ENGN"
+// A streamed section is copied through a buffer of this size before the checksum and the write read it: the
+// engine hands over mapped staging memory, which on a discrete GPU can be write-combined (uncached), and the
+// byte-wise checksum read it at about 10 MB/s there (6 GB in 606 s on the PC, against 30.5 s when one memcpy
+// copied it out first; out/ckpt-stream-20261213/RESULT.md). One sequential memcpy reads such memory at full
+// speed, and 4 MiB keeps the copy small next to a state of gigabytes.
+constexpr std::size_t kStreamChunk = std::size_t{4} * 1024 * 1024;
 
 std::array<std::uint32_t, 256> makeCrcTable() {
   std::array<std::uint32_t, 256> t{};
@@ -376,9 +383,16 @@ std::uint64_t Store::save(const Identity& id, const sim::Checkpoint& state) {
       const std::uint64_t at = f.offset();
       f.write(sectionHeader(kEngn, 0, 0));
       std::uint32_t crc = 0;
+      std::vector<std::uint8_t> chunk(kStreamChunk);
       core::ByteWriter w([&](std::span<const std::uint8_t> b) {
-        crc = crc32cExtend(crc, b);
-        f.write(b);
+        while (!b.empty()) {
+          const std::size_t n = std::min(b.size(), chunk.size());
+          std::memcpy(chunk.data(), b.data(), n);
+          const std::span<const std::uint8_t> piece(chunk.data(), n);
+          crc = crc32cExtend(crc, piece);
+          f.write(piece);
+          b = b.subspan(n);
+        }
       });
       state.writeEngine(w);
       engineBytes = w.size();

@@ -123,6 +123,24 @@ SCENARIO("A checkpoint streamed from the engine is the same file as one written 
       REQUIRE(fromStream.load(identity()).state.engine == state(320).engine);
     }
   }
+  GIVEN("an engine section of 9 MiB plus 123 bytes handed over as one run, larger than the 4 MiB copy buffer "
+        "the save streams through") {
+    sim::Checkpoint big = state(320);
+    big.engine.resize((std::size_t{9} << 20) + 123);
+    for (std::size_t i = 0; i < big.engine.size(); ++i)
+      big.engine[i] = static_cast<std::uint8_t>((i * 2654435761u) >> 13);
+    sim::Checkpoint big2 = big;
+    auto bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(big2.engine));
+    big2.engine.clear();
+    big2.writeEngine = [bytes](core::ByteWriter& w) { w.putRaw(*bytes); };
+    Store fromBytes(scratch("big-bytes")), fromStream(scratch("big-stream"));
+    fromBytes.save(identity(), big);
+    fromStream.save(identity(), big2);
+    THEN("the file is the same byte for byte as one written from the bytes, and loads back to them") {
+      REQUIRE(fileBytes(fromStream.path('a')) == fileBytes(fromBytes.path('a')));
+      REQUIRE(fromStream.load(identity()).state.engine == big.engine);
+    }
+  }
   GIVEN("a store with a checkpoint at step 100 and a streamed save that fails part way") {
     Store store(scratch("stream-fails"));
     store.save(identity(), state(100));

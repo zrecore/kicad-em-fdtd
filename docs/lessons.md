@@ -315,3 +315,19 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     `PYTHON` (`tests/CMakeLists.txt`, `fdtd_sh_test`; disabled, not failed, without them), so a PC build configured
     with `-DPython3_EXECUTABLE` runs them; `scripts/package_farm_agent.sh` is checked only by hand on the PC, and the
     list of faults is a written rule.
+
+47. **A memory fix proved on the Mac made checkpoints 20 times slower on the PC (2026-12-13).** Streaming a
+    checkpoint to the file (17a3fee) cut its host memory as predicted, and the Mac, with the separate-GPU path
+    forced, showed the same write time as before (1.1 GB in 4.4 s against 4.3 s). On the PC's RTX the same code
+    wrote 6.07 GB in 606 s instead of 30.5 s, stalling the run for ten minutes: the checksum now read the mapped
+    staging buffer byte by byte, and on NVIDIA the first host-visible coherent memory type, the one the staging
+    buffer gets, is write-combined and uncached for the CPU (about 10 MB/s read that way); before, one `memcpy`
+    copied it into ordinary memory first. Forcing the staged path on the Mac changes which buffers exist, not what
+    kind of memory they are: Apple's host-visible memory is always cached. The slowdown was caught only because the
+    job's log prints each checkpoint's write time. *Rule:* the separate-GPU path forced on the Mac is
+    not evidence for a discrete GPU's host-side speed or memory: a change to how host code reads or writes mapped
+    GPU memory is timed on the PC before it is called done, and host code never runs a byte-wise loop over mapped
+    memory (copy it out in blocks first). *Enforced:* partly. The checkpoint save copies through a 4 MiB buffer
+    (`src/app/checkpoint.cpp`, `kStreamChunk`; `tests/cpu/checkpoint_file_test.cpp` checks the file is unchanged
+    across chunk boundaries, not the speed), and a PC build request now asks for the checkpoint write rate of a
+    GPU run (`checkpoint: step N written (MB, s)`); the speed itself has no automatic check.
