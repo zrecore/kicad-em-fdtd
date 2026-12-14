@@ -4,8 +4,12 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <memory>
+#include <stdexcept>
 
 #include "app/checkpoint.hpp"
+#include "core/bytes.hpp"
 
 namespace fs = std::filesystem;
 using Catch::Matchers::ContainsSubstring;
@@ -44,6 +48,28 @@ sim::Checkpoint state(std::size_t steps) {
   return cp;
 }
 
+// The same state as state(steps), but with the engine section given as a writer that streams it, as a running
+// simulation hands it over (sim::Checkpoint::writeEngine): byte by byte for the first half, then as one raw
+// run.
+sim::Checkpoint streamed(std::size_t steps) {
+  sim::Checkpoint cp = state(steps);
+  auto bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(cp.engine));
+  cp.engine.clear();
+  cp.writeEngine = [bytes](core::ByteWriter& w) {
+    const std::size_t half = bytes->size() / 2;
+    for (std::size_t i = 0; i < half; ++i)
+      w.put((*bytes)[i]);
+    w.putRaw(std::span<const std::uint8_t>(*bytes).subspan(half));
+  };
+  return cp;
+}
+
+// The whole file, for byte-for-byte comparisons.
+std::vector<char> fileBytes(const fs::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
 void flipByte(const fs::path& file, std::streamoff at) {
   std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
   f.seekg(at);
@@ -78,6 +104,38 @@ SCENARIO("A saved checkpoint comes back exactly", "[checkpoint]") {
         REQUIRE(got.state.engine == state(320).engine);
         REQUIRE(got.identity.runDir == "/results/run-1");
       }
+    }
+  }
+}
+
+SCENARIO("A checkpoint streamed from the engine is the same file as one written from its bytes",
+         "[checkpoint]") {
+  GIVEN("the same state saved once from bytes and once through a streaming writer") {
+    Store fromBytes(scratch("bytes")), fromStream(scratch("stream"));
+    const std::uint64_t a = fromBytes.save(identity(), state(320));
+    const std::uint64_t b = fromStream.save(identity(), streamed(320));
+    THEN("the two files are identical byte for byte, and both saves count the same state bytes") {
+      REQUIRE(fileBytes(fromStream.path('a')) == fileBytes(fromBytes.path('a')));
+      REQUIRE(a == 2000);
+      REQUIRE(b == a);
+    }
+    AND_THEN("the streamed file loads back to the same engine bytes") {
+      REQUIRE(fromStream.load(identity()).state.engine == state(320).engine);
+    }
+  }
+  GIVEN("a store with a checkpoint at step 100 and a streamed save that fails part way") {
+    Store store(scratch("stream-fails"));
+    store.save(identity(), state(100));
+    sim::Checkpoint broken = state(200);
+    broken.engine.clear();
+    broken.writeEngine = [](core::ByteWriter& w) {
+      w.put<std::uint64_t>(42);
+      throw std::runtime_error("checkpoints do not cover phasor lists (animation views)");
+    };
+    THEN("the save throws the engine's reason, no temporary file is left and step 100 still loads") {
+      REQUIRE_THROWS_WITH(store.save(identity(), broken), ContainsSubstring("phasor lists"));
+      REQUIRE_FALSE(fs::exists(store.dir() / "ckpt.tmp"));
+      REQUIRE(Store(store.dir()).load(identity()).state.steps == 100);
     }
   }
 }
@@ -193,6 +251,38 @@ SCENARIO("A fresh run clears the files of an earlier one", "[checkpoint]") {
         REQUIRE_FALSE(fs::exists(store.path('b')));
         REQUIRE_FALSE(fs::exists(store.dir() / "stop"));
       }
+    }
+  }
+}
+
+SCENARIO("A byte writer with a sink hands over the bytes an in-memory writer would keep", "[checkpoint]") {
+  GIVEN("the same values written to an in-memory writer and to one with a sink") {
+    const std::vector<float> field{1.5f, -2.0f, 3.25f};
+    core::ByteWriter memory;
+    std::vector<std::uint8_t> sunk;
+    core::ByteWriter sink(
+        [&](std::span<const std::uint8_t> b) { sunk.insert(sunk.end(), b.begin(), b.end()); });
+    for (core::ByteWriter* w : {&memory, &sink}) {
+      w->put<std::uint32_t>(7);
+      w->putArray(field);
+    }
+    THEN("the sink got exactly the in-memory bytes, the streaming writer kept none, and both count them") {
+      REQUIRE(sunk == memory.bytes());
+      REQUIRE(sink.bytes().empty());
+      REQUIRE(sink.size() == memory.bytes().size());
+      REQUIRE(memory.size() == 4 + 8 + 3 * sizeof(float));
+    }
+    AND_THEN("a reader fills a span in place from them, and refuses a span of another length") {
+      core::ByteReader r(memory.bytes());
+      REQUIRE(r.get<std::uint32_t>() == 7);
+      std::vector<float> into(3);
+      r.getArrayInto(std::span<float>(into));
+      REQUIRE(into == field);
+      REQUIRE(r.atEnd());
+      core::ByteReader again(memory.bytes());
+      again.get<std::uint32_t>();
+      std::vector<float> wrong(2);
+      REQUIRE_THROWS_WITH(again.getArrayInto(std::span<float>(wrong)), ContainsSubstring("different size"));
     }
   }
 }

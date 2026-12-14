@@ -5,6 +5,10 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (checkpoints streamed to the file, 2026-12-13)
+- A checkpoint goes from the engine straight to the file instead of being built in memory first, and a resume reads it once and frees it when the engine has it. On the Mac (41 M nodes, separate-GPU path forced) a run writing checkpoints peaked at 1.82 GB instead of 4.09 GB (the same as without checkpoints) and a resume at 2.93 GB instead of 5.13 GB; on the PC the largest job's checkpoint had added 11.3 GiB. The file format is unchanged and results are bit-identical; `estimate.host_bytes.checkpoint_*` is now the resume's figure, so the farm reserves about half as much for a job that can pause.
+- `--checkpoint-every` counts from the first step, not from the start of the setup: a long setup no longer triggers a checkpoint at step 16 that a resume would not use.
+
 ### Changed (much less host memory for a GPU run; the run states its memory, 2026-12-13)
 - A GPU run no longer keeps the CPU solver's arrays: the fields and CPML arrays are allocated on first use, and the GPU setup frees the coefficients once it has packed them. On the Mac a 41 M-node run went from 5.73 GB to 1.65 GB of host memory at its peak, at the same speed and with bit-identical results (`scripts/bit_identical.sh`, new: compares two solver builds byte for byte).
 - Every run's summary and `--json` state the process's host memory peak; the dry run states the host memory a run needs per backend (`estimate.host_bytes`), and a headless run warns when that is more than the computer has available.

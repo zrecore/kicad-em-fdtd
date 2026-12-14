@@ -36,7 +36,7 @@ SCENARIO("A GPU run that is checkpointed and resumed equals one left alone, bit 
     Fields whole;
     opt.onFinish = [&](sim::Engine& e) { whole = grabFields(e); };
     opt.checkpointDue = [](std::size_t steps) { return steps == 320; };
-    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp; };
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
     const auto base = sim::runOnePort(model, opt, factory);
     REQUIRE(base.steps == 640);
     REQUIRE(saved.steps == 320);

@@ -345,7 +345,7 @@ SCENARIO("A run resumed from any point ends as the uninterrupted one does, also 
     sim::Checkpoint saved;
     auto first = base;
     first.checkpointDue = [&](std::size_t n) { return n == cut; };
-    first.onCheckpoint = [&](const sim::Checkpoint& c) { saved = c; };
+    first.onCheckpoint = [&](const sim::Checkpoint& c) { saved = c.inMemory(); };
     first.shouldStop = [&] { return saved.steps != 0; };
     play(first, signal);
     REQUIRE(saved.steps == cut);

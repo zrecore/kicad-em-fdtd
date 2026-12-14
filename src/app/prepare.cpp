@@ -273,9 +273,14 @@ Estimate estimate(const Prepared& p, bool gpu, double deviceBytes) {
   // process's commit (measured on the PC), so they still count once there.
   e.hostGpuUnifiedBytes = std::max(nodes * (24.0 + 4.0) + 2 * cellIds, e.memoryBytes + cellIds);
   e.hostGpuDiscreteBytes = std::max(nodes * (24.0 + 8.0) + 2 * cellIds, e.memoryBytes + cellIds);
-  // Two copies of the serialized state (the writer's bytes, then the file's): fields and CPML, no materials.
-  e.hostCheckpointCpuBytes = 2 * nodes * (24.0 + (p.plan.pmlCells ? 48.0 : 0.0));
-  e.hostCheckpointGpuBytes = 2 * (e.memoryBytes - 4.0 * nodes);
+  // A checkpoint is streamed to the file (app::checkpoint::Store::save): writing one costs a GPU run one
+  // staged buffer and a CPU run nothing. Resuming reads the file's state (fields and CPML, no materials) into
+  // memory once and frees it when the engine has it, the GPU restoring through one staged buffer at a time:
+  // that is the larger term. Before streaming the state was held twice (2 x the state: 11.3 GiB measured for
+  // 239 M cells on the PC, out/host-mem-20261213/RESULT.md).
+  const double gpuState = e.memoryBytes - 4.0 * nodes, cpmlBuffer = e.memoryBytes - 28.0 * nodes;
+  e.hostCheckpointCpuBytes = nodes * (24.0 + (p.plan.pmlCells ? 48.0 : 0.0));
+  e.hostCheckpointGpuBytes = gpuState + std::max(4.0 * nodes, cpmlBuffer);
   // as runOnePort has them: an excitation that would start below 0 Hz starts where the sweep does
   const double exMin = p.options.excitationMinHz > 0 ? p.options.excitationMinHz : p.options.fMinHz;
   const double exMax = p.options.excitationMaxHz > 0 ? p.options.excitationMaxHz : p.options.fMaxHz;

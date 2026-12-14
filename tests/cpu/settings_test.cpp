@@ -299,7 +299,8 @@ SCENARIO("A board is prepared and estimated from the settings alone") {
       REQUIRE(app::estimate(p, true, 1e5).exceedsMemory);
     }
     THEN("the host memory estimate matches what a CPU solver built from the model allocates, within 2 "
-         "percent, and a GPU run needs about the device memory once, unified or discrete") {
+         "percent, a GPU run needs about the device memory once, unified or discrete, and a resume the state "
+         "once") {
       const auto e = app::estimate(p, true, 16e9);
       auto solver = sim::buildSolver(p.model, p.options, sim::excitationPulse(p.options));
       solver.materialize();
@@ -312,9 +313,14 @@ SCENARIO("A board is prepared and estimated from the settings alone") {
       REQUIRE(app::hostBytesFor(e, false, false) == e.hostCpuBytes);
       REQUIRE(app::hostBytesFor(e, true, true) == e.hostGpuUnifiedBytes);
       REQUIRE(app::hostBytesFor(e, true, false) == e.hostGpuDiscreteBytes);
-      // a checkpoint holds the state twice for a moment: fields (and CPML) but no materials
-      REQUIRE(e.hostCheckpointGpuBytes > 1.5 * e.memoryBytes);
-      REQUIRE(e.hostCheckpointGpuBytes < 2 * e.memoryBytes);
+      // a resume holds the state once (fields and CPML, no materials): the CPU figure is what the solver
+      // serializes, within 2 %; the GPU's adds one staged buffer, so it is about the device memory
+      core::ByteWriter counter([](std::span<const std::uint8_t>) {});
+      solver.saveState(counter);
+      REQUIRE(e.hostCheckpointCpuBytes == Approx(static_cast<double>(counter.size())).epsilon(0.02));
+      const double nodes = static_cast<double>(p.model.grid.nodeCount());
+      REQUIRE(e.hostCheckpointGpuBytes >= e.memoryBytes - 4.0 * nodes);
+      REQUIRE(e.hostCheckpointGpuBytes < 1.3 * e.memoryBytes);
       REQUIRE(app::hostBytesFor(e, true, false, true) == e.hostGpuDiscreteBytes + e.hostCheckpointGpuBytes);
       REQUIRE(app::hostBytesFor(e, false, false, true) == e.hostCpuBytes + e.hostCheckpointCpuBytes);
     }

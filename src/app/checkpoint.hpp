@@ -54,8 +54,11 @@ public:
   std::filesystem::path path(char generation) const;
   // Deletes both generations (a fresh run starts without the files of an earlier one).
   void clear() const;
-  // Writes the other generation than the newest one, atomically. Throws Error if the disk refuses.
-  void save(const Identity& identity, const sim::Checkpoint& state);
+  // Writes the other generation than the newest one, atomically; an engine section given as a writer
+  // (sim::Checkpoint::writeEngine) is streamed to the file. Returns the state's bytes (host and engine
+  // sections). Throws Error if the disk refuses; an exception from the writer passes through, with no file
+  // left.
+  std::uint64_t save(const Identity& identity, const sim::Checkpoint& state);
   // The newest generation that is intact and matches `expect`. Throws Error naming why each generation was
   // not usable (damaged, written by another version, for another device, for other inputs, missing).
   Loaded load(const Identity& expect);

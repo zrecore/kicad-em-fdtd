@@ -20,7 +20,7 @@ SCENARIO("A run that is checkpointed and resumed gives the same numbers as one l
       ezWhole.assign(f.begin(), f.end());
     };
     opt.checkpointDue = [](std::size_t steps) { return steps == 320; };
-    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp; };
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
     const auto whole = sim::runOnePort(model, opt, sim::makeCpuEngine);
     REQUIRE(whole.steps == 640);
     REQUIRE(saved.steps == 320);
@@ -33,7 +33,20 @@ SCENARIO("A run that is checkpointed and resumed gives the same numbers as one l
         ezResumed.assign(f.begin(), f.end());
       };
       again.resume = &saved;
+      int resumedCalls = 0;
+      std::size_t engineBytesAtCall = 0;
+      again.onResumed = [&] { // the caller may free the checkpoint's bytes here: the engine has them
+        ++resumedCalls;
+        engineBytesAtCall = saved.engine.size();
+        std::vector<std::uint8_t>().swap(
+            saved.engine); // as the app does: the rest of the run must not need them
+      };
       const auto resumed = sim::runOnePort(model, again, sim::makeCpuEngine);
+      THEN("onResumed was called once, after the restore and while the bytes still existed, and freeing them "
+           "there is safe") {
+        REQUIRE(resumedCalls == 1);
+        REQUIRE(engineBytesAtCall > 0);
+      }
       THEN("the steps, port voltage, source, every strip and Ez are identical, not merely close") {
         REQUIRE(resumed.steps == whole.steps);
         REQUIRE(resumed.resumedFromStep == 320);
@@ -63,7 +76,7 @@ SCENARIO("A pause request writes a checkpoint and ends the run without a result"
     opt.onFinish = [&](sim::Engine&) { finished = true; };
     opt.pauseRequested = [&] { return saved.steps == 0; }; // true until the first checkpoint exists
     opt.checkpointDue = [](std::size_t) { return false; };
-    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp; };
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
     opt.shouldStop = [] { return false; };
     WHEN("it runs") {
       const auto paused = sim::runOnePort(model, opt, sim::makeCpuEngine);
@@ -85,7 +98,7 @@ SCENARIO("A checkpoint that does not fit the run is refused with a reason", "[ch
     opt.maxSteps = 64;
     sim::Checkpoint saved;
     opt.checkpointDue = [](std::size_t steps) { return steps == 32; };
-    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp; };
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
     sim::runOnePort(model, opt, sim::makeCpuEngine);
     REQUIRE(saved.steps == 32);
     WHEN("the options differ (no CPML layers)") {

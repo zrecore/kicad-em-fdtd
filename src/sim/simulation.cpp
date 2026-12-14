@@ -126,6 +126,20 @@ void restoreHost(core::ByteReader& rd, const HostState& h, std::size_t chunk) {
 
 } // namespace
 
+Checkpoint Checkpoint::inMemory() const {
+  Checkpoint copy;
+  copy.steps = steps;
+  copy.host = host;
+  if (writeEngine) {
+    core::ByteWriter w;
+    writeEngine(w);
+    copy.engine = std::move(w.bytes());
+  } else {
+    copy.engine = engine;
+  }
+  return copy;
+}
+
 std::unique_ptr<Engine> makeCpuEngine(fdtd::Solver<float>& solver) {
   return std::make_unique<CpuEngine>(solver);
 }
@@ -204,6 +218,8 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
       if (engine->edgeVoltage(i).size() != r.steps)
         throw std::runtime_error("the checkpoint's port histories do not match its step count");
     r.resumedFromStep = r.steps;
+    if (opt.onResumed)
+      opt.onResumed();
   }
   const double expectedSteps = expectedSeconds(8.0 * tau, 0.5 * (exMin + exMax), opt.decay, span) / r.dt;
   bool ended = false;    // by itself
@@ -260,11 +276,10 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
       if (pause || (opt.checkpointDue && opt.checkpointDue(r.steps))) {
         Checkpoint cp;
         cp.steps = r.steps;
-        core::ByteWriter hw, ew;
+        core::ByteWriter hw;
         saveHost(hw, host);
-        engine->saveState(ew);
         cp.host = std::move(hw.bytes());
-        cp.engine = std::move(ew.bytes());
+        cp.writeEngine = [&](core::ByteWriter& w) { engine->saveState(w); }; // streamed by the store
         opt.onCheckpoint(cp);
         if (pause) {
           r.paused = true;

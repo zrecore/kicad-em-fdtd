@@ -321,17 +321,15 @@ void GpuSolver::restoreState(core::ByteReader& r) {
   if (r.get<std::uint64_t>() != buffers_[9]->size() / sizeof(float))
     throw std::runtime_error("the checkpoint was written with another number of CPML layers");
   const std::uint64_t steps = r.get<std::uint64_t>();
-  std::vector<float> tmp;
+  // Straight from the checkpoint's bytes into each staging copy, one buffer at a time (no temporary array).
   for (int i = 0; i < 6; ++i) {
-    r.getArray(tmp, nodeCount_);
     buffers_[i]->ensureStaging();
-    std::copy(tmp.begin(), tmp.end(), buffers_[i]->as<float>().begin());
+    r.getArrayInto(buffers_[i]->as<float>().first(nodeCount_));
     buffers_[i]->upload();
     buffers_[i]->releaseStaging();
   }
-  r.getArray(tmp, buffers_[9]->size() / sizeof(float));
   buffers_[9]->ensureStaging();
-  std::copy(tmp.begin(), tmp.end(), buffers_[9]->as<float>().begin());
+  r.getArrayInto(buffers_[9]->as<float>());
   buffers_[9]->upload();
   buffers_[9]->releaseStaging();
   auto words = buffers_[10]->as<float>();

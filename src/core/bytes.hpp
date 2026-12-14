@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -12,26 +13,45 @@
 
 namespace core {
 
+// Writes values into memory, or, given a sink, hands each run of bytes to it in order and keeps none: a
+// checkpoint then goes from the engine's buffers to the file without a full copy in memory (that copy and the
+// vector's regrowth cost 2 x the state at the peak on the PC: out/host-mem-20261213/RESULT.md, r4n).
 class ByteWriter {
 public:
+  using Sink = std::function<void(std::span<const std::uint8_t>)>;
+  ByteWriter() = default;
+  explicit ByteWriter(Sink sink) : sink_(std::move(sink)) {}
   template <class T> void put(const T& v) {
     static_assert(std::is_trivially_copyable_v<T>);
-    const auto* p = reinterpret_cast<const std::uint8_t*>(&v);
-    bytes_.insert(bytes_.end(), p, p + sizeof(T));
+    append({reinterpret_cast<const std::uint8_t*>(&v), sizeof(T)});
   }
   // An element count (64 bit) followed by the elements.
   template <class T> void putArray(std::span<const T> a) {
     static_assert(std::is_trivially_copyable_v<T>);
     put<std::uint64_t>(a.size());
-    const auto* p = reinterpret_cast<const std::uint8_t*>(a.data());
-    bytes_.insert(bytes_.end(), p, p + a.size_bytes());
+    append({reinterpret_cast<const std::uint8_t*>(a.data()), a.size_bytes()});
   }
   template <class T> void putArray(const std::vector<T>& a) { putArray<T>(std::span<const T>(a)); }
+  // Bytes as they are, with no count.
+  void putRaw(std::span<const std::uint8_t> b) { append(b); }
+  // The bytes kept (always empty with a sink).
   std::vector<std::uint8_t>& bytes() { return bytes_; }
   const std::vector<std::uint8_t>& bytes() const { return bytes_; }
+  // How many bytes were written, kept or handed to the sink.
+  std::uint64_t size() const { return written_; }
 
 private:
+  // Keeps `b` or hands it to the sink.
+  void append(std::span<const std::uint8_t> b) {
+    written_ += b.size();
+    if (sink_)
+      sink_(b);
+    else
+      bytes_.insert(bytes_.end(), b.begin(), b.end());
+  }
+  Sink sink_;
   std::vector<std::uint8_t> bytes_;
+  std::uint64_t written_ = 0;
 };
 
 class ByteReader {
@@ -56,6 +76,17 @@ public:
     out.resize(static_cast<std::size_t>(n));
     std::memcpy(out.data(), bytes_.data() + pos_, out.size() * sizeof(T));
     pos_ += out.size() * sizeof(T);
+  }
+  // Reads an array written by putArray straight into `out`, whose length is the only acceptable one (no
+  // temporary copy: a GPU restore fills its staging buffer this way).
+  template <class T> void getArrayInto(std::span<T> out) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    if (get<std::uint64_t>() != out.size())
+      throw std::runtime_error("the checkpoint holds an array of a different size than this run needs");
+    need(out.size_bytes());
+    if (!out.empty())
+      std::memcpy(out.data(), bytes_.data() + pos_, out.size_bytes());
+    pos_ += out.size_bytes();
   }
   bool atEnd() const { return pos_ == bytes_.size(); }
   static constexpr std::size_t npos = static_cast<std::size_t>(-1);

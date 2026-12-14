@@ -1,9 +1,11 @@
 #include "app/checkpoint.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <optional>
 
 #include "core/bytes.hpp"
@@ -32,6 +34,16 @@ std::array<std::uint32_t, 256> makeCrcTable() {
     t[i] = c;
   }
   return t;
+}
+
+// CRC-32C continued over `bytes` from an earlier result (0 to start): crc32cExtend(crc32cExtend(0, a), b) is
+// the CRC of a followed by b, so a section streamed in pieces gets the same checksum as one in memory.
+std::uint32_t crc32cExtend(std::uint32_t crc, std::span<const std::uint8_t> bytes) {
+  static const std::array<std::uint32_t, 256> table = makeCrcTable();
+  std::uint32_t c = crc ^ 0xFFFFFFFFu;
+  for (std::uint8_t b : bytes)
+    c = table[(c ^ b) & 0xFF] ^ (c >> 8);
+  return c ^ 0xFFFFFFFFu;
 }
 
 void putString(core::ByteWriter& w, const std::string& s) {
@@ -76,95 +88,163 @@ Identity parseMeta(std::span<const std::uint8_t> bytes, std::size_t& steps) {
   return id;
 }
 
-void appendSection(std::vector<std::uint8_t>& out, std::uint32_t tag,
-                   const std::vector<std::uint8_t>& bytes) {
+// A section's header: its tag, its length in bytes and the CRC-32C of those bytes (16 bytes).
+std::vector<std::uint8_t> sectionHeader(std::uint32_t tag, std::uint64_t length, std::uint32_t crc) {
   core::ByteWriter w;
   w.put(tag);
-  w.put<std::uint64_t>(bytes.size());
-  w.put(crc32c(bytes));
-  out.insert(out.end(), w.bytes().begin(), w.bytes().end());
+  w.put(length);
+  w.put(crc);
+  return std::move(w.bytes());
+}
+
+void appendSection(std::vector<std::uint8_t>& out, std::uint32_t tag,
+                   const std::vector<std::uint8_t>& bytes) {
+  const auto h = sectionHeader(tag, bytes.size(), crc32cExtend(0, bytes));
+  out.insert(out.end(), h.begin(), h.end());
   out.insert(out.end(), bytes.begin(), bytes.end());
 }
 
-// Writes `parts` to `file` and makes sure the bytes are on the disk before the caller renames it.
-void writeDurably(const std::filesystem::path& file,
-                  const std::vector<const std::vector<std::uint8_t>*>& parts) {
-  std::FILE* f = std::fopen(file.string().c_str(), "wb");
-  if (!f)
-    throw Error("cannot write the checkpoint " + file.string());
-  bool ok = true;
-  for (const auto* p : parts)
-    ok = ok && (p->empty() || std::fwrite(p->data(), 1, p->size(), f) == p->size());
-  ok = ok && std::fflush(f) == 0;
+// Moves `f` to byte `at` (64-bit offsets: a checkpoint passes 4 GB).
+bool seekTo(std::FILE* f, std::uint64_t at) {
 #ifdef _WIN32
-  ok = ok && _commit(_fileno(f)) == 0;
+  return _fseeki64(f, static_cast<__int64>(at), SEEK_SET) == 0;
 #else
-  ok = ok && fsync(fileno(f)) == 0;
+  return fseeko(f, static_cast<off_t>(at), SEEK_SET) == 0;
 #endif
-  ok = (std::fclose(f) == 0) && ok;
-  if (!ok) {
-    std::error_code ec;
-    std::filesystem::remove(file, ec);
-    throw Error("the disk refused the checkpoint " + file.string() + " (full?)");
+}
+
+// Moves `f` to its end.
+bool seekEnd(std::FILE* f) {
+#ifdef _WIN32
+  return _fseeki64(f, 0, SEEK_END) == 0;
+#else
+  return fseeko(f, 0, SEEK_END) == 0;
+#endif
+}
+
+// A checkpoint file being written: removed again unless commit() saw every byte reach the disk, so a
+// failure (a full disk, an engine that cannot save) leaves no half file. Throws Error when the disk refuses.
+class DurableFile {
+public:
+  // Opens `file` for writing (replacing it); throws Error if it cannot.
+  explicit DurableFile(std::filesystem::path file)
+      : file_(std::move(file)), f_(std::fopen(file_.string().c_str(), "wb")) {
+    if (!f_)
+      throw Error("cannot write the checkpoint " + file_.string());
   }
-}
+  // Closes and removes a file that was not committed.
+  ~DurableFile() {
+    if (f_) {
+      std::fclose(f_);
+      std::error_code ec;
+      std::filesystem::remove(file_, ec);
+    }
+  }
+  DurableFile(const DurableFile&) = delete;
+  DurableFile& operator=(const DurableFile&) = delete;
+  // Appends `b`.
+  void write(std::span<const std::uint8_t> b) {
+    if (!b.empty() && std::fwrite(b.data(), 1, b.size(), f_) != b.size())
+      fail();
+    offset_ += b.size();
+  }
+  // Bytes written so far (where the next write lands).
+  std::uint64_t offset() const { return offset_; }
+  // Writes `b` over earlier bytes at `at` (a header whose length and checksum are known only now), then
+  // goes back to the end.
+  void overwrite(std::uint64_t at, std::span<const std::uint8_t> b) {
+    if (!seekTo(f_, at) || std::fwrite(b.data(), 1, b.size(), f_) != b.size() || !seekEnd(f_))
+      fail();
+  }
+  // Flushes, syncs and closes: the bytes are on the disk before the caller renames the file.
+  void commit() {
+    bool ok = std::fflush(f_) == 0;
+#ifdef _WIN32
+    ok = ok && _commit(_fileno(f_)) == 0;
+#else
+    ok = ok && fsync(fileno(f_)) == 0;
+#endif
+    ok = (std::fclose(f_) == 0) && ok;
+    f_ = nullptr;
+    if (!ok) {
+      std::error_code ec;
+      std::filesystem::remove(file_, ec);
+      fail();
+    }
+  }
 
-std::vector<std::uint8_t> readFile(const std::filesystem::path& file) {
-  std::ifstream in(file, std::ios::binary | std::ios::ate);
-  if (!in)
-    throw Error("is missing");
-  const std::streamsize n = in.tellg();
-  in.seekg(0);
-  std::vector<std::uint8_t> bytes(static_cast<std::size_t>(n));
-  if (n > 0)
-    in.read(reinterpret_cast<char*>(bytes.data()), n);
-  if (!in)
-    throw Error("could not be read");
-  return bytes;
-}
-
-struct Parsed {
-  Identity id;
-  sim::Checkpoint state;
+private:
+  // Throws the disk's refusal; the destructor removes the half file.
+  [[noreturn]] void fail() const {
+    throw Error("the disk refused the checkpoint " + file_.string() + " (full?)");
+  }
+  std::filesystem::path file_;
+  std::FILE* f_;
+  std::uint64_t offset_ = 0;
 };
 
-// Splits and checks a file. Throws Error("is damaged: ...") for anything that is not a whole, intact file.
-Parsed parse(const std::vector<std::uint8_t>& bytes) {
-  const std::string damaged = "is damaged: ";
-  if (bytes.size() < sizeof kMagic + 4 || std::memcmp(bytes.data(), kMagic, sizeof kMagic) != 0)
-    throw Error(damaged + "not a checkpoint file");
-  core::ByteReader r(std::span<const std::uint8_t>(bytes).subspan(sizeof kMagic));
-  try {
-    if (r.get<std::uint32_t>() != kFormat)
+// A checkpoint file read one section at a time, straight into each section's own buffer: no copy of the
+// whole file in memory (it doubled the state at a resume). Throws Error("is missing"), Error("is damaged:
+// ...") or Error("was written by another checkpoint format version").
+class SectionReader {
+public:
+  // Opens `file` and checks its magic and format version.
+  explicit SectionReader(const std::filesystem::path& file) : in_(file, std::ios::binary | std::ios::ate) {
+    if (!in_)
+      throw Error("is missing");
+    size_ = static_cast<std::uint64_t>(in_.tellg());
+    in_.seekg(0);
+    char magic[sizeof kMagic];
+    if (size_ < sizeof kMagic + 4 || !in_.read(magic, sizeof magic) ||
+        std::memcmp(magic, kMagic, sizeof kMagic) != 0)
+      damaged("not a checkpoint file");
+    if (get<std::uint32_t>() != kFormat)
       throw Error("was written by another checkpoint format version");
-    std::array<std::vector<std::uint8_t>, 3> sections;
-    const std::array<std::uint32_t, 3> tags{kMeta, kHost, kEngn};
-    std::size_t offset = sizeof kMagic + 4;
-    for (std::size_t i = 0; i < 3; ++i) {
-      core::ByteReader h(std::span<const std::uint8_t>(bytes).subspan(offset));
-      const auto tag = h.get<std::uint32_t>();
-      const auto len = h.get<std::uint64_t>();
-      const auto crc = h.get<std::uint32_t>();
-      offset += 16;
-      if (tag != tags[i])
-        throw Error(damaged + "a section is out of order");
-      if (len > bytes.size() - offset)
-        throw Error(damaged + "the file is cut short");
-      sections[i].assign(bytes.begin() + static_cast<std::ptrdiff_t>(offset),
-                         bytes.begin() + static_cast<std::ptrdiff_t>(offset + len));
-      if (crc32c(sections[i]) != crc)
-        throw Error(damaged + "a checksum does not match");
-      offset += static_cast<std::size_t>(len);
-    }
-    Parsed p;
-    p.id = parseMeta(sections[0], p.state.steps);
-    p.state.host = std::move(sections[1]);
-    p.state.engine = std::move(sections[2]);
-    return p;
+    offset_ = sizeof kMagic + 4;
+  }
+  // The next section's bytes, after checking that it is `tag`, whole and intact.
+  std::vector<std::uint8_t> next(std::uint32_t tag) {
+    if (size_ - offset_ < 16)
+      damaged("the file is cut short");
+    const auto t = get<std::uint32_t>();
+    const auto len = get<std::uint64_t>();
+    const auto crc = get<std::uint32_t>();
+    offset_ += 16;
+    if (t != tag)
+      damaged("a section is out of order");
+    if (len > size_ - offset_)
+      damaged("the file is cut short");
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(len));
+    if (len > 0 && !in_.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(len)))
+      throw Error("could not be read");
+    if (crc32cExtend(0, bytes) != crc)
+      damaged("a checksum does not match");
+    offset_ += len;
+    return bytes;
+  }
+
+private:
+  // Throws the error for a file that is not whole and intact, saying what is wrong with it.
+  [[noreturn]] static void damaged(const char* what) { throw Error(std::string("is damaged: ") + what); }
+  // A fixed-width value read from where the file is.
+  template <class T> T get() {
+    T v{};
+    if (!in_.read(reinterpret_cast<char*>(&v), sizeof v))
+      damaged("the file is cut short");
+    return v;
+  }
+  std::ifstream in_;
+  std::uint64_t size_ = 0, offset_ = 0;
+};
+
+// The identity and step count in a META section; a malformed one is a damaged file.
+Identity readMeta(const std::vector<std::uint8_t>& meta, std::size_t& steps) {
+  try {
+    return parseMeta(meta, steps);
   } catch (const Error&) {
     throw;
   } catch (const std::runtime_error&) {
-    throw Error(damaged + "the file is cut short");
+    throw Error("is damaged: the file is cut short");
   }
 }
 
@@ -189,11 +269,7 @@ std::string mismatch(const Identity& have, const Identity& want) {
 } // namespace
 
 std::uint32_t crc32c(std::span<const std::uint8_t> bytes) {
-  static const std::array<std::uint32_t, 256> table = makeCrcTable();
-  std::uint32_t c = 0xFFFFFFFFu;
-  for (std::uint8_t b : bytes)
-    c = table[(c ^ b) & 0xFF] ^ (c >> 8);
-  return c ^ 0xFFFFFFFFu;
+  return crc32cExtend(0, bytes);
 }
 
 namespace {
@@ -278,7 +354,7 @@ void Store::clear() const {
   std::filesystem::remove(dir_ / "stop", ec);
 }
 
-void Store::save(const Identity& id, const sim::Checkpoint& state) {
+std::uint64_t Store::save(const Identity& id, const sim::Checkpoint& state) {
   std::error_code ec;
   std::filesystem::create_directories(dir_, ec);
   std::vector<std::uint8_t> head(kMagic, kMagic + sizeof kMagic), sections;
@@ -286,48 +362,87 @@ void Store::save(const Identity& id, const sim::Checkpoint& state) {
   fv.put(kFormat);
   head.insert(head.end(), fv.bytes().begin(), fv.bytes().end());
   appendSection(sections, kMeta, metaBytes(id, state.steps));
-  // The big sections are written from their own buffers: only their small headers are built here.
-  const auto headerFor = [](std::uint32_t tag, const std::vector<std::uint8_t>& bytes) {
-    std::vector<std::uint8_t> h;
-    core::ByteWriter w;
-    w.put(tag);
-    w.put<std::uint64_t>(bytes.size());
-    w.put(crc32c(bytes));
-    h = std::move(w.bytes());
-    return h;
-  };
-  const auto hostHead = headerFor(kHost, state.host), engnHead = headerFor(kEngn, state.engine);
   const std::filesystem::path tmp = dir_ / "ckpt.tmp", target = path(next_);
-  writeDurably(tmp, {&head, &sections, &hostHead, &state.host, &engnHead, &state.engine});
+  std::uint64_t engineBytes = 0;
+  {
+    DurableFile f(tmp);
+    f.write(head);
+    f.write(sections);
+    f.write(sectionHeader(kHost, state.host.size(), crc32cExtend(0, state.host)));
+    f.write(state.host);
+    if (state.writeEngine) {
+      // Streamed from the engine's buffers: the length and checksum are known only at the end, so the
+      // header is written with zeros first and again once they are (same file as from bytes).
+      const std::uint64_t at = f.offset();
+      f.write(sectionHeader(kEngn, 0, 0));
+      std::uint32_t crc = 0;
+      core::ByteWriter w([&](std::span<const std::uint8_t> b) {
+        crc = crc32cExtend(crc, b);
+        f.write(b);
+      });
+      state.writeEngine(w);
+      engineBytes = w.size();
+      f.overwrite(at, sectionHeader(kEngn, engineBytes, crc));
+    } else {
+      engineBytes = state.engine.size();
+      f.write(sectionHeader(kEngn, engineBytes, crc32cExtend(0, state.engine)));
+      f.write(state.engine);
+    }
+    f.commit();
+  }
   std::filesystem::rename(tmp, target, ec);
   if (ec) {
     std::filesystem::remove(tmp, ec);
     throw Error("could not replace " + target.string() + ": " + ec.message());
   }
   next_ = next_ == 'a' ? 'b' : 'a';
+  return state.host.size() + engineBytes;
 }
 
 Loaded Store::load(const Identity& expect) {
-  std::optional<Loaded> best;
+  // Only the META sections are read to choose (the state is read once, from the chosen file): reading both
+  // whole files held two states at once.
+  struct Candidate {
+    char generation;
+    Identity identity;
+    std::size_t steps;
+    std::unique_ptr<SectionReader> reader;
+  };
+  std::vector<Candidate> usable;
   std::string why;
+  const auto note = [&](char g, const std::string& text) {
+    why += (why.empty() ? "" : "; ") + path(g).filename().string() + " " + text;
+  };
   for (const char g : {'a', 'b'}) {
-    const std::string name = path(g).filename().string();
     try {
-      Parsed p = parse(readFile(path(g)));
-      if (const std::string bad = mismatch(p.id, expect); !bad.empty()) {
-        why += (why.empty() ? "" : "; ") + name + " " + bad;
+      auto reader = std::make_unique<SectionReader>(path(g));
+      std::size_t steps = 0;
+      Identity id = readMeta(reader->next(kMeta), steps);
+      if (const std::string bad = mismatch(id, expect); !bad.empty()) {
+        note(g, bad);
         continue;
       }
-      if (!best || p.state.steps > best->state.steps)
-        best = Loaded{std::move(p.id), std::move(p.state), g};
+      usable.push_back({g, std::move(id), steps, std::move(reader)});
     } catch (const Error& e) {
-      why += (why.empty() ? "" : "; ") + name + " " + e.what();
+      note(g, e.what());
     }
   }
-  if (!best)
-    throw Error("no checkpoint can be resumed in " + dir_.string() + ": " + why);
-  next_ = best->generation == 'a' ? 'b' : 'a'; // the next save replaces the older generation
-  return std::move(*best);
+  // the newest first; on a tie the first generation, as before
+  std::stable_sort(usable.begin(), usable.end(),
+                   [](const Candidate& x, const Candidate& y) { return x.steps > y.steps; });
+  for (Candidate& c : usable) {
+    try {
+      Loaded got{std::move(c.identity), {}, c.generation};
+      got.state.steps = c.steps;
+      got.state.host = c.reader->next(kHost);
+      got.state.engine = c.reader->next(kEngn);
+      next_ = c.generation == 'a' ? 'b' : 'a'; // the next save replaces the older generation
+      return got;
+    } catch (const Error& e) {
+      note(c.generation, e.what());
+    }
+  }
+  throw Error("no checkpoint can be resumed in " + dir_.string() + ": " + why);
 }
 
 } // namespace app::checkpoint

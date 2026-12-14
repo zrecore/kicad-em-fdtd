@@ -18,6 +18,12 @@ struct RunResult;
 struct Checkpoint {
   std::size_t steps = 0;
   std::vector<std::uint8_t> host, engine;
+  // A running simulation hands over the engine's state as this writer instead of `engine`: called with a
+  // byte writer, it writes the state into it, so a store streams it to disk with no full copy in memory
+  // (app::checkpoint::Store::save). Valid only during onCheckpoint: it refers to the running engine.
+  std::function<void(core::ByteWriter&)> writeEngine;
+  // A copy that outlives the run: `engine` filled by writeEngine if it is set, and no writer.
+  Checkpoint inMemory() const;
 };
 
 struct RunOptions {
@@ -54,6 +60,9 @@ struct RunOptions {
   std::function<bool(std::size_t)> checkpointDue;
   std::function<bool()> pauseRequested;
   std::function<void(const Checkpoint&)> onCheckpoint;
+  // Called once a resume has restored and checked `resume`'s state: the caller may free its bytes then (the
+  // engine and the driver hold their own copies; for the largest PC job they were 6 GB kept for nothing).
+  std::function<void()> onResumed;
 };
 
 // The solver configured from a model: materials, PEC edges, CPML and the port-0 edges driven by `waveform`.

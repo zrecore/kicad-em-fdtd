@@ -1235,8 +1235,17 @@ int main(int argc, char** argv) {
     std::atomic<bool> done{false}, stop{false};
     opt.shouldStop = [&] { return stop.load(); };
     auto lastCheckpoint = std::chrono::steady_clock::now();
+    bool stepping = false;
     if (store) {
+      // The interval counts from the first advance, not from before the model and the GPU are set up: a
+      // resume sets them up again anyway, so a checkpoint right after a long setup saved a few steps for a
+      // full write (the PC's largest job: step 16 after 331 s of setup, 6 GB in 30 s; out/host-mem-20261213).
       opt.checkpointDue = [&](std::size_t) {
+        if (!stepping) {
+          stepping = true;
+          lastCheckpoint = std::chrono::steady_clock::now();
+          return false;
+        }
         return std::chrono::steady_clock::now() - lastCheckpoint >=
                std::chrono::duration<double>(checkpointEvery);
       };
@@ -1248,14 +1257,19 @@ int main(int argc, char** argv) {
         const auto w0 = std::chrono::steady_clock::now();
         app::checkpoint::Identity id = ckptId;
         id.runDir = runDir.string();
-        store->save(id, cp);
+        const std::uint64_t bytes = store->save(id, cp);
         lastCheckpoint = std::chrono::steady_clock::now();
         std::printf("checkpoint: step %zu written (%.0f MB, %.1f s)\n", cp.steps,
-                    static_cast<double>(cp.host.size() + cp.engine.size()) * 1e-6,
+                    static_cast<double>(bytes) * 1e-6,
                     std::chrono::duration<double>(lastCheckpoint - w0).count());
       };
-      if (loaded)
+      if (loaded) {
         opt.resume = &loaded->state;
+        opt.onResumed = [&] { // the engine has the state now: the file's bytes are not needed again
+          std::vector<std::uint8_t>().swap(loaded->state.engine);
+          std::vector<std::uint8_t>().swap(loaded->state.host);
+        };
+      }
     }
     sim::RunResult r;
     std::exception_ptr failure;
