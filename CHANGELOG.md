@@ -5,6 +5,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (GPU boundary layers 22 % faster, 2026-12-14)
+- The absorbing boundary on the x walls updated its elements in an order that made every GPU memory access separate; it now walks the layers first. A step of an 89 M-cell model on the RTX 4060 Ti took 35.8 ms instead of 45.8 ms, with S11, mesh and fields byte-identical to the previous build on two GPUs. GPU checkpoints written before this change are refused (format 3), since the boundary state is stored in the new order.
+
 ### Changed (checkpoints streamed to the file, 2026-12-13)
 - A checkpoint goes from the engine straight to the file instead of being built in memory first, and a resume reads it once and frees it when the engine has it. On the Mac (41 M nodes, separate-GPU path forced) a run writing checkpoints peaked at 1.82 GB instead of 4.09 GB (the same as without checkpoints) and a resume at 2.93 GB instead of 5.13 GB; on the PC the largest job's checkpoint had added 11.3 GiB. The file format is unchanged and results are bit-identical; `estimate.host_bytes.checkpoint_*` is now the resume's figure, so the farm reserves about half as much for a job that can pause. On the PC the 239 M-cell job peaked at 7.75 GiB instead of 19.07 GiB. The bytes pass through a 4 MiB buffer on the way: read straight from a discrete GPU's staging memory, which the CPU does not cache, the first version wrote at 10 MB/s on the PC instead of 200 MB/s.
 - `--checkpoint-every` counts from the first step, not from the start of the setup: a long setup no longer triggers a checkpoint at step 16 that a resume would not use.

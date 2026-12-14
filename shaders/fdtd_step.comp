@@ -68,7 +68,22 @@ void cpml(uint d, bool hPhase) {
   const uint tabB = hPhase ? p.pmlBH[d] : p.pmlBE[d];
   const uint tabA = hPhase ? p.pmlAH[d] : p.pmlAE[d];
   for (uint e = gl_GlobalInvocationID.x; e < slab; e += stride) {
-    const uint lu = e % nn[u], r = e / nn[u], lv = r % nn[v], layer = r / nn[v];
+    // Element order: the x slab (d = 0) runs over its layers fastest, so neighboring invocations touch
+    // neighboring x samples (with u = y fastest they were a row of nodes apart and each read took a sector of
+    // its own: 11.5 of 14.4 ms of CPML per step on the RTX at 89 M cells). The y and z slabs already run over
+    // x first. psi follows the same order (pi below).
+    uint lu, lv, layer;
+    if (d == 0u) {
+      layer = e % layers;
+      const uint r = e / layers;
+      lu = r % nn[u];
+      lv = r / nn[u];
+    } else {
+      lu = e % nn[u];
+      const uint r = e / nn[u];
+      lv = r % nn[v];
+      layer = r / nn[v];
+    }
     uint id;
     if (layer < p.pmlCells) id = layer;
     else id = nc[d] - p.pmlCells + (hPhase ? 0u : 1u) + (layer - p.pmlCells);

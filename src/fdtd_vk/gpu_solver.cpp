@@ -270,7 +270,9 @@ std::span<const float> GpuSolver::field(fdtd::Kind kind, fdtd::Axis component) c
 
 namespace {
 constexpr std::uint32_t kGpuTag = 0x53'55'50'47; // "GPUS"
-constexpr std::uint32_t kGpuVersion = 2;         // 2: passive loads keep no voltage history
+// 2: passive loads keep no voltage history; 3: the x slab's CPML psi in layer order (shaders/fdtd_step.comp),
+// so a format-2 checkpoint would resume with psi scrambled and is refused instead.
+constexpr std::uint32_t kGpuVersion = 3;
 } // namespace
 
 void GpuSolver::saveState(core::ByteWriter& w) const {
