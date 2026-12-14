@@ -23,7 +23,7 @@ jobs:
   native:
     # macOS on Apple silicon is the only supported platform for now. No GPU on the runner: CPU tests only.
     runs-on: macos-15 # Apple silicon (the hosted runner has a fixed 7 GB of memory: not configurable)
-    timeout-minutes: 30 # a normal run takes 8 to 12; GitHub's default of 360 let a stuck build run for 40+
+    timeout-minutes: 50 # a run took 13 to 18 minutes in December 2026 (about 3 times that; docs/lessons.md 9); GitHub's default of 360 let a stuck build run for 40+
     steps:
       - uses: actions/checkout@v4
       - name: Dependencies
@@ -43,8 +43,10 @@ jobs:
         timeout-minutes: 5
         run: python3 scripts/doc_check.py
       - name: CPU tests
-        timeout-minutes: 15
-        run: ctest --preset ci -L '^cpu$' --timeout 600 # the whole CPU suite is one ctest test (about 5 minutes): 10 minutes is the ceiling
+        timeout-minutes: 30
+        # The whole CPU suite is one ctest test: 473 to 600 s in December 2026 (one green run at 599.95 s, the next
+        # timed out at 600), so the ceiling is about 3 times the typical run (docs/lessons.md 9 and 17).
+        run: ctest --preset ci -L '^cpu$' --timeout 1500
 
   windows:
     # The farm's Windows worker builds with MSVC; two faults reached it first because nothing here compiled

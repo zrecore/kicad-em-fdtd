@@ -88,7 +88,10 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     runs that would have shown it). *Rule:* time every new test once under the CI preset (`build/ci`, sanitizers) before it
     is pushed; build tests on a tiny grid like the other solver scenarios (`checkpoint_test.cpp`) and leave the real-board
     run to a release CLI check; and do not push again while the CI run you are waiting for is still going
-    (a new push cancels it). *Enforced:* the CI timeouts (`docs/lessons.md` 9); the habit.
+    (a new push cancels it). *Enforced:* the CI timeouts (`docs/lessons.md` 9); the habit. *Again 2026-12-14:* the
+    suite crept from 473 s to a green run at 599.95 s and the next timed out at 600 (new checkpoint tests were not
+    timed under the CI preset first; the 9 MiB stream test takes 5.6 s there); the ceilings were still the ones set
+    when it took about 5 minutes, so they are now 3 times the measured run (1500 s; step 30 min, job 50 min).
 18. **We called a 3 % gap "real" while our mesh was under-resolved where the field is singular (2026-11-28).** For a
     day the patch gap to openEMS (and the stub's) was treated as converged because shrinking `fine_cell_mm` (0.5, 0.35,
     0.25, 0.2 mm) did not move our resonance. But that setting only refines near the port; the open copper ends kept the
