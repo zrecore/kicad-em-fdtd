@@ -4,7 +4,9 @@
 #include <array>
 #include <cstring>
 #include <map>
+#include <span>
 #include <stdexcept>
+#include <utility>
 
 #include "core/resources.hpp"
 
@@ -62,23 +64,45 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd
 
   // Edge coefficients depend only on (ca, cb), and few distinct pairs exist: store a 1-byte palette index per
   // edge (3 per node, packed in one word) instead of six floats per node.
+  // Two passes, so the host never reads the staging copy: on a discrete GPU it is uncached memory, and the
+  // read of a read-modify-write (`|=` once per axis) cost about 0.1 us per word: 26 s of the 92 s setup of an
+  // 89 M-cell run on the RTX, measured (out/prof-20261213/NOTES.md, docs/lessons.md 47).
+  // Pass 1 numbers the pairs in the old order (X, then Y, then Z, by first appearance), so the indices and
+  // the buffer are unchanged; pass 2 writes each node's word once. Neighboring nodes mostly share a
+  // material, so the last pair found is tried before the map.
   std::map<std::pair<float, float>, std::uint32_t> palette;
   std::vector<std::array<float, 2>> paletteData;
-  auto* mat = reinterpret_cast<std::uint32_t*>(buffers_[6]->as<float>().data());
-  std::fill(mat, mat + nodeCount_, 0u);
-  for (fdtd::Axis a : {fdtd::X, fdtd::Y, fdtd::Z}) {
-    const auto ca = init.ca(a), cb = init.cb(a);
-    for (std::size_t n = 0; n < nodeCount_; ++n) {
-      const auto [it, added] =
-          palette.try_emplace({ca[n], cb[n]}, static_cast<std::uint32_t>(palette.size()));
-      if (added) {
-        if (palette.size() > kMaxPalette)
-          throw std::runtime_error("more than 256 distinct edge materials; widen the material index");
-        paletteData.push_back({ca[n], cb[n]});
-      }
-      mat[n] |= it->second << (8 * a);
+  const std::array<std::span<const float>, 3> ca{init.ca(fdtd::X), init.ca(fdtd::Y), init.ca(fdtd::Z)};
+  const std::array<std::span<const float>, 3> cb{init.cb(fdtd::X), init.cb(fdtd::Y), init.cb(fdtd::Z)};
+  std::pair<float, float> lastKey{};
+  std::uint32_t lastIndex = 0;
+  bool haveLast = false;
+  // The palette index of (ca, cb), adding the pair if `add` (throws past kMaxPalette pairs).
+  auto indexOf = [&](float a, float b, bool add) -> std::uint32_t {
+    const std::pair<float, float> key{a, b};
+    if (haveLast && key == lastKey)
+      return lastIndex;
+    auto it = palette.find(key);
+    if (it == palette.end()) {
+      if (!add)
+        throw std::logic_error("GpuSolver: an edge material missing from the palette");
+      if (palette.size() == kMaxPalette)
+        throw std::runtime_error("more than 256 distinct edge materials; widen the material index");
+      it = palette.emplace(key, static_cast<std::uint32_t>(palette.size())).first;
+      paletteData.push_back({a, b});
     }
-  }
+    lastKey = key;
+    lastIndex = it->second;
+    haveLast = true;
+    return lastIndex;
+  };
+  for (std::size_t a = 0; a < 3; ++a)
+    for (std::size_t n = 0; n < nodeCount_; ++n)
+      indexOf(ca[a][n], cb[a][n], true);
+  auto* mat = reinterpret_cast<std::uint32_t*>(buffers_[6]->as<float>().data());
+  for (std::size_t n = 0; n < nodeCount_; ++n)
+    mat[n] = indexOf(ca[0][n], cb[0][n], false) | (indexOf(ca[1][n], cb[1][n], false) << 8U) |
+             (indexOf(ca[2][n], cb[2][n], false) << 16U);
   paletteMaterials_ = palette.size();
   buffers_[6]->upload();
   buffers_[6]->releaseStaging();

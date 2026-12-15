@@ -10,7 +10,7 @@
   "bugprone-invalid-enum-default-initialization": 5,
   "bugprone-narrowing-conversions": 41,
   "bugprone-nondeterministic-pointer-iteration-order": 2,
-  "bugprone-signed-bitwise": 163,
+  "bugprone-signed-bitwise": 162,
   "bugprone-suspicious-memory-comparison": 1,
   "bugprone-throwing-static-initialization": 1,
   "bugprone-unchecked-string-to-number-conversion": 17,
