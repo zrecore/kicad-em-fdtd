@@ -9,7 +9,6 @@
 #include <span>
 #include <stdexcept>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "core/bytes.hpp"
@@ -63,7 +62,11 @@ public:
   // dt = courant * maxStableDt(grid), unless dtOverride > 0 (used to test instability).
   Solver(const Grid& grid, double courant, double dtOverride = 0.0);
 
-  // table[id] describes a material; cellMaterial has one id per cell (grid.cellIndex order).
+  // table[id] describes a material; cellMaterial has one id per cell (grid.cellIndex order). This,
+  // forcePecEdges and the constructor only mark the update coefficients out of date: they are built once, by
+  // the first reader (ca(), cb(), step(), materialize()). Built after each call, a solver set up the usual
+  // way (vacuum, materials, PEC edges) made them three times: 65 of the 67 s setup of an 89 M-cell run on the
+  // PC (out/prof-20261213/NOTES.md).
   void setMaterials(std::vector<Material> table, std::vector<std::uint8_t> cellMaterial);
   void addSource(SoftSource s);
   void forcePecEdges(std::vector<PecEdge> edges); // survive setMaterials
@@ -90,10 +93,12 @@ public:
     requireStorage();
     ensureFields();
     ensurePsi();
+    if (!coefficientsReleased_)
+      ensureCoefficients();
   }
   // True once the field arrays exist (something read, wrote or stepped them); false: all six are zero.
   bool hasFields() const { return !e_[0].empty(); }
-  // Bytes held in the solver's arrays and lists (capacities; the hash containers counted by element only).
+  // Bytes held in the solver's arrays and lists (capacities; the port map counted by element only).
   std::size_t hostBytes() const;
 
   double dt() const { return dt_; }
@@ -114,10 +119,12 @@ public:
   // Update coefficients and spacing tables, shared with the GPU backend (E = ca*E + cb*curl(H)).
   std::span<const T> ca(Axis a) const {
     requireCoefficients();
+    ensureCoefficients();
     return ca_[a];
   }
   std::span<const T> cb(Axis a) const {
     requireCoefficients();
+    ensureCoefficients();
     return cb_[a];
   }
   std::span<const T> invCell(Axis a) const { return invCell_[a]; }
@@ -158,8 +165,19 @@ private:
   // Allocate (zero) the six field arrays, or the 12 CPML psi arrays if CPML is on, when they do not exist
   // yet. const because a read of a never-written field is a read of zeros: the arrays are mutable for this.
   void ensureFields() const;
-  void ensurePsi() const;   // the same for the CPML psi arrays
-  void buildCoefficients(); // every edge, from table_, cellMaterial_, ports_ and pecKeys_
+  void ensurePsi() const; // the same for the CPML psi arrays
+  // Builds the update coefficients if a change since the last build left them out of date (const like
+  // ensureFields: the coefficient arrays are mutable for this).
+  void ensureCoefficients() const {
+    if (coefficientsStale_) {
+      buildCoefficients();
+      coefficientsStale_ = false;
+    }
+  }
+  // Every edge: from the materials alone, then each port's edge again with its parts, then the forced PEC
+  // edges zeroed. No per-edge lookup in the bulk pass: under MSVC, building the PEC hash set and looking
+  // every edge up in it made one pass 41 s instead of 12 s on 89 M cells (out/prof-20261213/NOTES.md).
+  void buildCoefficients() const;
 
   struct PortState {
     double vs = 0, current = 0;
@@ -168,7 +186,13 @@ private:
   // One edge's update coefficients from the materials around it, the lumped parts on it and the PEC override.
   // A part changes only its own edge, so addLumpedPort calls this once instead of rebuilding every
   // coefficient.
-  void setEdgeCoefficients(Axis a, std::size_t i, std::size_t j, std::size_t k);
+  void setEdgeCoefficients(Axis a, std::size_t i, std::size_t j, std::size_t k) const;
+  // The arithmetic of one edge (node index n) from its materials and, if `withPorts`, its lumped parts; the
+  // PEC override is the caller's. One function for both callers, so both round the same way.
+  void edgeCoefficients(Axis a, std::size_t i, std::size_t j, std::size_t k, std::size_t n,
+                        bool withPorts) const;
+  // True if (axis, node) is a forced PEC edge (binary search in the sorted keys).
+  bool forcedPec(std::uint64_t key) const;
   static std::uint64_t edgeKey(Axis a, std::size_t node) { return static_cast<std::uint64_t>(node) * 3 + a; }
   void checkInteriorSample(Axis component, std::size_t i, std::size_t j, std::size_t k) const;
   void applyCpmlH();
@@ -182,11 +206,12 @@ private:
   std::vector<LumpedPort> ports_;
   std::vector<PecEdge> pecEdges_;
   std::unordered_map<std::uint64_t, std::vector<std::size_t>>
-      portsAt_;                               // edgeKey -> indices into ports_ (in order of addition)
-  std::unordered_set<std::uint64_t> pecKeys_; // edgeKey of every forced PEC edge
+      portsAt_;                        // edgeKey -> indices into ports_ (in order of addition)
+  std::vector<std::uint64_t> pecKeys_; // edgeKey of every forced PEC edge, sorted
   std::vector<PortState> portState_;
   std::vector<T> portEOld_; // port edge E before the step's update
   bool cpml_ = false, released_ = false, coefficientsReleased_ = false;
+  mutable bool coefficientsStale_ = true; // ca_ and cb_ do not reflect the latest change (or do not exist)
   std::size_t cpmlCells_ = 0;
   // CPML: per axis and index, recursive-convolution coefficients at cell centres (H) and nodes (E), plus the
   // 12 psi arrays (H: Hxy Hxz Hyz Hyx Hzx Hzy; E: Exy Exz Eyz Eyx Ezx Ezy, named by field and derivative
@@ -194,7 +219,7 @@ private:
   std::array<std::vector<T>, 3> bH_, aH_, bE_, aE_;
   mutable std::array<std::vector<T>, 12> psi_;
   mutable std::array<std::vector<T>, 3> e_, h_;
-  std::array<std::vector<T>, 3> ca_, cb_; // per E sample: E = ca*E + cb*curl(H)
+  mutable std::array<std::vector<T>, 3> ca_, cb_; // per E sample: E = ca*E + cb*curl(H)
   // 1/cell size and 1/dual size per axis and node, computed once (the GPU kernels use the same tables).
   std::array<std::vector<T>, 3> invCell_, invDual_;
   std::vector<SoftSource> sources_;

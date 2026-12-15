@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 
 #include "core/units.hpp"
@@ -125,7 +126,8 @@ SCENARIO("Adding many lumped loads costs time in proportion to the loads, and gi
         p.inductance = 2e-9 * (1 + n % 4);
       return p;
     };
-    WHEN("they are added one by one") {
+    WHEN("they are added one by one to coefficients that exist") {
+      (void)s.ca(X); // built now, so each part updates its own edge (before a first read, one build does all)
       const auto t0 = std::chrono::steady_clock::now();
       int n = 0;
       for (std::size_t j = 5; j < 15; ++j)
@@ -149,6 +151,77 @@ SCENARIO("Adding many lumped loads costs time in proportion to the loads, and gi
           REQUIRE(std::equal(ca[a].begin(), ca[a].end(), s.ca(a).begin(), s.ca(a).end()));
           REQUIRE(std::equal(cb[a].begin(), cb[a].end(), s.cb(a).begin(), s.cb(a).end()));
         }
+      }
+    }
+  }
+}
+
+namespace {
+// A 24-cell cube with a lossy dielectric slab (k 8 to 11), a PEC block, two forced PEC edges and two ports:
+// one on a plain edge, one on a forced PEC edge. `readEarly` reads the coefficients after every call, so each
+// later call updates coefficients that exist; otherwise they are first read at the end.
+Solver<float> layered(bool readEarly) {
+  const auto grid = Grid::uniform({24, 24, 24}, {0.024, 0.024, 0.024});
+  Solver<float> s(grid, 0.9);
+  auto touch = [&] {
+    if (readEarly)
+      (void)s.ca(X);
+  };
+  touch();
+  std::vector<std::uint8_t> cells(grid.cellCount(), 0);
+  for (std::size_t k = 0; k < 24; ++k)
+    for (std::size_t j = 0; j < 24; ++j)
+      for (std::size_t i = 0; i < 24; ++i)
+        cells[grid.cellIndex(i, j, k)] = k >= 8 && k < 11 ? 1 : (i >= 15 && j >= 15 && k >= 15 ? 2 : 0);
+  s.setMaterials({Material{}, Material{4.3, 0.02}, Material{1.0, 0.0, true}}, std::move(cells));
+  touch();
+  s.forcePecEdges({{X, grid.nodeIndex(4, 6, 12)}, {Z, grid.nodeIndex(7, 7, 12)}});
+  touch();
+  const auto quiet = [](double) { return 0.0; };
+  s.addLumpedPort({5, 5, 12, Z, 50.0, quiet, 1e-13, 2e-9}); // a plain edge: resistor, capacitor, inductor
+  s.addLumpedPort({7, 7, 12, Z, 50.0, quiet});              // a forced PEC edge: stays zero
+  return s;
+}
+} // namespace
+
+SCENARIO("The update coefficients are built once, when something first reads them, and equal the ones kept "
+         "up to date after every change, bit for bit",
+         "[solver][coefficients]") {
+  GIVEN("a solver given its materials, two forced PEC edges and two ports, nothing read yet") {
+    auto lazy = layered(false);
+    THEN("it holds no coefficient arrays yet: under 4 bytes per node (the six coefficient arrays are 24)") {
+      REQUIRE(static_cast<double>(lazy.hostBytes()) < 4.0 * static_cast<double>(lazy.grid().nodeCount()));
+    }
+    WHEN("they are read, and compared with a twin that read them after every call") {
+      const auto eager = layered(true);
+      THEN("every coefficient is the same, bit for bit") {
+        for (Axis a : {X, Y, Z}) {
+          REQUIRE(std::ranges::equal(lazy.ca(a), eager.ca(a)));
+          REQUIRE(std::ranges::equal(lazy.cb(a), eager.cb(a)));
+        }
+      }
+      AND_THEN(
+          "the port on a forced PEC edge stays a conductor (0, 0), the forced X edge too, and the port on "
+          "the plain edge adds loss (ca below the slab-free vacuum value of 1)") {
+        const auto& g = lazy.grid();
+        for (const Solver<float>* s : {static_cast<const Solver<float>*>(&lazy), &eager}) {
+          REQUIRE(s->ca(Z)[g.nodeIndex(7, 7, 12)] == 0.0f);
+          REQUIRE(s->cb(Z)[g.nodeIndex(7, 7, 12)] == 0.0f);
+          REQUIRE(s->cb(X)[g.nodeIndex(4, 6, 12)] == 0.0f);
+          REQUIRE(s->ca(Z)[g.nodeIndex(5, 5, 12)] < 1.0f);
+        }
+      }
+    }
+    WHEN("the materials change after the coefficients were read") {
+      (void)lazy.ca(X);
+      std::vector<std::uint8_t> cells(lazy.grid().cellCount(), 1);
+      lazy.setMaterials({Material{}, Material{2.0}}, cells);
+      THEN("the coefficients follow: a vacuum edge's cb halves (eps 2) except at the forced and port edges") {
+        const auto& g = lazy.grid();
+        const std::size_t n = g.nodeIndex(12, 12, 4);
+        Solver<float> twin(g, 0.9);
+        REQUIRE(lazy.cb(X)[n] == Approx(twin.cb(X)[n] / 2).epsilon(1e-6));
+        REQUIRE(lazy.cb(Z)[g.nodeIndex(7, 7, 12)] == 0.0f);
       }
     }
   }

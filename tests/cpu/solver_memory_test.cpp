@@ -33,9 +33,17 @@ SCENARIO("The CPU solver allocates its CPML arrays when it first steps, not when
          "[solver][memory]") {
   GIVEN("a solver with CPML that has not stepped") {
     auto s = cube();
-    THEN("it holds fields and coefficients (48 bytes per node) but no psi arrays (another 48)") {
-      REQUIRE(perNode(s) >= 48.0);
-      REQUIRE(perNode(s) < 60.0);
+    THEN("it holds its fields (24 bytes per node), but no coefficients until they are read (another 24) "
+         "and no psi arrays (another 48)") {
+      REQUIRE(perNode(s) >= 24.0);
+      REQUIRE(perNode(s) < 36.0);
+    }
+    WHEN("its coefficients are read") {
+      (void)s.ca(fdtd::X);
+      THEN("they exist: fields and coefficients, 48 bytes per node, still no psi arrays") {
+        REQUIRE(perNode(s) >= 48.0);
+        REQUIRE(perNode(s) < 60.0);
+      }
     }
     WHEN("it steps once") {
       s.step();
@@ -102,18 +110,19 @@ SCENARIO("A solver nobody has written to holds no field arrays until a field is 
         e.push_back(1e-3 * i);
     fdtd::Solver<float> s(fdtd::Grid(edges), 0.95);
     s.enableCpml({.cells = 4});
-    THEN("it holds only the coefficients and the material ids: 24 to 30 bytes per node, no fields") {
+    THEN("it holds only the material ids: under 6 bytes per node, no fields and no coefficients (built when "
+         "first read)") {
       REQUIRE_FALSE(s.hasFields());
-      REQUIRE(perNode(s) >= 24.0);
-      REQUIRE(perNode(s) < 30.0);
+      REQUIRE(perNode(s) < 6.0);
     }
     WHEN("a field is read") {
       const auto ez = s.field(fdtd::Kind::E, fdtd::Z);
-      THEN("all six arrays exist and are zero") {
+      THEN("all six arrays exist and are zero, still without coefficients: 24 to 30 bytes per node") {
         REQUIRE(s.hasFields());
         REQUIRE(ez.size() == s.grid().nodeCount());
         REQUIRE(std::all_of(ez.begin(), ez.end(), [](float v) { return v == 0.0f; }));
-        REQUIRE(perNode(s) >= 48.0);
+        REQUIRE(perNode(s) >= 24.0);
+        REQUIRE(perNode(s) < 30.0);
       }
     }
     WHEN("the coefficients are released") {

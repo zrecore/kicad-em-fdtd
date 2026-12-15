@@ -333,4 +333,19 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     memory (copy it out in blocks first). *Enforced:* partly. The checkpoint save copies through a 4 MiB buffer
     (`src/app/checkpoint.cpp`, `kStreamChunk`; `tests/cpu/checkpoint_file_test.cpp` checks the file is unchanged
     across chunk boundaries, not the speed), and a PC build request now asks for the checkpoint write rate of a
-    GPU run (`checkpoint: step N written (MB, s)`); the speed itself has no automatic check.
+    GPU run (`checkpoint: step N written (MB, s)`); the speed itself has no automatic check. *Again 2026-12-14:*
+    the GPU setup packed each node's material word with `|=` straight into the staging copy, a read per axis per
+    node: 26 s of the PC's 92 s setup on 89 M cells, none on the Mac. Found with timestamps on the PC (lesson 48),
+    fixed by writing each word once (`src/fdtd_vk/gpu_solver.cpp`). Look for a compound assignment (`|=`, `+=`)
+    or any read through `Buffer::as<T>()` of a staged buffer, not only for byte loops.
+
+48. **A speed fix was predicted from reading code, and it saved a third of what was predicted (2026-12-14).** The PC
+    spent 92 s before the first step of an 89 M-cell run (the Mac 10 s on 46.5 M). Reading the GPU setup found an
+    uncached read-back; the prediction was 15 to 30 s left, and the PC measured 67 s: the read-back was real but
+    only 26 s of the 92. One round of timestamps at each phase of the setup, on the PC, then found the rest in an
+    hour: the CPU solver built its coefficients three times (12, 12 and 41 s), the last slowed under MSVC by
+    building a hash set of the forced edges and a lookup per edge, none of which reading the GPU constructor could
+    show. Both fixes together: 13 s instead of 94 s. *Rule:* before predicting what a speed fix gains, time the
+    phases on the machine that is slow (a profiling-only build with timestamps at each step is cheap); a per-cell
+    rate from another machine says where to look, not what the fix will save. *Enforced:* no; the habit, and the
+    private profiling notes keep the timestamp patch to reuse.
