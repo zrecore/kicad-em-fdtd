@@ -5,6 +5,17 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (GPU steps 11 to 17 % faster, and up to 5.7 times on grids the Mac's GPU handled badly, 2026-12-15)
+- Each part of a GPU time step now launches one GPU thread per element it updates (the field nodes, each absorbing
+  boundary slab, the ports), capped at the device's limit, instead of a fixed 8192 thread groups. On the Mac the
+  fixed size made some grid shapes run up to 4.8 times slower, depending on where the field arrays landed in GPU
+  memory, so two runs one cell apart in resolution could differ that much in speed. Mac, same machine and batch, old
+  and new build alternated: a 3.7 M-cell board 3.04 to 2.66 ms per step, the 8 M-cell patch sample 6.08 to 5.41 ms,
+  a 46.5 M-cell run 29.0 to 24.1 ms, and a 43 M-cell run that hit the slow case 127.8 to 22.4 ms. On the PC the
+  RTX 4060 Ti was 4 to 14 % faster on the same cases and the Radeon Pro 555X 7 to 17 % (it allows only 65535
+  groups, so its large grids loop past the cap). S11, mesh and every field file are byte-identical to the
+  previous build on both Apple drivers, the RTX and the Radeon (`scripts/bit_identical.sh`).
+
 ### Changed (a run starts its first step 7 times sooner on the PC, 2026-12-14)
 - The setup before the first step built the solver's update coefficients three times (for vacuum, then the
   materials, then the forced conductor edges) and looked every edge up in a hash set; they are now built once,

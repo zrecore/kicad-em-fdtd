@@ -33,6 +33,10 @@ public:
   // most kMaxStepsPerSubmit steps.
   vkcore::Timing step(std::uint32_t n);
   static constexpr std::uint32_t kMaxStepsPerSubmit = 64;
+  // Caps every phase's workgroups at maxGroups, as a device with a low maxComputeWorkGroupCount does (Vulkan
+  // guarantees only 65535); the kernels then loop grid-stride and the results do not change. Lets the tests
+  // run that path on devices whose limit is never reached. Throws std::invalid_argument for 0.
+  void capWorkgroups(std::uint32_t maxGroups);
   // Port voltage (E * edge length) after each step so far, and the source voltage that drove it.
   const std::vector<double>& portVoltage(std::size_t port) const { return portV_[port]; }
   const std::vector<double>& portSourceVoltage(std::size_t port) const { return portVs_[port]; }
@@ -82,6 +86,7 @@ private:
   std::unique_ptr<vkcore::ComputePipeline> pipeline_;
   std::vector<fdtd_gpu::StepParams> sequence_; // one entry per dispatch of a step, in order
   std::vector<const void*> pushes_;
+  std::vector<std::uint32_t> groups_; // workgroups per entry of sequence_ (one invocation per element)
   std::vector<fdtd::LumpedPort> ports_;
   std::vector<double> portDl_;
   std::vector<std::vector<double>> portV_, portVs_;

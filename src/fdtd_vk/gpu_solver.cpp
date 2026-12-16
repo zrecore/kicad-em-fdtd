@@ -8,15 +8,24 @@
 #include <stdexcept>
 #include <utility>
 
+#include "core/dispatch.hpp"
 #include "core/resources.hpp"
 
 namespace fdtd_vk {
 namespace {
 constexpr std::size_t kMaxPalette = 256;
-constexpr std::uint32_t kGroups = 8192; // grid-stride loop: a fixed dispatch covers any grid size
+// Invocations per workgroup: local_size_x of shaders/fdtd_step.comp.
+constexpr std::uint32_t kLocalSize = 256;
 
 template <class T> void upload(vkcore::Buffer& b, std::size_t floatOffset, std::span<const T> src) {
   std::copy(src.begin(), src.end(), b.as<float>().begin() + static_cast<std::ptrdiff_t>(floatOffset));
+}
+
+// Elements of the CPML slab for derivative axis d: 2 * pml layers across the two other axes' nodes (the
+// `slab` of cpml() in shaders/fdtd_step.comp).
+std::uint64_t cpmlSlabElements(std::uint32_t d, std::size_t pml, const std::size_t (&nn)[3]) {
+  const std::uint32_t u = d == 0 ? 1 : 0, v = d == 2 ? 1 : 2;
+  return 2ULL * pml * nn[u] * nn[v];
 }
 
 // The two other axes of a derivative axis, in increasing order (matches the shader).
@@ -232,6 +241,23 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd
   }
   for (const auto& s : sequence_)
     pushes_.push_back(&s);
+  // One invocation per element of each phase (the nodes for H and E, the slab of each CPML axis, the ports,
+  // one for the counter), capped at the device limit; the shader loops grid-stride past the cap. A fixed 8192
+  // made the Apple GPU up to 4.8x slower on some grid shapes (docs/PLAN.md, "Dispatch size", 2026-12-15).
+  const std::uint32_t groupLimit = ctx.properties().limits.maxComputeWorkGroupCount[0];
+  const std::size_t nn[3] = {g.nodes(fdtd::X), g.nodes(fdtd::Y), g.nodes(fdtd::Z)};
+  for (const auto& s : sequence_) {
+    std::uint64_t elements = 1; // the counter
+    if (s.phase == fdtd_gpu::kPhaseH || s.phase == fdtd_gpu::kPhaseE)
+      elements = nodeCount_;
+    else if (s.phase >= fdtd_gpu::kPhaseCpmlH && s.phase < fdtd_gpu::kPhaseCpmlH + 3)
+      elements = cpmlSlabElements(s.phase - fdtd_gpu::kPhaseCpmlH, pml, nn);
+    else if (s.phase >= fdtd_gpu::kPhaseCpmlE && s.phase < fdtd_gpu::kPhaseCpmlE + 3)
+      elements = cpmlSlabElements(s.phase - fdtd_gpu::kPhaseCpmlE, pml, nn);
+    else if (s.phase == fdtd_gpu::kPhasePorts)
+      elements = portCount;
+    groups_.push_back(core::dispatchGroups(elements, kLocalSize, groupLimit));
+  }
 
   for (auto& b : buffers_) {
     if (b->hasHostView())
@@ -242,6 +268,14 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd
   pipeline_ = std::make_unique<vkcore::ComputePipeline>(
       ctx, core::resourceDir("shaders", FDTD_SHADER_DIR) + "/fdtd_step.comp.spv", 11,
       static_cast<std::uint32_t>(sizeof(fdtd_gpu::StepParams)));
+}
+
+// See the header; takes effect from the next step().
+void GpuSolver::capWorkgroups(std::uint32_t maxGroups) {
+  if (maxGroups == 0)
+    throw std::invalid_argument("GpuSolver::capWorkgroups: at least one workgroup is needed");
+  for (auto& g : groups_)
+    g = std::min(g, maxGroups);
 }
 
 vkcore::Timing GpuSolver::step(std::uint32_t n) {
@@ -266,7 +300,7 @@ vkcore::Timing GpuSolver::step(std::uint32_t n) {
     }
     if (portCount)
       buffers_[10]->upload(); // counter header and source waveform (a few kB)
-    const auto t = pipeline_->runSequence(bound_, pushes_, kGroups, chunk);
+    const auto t = pipeline_->runSequence(bound_, pushes_, std::span<const std::uint32_t>(groups_), chunk);
     total.gpuMs += t.gpuMs;
     total.wallMs += t.wallMs;
     if (portCount) {

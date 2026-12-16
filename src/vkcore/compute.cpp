@@ -109,8 +109,18 @@ Timing ComputePipeline::run(std::span<Buffer* const> buffers, const void* push, 
   return runSequence(buffers, one, groupsX, repeats);
 }
 
+// Every push dispatches the same number of workgroups.
 Timing ComputePipeline::runSequence(std::span<Buffer* const> buffers, std::span<const void* const> pushes,
                                     std::uint32_t groupsX, std::uint32_t repeats) {
+  const std::vector<std::uint32_t> groups(pushes.size(), groupsX);
+  return runSequence(buffers, pushes, std::span<const std::uint32_t>(groups), repeats);
+}
+
+// Push i dispatches groupsPerPush[i] workgroups.
+Timing ComputePipeline::runSequence(std::span<Buffer* const> buffers, std::span<const void* const> pushes,
+                                    std::span<const std::uint32_t> groupsPerPush, std::uint32_t repeats) {
+  if (groupsPerPush.size() != pushes.size())
+    throw std::invalid_argument("ComputePipeline::runSequence: one workgroup count per push is needed");
   VkDevice dev = ctx_.device();
   std::vector<VkDescriptorBufferInfo> infos(buffers.size());
   std::vector<VkWriteDescriptorSet> writes(buffers.size());
@@ -141,10 +151,10 @@ Timing ComputePipeline::runSequence(std::span<Buffer* const> buffers, std::span<
   VkMemoryBarrier toNext{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT,
                          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
   for (std::uint32_t r = 0; r < repeats; ++r) {
-    for (const void* push : pushes) {
+    for (std::size_t i = 0; i < pushes.size(); ++i) {
       if (pushBytes_)
-        vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBytes_, push);
-      vkCmdDispatch(cmd_, groupsX, 1, 1);
+        vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBytes_, pushes[i]);
+      vkCmdDispatch(cmd_, groupsPerPush[i], 1, 1);
       vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                            0, 1, &toNext, 0, nullptr, 0, nullptr);
     }

@@ -349,3 +349,16 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     phases on the machine that is slow (a profiling-only build with timestamps at each step is cheap); a per-cell
     rate from another machine says where to look, not what the fix will save. *Enforced:* no; the habit, and the
     private profiling notes keep the timestamp patch to reuse.
+
+49. **A fixed workgroup count hid a 4.8x cliff on the Mac and twice decided a comparison wrongly (2026-12-15).**
+    The step kernel always dispatched 8192 workgroups, and every speed figure and A/B since the first kernel was
+    measured at that one setting. Real runs on neighboring grids then differed by up to 4.8x on the Mac: with six
+    streams in flight, arrays whose distance in GPU memory sat near a multiple of 1 MiB collided, and how much
+    depended on the dispatch size. The same fixed setting first made a fused H+E kernel look 1.01x on the RTX
+    (dropped), where at one invocation per node it is 0.68x; and the first fix tried, a larger fixed count
+    (131072), was 21 to 33 % slower on a small board, caught only because the advisor asked for small grids.
+    *Rule:* a tuning parameter is not a constant of a comparison. Before calling a kernel faster or slower, measure
+    each at its own dispatch size, on several grid sizes (small boards as well as large) and shapes, not one; and a
+    speed figure from the Mac is quoted with its grid. *Enforced:* partly. The step kernel now sizes each phase to
+    its elements (`core::dispatchGroups`, `tests/cpu/dispatch_test.cpp`), so there is no hidden constant left in
+    it; comparisons across sizes and shapes are a habit, not a check.

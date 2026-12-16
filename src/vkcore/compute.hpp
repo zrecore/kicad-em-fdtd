@@ -36,6 +36,11 @@ public:
   // phase}.
   Timing runSequence(std::span<Buffer* const> buffers, std::span<const void* const> pushes,
                      std::uint32_t groupsX, std::uint32_t repeats);
+  // The same, with push i dispatching groupsPerPush[i] workgroups: one size per phase, e.g. one invocation
+  // per element of that phase (core::dispatchGroups). Throws std::invalid_argument if the two spans differ in
+  // length.
+  Timing runSequence(std::span<Buffer* const> buffers, std::span<const void* const> pushes,
+                     std::span<const std::uint32_t> groupsPerPush, std::uint32_t repeats);
 
 private:
   Context& ctx_;

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <complex>
 #include <numbers>
+#include <stdexcept>
 
 #include "core/bytes.hpp"
 #include "fdtd_vk/gpu_engine.hpp"
@@ -465,6 +466,57 @@ SCENARIO("The GPU accumulator really is compensated: 20 000 small terms added to
       AND_THEN("the validation layer reported no errors") {
         REQUIRE(ctx.validationErrors() == 0);
       }
+    }
+  }
+}
+
+SCENARIO("A device with a low workgroup limit runs the grid-stride loop and gets the same fields",
+         "[gpu][dispatch]") {
+  GIVEN("a CPML box with a pulsed port, run once with one invocation per element and once capped at 3 "
+        "workgroups per phase (768 invocations, so each loops over about 30 nodes)") {
+    vkcore::Context ctx({.validation = kValidation});
+    std::array<std::vector<double>, 3> edges;
+    for (auto& e : edges) {
+      double x = 0;
+      e.push_back(x);
+      for (int i = 0; i < 28; ++i)
+        e.push_back(x += 1e-3 * std::pow(1.02, i));
+    }
+    fdtd::Solver<float> cpu(fdtd::Grid(edges), 0.95);
+    cpu.enableCpml({.cells = 4});
+    cpu.addLumpedPort({14, 14, 13, fdtd::Z, 50.0, [](double t) {
+                         const double tau = 2e-11, u = (t - 4 * tau) / tau;
+                         return -u * std::exp(-u * u);
+                       }});
+    fdtd_vk::GpuSolver full(ctx, cpu), capped(ctx, cpu);
+    capped.capWorkgroups(3);
+
+    WHEN("both advance 150 steps") {
+      full.step(150);
+      capped.step(150);
+      THEN("every field value and the logged port voltage are identical") {
+        for (auto kind : {fdtd::Kind::E, fdtd::Kind::H})
+          for (fdtd::Axis ax : {fdtd::X, fdtd::Y, fdtd::Z}) {
+            const auto x = full.field(kind, ax), y = capped.field(kind, ax);
+            REQUIRE(std::equal(x.begin(), x.end(), y.begin(), y.end()));
+          }
+        REQUIRE(full.portVoltage(0) == capped.portVoltage(0));
+      }
+      AND_THEN("the fields moved and there are no validation errors") {
+        double peak = 0;
+        for (float v : capped.field(fdtd::Kind::E, fdtd::Z))
+          peak = std::max(peak, std::abs(double(v)));
+        REQUIRE(peak > 0);
+        REQUIRE(ctx.validationErrors() == 0);
+      }
+    }
+  }
+  GIVEN("a cap of zero workgroups") {
+    vkcore::Context ctx({.validation = kValidation});
+    fdtd::Solver<float> cpu(fdtd::Grid::uniform({8, 8, 8}, {0.008, 0.008, 0.008}), 0.95);
+    fdtd_vk::GpuSolver gpu(ctx, cpu);
+    THEN("it is refused, since a dispatch of no workgroups would skip the phase") {
+      REQUIRE_THROWS_AS(gpu.capWorkgroups(0), std::invalid_argument);
     }
   }
 }
