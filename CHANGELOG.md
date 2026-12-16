@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (building from source, 2026-12-16)
+- Editing a file that a GPU shader includes (such as the parameter block shared with the C++ code) now recompiles
+  that shader. Before, only an edit of the shader's own file did, so a build could run new host code against old
+  shaders. The compiled shaders are byte-identical to the previous build's.
+
 ### Changed (GPU steps 11 to 17 % faster, and up to 5.7 times on grids the Mac's GPU handled badly, 2026-12-15)
 - Each part of a GPU time step now launches one GPU thread per element it updates (the field nodes, each absorbing
   boundary slab, the ports), capped at the device's limit, instead of a fixed 8192 thread groups. On the Mac the

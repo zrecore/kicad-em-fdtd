@@ -362,3 +362,14 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     speed figure from the Mac is quoted with its grid. *Enforced:* partly. The step kernel now sizes each phase to
     its elements (`core::dispatchGroups`, `tests/cpu/dispatch_test.cpp`), so there is no hidden constant left in
     it; comparisons across sizes and shapes are a habit, not a check.
+
+50. **The build did not recompile a shader when a file it includes changed, and two measurements were void
+    (2026-12-16).** `cmake/Spirv.cmake` made each `.spv` depend on its `.comp` file only. A prototype that kept its
+    kernel body in an included file rebuilt the C++ side after each edit and kept the old `.spv`, so the first
+    "opaque index" and "no fold calls" results of the CPML-fold work measured the unchanged shader and had to be
+    redone. The same gap applied to production: an edit of `src/shared/fdtd_params.h`, the parameter block the
+    C++ and every shader share, would have run new host code against old shaders. *Rule:* after editing a file that
+    a shader includes, confirm the shader recompiled (the build log names it, or the `.spv` changed) before
+    measuring. *Enforced:* yes, for the cause. glslc writes a depfile (`-MD -MF`, `DEPFILE` in `Spirv.cmake`), so
+    an include edit now recompiles every shader that uses it; checked on a fresh build (8 compiles), an unchanged
+    rebuild (0) and a touch of the shared header (6), with every `.spv` byte-identical to the old build (42d17e6).
