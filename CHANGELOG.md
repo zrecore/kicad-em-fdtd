@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (Greek mu in part values, 2026-12-16)
+- A part value written with a Greek mu ("1.0μF", U+03BC) was not read, so that capacitor or inductor was left
+  out of the model; it is now read like the micro sign ("1.0µF"). No saved board here uses it, so no result
+  changes.
+
 ### Fixed (building from source, 2026-12-16)
 - Editing a file that a GPU shader includes (such as the parameter block shared with the C++ code) now recompiles
   that shader. Before, only an edit of the shader's own file did, so a build could run new host code against old

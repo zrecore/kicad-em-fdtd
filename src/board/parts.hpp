@@ -85,7 +85,8 @@ inline std::optional<double> parseSI(const std::string& text, char unit, bool un
     const std::string next = rest.substr(0, word);
     if (!next.empty() && !t.empty() && std::isdigit(static_cast<unsigned char>(t.back())) &&
         (next[0] == 'p' || next[0] == 'P' || next[0] == 'n' || next[0] == 'N' || next[0] == 'u' ||
-         next[0] == 'U' || (allowMilli && next[0] == 'm') || next.rfind("\u00b5", 0) == 0))
+         next[0] == 'U' || (allowMilli && next[0] == 'm') || next.rfind("\u00b5", 0) == 0 ||
+         next.starts_with("\u03bc")))
       t += next;
   }
   if (!t.empty() && std::toupper(static_cast<unsigned char>(t.back())) == unit)
@@ -113,7 +114,7 @@ inline std::optional<double> parseSI(const std::string& text, char unit, bool un
       scale = 1e-6;
     else if (allowMilli && ch == 'm')
       scale = 1e-3;
-    else if (t.compare(i, 2, "\u00b5") == 0) {
+    else if (t.compare(i, 2, "\u00b5") == 0 || t.compare(i, 2, "\u03bc") == 0) { // micro sign or Greek mu
       scale = 1e-6;
       ++i;
     } else

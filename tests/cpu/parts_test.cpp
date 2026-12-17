@@ -58,7 +58,8 @@ SCENARIO("A capacitor's value field is read in the forms found on schematics") {
   GIVEN("common value fields") {
     for (const Case c : {Case{"1pF", 1e-12}, Case{"100nF", 100e-9}, Case{"0.1u", 0.1e-6},
                          Case{"4p7", 4.7e-12}, Case{"2n2", 2.2e-9}, Case{"10 pF", 10e-12}, Case{"1uF", 1e-6},
-                         Case{"22p", 22e-12}, Case{"0.5pF 50V", 0.5e-12}, Case{"1 \u00b5F", 1e-6}}) {
+                         Case{"22p", 22e-12}, Case{"0.5pF 50V", 0.5e-12}, Case{"1 \u00b5F", 1e-6},
+                         Case{"1.0\u03bcF", 1e-6}, Case{"4.7 \u03bcF", 4.7e-6}}) { // micro sign and Greek mu
       THEN(std::string("\"") + c.text + "\" is read to within 1e-9 relative") {
         const auto v = board::parseCapacitance(c.text);
         REQUIRE(v.has_value());
@@ -82,7 +83,7 @@ SCENARIO("An inductor's value field is read, and only with its H") {
   GIVEN("common value fields") {
     for (const Case c : {Case{"2.2nH", 2.2e-9}, Case{"10 nH", 10e-9}, Case{"3.9nH", 3.9e-9},
                          Case{"1uH", 1e-6}, Case{"4n7H", 4.7e-9}, Case{"1mH", 1e-3}, Case{"100pH", 100e-12},
-                         Case{"1 \u00b5H", 1e-6}, Case{"2.2nH 5%", 2.2e-9}}) {
+                         Case{"1 \u00b5H", 1e-6}, Case{"2.2nH 5%", 2.2e-9}, Case{"1\u03bcH", 1e-6}}) {
       THEN(std::string("\"") + c.text + "\" is read to within 1e-9 relative") {
         const auto v = board::parseInductance(c.text);
         REQUIRE(v.has_value());
