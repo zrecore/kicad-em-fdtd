@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "imgui_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -80,10 +81,54 @@ void sameLineIfFits(const char* label) {
 // technology is attached (gTree is null otherwise), so this costs nothing for other users.
 viz::access::Tree* gTree = nullptr;
 
+// A request from a screen reader (Ui::perform), carried out when its control is drawn, so it works on a
+// control scrolled out of its pane: Focus moves the keyboard there; Click first scrolls it into view, then
+// presses its centre once it is inside the pane's visible area; Increment and Decrement are applied by the
+// slider helpers. `frames` drops a request whose control is not drawn any more.
+struct AccessRequest {
+  std::uint64_t id = 0;
+  viz::access::Action::Kind kind = viz::access::Action::Kind::Click;
+  int stage = 0, frames = 0;
+};
+AccessRequest gRequest;
+std::optional<ImVec2> gPressAt; // where Ui::frame presses next (a request's control, now visible)
+
+// Carries out gRequest when the item just drawn is its control (called from note()).
+void serveRequest(std::uint64_t id) {
+  using Kind = viz::access::Action::Kind;
+  if (gRequest.id != id || (gRequest.kind != Kind::Click && gRequest.kind != Kind::Focus))
+    return;
+  ImGuiContext& g = *ImGui::GetCurrentContext();
+  ImGuiWindow* window = ImGui::GetCurrentWindow();
+  if (gRequest.stage == 0) {
+    ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleCenterY);
+    ImGui::SetFocusID(ImGui::GetItemID(), window);
+    g.NavCursorVisible = true; // the focus ring follows the screen reader's cursor
+    g.NavHighlightItemUnderNav = true;
+    if (gRequest.kind == Kind::Focus) {
+      gRequest = {};
+      return;
+    }
+    gRequest.stage = 1; // press on a later frame, once the scroll has moved it into view
+    return;
+  }
+  const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+  const ImVec2 centre{(a.x + b.x) / 2, (a.y + b.y) / 2};
+  if (window->ClipRect.Contains(centre)) {
+    gPressAt = centre;
+    gRequest = {};
+  }
+}
+
 std::string visibleName(const char* label) { // "Run##id" is announced as "Run"
   std::string s = label;
   const auto hash = s.find("##");
   return hash == std::string::npos ? s : s.substr(0, hash);
+}
+
+// A control's node id: ImGui's id of it, kept apart from the ids the tree derives for text (bit 40).
+std::uint64_t controlId(ImGuiID id) {
+  return (std::uint64_t{1} << 32U) | id;
 }
 
 // Records the last item drawn. `id` is ImGui's, so it stays the same while the control exists.
@@ -92,7 +137,7 @@ void note(viz::access::Role role, std::string name, std::string value = {}, std:
   if (!gTree)
     return;
   viz::access::Node n;
-  n.id = (1ull << 32) | ImGui::GetItemID();
+  n.id = controlId(ImGui::GetItemID());
   n.role = role;
   n.name = std::move(name);
   n.value = std::move(value);
@@ -104,6 +149,9 @@ void note(viz::access::Role role, std::string name, std::string value = {}, std:
   n.w = b.x - a.x;
   n.h = b.y - a.y;
   n.focused = ImGui::IsItemFocused() || ImGui::IsItemActive();
+  n.disabled =
+      (static_cast<unsigned>(ImGui::GetItemFlags()) & static_cast<unsigned>(ImGuiItemFlags_Disabled)) != 0;
+  serveRequest(n.id);
   gTree->add(std::move(n));
 }
 
@@ -121,6 +169,54 @@ void noteText(std::string text, viz::access::Role role = viz::access::Role::Labe
   n.w = b.x - a.x;
   n.h = b.y - a.y;
   gTree->add(std::move(n));
+}
+
+// A status line a screen reader reads out when it changes (a live region), over the item just drawn. `slot`
+// keeps its id while its text changes, so the change is announced in place and the reader's cursor stays;
+// `urgent` (an error) is read out at once instead of when the reader is idle.
+void noteStatus(std::string text, const char* slot, bool urgent = false) {
+  if (!gTree || text.empty())
+    return;
+  viz::access::Node n;
+  n.role = viz::access::Role::Status;
+  n.name = std::move(text);
+  n.slot = slot;
+  n.live = true;
+  n.urgent = urgent;
+  const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+  n.x = a.x;
+  n.y = a.y;
+  n.w = b.x - a.x;
+  n.h = b.y - a.y;
+  gTree->add(std::move(n));
+}
+
+// Starts a group of nodes (a pane, the selected tab's panel, a list) over the region that follows; the
+// bounds are the space left in the current window. Ended with endGroup().
+void beginGroup(viz::access::Role role, std::string name) {
+  if (!gTree)
+    return;
+  const ImVec2 p = ImGui::GetCursorScreenPos(), room = ImGui::GetContentRegionAvail();
+  gTree->beginGroup({.role = role, .name = std::move(name), .x = p.x, .y = p.y, .w = room.x, .h = room.y});
+}
+
+void endGroup() {
+  if (gTree)
+    gTree->endGroup();
+}
+
+// A section title over the item just drawn, so a screen reader can jump from one section to the next.
+void noteHeading(std::string text, int level) {
+  if (!gTree || text.empty())
+    return;
+  const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+  gTree->add({.role = viz::access::Role::Heading,
+              .name = std::move(text),
+              .x = a.x,
+              .y = a.y,
+              .w = b.x - a.x,
+              .h = b.y - a.y,
+              .level = level});
 }
 
 // A list row's text with a control after it in a column (the parts lists): the text wraps inside the pane and
@@ -166,6 +262,12 @@ std::string strf(const char* format, ...) {
   return buf;
 }
 
+// A settings group's heading as drawn. The registry's group stays "View" (it is in --list-settings --json,
+// schema 1, additive only); the heading says that the accessibility settings are there too.
+std::string groupTitle(const std::string& group) {
+  return group == "View" ? "View and accessibility" : group;
+}
+
 // Wrapped text, also read out. A KiCad name quoted in it (a note, a finding) is shown as KiCad shows it.
 void wrapped(const std::string& raw) {
   const std::string text = board::kicadDisplayText(raw);
@@ -194,6 +296,21 @@ bool smallButton(const char* label, const char* name = nullptr) {
   return hit;
 }
 
+// A section that opens and closes (ImGui's collapsing header). It is recorded as a button that says whether
+// it is open: without it, a screen reader could neither find the section nor open it (2026-12-17, the five
+// sections were missing from the tree).
+bool sectionHeader(const char* label, ImGuiTreeNodeFlags flags = 0) {
+  const bool open = ImGui::CollapsingHeader(label, flags);
+  noteHeading(visibleName(label), 2); // a heading to jump to, holding the button that opens it
+  const std::uint64_t heading = gTree ? gTree->nodes().back().id : 0;
+  note(viz::access::Role::Button, visibleName(label));
+  if (gTree) {
+    gTree->mutableBack().expanded = open ? 1 : 0;
+    gTree->mutableBack().parent = heading;
+  }
+  return open;
+}
+
 bool checkbox(const char* label, bool* value) {
   // A label wider than the pane wraps beside the box instead of running off the pane.
   const float room =
@@ -213,17 +330,53 @@ bool checkbox(const char* label, bool* value) {
   return hit;
 }
 
+// A screen reader's Increment (+1) or Decrement (-1) for the slider `id` is about to be drawn; 0 otherwise.
+int stepRequested(const char* id) {
+  using Kind = viz::access::Action::Kind;
+  if (gRequest.id != controlId(ImGui::GetID(id)) ||
+      (gRequest.kind != Kind::Increment && gRequest.kind != Kind::Decrement))
+    return 0;
+  const int sign = gRequest.kind == Kind::Increment ? 1 : -1;
+  gRequest = {};
+  return sign;
+}
+
+// Records a slider's number, range and step, so a screen reader can say "40 %" and step it.
+void noteNumber(double value, double lo, double hi, double step) {
+  if (!gTree)
+    return;
+  viz::access::Node& n = gTree->mutableBack();
+  n.numeric = true;
+  n.number = value;
+  n.minimum = lo;
+  n.maximum = hi;
+  n.step = step;
+}
+
 bool sliderInt(const char* name, const char* id, int* v, int lo, int hi, const char* fmt) {
-  const bool hit = ImGui::SliderInt(id, v, lo, hi, fmt);
+  const int step = stepRequested(id);
+  bool hit = ImGui::SliderInt(id, v, lo, hi, fmt);
+  if (step != 0) {
+    *v = std::clamp(*v + step, lo, hi);
+    hit = true;
+  }
   note(viz::access::Role::Slider, name, std::to_string(*v));
+  noteNumber(*v, lo, hi, 1);
   return hit;
 }
 
 bool sliderFloat(const char* name, const char* id, float* v, float lo, float hi, const char* fmt) {
-  const bool hit = ImGui::SliderFloat(id, v, lo, hi, fmt);
+  const int step = stepRequested(id);
+  bool hit = ImGui::SliderFloat(id, v, lo, hi, fmt); // a11y: recorded below, with its value and range
+  const float stepSize = (hi - lo) / 20; // twenty steps from end to end, as a keyboard user would want
+  if (step != 0) {
+    *v = std::clamp(*v + static_cast<float>(step) * stepSize, lo, hi);
+    hit = true;
+  }
   char text[32];
   std::snprintf(text, sizeof text, "%.1f", static_cast<double>(*v));
   note(viz::access::Role::Slider, name, text);
+  noteNumber(*v, lo, hi, stepSize);
   return hit;
 }
 
@@ -233,12 +386,39 @@ bool selectable(const std::string& text, bool selected) {
   return hit;
 }
 
+std::uint64_t gTabList = 0; // the tab strip's node in this frame's tree (0: none)
+
+// A tab of the main strip. It belongs to the strip's node; the selected tab's content, drawn right after it,
+// is a tab panel named after it, ended by endTabItem().
 bool tabItem(const char* label, bool* open, ImGuiTabItemFlags flags) {
   const bool selected = ImGui::BeginTabItem(label, open, flags);
   note(viz::access::Role::Tab, label);
-  if (gTree)
+  if (gTree) {
     gTree->mutableBack().selected = selected;
+    if (gTabList != 0)
+      gTree->mutableBack().parent = gTabList;
+  }
+  if (selected)
+    beginGroup(viz::access::Role::TabPanel, label);
   return selected;
+}
+
+// Ends a selected tab's content (tabItem).
+void endTabItem() {
+  endGroup();
+  ImGui::EndTabItem();
+}
+
+// What a screen reader says about a running simulation, as often as the person chose (setting
+// "spoken_progress": every 10 %, every 25 %, or only when it starts; its end is the "Finished" status line).
+// `fraction` is the run's own progress, 0 to 1. The text changes only at those steps, so the live region
+// speaks only then.
+std::string spokenProgress(const std::string& choice, double fraction) {
+  const int every = choice == "10%" ? 10 : choice == "25%" ? 25 : 0;
+  if (every == 0)
+    return "Simulation running.";
+  const int done = static_cast<int>(100 * fraction) / every * every;
+  return done == 0 ? "Simulation running." : "Simulation about " + std::to_string(done) + " % done.";
 }
 
 // Colours the window draws itself (ImGui's own widgets follow StyleColorsDark/Light). One palette per theme.
@@ -363,6 +543,9 @@ void legendHeaderButton(const char* id, ImVec2 topLeft, ImVec2 size, bool& open)
   ImGui::PushID(id);
   if (ImGui::InvisibleButton("##legend", size))
     open = !open;
+  note(viz::access::Role::Button, "Legend", "", "Shows or hides what the colours and lines mean.");
+  if (gTree)
+    gTree->mutableBack().expanded = open ? 1 : 0;
   ImGui::PopID();
   ImGui::SetCursorScreenPos(save);
 }
@@ -772,7 +955,7 @@ void Ui::drawGate() {
   for (const std::string& line : lines)
     need += ImGui::CalcTextSize(line.c_str(), nullptr, false, inner - st.ScrollbarSize).y + st.ItemSpacing.y;
   const float room = view.y - px(16) - 3 * ImGui::GetFrameHeightWithSpacing() - 2 * st.WindowPadding.y;
-  ImGui::BeginChild("##stops", {inner, std::min(need, std::max(room, px(40)))});
+  ImGui::BeginChild("##stops", {inner, std::min(need, std::max(room, px(40)))}, ImGuiChildFlags_NavFlattened);
   for (const std::string& line : lines)
     wrapped(line);
   ImGui::EndChild();
@@ -971,9 +1154,9 @@ bool Ui::openRun(const fs::path& dir) {
     }
     if (!fs::exists(dir / "fields"))
       return fail("its field data was removed (only the S11 is kept)");
-    env_.settings.resetAll();
+    env_.settings.resetAll(app::Scope::Board); // the person's view and accessibility settings stay
     std::vector<std::string> problems;
-    env_.settings.fromJson(slurp(dir / "settings.json"), problems);
+    env_.settings.fromJson(slurp(dir / "settings.json"), problems, app::Scope::Board);
     setSnapshot(std::move(snap), std::move(text));
     gateMute_ = true;          // the check there is now is not this run's: its own lines are in its summary
     refreshPrepared(now_ + 1); // dirty_ is set: the model is rebuilt from the saved board and settings
@@ -1048,7 +1231,7 @@ void Ui::drawOpenRun() {
   wrapped("Runs saved in this project's results folder, newest first. Opening one shows its results without "
           "solving again.");
   const float listH = std::max(px(80), ImGui::GetContentRegionAvail().y - px(110));
-  ImGui::BeginChild("runs", {0, listH}, true);
+  ImGui::BeginChild("runs", {0, listH}, ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
   if (runList_.empty())
     wrapped("No saved runs yet.");
   for (std::size_t i = 0; i < runList_.size(); ++i) {
@@ -1091,7 +1274,7 @@ void Ui::drawOpenRun() {
 void Ui::applyToProject() {
   try {
     fs::create_directories(env_.paths.root);
-    std::ofstream(env_.paths.settingsFile) << env_.settings.toJson();
+    std::ofstream(env_.paths.settingsFile) << env_.settings.toJson(app::Scope::Board);
     message_ = "Saved for this board: " + env_.paths.settingsFile.string();
   } catch (const std::exception& e) {
     message_ = std::string("Could not save: ") + e.what();
@@ -1253,14 +1436,71 @@ std::vector<std::string> Ui::glyphProblems() {
   return out;
 }
 
+void Ui::setPreferencesFile(const fs::path& file) {
+  prefsFile_ = file;
+  prefsStore_.emplace(env_.settings.catalog());
+  prefsSeen_.clear(); // taken at the first frame, after the command line
+  if (fs::exists(file)) {
+    std::vector<std::string> problems; // already reported when the caller applied the file
+    std::ifstream in(file);
+    std::stringstream text;
+    text << in.rdbuf();
+    prefsStore_->fromJson(text.str(), problems, app::Scope::Personal);
+  }
+}
+
+void Ui::syncPreferences() {
+  if (!prefsStore_)
+    return;
+  bool changed = false;
+  for (const app::SettingDef& d : env_.settings.defs()) {
+    if (!app::isPersonal(d.key))
+      continue;
+    const bool number = d.kind == app::Kind::Number;
+    const std::string value =
+        number ? std::to_string(env_.settings.number(d.key)) : env_.settings.text(d.key);
+    const auto [seen, first] = prefsSeen_.try_emplace(d.key, value);
+    if (first || seen->second == value)
+      continue;
+    seen->second = value;
+    if (env_.settings.source(d.key) == app::Source::User)
+      prefsStore_->set(d.key, number ? app::Value(env_.settings.number(d.key)) : app::Value(value));
+    else
+      prefsStore_->reset(d.key);
+    changed = true;
+  }
+  if (!changed)
+    return;
+  try {
+    fs::create_directories(prefsFile_.parent_path());
+    std::ofstream out(prefsFile_);
+    out << prefsStore_->toJson(app::Scope::Personal);
+    if (!out)
+      throw std::runtime_error("the file could not be written");
+  } catch (const std::exception& e) {
+    message_ =
+        "Could not save your view and accessibility settings in " + prefsFile_.string() + ": " + e.what();
+  }
+}
+
+std::string Ui::keyboardFocus() const {
+  const ImGuiContext& g = *ctx_;
+  std::string where = g.NavWindow ? g.NavWindow->Name : "no window";
+  const auto id = controlId(g.NavId);
+  for (const viz::access::Node& n : access_.nodes())
+    if (g.NavId != 0 && n.id == id)
+      return where + ": \"" + n.name + "\"";
+  return where + (g.NavId != 0 ? ": an item the tree does not name" : ": no item");
+}
+
 void Ui::perform(const std::vector<viz::access::Action>& actions) {
   using viz::access::Action;
   for (const Action& a : actions) {
     const viz::access::Node* n = access_.find(a.id);
     if (!n)
       continue; // the control is gone (the screen changed since the tree was sent)
-    if (a.kind == Action::Kind::Click) {
-      click_ = {n->x + n->w / 2, n->y + n->h / 2, 1};
+    if (a.kind != Action::Kind::SetValue) {
+      gRequest = {a.id, a.kind, 0, 0}; // carried out when the control is drawn (serveRequest, the sliders)
     } else if (a.kind == Action::Kind::SetValue && !n->key.empty()) {
       try {
         if (env_.settings.def(n->key).kind == app::Kind::Number)
@@ -1272,13 +1512,13 @@ void Ui::perform(const std::vector<viz::access::Action>& actions) {
       } catch (const std::exception& e) {
         message_ = std::string("Could not set ") + n->name + ": " + e.what();
       }
-    } // Focus: the screen reader's cursor is its own; ImGui's focus moves with the keyboard or a click
+    }
   }
 }
 
 void Ui::drawSettings() {
   ImGui::TextColored(ImColor(pal.accent), "Settings");
-  noteText("Settings");
+  noteHeading("Settings", 1);
   ImGui::SameLine();
   ImGui::TextColored(ImColor(pal.dim), "(%zu changed)", env_.settings.modifiedKeys().size());
   ImGui::SetNextItemWidth(-1);
@@ -1296,7 +1536,9 @@ void Ui::drawSettings() {
     searchApplied_ = *applied;
   ImGui::Separator();
 
-  ImGui::BeginChild("##list", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 5.2f));
+  // Flattened, like the panes (frame()): Tab and the arrows go through the settings list, not over it.
+  ImGui::BeginChild("##list", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 5.2f),
+                    ImGuiChildFlags_NavFlattened);
   const auto groups = env_.settings.groups();
   if (!searchApplied_.empty()) { // search results, any tier, grouped
     const auto shown = env_.settings.visible({}, searchApplied_);
@@ -1307,8 +1549,8 @@ void Ui::drawSettings() {
       for (const std::string& key : shown)
         if (env_.settings.groupOf(key) == g) {
           if (!header) {
-            ImGui::SeparatorText(g.c_str());
-            noteText(g);
+            ImGui::SeparatorText(groupTitle(g).c_str());
+            noteHeading(groupTitle(g), 2);
             header = true;
           }
           drawSetting(key);
@@ -1322,10 +1564,21 @@ void Ui::drawSettings() {
           (d.tier == app::Tier::Essential ? essential : more).push_back(d.key);
       if (essential.empty() && more.empty())
         continue;
-      ImGui::SeparatorText(g.c_str());
-      noteText(g);
+      const std::string title = groupTitle(g);
+      ImGui::SeparatorText(title.c_str());
+      noteHeading(title, 2);
+      if (g == "View")
+        coloured(ImColor(pal.dim), "Saved for you on this computer and used for every board.");
       for (const auto& key : essential)
         drawSetting(key);
+      if (g == "View") {
+        if (button("Reset accessibility settings")) {
+          env_.settings.resetAll(app::Scope::Personal);
+          message_ = "Accessibility settings reset: following the system.";
+        }
+        if (gTree)
+          gTree->mutableBack().help = "Every setting in this group goes back to following your system.";
+      }
       if (!more.empty()) {
         char label[96];
         const bool open = expanded_.count(g) > 0;
@@ -1351,10 +1604,11 @@ void Ui::drawSettings() {
     applyToProject();
   sameLineIfFits("Reset all to defaults");
   if (button("Reset all to defaults")) {
-    env_.settings.resetAll();
+    env_.settings.resetAll(app::Scope::Board);
     dirty_ = true;
     lastEdit_ = now_;
-    message_ = "All settings are back to the profile defaults.";
+    message_ = "The board's settings are back to the profile defaults; your view and accessibility settings "
+               "are kept.";
   }
   static char name[64] = "my-profile";
   ImGui::SetNextItemWidth(fitW(px(170)));
@@ -1365,7 +1619,7 @@ void Ui::drawSettings() {
     try {
       const fs::path dir = app::userConfigDir() / "profiles";
       fs::create_directories(dir);
-      std::ofstream(dir / (std::string(name) + ".json")) << env_.settings.toJson();
+      std::ofstream(dir / (std::string(name) + ".json")) << env_.settings.toJson(app::Scope::Board);
       message_ = "Saved profile '" + std::string(name) + "' in " + dir.string();
     } catch (const std::exception& e) {
       message_ = std::string("Could not save the profile: ") + e.what();
@@ -1378,12 +1632,12 @@ void Ui::drawSettings() {
     note(viz::access::Role::ComboBox, "Load one of my profiles");
     if (loadOpen) {
       for (const auto& f : fs::directory_iterator(dir))
-        if (f.path().extension() == ".json" && ImGui::Selectable(f.path().stem().string().c_str())) {
+        if (f.path().extension() == ".json" && selectable(f.path().stem().string(), false)) {
           std::ifstream in(f.path());
           std::stringstream ss;
           ss << in.rdbuf();
           std::vector<std::string> problems;
-          env_.settings.fromJson(ss.str(), problems);
+          env_.settings.fromJson(ss.str(), problems, app::Scope::Board);
           message_ = problems.empty() ? "Loaded profile '" + f.path().stem().string() + "'" : problems[0];
           dirty_ = true;
           lastEdit_ = now_;
@@ -1391,10 +1645,10 @@ void Ui::drawSettings() {
       ImGui::EndCombo();
     }
   }
-  if (!message_.empty()) {
-    wrapped(message_);
-    if (gTree)
-      gTree->mutableBack().live = true; // saved, loaded, failed: announced when it changes
+  if (!message_.empty()) { // saved, loaded, failed: announced when it changes, a failure at once
+    const std::string text = board::kicadDisplayText(message_);
+    ImGui::TextWrapped("%s", text.c_str());
+    noteStatus(text, "settings message", message_.starts_with("Could not"));
   }
 }
 
@@ -1504,7 +1758,7 @@ void Ui::drawRefinement() {
   ensureRefinement();
   if (openRefineOnce_ || refineScrollFrames_ > 0) // a screenshot request: open it and bring it into view
     ImGui::SetNextItemOpen(true);
-  if (!ImGui::CollapsingHeader("Fine cells in narrow gaps"))
+  if (!sectionHeader("Fine cells in narrow gaps"))
     return;
   if (refineScrollFrames_ > 0) {
     ImGui::SetScrollHereY(0.0f);
@@ -1585,7 +1839,7 @@ void Ui::drawRefinement() {
 void Ui::drawModelSelection() {
   if (openModelOnce_ || modelScrollFrames_ > 0) // a screenshot request: open it and bring it into view
     ImGui::SetNextItemOpen(true);
-  if (!ImGui::CollapsingHeader("Parts and nets in the model (optional)"))
+  if (!sectionHeader("Parts and nets in the model (optional)"))
     return;
   if (modelScrollFrames_ > 0) {
     ImGui::SetScrollHereY(0.0f);
@@ -1932,7 +2186,7 @@ void Ui::drawPreviewTab(float w, float h) {
   }
   ImGui::Dummy({w, drawH});
 
-  if (ImGui::CollapsingHeader("Before you run: estimate and assumptions", ImGuiTreeNodeFlags_DefaultOpen) &&
+  if (sectionHeader("Before you run: estimate and assumptions", ImGuiTreeNodeFlags_DefaultOpen) &&
       prepared_) {
     const auto& g = prepared_->model.grid;
     wrapped(strf("Band of interest %.4g - %.4g GHz   |   S11 reported %.4g - %.4g GHz   |   source covers "
@@ -1953,8 +2207,11 @@ void Ui::drawPreviewTab(float w, float h) {
                                   "quick look, then re-run at Medium or Fine.");
     const auto& v = env_.settings.currentVariant();
     wrapped(strf("Assumptions: profile \"%s\" [%s]. %s", v.name.c_str(), v.status.c_str(), v.source.c_str()));
+    // One list a screen reader can step over (there can be a hundred lines), named with its count.
+    beginGroup(viz::access::Role::List, strf("Model notes, %zu", prepared_->model.notes.size()));
     for (const auto& n : prepared_->model.notes)
       wrapped("- " + n);
+    endGroup();
   }
   drawModelSelection();
   drawRefinement();
@@ -2525,7 +2782,7 @@ void Ui::startSweep() {
 }
 
 void Ui::drawSweepPanel() {
-  if (!ImGui::CollapsingHeader("Sweep a setting (optional)"))
+  if (!sectionHeader("Sweep a setting (optional)"))
     return;
   wrapped("Run the board once for each value of one setting and compare the S11 curves (the S11 tab gets a "
           "Sweep overlay view). Use a setting name from the Settings list (for example mesh_preset, "
@@ -2650,7 +2907,7 @@ void Ui::drawSweepOverlay(float w, float h) {
 
 // Probes: points where E is recorded over the run as a spectrum (|E| against frequency).
 void Ui::drawProbePanel() {
-  if (!ImGui::CollapsingHeader("Field probes (optional)"))
+  if (!sectionHeader("Field probes (optional)"))
     return;
   wrapped(
       "Points where the electric field is recorded during the run, as a spectrum: x,y,z in millimetres in "
@@ -3090,7 +3347,7 @@ void Ui::drawFarmTab(float, float) {
   const farm::Snapshot s = farm_->latest();
   const farm::Client::Action act = farm_->action();
 
-  ImGui::BeginChild("##farm", ImVec2(0, 0), false);
+  ImGui::BeginChild("##farm", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
   wrapped(
       "Job farm: send simulations to GPUs on other machines on your network. It is off until you turn a role "
       "on, and its settings belong to this computer, not to your board.");
@@ -3797,6 +4054,7 @@ void Ui::drawSliceTab(float w, float /*h*/) {
   }
   // drag to pan, wheel to zoom, double-click to reset
   ImGui::SetNextItemAllowOverlap(); // the legends drawn over the slice must still receive their own clicks
+  // a11y: the slice is described in words by its Image node; this only takes the mouse
   ImGui::InvisibleButton("##slice", {std::max(1.0f, sliceRect_.w), std::max(1.0f, sliceRect_.h)});
   {
     ImGuiIO& sio = ImGui::GetIO();
@@ -3996,6 +4254,7 @@ void Ui::drawVolumeTab(float w, float /*h*/) {
   // drag to rotate; right or middle drag, or Shift+drag, to pan; wheel to zoom; double-click to refit
   ImGui::SetNextItemAllowOverlap(); // the legends, the axis triad and the controls drawn over the view must
                                     // still receive their own clicks
+  // a11y: the 3D view is described in words by its Image node; this only takes the mouse
   ImGui::InvisibleButton("##volume", {std::max(1.0f, volRect_.w), std::max(1.0f, volRect_.h)},
                          ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                              ImGuiButtonFlags_MouseButtonMiddle);
@@ -4329,7 +4588,14 @@ void Ui::drawStatusBar() {
       const char* current = runOn_ == "farm"       ? "Run on: the farm"
                             : runOn_ == "farm-cpu" ? "Run on: farm CPU"
                                                    : "Run on: This GPU";
-      if (ImGui::BeginCombo("##runon", current)) {
+      const bool runOnOpen = ImGui::BeginCombo("##runon", current);
+      note(viz::access::Role::ComboBox, "Where the run goes",
+           runOn_ == "farm"       ? "the farm"
+           : runOn_ == "farm-cpu" ? "a farm CPU"
+                                  : "this GPU",
+           "Choose whether Run solves on this machine's GPU, sends the run to the job farm, or sends it to a "
+           "farm worker's CPU.");
+      if (runOnOpen) {
         for (const char* option : {"gpu", "farm", "farm-cpu"}) {
           const std::string o = option;
           const std::string label = o == "farm"       ? "The farm (any available device)"
@@ -4342,12 +4608,6 @@ void Ui::drawStatusBar() {
         }
         ImGui::EndCombo();
       }
-      note(viz::access::Role::ComboBox, "Where the run goes",
-           runOn_ == "farm"       ? "the farm"
-           : runOn_ == "farm-cpu" ? "a farm CPU"
-                                  : "this GPU",
-           "Choose whether Run solves on this machine's GPU, sends the run to the job farm, or sends it to a "
-           "farm worker's CPU.");
       ImGui::EndDisabled();
     }
     sameLineIfFits("Open run...");
@@ -4362,7 +4622,7 @@ void Ui::drawStatusBar() {
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(ImColor(reason.empty() ? pal.good : pal.warn), "%s", status);
     ImGui::PopTextWrapPos();
-    noteText(reason.empty() ? "Ready." : reason, viz::access::Role::Status);
+    noteStatus(reason.empty() ? "Ready." : reason, "run status");
   } else if (screen_ == Screen::Running) {
     const double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart_).count();
@@ -4376,6 +4636,7 @@ void Ui::drawStatusBar() {
                   100 * frac);
     ImGui::ProgressBar(static_cast<float>(frac), ImVec2(px(280), 0), label);
     note(viz::access::Role::ProgressBar, "Simulation progress", label);
+    noteStatus(spokenProgress(env_.settings.text("spoken_progress"), frac), "run status");
     ImGui::SameLine();
     char eta[128];
     std::snprintf(eta, sizeof eta, "elapsed %s, about %s left (estimate)", fmtTime(elapsed).c_str(),
@@ -4385,15 +4646,15 @@ void Ui::drawStatusBar() {
   } else {
     if (!runError_.empty()) {
       ImGui::TextColored(ImColor(pal.bad), "The run failed: %s", runError_.c_str());
-      noteText("The run failed: " + runError_, viz::access::Role::Status);
+      noteStatus("The run failed: " + runError_, "run status", true);
     } else {
       if (farmResult_) {
         ImGui::TextColored(ImColor(pal.good), "Fetched from the farm.");
-        noteText("Fetched from the farm. Results are in " + runDir_.string(), viz::access::Role::Status);
+        noteStatus("Fetched from the farm. Results are in " + runDir_.string(), "run status");
       } else {
         ImGui::TextColored(ImColor(pal.good), "Finished in %s.", fmtTime(runSeconds_).c_str());
-        noteText("Finished in " + fmtTime(runSeconds_) + ". Results are in " + runDir_.string(),
-                 viz::access::Role::Status);
+        noteStatus("Finished in " + fmtTime(runSeconds_) + ". Results are in " + runDir_.string(),
+                   "run status");
       }
       if (!runWarning_.empty())
         coloured(ImColor(pal.warn), runWarning_);
@@ -4466,6 +4727,7 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
     return std::chrono::duration<double, std::milli>(b - a).count();
   };
   now_ = now;
+  syncPreferences();
   pollFarm();
   // Theme: the user's choice, with Auto following the system (checked about once a second: it is cheap but
   // not free).
@@ -4479,7 +4741,8 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
     if (motion && !reduceMotion_)
       paused_ = true; // reduce motion: start still; the user can press play
     reduceMotion_ = motion;
-    opaquePanels_ = hc || sys.reduceTransparency;
+    opaquePanels_ =
+        hc || viz::resolve(viz::parseTri(env_.settings.text("reduce_transparency")), sys.reduceTransparency);
     const double text = viz::resolveTextScale(env_.settings.text("text_scale"), viz::systemTextScale());
     const std::string mode = fontMode(env_.settings);
     if (std::abs(text - textScale_) > 1e-3 ||
@@ -4561,6 +4824,12 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
   volRect_ = {};
   access_.clear();
   gTree = accessWanted_ ? &access_ : nullptr;
+  if (gPressAt && click_.phase == 0) { // a screen reader's press, its control now in view (serveRequest)
+    click_ = {gPressAt->x, gPressAt->y, 1};
+    gPressAt.reset();
+  }
+  if (gRequest.id != 0 && ++gRequest.frames > 30)
+    gRequest = {};        // its control was not drawn (another tab, a closed section): nothing to press
   if (click_.phase > 0) { // a click asked for by an assistive technology: press, hold a frame, release
     io.AddMousePosEvent(click_.x, click_.y); // every frame: the backend also reports the real pointer
     if (click_.phase == 1)
@@ -4587,54 +4856,63 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
                    ImGuiWindowFlags_NoBringToFrontOnFocus);
   if (settingsOpen_) {
     const float leftW = std::min(px(440), size.x * 0.42f);
-    ImGui::BeginChild("##left", ImVec2(leftW, 0), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##left", ImVec2(leftW, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+    beginGroup(viz::access::Role::Group, "Settings");
     drawSettings();
+    endGroup();
     ImGui::EndChild();
     ImGui::SameLine();
   }
-  ImGui::BeginChild("##right", ImVec2(0, 0));
+  // Flattened: Tab and the arrow keys cross from one pane to the other. Without it they moved between the
+  // panes as two unnamed items, and a pane's controls were reached only by pressing Space on it (2026-12-17).
+  ImGui::BeginChild("##right", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
+  beginGroup(viz::access::Role::Group, "Run and results");
   drawStatusBar();
   drawOpenRun();
   pollGate();
   drawGate();
   ImGui::Separator();
+  if (gTree) // the tab strip; each tab names it as its parent (tabItem), the selected one's panel follows it
+    gTree->add({.role = viz::access::Role::TabList, .name = "Views"});
+  gTabList = gTree ? gTree->nodes().back().id : 0;
   if (ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
     if (tabItem("Preview", nullptr, pendingTab_ == "Preview" ? ImGuiTabItemFlags_SetSelected : 0)) {
       drawPreviewTab(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y);
-      ImGui::EndTabItem();
+      endTabItem();
     }
     if (tabItem("Antenna", nullptr, pendingTab_ == "Antenna" ? ImGuiTabItemFlags_SetSelected : 0)) {
       drawAntennaTab(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y);
-      ImGui::EndTabItem();
+      endTabItem();
     }
     if (tabItem("S11 plot", nullptr, pendingTab_ == "S11 plot" ? ImGuiTabItemFlags_SetSelected : 0)) {
       drawS11Tab(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y);
-      ImGui::EndTabItem();
+      endTabItem();
     }
     if (tabItem("Field slice", nullptr, pendingTab_ == "Field slice" ? ImGuiTabItemFlags_SetSelected : 0)) {
       drawSliceTab(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y);
-      ImGui::EndTabItem();
+      endTabItem();
     }
     if (tabItem("Far field", nullptr, pendingTab_ == "Far field" ? ImGuiTabItemFlags_SetSelected : 0)) {
       drawFarFieldTab(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y);
-      ImGui::EndTabItem();
+      endTabItem();
     }
     if (probeAcc_ &&
         tabItem("Probes", nullptr, pendingTab_ == "Probes" ? ImGuiTabItemFlags_SetSelected : 0)) {
       drawProbesTab(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y);
-      ImGui::EndTabItem();
+      endTabItem();
     }
     if (tabItem("3D volume", nullptr, pendingTab_ == "3D volume" ? ImGuiTabItemFlags_SetSelected : 0)) {
       drawVolumeTab(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y);
-      ImGui::EndTabItem();
+      endTabItem();
     }
     if (tabItem("Farm", nullptr, pendingTab_ == "Farm" ? ImGuiTabItemFlags_SetSelected : 0)) {
       drawFarmTab(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y);
-      ImGui::EndTabItem();
+      endTabItem();
     }
     ImGui::EndTabBar();
     pendingTab_.clear();
   }
+  endGroup();
   ImGui::EndChild();
   ImGui::End();
   ImGui::PopStyleColor(2);

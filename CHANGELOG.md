@@ -5,6 +5,39 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (accessibility settings follow the person, 2026-12-17)
+- The view and accessibility settings (appearance, reduce motion, high contrast, reduce transparency, spoken
+  progress, text size, font, the slice and 3D panels, the field colours and the 3D colour map) are saved for the
+  person, in `preferences.json` in the user's configuration folder, as soon as one is changed in the window, and
+  apply to every board. A board's `settings.json`, a run's record and a saved profile no longer carry them; an
+  older board file that does is still read, and the skipped settings are named once. "Reset accessibility
+  settings" puts them all back to following the system; "Reset all to defaults" now resets only the board's.
+- Settings group "View" is headed "View and accessibility" in the window (its name in `--list-settings --json`
+  is unchanged).
+
+### Added (accessibility, 2026-12-17)
+- Settings "Reduce transparency" (follow the system, or force it on or off) and "Spoken progress" (how often a
+  screen reader announces a running simulation: every 10 %, every 25 % or only at the start and end).
+- A screen reader now finds the window's structure: the Settings and the Run and results panes as groups, a
+  heading per settings group and per section, the tab strip as a tab list with the selected tab's panel, and the
+  model's notes as one list named with its count, which can be stepped over. Sliders report their number, range
+  and step and can be stepped up and down; greyed-out controls are announced as unavailable; a section says
+  whether it is open; an error is announced at once; a status line keeps its place when its text changes.
+- `--ui-a11y-act KIND:NAME` (click, focus, increment, decrement, set:NAME=VALUE) and `--ui-keys K,K,...` ask a
+  control what a screen reader would, or press keys, before `--ui-screenshot`; `--ui-prefs FILE` names a
+  preferences file for such a check. `scripts/a11y_lint.py` (in `check.sh` and CI) fails when the window draws a
+  control without recording it for a screen reader.
+
+### Fixed (screen readers and the keyboard, 2026-12-17)
+- The five sections that open and close ("Parts and nets in the model", "Sweep a setting", "Field probes", "Fine
+  cells in narrow gaps", "Before you run") were missing for a screen reader, so they could be neither found nor
+  opened. The legend toggles, the saved profiles in "Load one of my profiles" and "Fetch and open" were missing too.
+- A screen reader's press on a control scrolled out of its pane did nothing (it clicked where the control would
+  be, outside the pane): the control is now scrolled into view first. Moving the screen reader's cursor to a
+  control now moves the keyboard focus there.
+- Tab and the arrow keys moved between the two panes as unnamed items and reached a pane's controls only after
+  Space on it; they now go through the controls of both panes and the settings list in order.
+
 ### Changed (the window's labels use unit signs, 2026-12-16)
 - Impedances, part values, the Smith and impedance charts and setting units read "Ω" instead of "ohm", a body's
   permittivity "εᵣ" instead of "epsilon_r", angles and phase "°" instead of "deg", copper thickness "µm" instead of

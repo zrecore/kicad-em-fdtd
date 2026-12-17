@@ -30,7 +30,7 @@ void writeResults(const fs::path& runDir, const std::string& boardText, const bo
                           "kicad-em-fdtd S11, board " + snapshot.boardName + ", profile " +
                               settings.text("profile"));
   }
-  std::ofstream(runDir / "settings.json") << settings.toJson();
+  std::ofstream(runDir / "settings.json") << settings.toJson(app::Scope::Board);
   writeText(runDir / "board.json", boardText);
   writeMeshReport(runDir, prepared);
 

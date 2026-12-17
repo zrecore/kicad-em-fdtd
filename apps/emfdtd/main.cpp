@@ -5,9 +5,11 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -139,6 +141,12 @@ void usage() {
       "  --autorun                with --ui: start the run as soon as the model is ready\n"
       "  --ui-a11y-dump FILE      with --ui-screenshot: write what a screen reader is told; exit 1 if a "
       "control is unnamed or its text has a character the fonts cannot draw\n"
+      "  --ui-a11y-act KIND:NAME  with --ui-screenshot: ask the control NAME what a screen reader would "
+      "(click, focus, increment, decrement, set:NAME=VALUE); repeatable\n"
+      "  --ui-prefs FILE          the view and accessibility preferences to read and save (the window uses "
+      "the user's own file; a screenshot none)\n"
+      "  --ui-keys K,K,...        with --ui-screenshot: press keys after the clicks (Tab, Shift+Tab, Up, "
+      "Space, Enter, Escape, Ctrl+Tab, ...)\n"
       "  --ui-screenshot FILE.png [--ui-size WxH] [--ui-query TEXT] [--ui-expand GROUP] [--ui-layers "
       "field,nofield,current]  render that screen "
       "to an image\n"
@@ -424,6 +432,9 @@ int main(int argc, char** argv) {
     std::string sweepValuesText, probesText;
     bool exportAfterRun = false;
     std::vector<std::array<float, 2>> clicks; // in the order given
+    std::vector<std::string> a11yActs;        // --ui-a11y-act KIND:NAME, in the order given
+    std::vector<std::string> keyPresses;      // --ui-keys, one chord each ("Shift+Tab")
+    std::string prefsFlag;                    // --ui-prefs FILE
     std::vector<board::GeometryOverride> geomOverrides;
     int frameCount = 0;
     std::string checkpointDir;
@@ -618,7 +629,15 @@ int main(int argc, char** argv) {
         pruneKeep = std::atoi(next());
       else if (a == "--ui-a11y-dump")
         a11yDump = next();
-      else if (a == "--ui-theme")
+      else if (a == "--ui-prefs")    // the personal preferences file to read and write (checks; default: none
+        prefsFlag = next();          // for --ui-screenshot, the user's own file for --ui)
+      else if (a == "--ui-a11y-act") // what a screen reader would ask of a named control (checks)
+        a11yActs.emplace_back(next());
+      else if (a == "--ui-keys") { // key presses after the clicks and actions (checks): "Tab,Shift+Tab,Space"
+        std::stringstream list(next());
+        for (std::string chord; std::getline(list, chord, ',');)
+          keyPresses.push_back(chord);
+      } else if (a == "--ui-theme")
         shotTheme = next();
       else if (a == "--ui-layers")
         layersFlag = next();
@@ -670,9 +689,23 @@ int main(int argc, char** argv) {
                   pruneKeep, static_cast<double>(freed) / 1e6);
       return 0;
     }
-    if (fs::exists(paths.settingsFile)) { // this board's saved settings, then the command line on top
+    // The person's view and accessibility settings (for every board), then this board's saved settings, then
+    // the command line on top. Only the window reads them: an image for a check stays the same on every
+    // machine unless the check names a file.
+    fs::path prefsFile;
+    if (!prefsFlag.empty())
+      prefsFile = prefsFlag;
+    else if (uiMode && shotFile.empty())
+      prefsFile = app::userConfigDir() / "preferences.json";
+    if (!prefsFile.empty() && fs::exists(prefsFile)) {
       std::vector<std::string> problems;
-      settings.fromJson(slurp(paths.settingsFile), problems);
+      settings.fromJson(slurp(prefsFile), problems, app::Scope::Personal);
+      for (const auto& p : problems)
+        std::printf("preferences file: %s\n", p.c_str());
+    }
+    if (fs::exists(paths.settingsFile)) {
+      std::vector<std::string> problems;
+      settings.fromJson(slurp(paths.settingsFile), problems, app::Scope::Board);
       for (const auto& p : problems)
         std::printf("settings file: %s\n", p.c_str());
     }
@@ -754,6 +787,8 @@ int main(int argc, char** argv) {
       if (!shotFile.empty()) { // render one screen to an image, no window
         ui::Ui screen(std::move(env));
         screen.setHeadless(shotW, shotH);
+        if (!prefsFile.empty())
+          screen.setPreferencesFile(prefsFile);
         if (!openRunDir.empty()) {
           std::vector<std::uint8_t> warm;
           screen.frame(0.0, shotW, shotH, warm); // a first frame, so the widgets exist
@@ -767,7 +802,7 @@ int main(int argc, char** argv) {
         if (!shotExpand.empty())
           screen.expandGroup(shotExpand);
         screen.setPanels(showSettings, !hideControls);
-        screen.setAccessWanted(!a11yDump.empty());
+        screen.setAccessWanted(!a11yDump.empty() || !a11yActs.empty());
         screen.setLayers(layersFlag);
         if (!probesText.empty())
           screen.setProbes(probesText);
@@ -836,6 +871,86 @@ int main(int argc, char** argv) {
           clickAt += 1;
         }
         int a11yProblems = 0;
+        for (const std::string& act : a11yActs) { // as a screen reader would ask: by name, on the last frame
+          const auto colon = act.find(':');
+          const std::string kind = act.substr(0, colon),
+                            rest = colon == std::string::npos ? "" : act.substr(colon + 1);
+          viz::access::Action request;
+          std::string name = rest;
+          if (kind == "click")
+            request.kind = viz::access::Action::Kind::Click;
+          else if (kind == "focus")
+            request.kind = viz::access::Action::Kind::Focus;
+          else if (kind == "increment")
+            request.kind = viz::access::Action::Kind::Increment;
+          else if (kind == "decrement")
+            request.kind = viz::access::Action::Kind::Decrement;
+          else if (kind == "set") { // set:NAME=VALUE
+            request.kind = viz::access::Action::Kind::SetValue;
+            const auto eq = rest.rfind('=');
+            name = rest.substr(0, eq);
+            request.text = eq == std::string::npos ? "" : rest.substr(eq + 1);
+          } else {
+            std::fprintf(
+                stderr,
+                "emfdtd: --ui-a11y-act: unknown kind '%s' (click, focus, increment, decrement, set)\n",
+                kind.c_str());
+            return 2;
+          }
+          const viz::access::Node* target = nullptr;
+          for (const viz::access::Node& n : screen.accessTree().nodes()) // the control, not a heading
+            if (n.name == name &&
+                (!target || (viz::access::interactive(n.role) && !viz::access::interactive(target->role))))
+              target = &n;
+          if (!target) {
+            std::fprintf(stderr, "emfdtd: --ui-a11y-act: no control named \"%s\"\n", name.c_str());
+            ++a11yProblems;
+            continue;
+          }
+          std::printf("a11y-act %s \"%s\" at %.0f,%.0f size %.0fx%.0f\n", kind.c_str(), name.c_str(),
+                      target->x, target->y, target->w, target->h);
+          request.id = target->id;
+          screen.perform({request});
+          for (int n = 0; n < 6; ++n)
+            screen.frame(clickAt + 0.1 * n, shotW, shotH, rgba);
+          clickAt += 1;
+        }
+        for (const std::string& chord :
+             keyPresses) { // "Ctrl+Shift+Tab": modifiers, then the key's ImGui name
+          ImGuiIO& io = ImGui::GetIO();
+          std::vector<ImGuiKey> mods;
+          std::string keyName = chord;
+          for (const auto& [prefix, mod] : {std::pair<const char*, ImGuiKey>{"Ctrl+", ImGuiMod_Ctrl},
+                                            {"Shift+", ImGuiMod_Shift},
+                                            {"Alt+", ImGuiMod_Alt}})
+            for (auto at = keyName.find(prefix); at == 0; at = keyName.find(prefix)) {
+              mods.push_back(mod);
+              keyName.erase(0, std::strlen(prefix));
+            }
+          static const std::map<std::string, std::string> alias{
+              {"Up", "UpArrow"}, {"Down", "DownArrow"}, {"Left", "LeftArrow"}, {"Right", "RightArrow"}};
+          if (const auto it = alias.find(keyName); it != alias.end())
+            keyName = it->second;
+          ImGuiKey key = ImGuiKey_None;
+          for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k)
+            if (keyName == ImGui::GetKeyName(static_cast<ImGuiKey>(k)))
+              key = static_cast<ImGuiKey>(k);
+          if (key == ImGuiKey_None) {
+            std::fprintf(stderr, "emfdtd: --ui-keys: unknown key '%s'\n", chord.c_str());
+            return 2;
+          }
+          for (ImGuiKey m : mods)
+            io.AddKeyEvent(m, true);
+          io.AddKeyEvent(key, true);
+          screen.frame(clickAt, shotW, shotH, rgba);
+          io.AddKeyEvent(key, false);
+          for (ImGuiKey m : mods)
+            io.AddKeyEvent(m, false);
+          for (int n = 1; n < 4; ++n)
+            screen.frame(clickAt + 0.1 * n, shotW, shotH, rgba);
+          clickAt += 1;
+          std::printf("key %s -> %s\n", chord.c_str(), screen.keyboardFocus().c_str());
+        }
         if (!a11yDump.empty()) { // what a screen reader is told, and which controls have no name
           std::ofstream(a11yDump) << screen.accessTree().dump();
           for (const std::string& p : screen.accessTree().problems()) {
@@ -873,6 +988,8 @@ int main(int argc, char** argv) {
       viz::Window window("kicad-em-fdtd", 1280, 800);
       env.pixelScale = window.pixelScale();
       ui::Ui screen(std::move(env));
+      if (!prefsFile.empty())
+        screen.setPreferencesFile(prefsFile);
       if (!openRunDir.empty() && !screen.openRun(openRunDir))
         std::fprintf(stderr, "emfdtd: %s\n", screen.statusMessage().c_str());
       if (!shotTab.empty()) // the plugin's Farm button starts the window on that tab
@@ -1337,7 +1454,7 @@ int main(int argc, char** argv) {
     std::ofstream out(runDir / "s11.s1p");
     fdtd::writeTouchstone(
         out, r.s, "kicad-em-fdtd S11, board " + snap.boardName + ", profile " + settings.text("profile"));
-    std::ofstream(runDir / "settings.json") << settings.toJson();
+    std::ofstream(runDir / "settings.json") << settings.toJson(app::Scope::Board);
     app::writeText(runDir / "board.json", snapshotText);
     {
       std::ofstream sum(runDir / "summary.txt");

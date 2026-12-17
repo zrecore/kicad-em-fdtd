@@ -113,6 +113,13 @@ enum class Kind { Number, Choice, Colour, Text }; // Colour: text "#RRGGBB"; Tex
 enum class Source { Default, Profile, User };
 using Value = std::variant<double, std::string>;
 
+// Which settings a file or a reset covers. Personal settings are how the window looks and reads (theme, text
+// size, contrast, motion, transparency, font, panels, field colours): they belong to the person and are saved
+// in their own preferences file for every board (the user's decision, 2026-12-17), never in a board's
+// settings.json or a run record. Board settings are everything else.
+enum class Scope : std::uint8_t { All, Board, Personal };
+bool isPersonal(const std::string& key);
+
 struct SettingDef {
   std::string key, label, help, group, unit;
   Tier tier;
@@ -135,13 +142,17 @@ public:
 
   void set(const std::string& key, const Value& v); // validates; throws SettingsError naming the key
   void reset(const std::string& key);
-  void resetAll();
+  void
+  resetAll(Scope scope = Scope::All); // back to defaults: every setting, the board's or the personal ones
   void selectProfile(const std::string& profile, const std::string& variant = "");
   std::vector<std::string> modifiedKeys() const;
   const Variant& currentVariant() const;
 
-  std::string toJson() const; // the user's deviations only
-  void fromJson(const std::string& text, std::vector<std::string>& problems);
+  // The user's deviations only, of the settings in `scope`. Personal files carry no profile.
+  std::string toJson(Scope scope = Scope::All) const;
+  // Applies a saved file's settings that are in `scope`; a setting outside it is not applied and the skipped
+  // ones are named in one line of `problems` (a board file written before personal settings existed).
+  void fromJson(const std::string& text, std::vector<std::string>& problems, Scope scope = Scope::All);
 
   // Keys to show: the essential ones, plus every non-essential setting of the expanded groups; with a
   // non-empty query, every setting that matches it (any tier), in registry order.

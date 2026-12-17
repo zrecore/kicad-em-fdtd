@@ -333,6 +333,73 @@ SCENARIO("The accessibility tree names every control and keeps ids stable betwee
 
 #include "viz/a11y.hpp"
 
+SCENARIO("The accessibility tree has panes, headings, tabs and lists a screen reader can move between") {
+  using namespace viz::access;
+  GIVEN("a frame with a settings pane, a tab strip and the selected tab's panel holding a list of notes") {
+    Tree t;
+    t.beginGroup({.role = Role::Group, .name = "Settings"});
+    t.add({.role = Role::Heading, .name = "Band", .level = 2});
+    t.add({.role = Role::Slider,
+           .name = "Brightness",
+           .numeric = true,
+           .number = 0.5,
+           .minimum = 0,
+           .maximum = 1,
+           .step = 0.1});
+    t.add({.role = Role::Button, .name = "Save for this board", .disabled = true});
+    t.endGroup();
+    t.beginGroup({.role = Role::TabList, .name = "Views"});
+    t.add({.role = Role::Tab, .name = "Preview", .selected = true});
+    t.add({.role = Role::Tab, .name = "S11 plot"});
+    t.endGroup();
+    t.beginGroup({.role = Role::TabPanel, .name = "Preview"});
+    t.add({.role = Role::Button, .name = "Parts and nets in the model", .expanded = 0});
+    t.beginGroup({.role = Role::List, .name = "Model notes, 2"});
+    t.add({.role = Role::Label, .name = "first note"});
+    t.add({.role = Role::Label, .name = "second note"});
+    t.endGroup();
+    t.endGroup();
+    const auto& n = t.nodes();
+    THEN("each node belongs to the group it was drawn in, and the tree is valid") {
+      REQUIRE(t.problems().empty());
+      REQUIRE(n[0].parent == 0);
+      REQUIRE(n[1].parent == n[0].id);
+      REQUIRE(n[5].parent == n[4].id);  // a tab belongs to the tab list
+      REQUIRE(n[7].parent == 0);        // the panel follows the list, at the top level
+      REQUIRE(n[8].parent == n[7].id);  // the section's button is in the panel
+      REQUIRE(n[10].parent == n[9].id); // a note is in the notes list
+      REQUIRE(t.depth(n[10]) == 2);
+    }
+    THEN("the dump shows the nesting, the heading level, the range and the states") {
+      const std::string d = t.dump();
+      REQUIRE(d.find("group \"Settings\"\n  heading(2) \"Band\"") != std::string::npos);
+      REQUIRE(d.find("[0 to 1, step 0.1]") != std::string::npos);
+      REQUIRE(d.find("button (unavailable) \"Save for this board\"") != std::string::npos);
+      REQUIRE(d.find("button (closed) \"Parts and nets in the model\"") != std::string::npos);
+      REQUIRE(d.find("    text \"second note\"") != std::string::npos);
+    }
+  }
+  GIVEN("a status line whose text changes between frames") {
+    Tree a, b;
+    a.add({.role = Role::Status, .name = "Ready.", .slot = "run status"});
+    b.add({.role = Role::Status, .name = "Running: 10 % done", .slot = "run status"});
+    THEN("it keeps its id, so a screen reader hears a change rather than a new line") {
+      REQUIRE(a.nodes()[0].id == b.nodes()[0].id);
+    }
+  }
+  GIVEN("a group that is never ended and a node that names a parent that does not exist") {
+    Tree t;
+    t.add({.parent = 12345, .role = Role::Label, .name = "orphan"});
+    t.beginGroup({.role = Role::List, .name = "Model notes, 1"});
+    THEN("both are reported, so the dump check fails instead of sending an invalid tree") {
+      const auto p = t.problems();
+      REQUIRE(p.size() == 2);
+      REQUIRE(p[0].find("orphan") != std::string::npos);
+      REQUIRE(p[1].find("never ended") != std::string::npos);
+    }
+  }
+}
+
 SCENARIO("The text size follows the system unless the user picks one, within safe limits") {
   using viz::resolveTextScale;
   GIVEN("a system text scale and a user choice") {

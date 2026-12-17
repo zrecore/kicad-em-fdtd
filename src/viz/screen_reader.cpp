@@ -28,7 +28,7 @@ accesskit_role roleOf(access::Role r) {
   using access::Role;
   switch (r) {
   case Role::Group:
-    return ACCESSKIT_ROLE_GENERIC_CONTAINER;
+    return ACCESSKIT_ROLE_GROUP;
   case Role::Label:
     return ACCESSKIT_ROLE_LABEL;
   case Role::Status:
@@ -49,6 +49,14 @@ accesskit_role roleOf(access::Role r) {
     return ACCESSKIT_ROLE_PROGRESS_INDICATOR;
   case Role::Image:
     return ACCESSKIT_ROLE_IMAGE;
+  case Role::Heading:
+    return ACCESSKIT_ROLE_HEADING;
+  case Role::TabList:
+    return ACCESSKIT_ROLE_TAB_LIST;
+  case Role::TabPanel:
+    return ACCESSKIT_ROLE_TAB_PANEL;
+  case Role::List:
+    return ACCESSKIT_ROLE_LIST;
   }
   return ACCESSKIT_ROLE_GENERIC_CONTAINER;
 }
@@ -56,9 +64,10 @@ accesskit_role roleOf(access::Role r) {
 accesskit_node* windowNode(const access::Tree* tree) {
   accesskit_node* root = accesskit_node_new(ACCESSKIT_ROLE_WINDOW);
   accesskit_node_set_label(root, "kicad-em-fdtd solver");
-  if (tree)
+  if (tree) // the top level only; each group lists its own children (build)
     for (const access::Node& n : tree->nodes())
-      accesskit_node_push_child(root, n.id);
+      if (n.parent == 0)
+        accesskit_node_push_child(root, n.id);
   return root;
 }
 
@@ -73,6 +82,9 @@ accesskit_tree_update* build(const access::Tree* tree) {
   for (const access::Node& n : tree->nodes()) {
     using access::Role;
     accesskit_node* node = accesskit_node_new(roleOf(n.role));
+    for (const access::Node& child : tree->nodes()) // in drawing order (Tree::problems checks the order)
+      if (child.parent == n.id)
+        accesskit_node_push_child(node, child.id);
     if (n.role == Role::Label || n.role == Role::Status) {
       accesskit_node_set_value(node, n.name.c_str()); // static text is the node's value
     } else {
@@ -84,14 +96,34 @@ accesskit_tree_update* build(const access::Tree* tree) {
       accesskit_node_set_description(node, n.help.c_str());
     accesskit_node_set_bounds(node, {n.x, n.y, n.x + n.w, n.y + n.h});
     if (n.live)
-      accesskit_node_set_live(node, ACCESSKIT_LIVE_POLITE);
+      accesskit_node_set_live(node, n.urgent ? ACCESSKIT_LIVE_ASSERTIVE : ACCESSKIT_LIVE_POLITE);
+    if (n.disabled)
+      accesskit_node_set_disabled(node);
+    if (n.expanded >= 0)
+      accesskit_node_set_expanded(node, n.expanded == 1);
+    if (n.role == Role::Heading && n.level > 0)
+      accesskit_node_set_level(node, static_cast<size_t>(n.level));
+    if (n.numeric) {
+      accesskit_node_set_numeric_value(node, n.number);
+      accesskit_node_set_min_numeric_value(node, n.minimum);
+      accesskit_node_set_max_numeric_value(node, n.maximum);
+      if (n.step > 0) {
+        accesskit_node_set_numeric_value_step(node, n.step);
+        if (!n.disabled) {
+          accesskit_node_add_action(node, ACCESSKIT_ACTION_INCREMENT);
+          accesskit_node_add_action(node, ACCESSKIT_ACTION_DECREMENT);
+        }
+      }
+    }
     if (n.checkable)
       accesskit_node_set_toggled(node, n.checked ? ACCESSKIT_TOGGLED_TRUE : ACCESSKIT_TOGGLED_FALSE);
     if (n.role == Role::Tab)
       accesskit_node_set_selected(node, n.selected);
-    if (access::interactive(n.role) && n.role != Role::TextInput)
+    if (access::interactive(n.role) && n.role != Role::TextInput && !n.disabled)
       accesskit_node_add_action(node, ACCESSKIT_ACTION_CLICK);
-    if (!n.key.empty())
+    if (access::interactive(n.role))
+      accesskit_node_add_action(node, ACCESSKIT_ACTION_FOCUS);
+    if (!n.key.empty() && !n.disabled)
       accesskit_node_add_action(node, ACCESSKIT_ACTION_SET_VALUE);
     accesskit_tree_update_push_node(update, n.id, node);
   }
@@ -117,6 +149,12 @@ void requested(accesskit_action_request* request, void* userdata) {
     break;
   case ACCESSKIT_ACTION_FOCUS:
     a.kind = access::Action::Kind::Focus;
+    break;
+  case ACCESSKIT_ACTION_INCREMENT:
+    a.kind = access::Action::Kind::Increment;
+    break;
+  case ACCESSKIT_ACTION_DECREMENT:
+    a.kind = access::Action::Kind::Decrement;
     break;
   case ACCESSKIT_ACTION_SET_VALUE:
     a.kind = access::Action::Kind::SetValue;

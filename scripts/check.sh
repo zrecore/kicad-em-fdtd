@@ -75,6 +75,7 @@ fi
 # Every function has a comment (ratchet). After the build: it needs build/ci/compile_commands.json. Parsing every
 # file takes about 75 s of CPU time, so it is in --fast too.
 scripts/with_cpu_lock.sh -l "check.sh: doc_check" python3 scripts/doc_check.py
+python3 scripts/a11y_lint.py # every control the window draws is told to a screen reader (cheap)
 python3 scripts/bdd_check.py # BDD conformance: every scenario has a Then, no new bare tests (ratchet)
 python3 scripts/antenna/selftest.py >/dev/null # closed-form checks of the antenna helper scripts
 python3 scripts/gerber/selftest.py >/dev/null # Gerber and Excellon tools (skipped without numpy)

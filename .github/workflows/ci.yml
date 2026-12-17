@@ -42,6 +42,8 @@ jobs:
       - name: Every function has a comment (ratchet; needs the compile database of the build above)
         timeout-minutes: 5
         run: python3 scripts/doc_check.py
+      - name: Every control the window draws is told to a screen reader
+        run: python3 scripts/a11y_lint.py
       - name: CPU tests
         timeout-minutes: 30
         # The whole CPU suite is one ctest test: 473 to 600 s in December 2026 (one green run at 599.95 s, the next

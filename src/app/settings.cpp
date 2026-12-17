@@ -439,6 +439,14 @@ void Settings::build() {
       "Follow the system's Increase Contrast setting, or force it on or off. When on, text and borders use "
       "maximum contrast and panels are opaque.",
       "View", Tier::Essential, {"accessibility", "a11y", "contrast", "colour", "transparency"});
+  choice(
+      "reduce_transparency", "Reduce transparency",
+      "Follow the system's Reduce Transparency setting, or force it on or off. When on, legends and panels "
+      "drawn over the views are opaque.",
+      "View", Tier::Essential, {"accessibility", "a11y", "transparency", "opaque", "legend"});
+  choice("spoken_progress", "Spoken progress",
+         "How often a screen reader announces a running simulation's progress.", "View", Tier::Essential,
+         {"accessibility", "a11y", "screen reader", "voiceover", "progress", "announce"});
   choice("text_scale", "Text size",
          "Follow the system's text-size setting, or choose a size. Everything in the window scales with it.",
          "View", Tier::Essential, {"accessibility", "a11y", "font", "zoom", "large text", "size"});
@@ -698,8 +706,10 @@ Value Settings::defaultValue(const std::string& key) const {
     return std::string("auto");
   if (key == "ui_font")
     return std::string("system");
+  if (key == "spoken_progress")
+    return std::string("25%");
   if (key == "slice_panel" || key == "volume_panel" || key == "reduce_motion" || key == "high_contrast" ||
-      key == "text_scale")
+      key == "reduce_transparency" || key == "text_scale")
     return std::string("follow");
   if (key.rfind("colour_", 0) == 0)
     return catalog_.uiColours().at(key.substr(7));
@@ -839,10 +849,12 @@ std::vector<std::string> Settings::choices(const std::string& key) const {
     return {"auto", "light", "dark"};
   if (key == "slice_panel" || key == "volume_panel")
     return {"follow", "light", "dark"};
-  if (key == "reduce_motion" || key == "high_contrast")
+  if (key == "reduce_motion" || key == "high_contrast" || key == "reduce_transparency")
     return {"follow", "on", "off"};
   if (key == "text_scale")
     return {"follow", "100%", "125%", "150%", "200%", "250%"};
+  if (key == "spoken_progress")
+    return {"10%", "25%", "start and end"};
   if (key == "ui_font")
     return {"system", "builtin"};
   if (key == "field_component")
@@ -912,8 +924,23 @@ void Settings::reset(const std::string& key) {
   }
 }
 
-void Settings::resetAll() {
-  user_.clear();
+bool isPersonal(const std::string& key) {
+  static const std::set<std::string> keys{
+      "ui_theme", "reduce_motion", "high_contrast", "reduce_transparency", "text_scale",
+      "ui_font",  "slice_panel",   "volume_panel",  "volume_colour_map",   "spoken_progress"};
+  return keys.count(key) || key.starts_with("colour_");
+}
+
+namespace {
+// Whether a setting is in a file's or a reset's scope.
+bool inScope(const std::string& key, Scope scope) {
+  return scope == Scope::All || (scope == Scope::Personal) == isPersonal(key);
+}
+} // namespace
+
+void Settings::resetAll(Scope scope) {
+  for (auto it = user_.begin(); it != user_.end();)
+    it = inScope(it->first, scope) ? user_.erase(it) : std::next(it);
 }
 
 void Settings::selectProfile(const std::string& profile, const std::string& variant) {
@@ -940,15 +967,17 @@ std::vector<std::string> Settings::modifiedKeys() const {
   return keys;
 }
 
-std::string Settings::toJson() const {
+std::string Settings::toJson(Scope scope) const {
   Json j;
-  j["format"] = "kicad-em-fdtd.settings";
+  j["format"] = scope == Scope::Personal ? "kicad-em-fdtd.preferences" : "kicad-em-fdtd.settings";
   j["version"] = 1;
-  j["profile"] = text("profile");
-  j["variant"] = text("variant");
+  if (scope != Scope::Personal) {
+    j["profile"] = text("profile");
+    j["variant"] = text("variant");
+  }
   Json values = Json::object();
   for (const auto& [key, v] : user_)
-    if (key != "profile" && key != "variant") {
+    if (key != "profile" && key != "variant" && inScope(key, scope)) {
       if (std::holds_alternative<double>(v))
         values[key] = std::get<double>(v);
       else
@@ -958,7 +987,7 @@ std::string Settings::toJson() const {
   return j.dump(2);
 }
 
-void Settings::fromJson(const std::string& textIn, std::vector<std::string>& problems) {
+void Settings::fromJson(const std::string& textIn, std::vector<std::string>& problems, Scope scope) {
   Json j;
   try {
     j = Json::parse(textIn);
@@ -967,18 +996,23 @@ void Settings::fromJson(const std::string& textIn, std::vector<std::string>& pro
     return;
   }
   try {
-    if (j.contains("profile"))
+    if (j.contains("profile") && scope != Scope::Personal)
       selectProfile(j.at("profile").get<std::string>(), j.value("variant", std::string()));
   } catch (const std::exception& e) {
     problems.push_back(e.what());
   }
   if (!j.contains("values"))
     return;
+  std::string skipped; // settings of the other scope, named once
   for (const auto& [key, v] : j.at("values").items()) {
     try {
       def(key);
     } catch (const SettingsError&) {
       problems.push_back("unknown setting '" + key + "' (saved by a different version?) was ignored");
+      continue;
+    }
+    if (!inScope(key, scope)) {
+      skipped += (skipped.empty() ? "" : ", ") + key;
       continue;
     }
     try {
@@ -987,6 +1021,15 @@ void Settings::fromJson(const std::string& textIn, std::vector<std::string>& pro
       problems.push_back(e.what());
     }
   }
+  if (!skipped.empty())
+    problems.push_back(
+        scope == Scope::Board
+            ? "not applied from this board's file, because view and accessibility settings are "
+              "saved for you, not per board: " +
+                  skipped
+            : "not applied from the preferences file, which holds only view and accessibility "
+              "settings: " +
+                  skipped);
 }
 
 std::vector<std::string> Settings::groups() const {

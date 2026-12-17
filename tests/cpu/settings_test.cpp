@@ -1110,3 +1110,79 @@ SCENARIO("The mesh edges file lists every grid line and every conductor edge of 
     }
   }
 }
+
+SCENARIO("View and accessibility settings belong to the person, not to the board") {
+  GIVEN("settings with personal choices (text size, contrast, a field colour) and a board choice (band)") {
+    app::Settings s(catalog());
+    s.set("text_scale", std::string("200%"));
+    s.set("high_contrast", std::string("on"));
+    s.set("reduce_transparency", std::string("on"));
+    s.set("colour_dark_negative", std::string("#112233"));
+    s.set("mesh_preset", std::string("coarse"));
+    THEN("the personal keys are the appearance and accessibility ones, not those that change a result") {
+      for (const char* k : {"ui_theme", "reduce_motion", "high_contrast", "reduce_transparency", "text_scale",
+                            "ui_font", "slice_panel", "volume_panel", "volume_colour_map", "spoken_progress",
+                            "colour_dark_negative", "colour_light_positive"})
+        REQUIRE(app::isPersonal(k));
+      for (const char* k :
+           {"mesh_preset", "field_component", "far_field_mode", "volume_resolution", "profile"})
+        REQUIRE_FALSE(app::isPersonal(k));
+    }
+    WHEN("they are saved for the board") {
+      const std::string board = s.toJson(app::Scope::Board);
+      THEN("the board file holds the band choice and none of the personal ones") {
+        REQUIRE_THAT(board, ContainsSubstring("mesh_preset"));
+        REQUIRE_THAT(board, !ContainsSubstring("text_scale"));
+        REQUIRE_THAT(board, !ContainsSubstring("high_contrast"));
+        REQUIRE_THAT(board, !ContainsSubstring("colour_dark_negative"));
+      }
+    }
+    WHEN("they are saved as the person's preferences and loaded into fresh settings") {
+      const std::string personal = s.toJson(app::Scope::Personal);
+      app::Settings t(catalog());
+      std::vector<std::string> problems;
+      t.fromJson(personal, problems, app::Scope::Personal);
+      THEN("only the personal choices travel, with no profile and nothing reported") {
+        REQUIRE_THAT(personal, !ContainsSubstring("mesh_preset"));
+        REQUIRE_THAT(personal, !ContainsSubstring("profile"));
+        REQUIRE(t.text("text_scale") == "200%");
+        REQUIRE(t.text("colour_dark_negative") == "#112233");
+        REQUIRE(t.text("mesh_preset") != "coarse");
+        REQUIRE(problems.empty());
+      }
+    }
+    WHEN("an older board file that carries a text size and a band choice is read for the board") {
+      app::Settings t(catalog());
+      t.set("text_scale", std::string("150%"));
+      std::vector<std::string> problems;
+      t.fromJson(
+          R"({"profile":"wifi","values":{"text_scale":"250%","high_contrast":"off","sweep_points":99}})",
+          problems, app::Scope::Board);
+      THEN("the person's text size stays, the band choice loads, and one line says what was skipped") {
+        REQUIRE(t.text("text_scale") == "150%");
+        REQUIRE(t.text("high_contrast") == "follow");
+        REQUIRE(t.number("sweep_points") == Approx(99.0));
+        REQUIRE(problems.size() == 1);
+        REQUIRE_THAT(problems[0], ContainsSubstring("text_scale"));
+        REQUIRE_THAT(problems[0], ContainsSubstring("high_contrast"));
+      }
+    }
+    WHEN("the board settings are reset") {
+      s.resetAll(app::Scope::Board);
+      THEN("the personal choices are kept") {
+        REQUIRE(s.text("text_scale") == "200%");
+        REQUIRE(s.text("mesh_preset") != "coarse");
+      }
+    }
+    WHEN("the accessibility settings are reset") {
+      s.resetAll(app::Scope::Personal);
+      THEN("every personal choice follows the system again and the board choice is kept") {
+        REQUIRE(s.text("text_scale") == "follow");
+        REQUIRE(s.text("high_contrast") == "follow");
+        REQUIRE(s.text("reduce_transparency") == "follow");
+        REQUIRE(s.text("colour_dark_negative") != "#112233");
+        REQUIRE(s.text("mesh_preset") == "coarse");
+      }
+    }
+  }
+}

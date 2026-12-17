@@ -121,12 +121,20 @@ public:
   // for it); it describes the last frame. Requests from the assistive technology are applied on the next
   // frame.
   void setAccessWanted(bool on) { accessWanted_ = on; }
+  // The person's view and accessibility preferences file (app::Scope::Personal), already applied to the
+  // settings by the caller before the board's file and the command line. From now on a change the person
+  // makes to one of those settings in the window is saved there at once; values given on the command line are
+  // not saved unless changed in the window.
+  void setPreferencesFile(const std::filesystem::path& file);
   bool accessWanted() const { return accessWanted_; }
   const viz::access::Tree& accessTree() const { return access_; }
   // Text in the last frame's accessibility tree (names, values, help) that has a character the window's
   // fonts cannot draw, one message per node ("C14  1.0μF: no glyph for U+03BC μ"); empty when all draw.
   // Covers what the tree records (every control and the text helpers), not plain ImGui::Text calls.
   std::vector<std::string> glyphProblems();
+  // Where the keyboard is, for checks: the window ImGui navigates in and the name of the focused control from
+  // the last frame's tree ("##left/##settings: \"Band start\""), or "no window" before any has focus.
+  std::string keyboardFocus() const;
   void perform(const std::vector<viz::access::Action>& actions);
   void setTheme(const std::string& mode) { env_.settings.set("ui_theme", mode); } // for layout checks
   // for tests and screenshots: a left click at a window position (press now, release with releaseMouse())
@@ -290,7 +298,13 @@ private:
   std::string blockedReason() const;
 
   Env env_;
-  board::Snapshot snapshot_; // the board shown; replaced when KiCAD exports again
+  // Saves a personal setting the person changed since the last frame into the preferences file (see
+  // setPreferencesFile); nothing without a file.
+  void syncPreferences();
+  std::filesystem::path prefsFile_;
+  std::optional<app::Settings> prefsStore_;      // the file's contents, as saved
+  std::map<std::string, std::string> prefsSeen_; // each personal setting's value at the last frame
+  board::Snapshot snapshot_;                     // the board shown; replaced when KiCAD exports again
   ImGuiContext* ctx_ = nullptr;
   viz::UiFontReport fonts_; // which fonts the atlas was last built from (for glyphProblems' messages)
   std::unique_ptr<viz::SoftImGui> soft_;
