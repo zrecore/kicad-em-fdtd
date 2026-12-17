@@ -122,6 +122,19 @@ void noteText(std::string text, viz::access::Role role = viz::access::Role::Labe
   gTree->add(std::move(n));
 }
 
+// A setting's unit as the window shows it: the sign for the units that have one (ohm, um, deg), else the
+// registry's text unchanged. The registry keeps ASCII words because --list-settings and its JSON (schema 1,
+// docs/cli-json.md) print them, and the spoken value keeps the word, which a screen reader says as written.
+std::string unitSymbol(const std::string& unit) {
+  if (unit == "ohm")
+    return "\u03a9";
+  if (unit == "um")
+    return "\u00b5m";
+  if (unit == "deg")
+    return "\u00b0";
+  return unit;
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 std::string strf(const char* format, ...) __attribute__((format(printf, 1, 2)));
 #else
@@ -1120,7 +1133,7 @@ void Ui::drawSetting(const std::string& key) {
       }
       if (!d.unit.empty()) {
         ImGui::SameLine();
-        ImGui::TextColored(ImColor(pal.dim), "%s", d.unit.c_str());
+        ImGui::TextColored(ImColor(pal.dim), "%s", unitSymbol(d.unit).c_str());
       }
     } else if (d.kind == app::Kind::Text) {
       std::string& buf = buffers[key];
@@ -1143,7 +1156,7 @@ void Ui::drawSetting(const std::string& key) {
       }
       if (!d.unit.empty()) {
         ImGui::SameLine();
-        ImGui::TextColored(ImColor(pal.dim), "%s", d.unit.c_str());
+        ImGui::TextColored(ImColor(pal.dim), "%s", unitSymbol(d.unit).c_str());
       }
     } else if (d.kind == app::Kind::Colour) {
       const auto rgb = app::parseColour(env_.settings.text(key));
@@ -1559,7 +1572,7 @@ void Ui::drawModelSelection() {
   openModelOnce_ = false;
   ensureGround();
   wrapped("By default everything is modelled. Tick nets to model only those, plus the parts that join them "
-          "(resistors, inductors, capacitors and 0 ohm links carry the selection across to the net on their "
+          "(resistors, inductors, capacitors and 0 Ω links carry the selection across to the net on their "
           "other side; ICs and connectors are included but not crossed). Ground and plane nets are always "
           "kept.");
   std::set<std::string> nets;
@@ -1608,7 +1621,7 @@ void Ui::drawModelSelection() {
     const board::PartModel pm = board::modelPart(comp, t);
     std::string what = pm.kind == board::PartModel::Kind::Lumped
                            ? (pm.shortIt ? "short"
-                                         : strf("%s%s%s", pm.r ? strf("R %.4g ohm ", *pm.r).c_str() : "",
+                                         : strf("%s%s%s", pm.r ? strf("R %.4g Ω ", *pm.r).c_str() : "",
                                                 pm.l ? strf("L %.4g nH ", *pm.l * 1e9).c_str() : "",
                                                 pm.c ? strf("C %.4g pF", *pm.c * 1e12).c_str() : ""))
                        : pm.kind == board::PartModel::Kind::Open ? "open"
@@ -1622,7 +1635,7 @@ void Ui::drawModelSelection() {
     ImGui::SetNextItemWidth(fitW(px(110)));
     const bool open = ImGui::BeginCombo("##treat", names[cur]);
     note(viz::access::Role::ComboBox, strf("Treatment of %s", comp.ref.c_str()), names[cur],
-         "Auto reads the value field; Open leaves the gap empty; Short is a 0 ohm link; Values sets R, L and "
+         "Auto reads the value field; Open leaves the gap empty; Short is a 0 Ω link; Values sets R, L and "
          "C");
     if (open) {
       for (int i = 0; i < 4; ++i)
@@ -1649,7 +1662,7 @@ void Ui::drawModelSelection() {
         if (t.c)
           txt[2] = strf("%gp", *t.c * 1e12);
       }
-      const char* hint[3] = {"R (ohm, e.g. 600)", "L (e.g. 100n)", "C (e.g. 0.2p)"};
+      const char* hint[3] = {"R (Ω, e.g. 600)", "L (e.g. 100n)", "C (e.g. 0.2p)"};
       for (int k = 0; k < 3; ++k) {
         char buf[32];
         std::snprintf(buf, sizeof buf, "%s", txt[static_cast<std::size_t>(k)].c_str());
@@ -1740,7 +1753,7 @@ void Ui::drawModelSelection() {
       flowSameLine(px(110));
       ImGui::SetNextItemWidth(fitW(px(140)));
       if (sliderFloat(strf("Permittivity of %s", comp.ref.c_str()).c_str(), "##beps", &eps, 1.0f, 30.0f,
-                      "epsilon_r %.1f")) {
+                      "εᵣ %.1f")) {
         env_.selection.bodies[comp.ref].epsilonR = static_cast<double>(eps);
         dirty_ = true;
         lastEdit_ = now_;
@@ -2191,23 +2204,22 @@ void Ui::drawSmithChart(float w, float h) {
   const auto zb = fdtd::impedanceFromGamma(s.s11[best], z0);
   const double vb = fdtd::vswr(s.s11[best]);
   const std::string summary =
-      strf("Best match at %.3f GHz: Z = %.1f %s j%.1f ohm, VSWR %.2f, return loss %.1f dB",
+      strf("Best match at %.3f GHz: Z = %.1f %s j%.1f Ω, VSWR %.2f, return loss %.1f dB",
            s.frequenciesHz[best] * 1e-9, zb.real(), zb.imag() < 0 ? "-" : "+", std::abs(zb.imag()), vb,
            fdtd::returnLossDb(s.s11[best]));
   const float tx = c.x + radius + 24;
   dl->AddText({tx, o.y + 12}, pal.text, "Best match in the sweep");
   dl->AddText({tx, o.y + 12 + 18}, pal.text, strf("%.3f GHz", s.frequenciesHz[best] * 1e-9).c_str());
-  dl->AddText(
-      {tx, o.y + 12 + 36}, pal.text,
-      strf("Z = %.1f %s j%.1f ohm", zb.real(), zb.imag() < 0 ? "-" : "+", std::abs(zb.imag())).c_str());
+  dl->AddText({tx, o.y + 12 + 36}, pal.text,
+              strf("Z = %.1f %s j%.1f Ω", zb.real(), zb.imag() < 0 ? "-" : "+", std::abs(zb.imag())).c_str());
   dl->AddText({tx, o.y + 12 + 54}, pal.text,
               strf("VSWR %.2f   RL %.1f dB", vb, fdtd::returnLossDb(s.s11[best])).c_str());
-  dl->AddText({tx, o.y + 12 + 86}, pal.dim, strf("Chart normalised to %.0f ohm.", z0).c_str());
+  dl->AddText({tx, o.y + 12 + 86}, pal.dim, strf("Chart normalised to %.0f Ω.", z0).c_str());
   dl->AddText({tx, o.y + 12 + 104}, pal.dim, "Centre = matched; right edge = open;");
   dl->AddText({tx, o.y + 12 + 122}, pal.dim, "left edge = short; upper half = inductive.");
   dl->AddText({tx, o.y + 12 + 140}, pal.warn, "orange dots: ends of the band");
   noteText("Smith chart of S11 across the sweep. " + summary + ". The chart is normalised to " +
-               strf("%.0f", z0) + " ohm; the centre is a perfect match.",
+               strf("%.0f", z0) + " Ω; the centre is a perfect match.",
            viz::access::Role::Image);
   ImGui::Dummy({w, h});
 }
@@ -2254,8 +2266,8 @@ void Ui::drawImpedancePlot(float w, float h) {
   }
   dl->AddPolyline(rl.data(), static_cast<int>(rl.size()), pal.curve, 0, 2.5f);
   dl->AddPolyline(xl.data(), static_cast<int>(xl.size()), pal.warn, 0, 2.5f);
-  dl->AddText({top.p0.x, o.y + 4}, pal.curve, "R (resistance, ohm)");
-  dl->AddText({top.p0.x + 190, o.y + 4}, pal.warn, "X (reactance, ohm; above 0 is inductive)");
+  dl->AddText({top.p0.x, o.y + 4}, pal.curve, "R (resistance, Ω)");
+  dl->AddText({top.p0.x + 190, o.y + 4}, pal.warn, "X (reactance, Ω; above 0 is inductive)");
   // bottom: VSWR up to 10, with the 2:1 line
   const double vmax = 10;
   auto Yv = [&](double v) {
@@ -2287,7 +2299,7 @@ void Ui::drawImpedancePlot(float w, float h) {
   const auto zb = fdtd::impedanceFromGamma(s.s11[best], z0);
   noteText(
       strf("Plots of the input resistance and reactance, and of the VSWR, against frequency, %.3f to %.3f "
-           "GHz. At the best match, %.3f GHz: %.1f %s j%.1f ohm, VSWR %.2f.",
+           "GHz. At the best match, %.3f GHz: %.1f %s j%.1f Ω, VSWR %.2f.",
            s.frequenciesHz.front() * 1e-9, s.frequenciesHz.back() * 1e-9, s.frequenciesHz[best] * 1e-9,
            zb.real(), zb.imag() < 0 ? "minus" : "plus", std::abs(zb.imag()), fdtd::vswr(s.s11[best])),
       viz::access::Role::Image);
@@ -2337,7 +2349,7 @@ void Ui::drawFarFieldTab(float w, float h) {
   dl->AddRectFilled(o, {o.x + w, o.y + h - ImGui::GetFrameHeightWithSpacing()}, pal.plotBg);
   // the two summary lines wrap under the plots, so the plots leave the room those lines need
   const std::string farLine1 =
-      strf("Peak %s %.2f dBi at theta %.0f deg, phi %.0f deg   |   directivity %.2f dBi   |   radiation "
+      strf("Peak %s %.2f dBi at theta %.0f°, phi %.0f°   |   directivity %.2f dBi   |   radiation "
            "efficiency %.0f %%   |   S11 %.1f dB",
            farRealised_ ? "realised gain" : "directivity", 10 * std::log10(std::max(scaleLin, 1e-6)),
            a.peakThetaDeg, a.peakPhiDeg, 10 * std::log10(std::max(a.directivity, 1e-6)), 100 * a.efficiency,
@@ -2375,8 +2387,8 @@ void Ui::drawFarFieldTab(float w, float h) {
     };
   };
   const Cut cuts[3] = {{"x-z plane (phi = 0)", vertical(0)},
-                       {"y-z plane (phi = 90 deg)", vertical(std::numbers::pi / 2)},
-                       {"x-y plane (theta = 90 deg), from +x",
+                       {"y-z plane (phi = 90°)", vertical(std::numbers::pi / 2)},
+                       {"x-y plane (theta = 90°), from +x",
                         [&](double ang) { return dbi(thetaIndex(std::numbers::pi / 2), phiIndex(ang)); }}};
   for (int c = 0; c < 3; ++c) {
     const ImVec2 centre{o.x + 20 + colW * (static_cast<float>(c) + 0.5f), o.y + 40 + radius};
@@ -3643,7 +3655,7 @@ void Ui::animationControl() {
     float deg = static_cast<float>(
         std::fmod(std::fmod(phase_, 2 * std::numbers::pi) + 2 * std::numbers::pi, 2 * std::numbers::pi) *
         180 / std::numbers::pi);
-    if (sliderFloat("Phase", "##phase", &deg, 0.0f, 360.0f, "phase %.0f deg"))
+    if (sliderFloat("Phase", "##phase", &deg, 0.0f, 360.0f, "phase %.0f°"))
       phase_ = static_cast<double>(deg) * std::numbers::pi / 180;
   } else {
     float speed = static_cast<float>(animCyclesPerSecond_);

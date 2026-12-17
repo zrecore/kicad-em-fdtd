@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (the window's labels use unit signs, 2026-12-16)
+- Impedances, part values, the Smith and impedance charts and setting units read "Ω" instead of "ohm", a body's
+  permittivity "εᵣ" instead of "epsilon_r", angles and phase "°" instead of "deg", copper thickness "µm" instead of
+  "um". The command line, `--list-settings` (also as JSON), `summary.txt` and the model's notes are unchanged.
+
 ### Fixed (math symbols and unit signs in the window, 2026-12-16)
 - The window drew any character past Latin-1 as "?": a part value such as "600Ω" or "1.0μF" (with a Greek mu)
   read "600?" and "1.0?F". It now loads Greek, punctuation, sub- and superscripts and a list of math symbols and
