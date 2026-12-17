@@ -138,7 +138,7 @@ void usage() {
       "  --ui                     open the solver window on its first screen (preview and settings)\n"
       "  --autorun                with --ui: start the run as soon as the model is ready\n"
       "  --ui-a11y-dump FILE      with --ui-screenshot: write what a screen reader is told; exit 1 if a "
-      "control is unnamed\n"
+      "control is unnamed or its text has a character the fonts cannot draw\n"
       "  --ui-screenshot FILE.png [--ui-size WxH] [--ui-query TEXT] [--ui-expand GROUP] [--ui-layers "
       "field,nofield,current]  render that screen "
       "to an image\n"
@@ -840,6 +840,10 @@ int main(int argc, char** argv) {
           std::ofstream(a11yDump) << screen.accessTree().dump();
           for (const std::string& p : screen.accessTree().problems()) {
             std::fprintf(stderr, "emfdtd: accessibility: %s\n", p.c_str());
+            ++a11yProblems;
+          }
+          for (const std::string& p : screen.glyphProblems()) { // would draw as "?" (viz::buildUiFonts)
+            std::fprintf(stderr, "emfdtd: glyph: %s\n", p.c_str());
             ++a11yProblems;
           }
           std::printf("wrote %s (%zu nodes)\n", a11yDump.c_str(), screen.accessTree().nodes().size());

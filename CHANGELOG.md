@@ -5,6 +5,15 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (math symbols and unit signs in the window, 2026-12-16)
+- The window drew any character past Latin-1 as "?": a part value such as "600Ω" or "1.0μF" (with a Greek mu)
+  read "600?" and "1.0?F". It now loads Greek, punctuation, sub- and superscripts and a list of math symbols and
+  unit signs (both Ω, both µ, ≈ ≤ ≥ ∂ ∇ √ ∑ ∫ and more), with the system's symbol fonts behind its UI font for
+  the ones that font lacks (macOS: Apple Symbols and Geneva). Equations are drawn on one line; stacked fractions
+  are not supported.
+- `--ui-screenshot ... --ui-a11y-dump` also exits 1 when the window's text has a character its fonts cannot
+  draw, and names it; the part values in the parts lists are now read out by a screen reader.
+
 ### Fixed (Greek mu in part values, 2026-12-16)
 - A part value written with a Greek mu ("1.0μF", U+03BC) was not read, so that capacitor or inductor was left
   out of the model; it is now read like the micro sign ("1.0µF"). No saved board here uses it, so no result

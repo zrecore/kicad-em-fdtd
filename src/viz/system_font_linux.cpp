@@ -57,4 +57,19 @@ std::optional<SystemFont> systemUiFont() {
   return font;
 }
 
+// fontconfig's best font that has ≤ (U+2264) and the subscript r (U+1D63), the hardest of the symbols
+// (kUiSymbols); a constant query, never user text. Not exercised on the machine this was written on.
+std::vector<SystemFont> symbolFonts() {
+  std::vector<SystemFont> out;
+  const std::string reply = run("fc-match -f '%{file}\\n%{index}\\n' 'sans:charset=2264 1d63' 2>/dev/null");
+  const auto nl = reply.find('\n');
+  if (nl == std::string::npos || nl == 0)
+    return out;
+  SystemFont font{reply.substr(0, nl), static_cast<int>(std::strtol(reply.c_str() + nl + 1, nullptr, 10)),
+                  "fontconfig symbols"};
+  if (!firstExistingFile({font.path.c_str()}).empty())
+    out.push_back(font);
+  return out;
+}
+
 } // namespace viz

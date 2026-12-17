@@ -37,6 +37,7 @@
 #include "viz/imgui_soft.hpp"
 #include "viz/isosurface.hpp"
 #include "viz/slice.hpp"
+#include "viz/ui_fonts.hpp"
 #include "viz/view_axes.hpp"
 #include "viz/volume.hpp"
 #include "viz/volume_renderer.hpp"
@@ -122,6 +123,10 @@ public:
   void setAccessWanted(bool on) { accessWanted_ = on; }
   bool accessWanted() const { return accessWanted_; }
   const viz::access::Tree& accessTree() const { return access_; }
+  // Text in the last frame's accessibility tree (names, values, help) that has a character the window's
+  // fonts cannot draw, one message per node ("C14  1.0μF: no glyph for U+03BC μ"); empty when all draw.
+  // Covers what the tree records (every control and the text helpers), not plain ImGui::Text calls.
+  std::vector<std::string> glyphProblems();
   void perform(const std::vector<viz::access::Action>& actions);
   void setTheme(const std::string& mode) { env_.settings.set("ui_theme", mode); } // for layout checks
   // for tests and screenshots: a left click at a window position (press now, release with releaseMouse())
@@ -287,6 +292,7 @@ private:
   Env env_;
   board::Snapshot snapshot_; // the board shown; replaced when KiCAD exports again
   ImGuiContext* ctx_ = nullptr;
+  viz::UiFontReport fonts_; // which fonts the atlas was last built from (for glyphProblems' messages)
   std::unique_ptr<viz::SoftImGui> soft_;
   Screen screen_ = Screen::Preview;
   bool quit_ = false, headless_ = false;

@@ -4,6 +4,7 @@
 #import <CoreText/CoreText.h>
 
 #include <climits>
+#include <utility>
 
 #include "viz/system_font.hpp"
 
@@ -40,6 +41,18 @@ std::optional<SystemFont> systemUiFont() {
   if (path.empty())
     return std::nullopt;
   return SystemFont{path, 0, "macOS system font"};
+}
+
+// Apple Symbols (TrueType, sans) adds the operators and letterlike signs SF lacks (∝ ⇒ ∠ ℝ ∈); Geneva adds
+// the subscript letters ᵢ ᵣ, which neither has. Coverage measured with fontTools on macOS 27
+// (out/termmath-20261216, private): SF alone has 71 of 78 test symbols, SF with these two all 78.
+std::vector<SystemFont> symbolFonts() {
+  std::vector<SystemFont> out;
+  for (const auto& [path, name] : {std::pair{"/System/Library/Fonts/Apple Symbols.ttf", "Apple Symbols"},
+                                   std::pair{"/System/Library/Fonts/Geneva.ttf", "Geneva"}})
+    if (!firstExistingFile({path}).empty())
+      out.push_back(SystemFont{path, 0, name});
+  return out;
 }
 
 } // namespace viz

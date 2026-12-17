@@ -23,9 +23,9 @@
 #include "viz/a11y.hpp"
 #include "viz/colormap.hpp"
 #include "viz/poynting.hpp"
-#include "viz/system_font.hpp"
 #include "viz/theme.hpp"
 #include "viz/triangulate.hpp"
+#include "viz/ui_fonts.hpp"
 #include "viz/view_axes.hpp"
 #include "viz/vtk_export.hpp"
 #include "viz_vk/gpu_volume.hpp"
@@ -440,29 +440,10 @@ std::string fontMode(const app::Settings& settings) {
   return v == "builtin" ? "builtin" : "system";
 }
 
-// (Re)builds the font atlas at `size` pixels and the physical-pixel `density`. The system UI font comes
-// first, with the built-in font merged behind it for any character the system font lacks; if there is no
-// system font, or it does not load, the built-in font alone, as before.
-void buildFonts(ImGuiIO& io, float size, float density, bool system) {
-  io.Fonts->Clear();
-  bool loaded = false;
-  if (system) {
-    if (const auto font = viz::systemUiFont()) {
-      ImFontConfig cfg;
-      cfg.SizePixels = size;
-      cfg.RasterizerDensity = density; // crisp text on a Retina display
-      cfg.FontNo = font->index;
-      cfg.OversampleH = density >= 2.0f ? 1 : 2;
-      cfg.OversampleV = 1;
-      loaded = io.Fonts->AddFontFromFileTTF(font->path.c_str(), size, &cfg,
-                                            io.Fonts->GetGlyphRangesDefault()) != nullptr;
-    }
-  }
-  ImFontConfig cfg;
-  cfg.SizePixels = size;
-  cfg.RasterizerDensity = density;
-  cfg.MergeMode = loaded;
-  io.Fonts->AddFontDefault(&cfg);
+// (Re)builds the font atlas: viz::buildUiFonts (the system UI font, the symbol fonts behind it for the
+// characters it lacks, then the built-in font). Returns which fonts went in.
+viz::UiFontReport buildFonts(ImGuiIO& io, float size, float density, bool system) {
+  return viz::buildUiFonts(io, size, density, system);
 }
 
 } // namespace
@@ -474,7 +455,7 @@ Ui::Ui(Env env) : env_(std::move(env)), snapshot_(env_.snapshot) {
   io.IniFilename = nullptr;
   io.LogFilename = nullptr;
   fontMode_ = fontMode(env_.settings);
-  buildFonts(io, 16, env_.pixelScale, fontMode_ == "system");
+  fonts_ = buildFonts(io, 16, env_.pixelScale, fontMode_ == "system");
   ImGui::StyleColorsDark();
   ImGuiStyle& st = ImGui::GetStyle();
   st.WindowRounding = 0;
@@ -1226,6 +1207,19 @@ void Ui::drawSetting(const std::string& key) {
   ImGui::PopID();
 }
 
+std::vector<std::string> Ui::glyphProblems() {
+  std::vector<std::string> out;
+  ImGui::SetCurrentContext(ctx_);
+  ImFont& font = *ImGui::GetIO().Fonts->Fonts[0];
+  for (const viz::access::Node& n : access_.nodes()) {
+    const auto missing = viz::missingGlyphs(font, n.name + " " + n.value + " " + n.help);
+    if (!missing.empty())
+      out.push_back(n.name + ": no glyph for " + viz::describeCodepoints(missing) +
+                    " (fonts: " + fonts_.summary() + ")");
+  }
+  return out;
+}
+
 void Ui::perform(const std::vector<viz::access::Action>& actions) {
   using viz::access::Action;
   for (const Action& a : actions) {
@@ -1619,7 +1613,9 @@ void Ui::drawModelSelection() {
                                                 pm.c ? strf("C %.4g pF", *pm.c * 1e12).c_str() : ""))
                        : pm.kind == board::PartModel::Kind::Open ? "open"
                                                                  : "not modelled";
-    ImGui::Text("%s  %s%s", comp.ref.c_str(), comp.value.c_str(), comp.dnp ? "  [DNP]" : "");
+    const std::string row = comp.ref + "  " + comp.value + (comp.dnp ? "  [DNP]" : "");
+    ImGui::TextUnformatted(row.c_str());
+    noteText(row); // the value is the user's text: read out, and checked for characters with no glyph
     ImGui::SameLine(px(190));
     static const char* names[] = {"Auto", "Open", "Short", "Values"};
     int cur = static_cast<int>(t.state);
@@ -1711,7 +1707,9 @@ void Ui::drawModelSelection() {
     const auto it = env_.selection.bodies.find(comp.ref);
     int cur = it == env_.selection.bodies.end() ? 0 : 1 + static_cast<int>(it->second.kind);
     static const char* bodyNames[] = {"Default", "Ignore", "Dielectric", "Metal"};
-    ImGui::Text("%s  %s", comp.ref.c_str(), comp.value.c_str());
+    const std::string row = comp.ref + "  " + comp.value;
+    ImGui::TextUnformatted(row.c_str());
+    noteText(row);
     ImGui::SameLine(px(190));
     ImGui::SetNextItemWidth(fitW(px(110)));
     const bool open = ImGui::BeginCombo("##body", bodyNames[cur]);
@@ -4452,7 +4450,8 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
         mode != fontMode_) { // text size or font changed: rebuild the atlas
       textScale_ = text;
       fontMode_ = mode;
-      buildFonts(ImGui::GetIO(), static_cast<float>(16 * textScale_), env_.pixelScale, mode == "system");
+      fonts_ =
+          buildFonts(ImGui::GetIO(), static_cast<float>(16 * textScale_), env_.pixelScale, mode == "system");
       soft_ = std::make_unique<viz::SoftImGui>(); // reads the new atlas
       if (onFontsChanged_)
         onFontsChanged_();
