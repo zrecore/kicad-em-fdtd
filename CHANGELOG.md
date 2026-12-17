@@ -10,6 +10,12 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   permittivity "εᵣ" instead of "epsilon_r", angles and phase "°" instead of "deg", copper thickness "µm" instead of
   "um". The command line, `--list-settings` (also as JSON), `summary.txt` and the model's notes are unchanged.
 
+### Fixed (KiCad names and long rows in the parts lists, 2026-12-16)
+- A net name with a character KiCad stores escaped ("SDA{slash}20") is shown as KiCad shows it ("SDA/20") in the
+  window; the command line and `summary.txt` keep the stored name, which is what `--nets` takes.
+- A long part value no longer runs under its drop-down: it wraps and the drop-down moves to the next line. The net
+  checkboxes flow onto several rows instead of one row running off the pane.
+
 ### Fixed (math symbols and unit signs in the window, 2026-12-16)
 - The window drew any character past Latin-1 as "?": a part value such as "600Ω" or "1.0μF" (with a Greek mu)
   read "600?" and "1.0?F". It now loads Greek, punctuation, sub- and superscripts and a list of math symbols and

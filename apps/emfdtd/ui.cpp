@@ -15,6 +15,7 @@
 #include "app/phasor_feed.hpp"
 #include "app/results.hpp"
 #include "app/selection_store.hpp"
+#include "board/kicad_text.hpp"
 #include "board/netwalk.hpp"
 #include "core/resources.hpp"
 #include "fdtd/impedance.hpp"
@@ -122,6 +123,22 @@ void noteText(std::string text, viz::access::Role role = viz::access::Role::Labe
   gTree->add(std::move(n));
 }
 
+// A list row's text with a control after it in a column (the parts lists): the text wraps inside the pane and
+// is recorded for a screen reader; the control then starts at `column` (pixels from the window's left edge)
+// on the same line if the text ends before it, else on the next line, so a long part value never runs under
+// the control.
+void rowText(const std::string& row, float column) {
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextUnformatted(row.c_str());
+  ImGui::PopTextWrapPos();
+  noteText(row);
+  const float end = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetScrollX();
+  if (end + ImGui::GetStyle().ItemSpacing.x <= column)
+    ImGui::SameLine(column);
+  else
+    ImGui::SetCursorPosX(column);
+}
+
 // A setting's unit as the window shows it: the sign for the units that have one (ohm, um, deg), else the
 // registry's text unchanged. The registry keeps ASCII words because --list-settings and its JSON (schema 1,
 // docs/cli-json.md) print them, and the spoken value keeps the word, which a screen reader says as written.
@@ -149,13 +166,16 @@ std::string strf(const char* format, ...) {
   return buf;
 }
 
-// Wrapped text, also read out.
-void wrapped(const std::string& text) {
+// Wrapped text, also read out. A KiCad name quoted in it (a note, a finding) is shown as KiCad shows it.
+void wrapped(const std::string& raw) {
+  const std::string text = board::kicadDisplayText(raw);
   ImGui::TextWrapped("%s", text.c_str());
   noteText(text);
 }
 
-void coloured(ImVec4 colour, const std::string& text) {
+// Wrapped text in a colour, also read out, with KiCad names shown as KiCad shows them.
+void coloured(ImVec4 colour, const std::string& raw) {
+  const std::string text = board::kicadDisplayText(raw);
   ImGui::PushTextWrapPos(0.0f); // wrap at the pane's edge: long status lines never run off it
   ImGui::TextColored(colour, "%s", text.c_str());
   ImGui::PopTextWrapPos();
@@ -1523,7 +1543,9 @@ void Ui::drawRefinement() {
       const bool edited = ImGui::InputText("##cell", buf, sizeof buf);
       note(
           viz::access::Role::TextInput,
-          strf("Cell size for the gap between %s and %s (mm)", g.netA.c_str(), g.netB.c_str()), text,
+          strf("Cell size for the gap between %s and %s (mm)", board::kicadDisplayText(g.netA).c_str(),
+               board::kicadDisplayText(g.netB).c_str()),
+          text,
           "Cell size inside the box in millimetres. Smaller is more accurate and slower; the gap should have "
           "five or more cells across it.");
       ImGui::SameLine();
@@ -1580,19 +1602,25 @@ void Ui::drawModelSelection() {
     if (!c.net.empty())
       nets.insert(c.net);
   bool changed = false;
+  bool first = true;
   for (const std::string& n : nets) {
     bool on = pickedNets_.count(n) > 0;
-    const std::string label = n + (groundNets_.count(n) ? " (looks like ground or a plane)" : "");
-    if (checkbox(label.c_str(), &on)) {
+    const std::string label =
+        board::kicadDisplayText(n) + (groundNets_.count(n) ? " (looks like ground or a plane)" : "");
+    if (!first)
+      flowSameLine(checkboxWidth(label.c_str())); // the boxes flow like text instead of running off the pane
+    first = false;
+    ImGui::PushID(n.c_str()); // the stored name is the id: two stored names can read the same once shown
+    const bool hit = checkbox(label.c_str(), &on);
+    ImGui::PopID();
+    if (hit) {
       if (on)
         pickedNets_.insert(n);
       else
         pickedNets_.erase(n);
       changed = true;
     }
-    ImGui::SameLine();
   }
-  ImGui::NewLine();
   if (!pickedNets_.empty() && smallButton("Model everything again")) {
     pickedNets_.clear();
     changed = true;
@@ -1600,7 +1628,7 @@ void Ui::drawModelSelection() {
   if (changed)
     applyNets();
   for (const std::string& n : env_.selection.netNotes)
-    ImGui::TextColored(ImColor(pal.dim), "%s", n.c_str());
+    coloured(ImColor(pal.dim), n);
 
   // two-terminal parts in the model: what each one is, and the user's override
   bool any = false;
@@ -1627,9 +1655,7 @@ void Ui::drawModelSelection() {
                        : pm.kind == board::PartModel::Kind::Open ? "open"
                                                                  : "not modelled";
     const std::string row = comp.ref + "  " + comp.value + (comp.dnp ? "  [DNP]" : "");
-    ImGui::TextUnformatted(row.c_str());
-    noteText(row); // the value is the user's text: read out, and checked for characters with no glyph
-    ImGui::SameLine(px(190));
+    rowText(row, px(190)); // the value is the user's text: read out, and checked for characters with no glyph
     static const char* names[] = {"Auto", "Open", "Short", "Values"};
     int cur = static_cast<int>(t.state);
     ImGui::SetNextItemWidth(fitW(px(110)));
@@ -1721,9 +1747,7 @@ void Ui::drawModelSelection() {
     int cur = it == env_.selection.bodies.end() ? 0 : 1 + static_cast<int>(it->second.kind);
     static const char* bodyNames[] = {"Default", "Ignore", "Dielectric", "Metal"};
     const std::string row = comp.ref + "  " + comp.value;
-    ImGui::TextUnformatted(row.c_str());
-    noteText(row);
-    ImGui::SameLine(px(190));
+    rowText(row, px(190));
     ImGui::SetNextItemWidth(fitW(px(110)));
     const bool open = ImGui::BeginCombo("##body", bodyNames[cur]);
     note(viz::access::Role::ComboBox, strf("Body of %s", comp.ref.c_str()), bodyNames[cur],
