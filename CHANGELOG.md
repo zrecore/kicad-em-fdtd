@@ -16,6 +16,10 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   is unchanged).
 
 ### Added (accessibility, 2026-12-17)
+- The field slice and the 3D view work from the keyboard: Tab to the picture, then the arrow keys pan the slice
+  or rotate the 3D view 15° (Shift+arrows pan it), + and - zoom, Home resets or refits; the focused picture
+  shows a focus ring. Setting "Keyboard focus ring": while using the keyboard (default), or always (it stays
+  after a mouse click).
 - Settings "Reduce transparency" (follow the system, or force it on or off) and "Spoken progress" (how often a
   screen reader announces a running simulation: every 10 %, every 25 % or only at the start and end).
 - A screen reader now finds the window's structure: the Settings and the Run and results panes as groups, a

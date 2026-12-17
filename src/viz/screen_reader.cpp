@@ -121,7 +121,7 @@ accesskit_tree_update* build(const access::Tree* tree) {
       accesskit_node_set_selected(node, n.selected);
     if (access::interactive(n.role) && n.role != Role::TextInput && !n.disabled)
       accesskit_node_add_action(node, ACCESSKIT_ACTION_CLICK);
-    if (access::interactive(n.role))
+    if (access::interactive(n.role) || n.focusable)
       accesskit_node_add_action(node, ACCESSKIT_ACTION_FOCUS);
     if (!n.key.empty() && !n.disabled)
       accesskit_node_add_action(node, ACCESSKIT_ACTION_SET_VALUE);

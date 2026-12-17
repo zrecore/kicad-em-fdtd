@@ -142,7 +142,7 @@ void usage() {
       "  --ui-a11y-dump FILE      with --ui-screenshot: write what a screen reader is told; exit 1 if a "
       "control is unnamed or its text has a character the fonts cannot draw\n"
       "  --ui-a11y-act KIND:NAME  with --ui-screenshot: ask the control NAME what a screen reader would "
-      "(click, focus, increment, decrement, set:NAME=VALUE); repeatable\n"
+      "(click, focus, increment, decrement, set:NAME=VALUE; NAME* matches a prefix); repeatable\n"
       "  --ui-prefs FILE          the view and accessibility preferences to read and save (the window uses "
       "the user's own file; a screenshot none)\n"
       "  --ui-keys K,K,...        with --ui-screenshot: press keys after the clicks (Tab, Shift+Tab, Up, "
@@ -899,7 +899,8 @@ int main(int argc, char** argv) {
           }
           const viz::access::Node* target = nullptr;
           for (const viz::access::Node& n : screen.accessTree().nodes()) // the control, not a heading
-            if (n.name == name &&
+            if ((n.name == name || (name.ends_with('*') &&
+                                    n.name.starts_with(std::string_view(name).substr(0, name.size() - 1)))) &&
                 (!target || (viz::access::interactive(n.role) && !viz::access::interactive(target->role))))
               target = &n;
           if (!target) {

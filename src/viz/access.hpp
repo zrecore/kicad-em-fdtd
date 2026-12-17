@@ -42,10 +42,11 @@ struct Node {
   std::string slot;                 // a node whose text changes (a status line): its id comes from this
   float x = 0, y = 0, w = 0, h = 0; // window points, top-left origin
   bool focused = false, selected = false, checkable = false, checked = false, live = false;
-  bool urgent = false;   // with `live`: read out at once (an error), not when the reader is idle
-  bool disabled = false; // drawn greyed out: announced as unavailable
-  int expanded = -1;     // a section that opens and closes: 1 open, 0 closed; -1 not one
-  int level = 0;         // Heading: 1 to 6
+  bool urgent = false;    // with `live`: read out at once (an error), not when the reader is idle
+  bool disabled = false;  // drawn greyed out: announced as unavailable
+  bool focusable = false; // an item the keyboard can be on: a screen reader may move the focus to it
+  int expanded = -1;      // a section that opens and closes: 1 open, 0 closed; -1 not one
+  int level = 0;          // Heading: 1 to 6
   // A number the control holds (a slider), with its range and one step of Increment or Decrement.
   bool numeric = false;
   double number = 0, minimum = 0, maximum = 0, step = 0;

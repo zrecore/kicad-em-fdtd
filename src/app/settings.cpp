@@ -444,6 +444,9 @@ void Settings::build() {
       "Follow the system's Reduce Transparency setting, or force it on or off. When on, legends and panels "
       "drawn over the views are opaque.",
       "View", Tier::Essential, {"accessibility", "a11y", "transparency", "opaque", "legend"});
+  choice("focus_ring", "Keyboard focus ring",
+         "Shows which control the keyboard is on. Always keeps it visible after a mouse click too.", "View",
+         Tier::Essential, {"accessibility", "a11y", "keyboard", "focus", "outline", "highlight"});
   choice("spoken_progress", "Spoken progress",
          "How often a screen reader announces a running simulation's progress.", "View", Tier::Essential,
          {"accessibility", "a11y", "screen reader", "voiceover", "progress", "announce"});
@@ -708,6 +711,8 @@ Value Settings::defaultValue(const std::string& key) const {
     return std::string("system");
   if (key == "spoken_progress")
     return std::string("25%");
+  if (key == "focus_ring")
+    return std::string("while using the keyboard");
   if (key == "slice_panel" || key == "volume_panel" || key == "reduce_motion" || key == "high_contrast" ||
       key == "reduce_transparency" || key == "text_scale")
     return std::string("follow");
@@ -855,6 +860,8 @@ std::vector<std::string> Settings::choices(const std::string& key) const {
     return {"follow", "100%", "125%", "150%", "200%", "250%"};
   if (key == "spoken_progress")
     return {"10%", "25%", "start and end"};
+  if (key == "focus_ring")
+    return {"while using the keyboard", "always"};
   if (key == "ui_font")
     return {"system", "builtin"};
   if (key == "field_component")
@@ -926,8 +933,8 @@ void Settings::reset(const std::string& key) {
 
 bool isPersonal(const std::string& key) {
   static const std::set<std::string> keys{
-      "ui_theme", "reduce_motion", "high_contrast", "reduce_transparency", "text_scale",
-      "ui_font",  "slice_panel",   "volume_panel",  "volume_colour_map",   "spoken_progress"};
+      "ui_theme",    "reduce_motion", "high_contrast",     "reduce_transparency", "text_scale", "ui_font",
+      "slice_panel", "volume_panel",  "volume_colour_map", "spoken_progress",     "focus_ring"};
   return keys.count(key) || key.starts_with("colour_");
 }
 

@@ -131,6 +131,54 @@ std::uint64_t controlId(ImGuiID id) {
   return (std::uint64_t{1} << 32U) | id;
 }
 
+// Keys a picture takes while it has the keyboard focus: the arrows (Shift for the 3D pan), + and -, Home.
+constexpr ImGuiKey kViewKeys[] = {ImGuiKey_LeftArrow, ImGuiKey_RightArrow,     ImGuiKey_UpArrow,
+                                  ImGuiKey_DownArrow, ImGuiKey_Equal,          ImGuiKey_Minus,
+                                  ImGuiKey_KeypadAdd, ImGuiKey_KeypadSubtract, ImGuiKey_Home};
+
+// For the item just drawn (the slice or the 3D view): while it has the keyboard focus it owns kViewKeys, so
+// the arrows move the picture instead of moving the focus away; Tab still leaves it. True while focused.
+bool viewOwnsKeys() {
+  if (!ImGui::IsItemFocused())
+    return false;
+  for (const ImGuiKey k : kViewKeys)
+    ImGui::SetKeyOwner(k, ImGui::GetItemID());
+  // Its own ring, inside the edge: the picture is drawn under the UI layer, and ImGui hides its focus ring
+  // after a mouse click and while the arrows belong to the view, so without this nothing showed where the
+  // keyboard was (2026-12-17, screenshot of the focused slice).
+  const float t = std::max(2.0f, ImGui::GetStyle().FrameBorderSize * 2);
+  ImGui::GetWindowDrawList()->AddRect({ImGui::GetItemRectMin().x + t, ImGui::GetItemRectMin().y + t},
+                                      {ImGui::GetItemRectMax().x - t, ImGui::GetItemRectMax().y - t},
+                                      ImGui::GetColorU32(ImGuiCol_NavCursor), 0, 0, t);
+  return true;
+}
+
+// Whether `key` was pressed (or repeats) for the focused view just drawn.
+bool viewKey(ImGuiKey key) {
+  return ImGui::IsKeyPressed(key, ImGuiInputFlags_Repeat, ImGui::GetItemID());
+}
+
+// The arrows pressed this frame as a drag of `step` pixels, the way a mouse drag of the picture shows the
+// side the arrow points to (Left shows what is left: a drag to the right).
+ImVec2 arrowStep(float step) {
+  ImVec2 d{0, 0};
+  if (viewKey(ImGuiKey_LeftArrow))
+    d.x += step;
+  if (viewKey(ImGuiKey_RightArrow))
+    d.x -= step;
+  if (viewKey(ImGuiKey_UpArrow))
+    d.y += step;
+  if (viewKey(ImGuiKey_DownArrow))
+    d.y -= step;
+  return d;
+}
+
+// Zoom steps asked for this frame: + (or keypad +) in, - out.
+int zoomSteps() {
+  return (viewKey(ImGuiKey_Equal) || viewKey(ImGuiKey_KeypadAdd) ? 1 : 0) -
+         (viewKey(ImGuiKey_Minus) || viewKey(ImGuiKey_KeypadSubtract) ? 1 : 0);
+}
+
 // Records the last item drawn. `id` is ImGui's, so it stays the same while the control exists.
 void note(viz::access::Role role, std::string name, std::string value = {}, std::string help = {},
           std::string key = {}) {
@@ -149,6 +197,7 @@ void note(viz::access::Role role, std::string name, std::string value = {}, std:
   n.w = b.x - a.x;
   n.h = b.y - a.y;
   n.focused = ImGui::IsItemFocused() || ImGui::IsItemActive();
+  n.focusable = true;
   n.disabled =
       (static_cast<unsigned>(ImGui::GetItemFlags()) & static_cast<unsigned>(ImGuiItemFlags_Disabled)) != 0;
   serveRequest(n.id);
@@ -4032,7 +4081,8 @@ void Ui::drawSliceTab(float w, float /*h*/) {
   scaleFactor_ = std::pow(10.0, -brightness);
   const ImVec2 p = ImGui::GetCursorScreenPos();
   const std::string sliceCaption = strf(
-      "%s field between the copper layers, animated. Drag to pan, wheel to zoom, double-click to reset. "
+      "%s field between the copper layers, animated. Drag to pan, wheel to zoom, double-click to reset; or "
+      "Tab to the picture, then the arrow keys pan, + and - zoom, Home resets. "
       "Colours: see the bar (change them in Settings, View); grey = copper, line = board outline (toggle "
       "\"board outline\").",
       env_.settings.text("field_component").c_str());
@@ -4042,20 +4092,34 @@ void Ui::drawSliceTab(float w, float /*h*/) {
   sliceRect_ = {p.x, p.y, w, std::max(px(120), ImGui::GetContentRegionAvail().y - sliceCaptionH)};
   if (gTree) {
     gTree->add(
-        {.role = viz::access::Role::Image,
+        {.id = controlId(ImGui::GetID("##slice")), // the view below: focus moves to it
+         .role = viz::access::Role::Image,
          .name = strf("Field slice: the %s field through the board at %.4g GHz, animated. Positive and "
                       "negative values are drawn in the two colours of the legend, strength as "
-                      "brightness. Drag to pan, scroll to zoom.",
+                      "brightness. Drag to pan, scroll to zoom; with the keyboard focus here, the arrow "
+                      "keys pan, + and - zoom, Home resets.",
                       env_.settings.text("field_component").c_str(), rec_.phasors->frequencyHz(freq_) * 1e-9),
          .x = p.x,
          .y = p.y,
          .w = sliceRect_.w,
-         .h = sliceRect_.h});
+         .h = sliceRect_.h,
+         .focusable = true});
   }
   // drag to pan, wheel to zoom, double-click to reset
   ImGui::SetNextItemAllowOverlap(); // the legends drawn over the slice must still receive their own clicks
   // a11y: the slice is described in words by its Image node; this only takes the mouse
   ImGui::InvisibleButton("##slice", {std::max(1.0f, sliceRect_.w), std::max(1.0f, sliceRect_.h)});
+  serveRequest(controlId(ImGui::GetItemID())); // a screen reader's Focus on the picture
+  if (viewOwnsKeys() && sliceMPerPx_ > 0) {    // the keyboard: as a drag of a tenth of the picture, the wheel
+    const ImVec2 d = arrowStep(0.1f * sliceRect_.w);
+    slicePanU_ -= d.x * sliceMPerPx_;
+    slicePanV_ += (viz::rowsDown(rec_.plane) ? -1.0 : 1.0) * d.y * sliceMPerPx_;
+    sliceZoom_ = std::clamp(sliceZoom_ * std::pow(1.25, zoomSteps()), 0.5, 40.0);
+    if (viewKey(ImGuiKey_Home)) {
+      sliceZoom_ = 1;
+      slicePanU_ = slicePanV_ = 0;
+    }
+  }
   {
     ImGuiIO& sio = ImGui::GetIO();
     if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f) && sliceMPerPx_ > 0) {
@@ -4233,23 +4297,27 @@ void Ui::drawVolumeTab(float w, float /*h*/) {
   }
   const ImVec2 p = ImGui::GetCursorScreenPos();
   const char* volCaption =
-      "Drag to rotate, right-drag (or Shift-drag) to pan, mouse wheel to zoom, double-click to refit. "
+      "Drag to rotate, right-drag (or Shift-drag) to pan, mouse wheel to zoom, double-click to refit; or Tab "
+      "to the view, then the arrow keys rotate, Shift+arrows pan, + and - zoom, Home refits. "
       "Brighter and more opaque = stronger field; the faintest level shown is 28 dB below full scale.";
   const float volCaptionH =
       ImGui::CalcTextSize(volCaption, nullptr, false, w).y + ImGui::GetStyle().ItemSpacing.y;
   volRect_ = {p.x, p.y, w, std::max(px(120), ImGui::GetContentRegionAvail().y - volCaptionH), false};
   if (gTree) {
-    gTree->add(
-        {.role = viz::access::Role::Image,
-         .name = strf("3D volume: the field around the board at %.4g GHz, animated. Brighter and more "
-                      "opaque is stronger. Drag to rotate, right-drag or Shift-drag to pan, scroll to "
-                      "zoom, double-click to refit. The axis triad in the top-left corner (or keys 1 to 6, 0 "
-                      "for isometric) snaps to the +X, -X, +Y, -Y, +Z, -Z and isometric views.",
-                      rec_.volPhasors->frequencyHz(freq_) * 1e-9),
-         .x = p.x,
-         .y = p.y,
-         .w = volRect_.w,
-         .h = volRect_.h});
+    gTree->add({.id = controlId(ImGui::GetID("##volume")), // the view below: focus moves to it
+                .role = viz::access::Role::Image,
+                .name = strf(
+                    "3D volume: the field around the board at %.4g GHz, animated. Brighter and more "
+                    "opaque is stronger. Drag to rotate, right-drag or Shift-drag to pan, scroll to "
+                    "zoom, double-click to refit; with the keyboard focus here, the arrow keys rotate, "
+                    "Shift+arrows pan, + and - zoom, Home refits. The axis triad in the top-left corner (or "
+                    "keys 1 to 6, 0 for isometric) snaps to the +X, -X, +Y, -Y, +Z, -Z and isometric views.",
+                    rec_.volPhasors->frequencyHz(freq_) * 1e-9),
+                .x = p.x,
+                .y = p.y,
+                .w = volRect_.w,
+                .h = volRect_.h,
+                .focusable = true});
   }
   // drag to rotate; right or middle drag, or Shift+drag, to pan; wheel to zoom; double-click to refit
   ImGui::SetNextItemAllowOverlap(); // the legends, the axis triad and the controls drawn over the view must
@@ -4258,7 +4326,33 @@ void Ui::drawVolumeTab(float w, float /*h*/) {
   ImGui::InvisibleButton("##volume", {std::max(1.0f, volRect_.w), std::max(1.0f, volRect_.h)},
                          ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                              ImGuiButtonFlags_MouseButtonMiddle);
+  serveRequest(controlId(ImGui::GetItemID())); // a screen reader's Focus on the view
   ImGuiIO& io = ImGui::GetIO();
+  if (viewOwnsKeys()) { // the keyboard: arrows turn 15 degrees, Shift+arrows pan a tenth, +/- zoom, Home
+                        // refits
+    if (io.KeyShift) {
+      const ImVec2 d = arrowStep(0.1f * volRect_.w);
+      if (d.x != 0 || d.y != 0) {
+        viz::panCamera(rec_.dv, cam_, d.x, d.y, volRect_.h);
+        autoFit_ = false;
+      }
+    } else {
+      const ImVec2 d = arrowStep(1.0f); // one step each way
+      if (d.x != 0 || d.y != 0) {
+        constexpr double turn = 15.0 * std::numbers::pi / 180.0;
+        cam_.azimuth += turn * d.x;
+        cam_.elevation = std::clamp(cam_.elevation + turn * d.y, -viz::kMaxElevation, viz::kMaxElevation);
+        viewGoal_.reset();
+        autoFit_ = false;
+      }
+    }
+    if (const int z = zoomSteps(); z != 0) {
+      cam_.distance = std::clamp(cam_.distance * std::pow(0.8, z), 0.25, 6.0);
+      autoFit_ = false;
+    }
+    if (viewKey(ImGuiKey_Home))
+      autoFit_ = true;
+  }
   if (ImGui::IsItemActive()) {
     const bool pan = ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f) ||
                      ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f) ||
@@ -4741,6 +4835,8 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
     if (motion && !reduceMotion_)
       paused_ = true; // reduce motion: start still; the user can press play
     reduceMotion_ = motion;
+    // Keyboard focus ring: ImGui hides it after a mouse click unless asked to keep it (setting "focus_ring").
+    ImGui::GetIO().ConfigNavCursorVisibleAlways = env_.settings.text("focus_ring") == "always";
     opaquePanels_ =
         hc || viz::resolve(viz::parseTri(env_.settings.text("reduce_transparency")), sys.reduceTransparency);
     const double text = viz::resolveTextScale(env_.settings.text("text_scale"), viz::systemTextScale());
