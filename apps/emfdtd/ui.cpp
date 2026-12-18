@@ -181,32 +181,21 @@ ImVec2 arrowStep(float step) {
   return d;
 }
 
-// The readout cursor of a plot whose InvisibleButton is the item just drawn, over points at screen x `xs`:
-// the point under the mouse while hovered; with the keyboard focus, the arrows move it one point, Page Up and
-// Page Down a tenth of the points, Home and End to the ends (the plot keeps those keys; Tab leaves it).
-// `cursor` keeps the point between frames (-1: none yet; the keyboard starts at `start`). Only points between
-// `left` and `right` (the plot's edges) are reached: a saved run's sweep can be wider than the axis. Returns
-// the point to show, or -1 when the plot is neither hovered nor focused or no point is inside.
-int plotCursor(const std::vector<float>& xs, int& cursor, std::size_t start, float left, float right) {
-  int first = -1, last = -1;
-  const int count = static_cast<int>(xs.size());
-  for (int i = 0; i < count; ++i)
-    if (const float x = xs[static_cast<std::size_t>(i)]; x >= left - 0.5f && x <= right + 0.5f) {
-      if (first < 0)
-        first = i;
-      last = i;
-    }
-  if (first < 0)
-    return -1;
+// The readout cursor of a plot whose InvisibleButton is the item just drawn, over the points `first` to
+// `last` (indices into the plot's sweep): while hovered, the point nearest the mouse, `distance(i)` being
+// point i's distance in pixels from the pointer; with the keyboard focus, the arrows move it one point, Page
+// Up and Page Down a tenth of the points, Home and End to the ends (the plot keeps those keys; Tab leaves
+// it). `cursor` keeps the point between frames (-1: none yet; the keyboard starts at `start`). Returns the
+// point to show, or -1 when the plot is neither hovered nor focused.
+template <class Distance>
+int plotCursorOver(int& cursor, std::size_t start, int first, int last, Distance distance) {
   // The mouse only: ImGui also reports the keyboard-focused item as hovered, which put the cursor where the
   // pointer was (nowhere, so the first point) whatever key was pressed.
   const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
   if (hovered) {
-    const float mx = ImGui::GetIO().MousePos.x;
     int nearest = first;
     for (int i = first + 1; i <= last; ++i)
-      if (std::abs(xs[static_cast<std::size_t>(i)] - mx) <
-          std::abs(xs[static_cast<std::size_t>(nearest)] - mx))
+      if (distance(i) < distance(nearest))
         nearest = i;
     cursor = nearest;
   }
@@ -234,6 +223,25 @@ int plotCursor(const std::vector<float>& xs, int& cursor, std::size_t start, flo
     return -1;
   cursor = std::clamp(cursor, first, last);
   return cursor;
+}
+
+// plotCursorOver for a plot against frequency, its points at screen x `xs`: only points between `left` and
+// `right` (the plot's edges) are reached, since a saved run's sweep can be wider than the axis, and the mouse
+// picks by x alone. Returns -1 also when no point is inside.
+int plotCursor(const std::vector<float>& xs, int& cursor, std::size_t start, float left, float right) {
+  int first = -1, last = -1;
+  const int count = static_cast<int>(xs.size());
+  for (int i = 0; i < count; ++i)
+    if (const float x = xs[static_cast<std::size_t>(i)]; x >= left - 0.5f && x <= right + 0.5f) {
+      if (first < 0)
+        first = i;
+      last = i;
+    }
+  if (first < 0)
+    return -1;
+  const float mx = ImGui::GetIO().MousePos.x;
+  return plotCursorOver(cursor, start, first, last,
+                        [&](int i) { return std::abs(xs[static_cast<std::size_t>(i)] - mx); });
 }
 
 // Zoom steps asked for this frame: + (or keypad +) in, - out.
@@ -2681,15 +2689,56 @@ void Ui::drawSmithChart(float w, float h) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 o = ImGui::GetCursorScreenPos();
   dl->AddRectFilled(o, {o.x + w, o.y + h}, pal.plotBg);
-  const double z0 = prepared_ ? prepared_->plan.portImpedanceOhm : 50.0;
-  const float radius = std::max(40.0f, 0.5f * std::min(w - 30, h - 30));
-  const ImVec2 c{o.x + 0.5f * w - 0.25f * std::max(0.0f, w - 2 * radius - 260), o.y + 0.5f * h};
+  if (!prepared_ || s.s11.empty()) {
+    ImGui::Dummy({w, h});
+    return;
+  }
+  const double z0 = prepared_->plan.portImpedanceOhm;
+  std::size_t best = 0;
+  for (std::size_t i = 1; i < s.s11.size(); ++i)
+    if (std::abs(s.s11[i]) < std::abs(s.s11[best]))
+      best = i;
+  const auto zb = fdtd::impedanceFromGamma(s.s11[best], z0);
+  const double vb = fdtd::vswr(s.s11[best]);
+  // The words beside the chart, one line each and spaced by the text's height (fixed 18 px steps overlapped
+  // at 200 % text and the column ran off the right edge at 720 px, 2026-12-17 screenshots).
+  struct Line {
+    std::string text;
+    ImU32 color;
+  };
+  const std::vector<Line> words = {
+      {"Best match in the sweep", pal.text},
+      {strf("%.3f GHz", s.frequenciesHz[best] * 1e-9), pal.text},
+      {strf("Z = %.1f %s j%.1f Ω", zb.real(), zb.imag() < 0 ? "−" : "+", std::abs(zb.imag())), pal.text},
+      {strf("VSWR %.2f   RL %.1f dB", vb, fdtd::returnLossDb(s.s11[best])), pal.text},
+      {"", pal.dim},
+      {strf("Chart normalized to %.0f Ω.", z0), pal.dim},
+      {"Center = matched; right edge = open;", pal.dim},
+      {"left edge = short; upper half = inductive.", pal.dim},
+      {"orange dots: ends of the band", pal.warn}};
+  const float lineH = ImGui::GetTextLineHeight(), pad = px(6);
+  float colW = 0;
+  for (const Line& l : words)
+    colW = std::max(colW, ImGui::CalcTextSize(l.text.c_str()).x);
+  const float colH = lineH * static_cast<float>(words.size());
+  // The words go at the right or under the chart, whichever leaves the bigger chart (beside it always took
+  // the right, which shrank the chart in a tall narrow pane, 2026-12-17 screenshot at 460 x 1000).
+  const float besideR = 0.5f * std::min(w - colW - 3 * pad, h - 2 * pad);
+  const float belowR = 0.5f * std::min(w - 2 * pad, h - colH - 3 * pad);
+  const bool beside = besideR >= belowR;
+  const float radius = std::max(px(30), beside ? besideR : belowR);
+  const ImVec2 c = beside
+                       ? ImVec2{o.x + pad + radius + 0.5f * std::max(0.0f, w - colW - 3 * pad - 2 * radius),
+                                o.y + 0.5f * h}
+                       : ImVec2{o.x + 0.5f * w, o.y + pad + radius};
+  const ImVec2 col =
+      beside ? ImVec2{c.x + radius + 2 * pad, o.y + pad} : ImVec2{o.x + pad, c.y + radius + pad};
   auto P = [&](std::complex<double> g) {
     return ImVec2(c.x + static_cast<float>(g.real()) * radius, c.y - static_cast<float>(g.imag()) * radius);
   };
   dl->AddCircle(c, radius, pal.dim, 96, 1.5f);
   dl->AddLine({c.x - radius, c.y}, {c.x + radius, c.y}, pal.gridLine);
-  // constant-resistance circles and constant-reactance arcs, normalised to the port impedance
+  // constant-resistance circles and constant-reactance arcs, normalized to the port impedance
   for (const double r : {0.2, 0.5, 1.0, 2.0, 5.0}) {
     dl->AddCircle(P({r / (1 + r), 0}), static_cast<float>(1 / (1 + r)) * radius, pal.gridLine, 64);
     dl->AddText({P({(r - 1) / (r + 1), 0}).x - 4, c.y + 2}, pal.dim, strf("%g", r).c_str());
@@ -2705,6 +2754,7 @@ void Ui::drawSmithChart(float w, float h) {
       dl->AddPolyline(arc.data(), static_cast<int>(arc.size()), pal.gridLine, 0, 1.0f);
     }
   std::vector<ImVec2> trace;
+  trace.reserve(s.s11.size());
   for (const auto& g : s.s11)
     trace.push_back(P(std::abs(g) > 1 ? g / std::abs(g) : g));
   dl->AddPolyline(trace.data(), static_cast<int>(trace.size()), pal.curve, 0, 2.5f);
@@ -2717,36 +2767,66 @@ void Ui::drawSmithChart(float w, float h) {
         k = i;
     return k;
   };
+  float lastLabelY = -1e9f; // the second band end's name goes a line lower when the two points are close
+  ImVec2 lastLabel{-1e9f, -1e9f};
   for (const double f : {plan.bandHz[0], plan.bandHz[1]}) {
     const auto k = nearest(f);
     dl->AddCircleFilled(trace[k], 4, pal.warn);
-    dl->AddText({trace[k].x + 6, trace[k].y - 14}, pal.warn, strf("%.3f GHz", f * 1e-9).c_str());
+    ImVec2 at{trace[k].x + pad, trace[k].y - lineH - 2};
+    if (std::abs(at.x - lastLabel.x) < ImGui::CalcTextSize("0.000 GHz").x &&
+        std::abs(at.y - lastLabelY) < lineH)
+      at.y = lastLabelY + lineH;
+    dl->AddText(at, pal.warn, strf("%.3f GHz", f * 1e-9).c_str());
+    lastLabel = at;
+    lastLabelY = at.y;
   }
-  std::size_t best = 0;
-  for (std::size_t i = 1; i < s.s11.size(); ++i)
-    if (std::abs(s.s11[i]) < std::abs(s.s11[best]))
-      best = i;
   dl->AddCircleFilled(trace[best], 5, pal.text);
-  const auto zb = fdtd::impedanceFromGamma(s.s11[best], z0);
-  const double vb = fdtd::vswr(s.s11[best]);
-  const std::string summary =
-      strf("Best match at %.3f GHz: Z = %.1f %s j%.1f Ω, VSWR %.2f, return loss %.1f dB",
-           s.frequenciesHz[best] * 1e-9, zb.real(), zb.imag() < 0 ? "-" : "+", std::abs(zb.imag()), vb,
-           fdtd::returnLossDb(s.s11[best]));
-  const float tx = c.x + radius + 24;
-  dl->AddText({tx, o.y + 12}, pal.text, "Best match in the sweep");
-  dl->AddText({tx, o.y + 12 + 18}, pal.text, strf("%.3f GHz", s.frequenciesHz[best] * 1e-9).c_str());
-  dl->AddText({tx, o.y + 12 + 36}, pal.text,
-              strf("Z = %.1f %s j%.1f Ω", zb.real(), zb.imag() < 0 ? "-" : "+", std::abs(zb.imag())).c_str());
-  dl->AddText({tx, o.y + 12 + 54}, pal.text,
-              strf("VSWR %.2f   RL %.1f dB", vb, fdtd::returnLossDb(s.s11[best])).c_str());
-  dl->AddText({tx, o.y + 12 + 86}, pal.dim, strf("Chart normalised to %.0f Ω.", z0).c_str());
-  dl->AddText({tx, o.y + 12 + 104}, pal.dim, "Centre = matched; right edge = open;");
-  dl->AddText({tx, o.y + 12 + 122}, pal.dim, "left edge = short; upper half = inductive.");
-  dl->AddText({tx, o.y + 12 + 140}, pal.warn, "orange dots: ends of the band");
-  noteText("Smith chart of S11 across the sweep. " + summary + ". The chart is normalised to " +
-               strf("%.0f", z0) + " Ω; the centre is a perfect match.",
-           viz::access::Role::Image);
+  for (std::size_t i = 0; i < words.size(); ++i)
+    dl->AddText({col.x, col.y + lineH * static_cast<float>(i)}, words[i].color, words[i].text.c_str());
+  if (gTree) {
+    const std::string summary =
+        strf("Best match at %.3f GHz: impedance %.1f %s j%.1f Ω, VSWR %.2f, return loss %.1f dB",
+             s.frequenciesHz[best] * 1e-9, zb.real(), zb.imag() < 0 ? "minus" : "plus", std::abs(zb.imag()),
+             vb, fdtd::returnLossDb(s.s11[best]));
+    gTree->add({.id = controlId(ImGui::GetID("##smith")), // the chart below: focus moves to it
+                .role = viz::access::Role::Image,
+                .name = "Smith chart of S11 across the sweep. " + summary + ". The chart is normalized to " +
+                        strf("%.0f", z0) + " Ω; the center is a perfect match.",
+                .help =
+                    "With the keyboard focus here, the arrow keys move a cursor through the frequencies "
+                    "and its impedance is read out; Page Up and Page Down jump a tenth, Home and End go to "
+                    "the ends.",
+                .x = c.x - radius,
+                .y = c.y - radius,
+                .w = 2 * radius,
+                .h = 2 * radius,
+                .focusable = true});
+  }
+  { // the readout cursor: the point nearest the mouse, or the keyboard stepping through the frequencies
+    ImGui::SetCursorScreenPos({c.x - radius, c.y - radius});
+    // a11y: recorded above as the chart's image node; this takes the mouse and the keyboard
+    ImGui::InvisibleButton("##smith", {std::max(1.0f, 2 * radius), std::max(1.0f, 2 * radius)});
+    serveRequest(controlId(ImGui::GetItemID()));
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const int at = plotCursorOver(s11Cursor_, best, 0, static_cast<int>(trace.size()) - 1, [&](int i) {
+      const ImVec2 q = trace[static_cast<std::size_t>(i)];
+      return std::hypot(q.x - mouse.x, q.y - mouse.y);
+    });
+    if (at >= 0) {
+      const auto i = static_cast<std::size_t>(at);
+      const auto z = fdtd::impedanceFromGamma(s.s11[i], z0);
+      const double v = fdtd::vswr(s.s11[i]);
+      dl->AddCircle(trace[i], 7, pal.text, 0, 2.0f);
+      const std::string shown = viz::impedanceReadout(s.frequenciesHz[i], z.real(), z.imag(), v, false);
+      const ImVec2 size = ImGui::CalcTextSize(shown.c_str());
+      const float tx = std::clamp(c.x - radius, o.x + pad, std::max(o.x + pad, o.x + w - size.x - pad));
+      const float ty = std::max(o.y + 2, c.y - radius);
+      dl->AddRectFilled({tx - 4, ty}, {tx + size.x + 4, ty + size.y + 4}, alpha(pal.plotBg, 230));
+      dl->AddText({tx, ty + 2}, pal.text, shown.c_str());
+      noteStatus(viz::impedanceReadout(s.frequenciesHz[i], z.real(), z.imag(), v, true), "plot readout");
+    }
+  }
+  ImGui::SetCursorScreenPos(o);
   ImGui::Dummy({w, h});
 }
 
@@ -2855,12 +2935,53 @@ void Ui::drawImpedancePlot(float w, float h) {
     if (std::abs(s.s11[i]) < std::abs(s.s11[best]))
       best = i;
   const auto zb = fdtd::impedanceFromGamma(s.s11[best], z0);
-  noteText(
-      strf("Plots of the input resistance and reactance, and of the VSWR, against frequency, %.3f to %.3f "
-           "GHz. At the best match, %.3f GHz: %.1f %s j%.1f Ω, VSWR %.2f.",
-           s.frequenciesHz.front() * 1e-9, s.frequenciesHz.back() * 1e-9, s.frequenciesHz[best] * 1e-9,
-           zb.real(), zb.imag() < 0 ? "minus" : "plus", std::abs(zb.imag()), fdtd::vswr(s.s11[best])),
-      viz::access::Role::Image);
+  if (gTree)
+    gTree->add(
+        {.id = controlId(ImGui::GetID("##impedance")), // the plots below: focus moves to them
+         .role = viz::access::Role::Image,
+         .name =
+             strf("Plots of the input resistance and reactance, and of the VSWR, against frequency, %.3f to "
+                  "%.3f GHz. At the best match, %.3f GHz: %.1f %s j%.1f Ω, VSWR %.2f.",
+                  s.frequenciesHz.front() * 1e-9, s.frequenciesHz.back() * 1e-9, s.frequenciesHz[best] * 1e-9,
+                  zb.real(), zb.imag() < 0 ? "minus" : "plus", std::abs(zb.imag()), fdtd::vswr(s.s11[best])),
+         .help =
+             "With the keyboard focus here, the arrow keys move a cursor along both plots and the impedance "
+             "and VSWR are read out; Page Up and Page Down jump a tenth, Home and End go to the ends.",
+         .x = top.p0.x,
+         .y = top.p0.y,
+         .w = top.p1.x - top.p0.x,
+         .h = bottom.p1.y - top.p0.y,
+         .focusable = true});
+  { // the readout cursor over both panels: one frequency, its line through both
+    std::vector<float> xs;
+    xs.reserve(rl.size());
+    for (const ImVec2& q : rl)
+      xs.push_back(q.x);
+    ImGui::SetCursorScreenPos(top.p0);
+    // a11y: recorded above as the plots' image node; this takes the mouse and the keyboard
+    ImGui::InvisibleButton("##impedance",
+                           {std::max(1.0f, top.p1.x - top.p0.x), std::max(1.0f, bottom.p1.y - top.p0.y)});
+    serveRequest(controlId(ImGui::GetItemID()));
+    const int at = plotCursor(xs, s11Cursor_, best, top.p0.x, top.p1.x);
+    if (at >= 0) {
+      const auto i = static_cast<std::size_t>(at);
+      const auto z = fdtd::impedanceFromGamma(s.s11[i], z0);
+      const double v = fdtd::vswr(s.s11[i]);
+      for (const Panel& p : {top, bottom})
+        dl->AddLine({xs[i], p.p0.y}, {xs[i], p.p1.y}, pal.text, 1.0f);
+      for (const ImVec2& q : {rl[i], xl[i], vl[i]})
+        if (q.y >= top.p0.y && q.y <= bottom.p1.y)
+          dl->AddCircle(q, 5, pal.text, 0, 2.0f);
+      const std::string shown = viz::impedanceReadout(s.frequenciesHz[i], z.real(), z.imag(), v, false);
+      const ImVec2 size = ImGui::CalcTextSize(shown.c_str());
+      const float tx = std::clamp(xs[i] - size.x / 2, top.p0.x, std::max(top.p0.x, top.p1.x - size.x));
+      dl->AddRectFilled({tx - 4, top.p0.y + 2}, {tx + size.x + 4, top.p0.y + size.y + 6},
+                        alpha(pal.plotBg, 230));
+      dl->AddText({tx, top.p0.y + 4}, pal.text, shown.c_str());
+      noteStatus(viz::impedanceReadout(s.frequenciesHz[i], z.real(), z.imag(), v, true), "plot readout");
+    }
+  }
+  ImGui::SetCursorScreenPos(o);
   ImGui::Dummy({w, h});
 }
 

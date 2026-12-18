@@ -49,4 +49,18 @@ inline std::string readout(double hz, double value, const char* unit, int decima
   return text;
 }
 
+// One point of the Smith chart or the impedance plot: the input impedance R + jX (ohm) and the VSWR at `hz`.
+// `spoken` writes the sign of X as a word ("2.430 GHz, impedance 48.2 minus j3.1 Ω, VSWR 1.07") as the S11
+// table's rows do, since a bare sign before "j" is easy to miss when heard; otherwise it is shown as a sign.
+inline std::string impedanceReadout(double hz, double r, double x, double vswr, bool spoken) {
+  char text[128];
+  if (spoken)
+    std::snprintf(text, sizeof text, "%.3f GHz, impedance %.1f %s j%.1f Ω, VSWR %.2f", hz * 1e-9, r,
+                  x < 0 ? "minus" : "plus", std::abs(x), vswr);
+  else
+    std::snprintf(text, sizeof text, "%.3f GHz, %.1f %s j%.1f Ω, VSWR %.2f", hz * 1e-9, r, x < 0 ? "−" : "+",
+                  std::abs(x), vswr);
+  return text;
+}
+
 } // namespace viz

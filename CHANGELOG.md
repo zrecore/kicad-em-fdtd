@@ -18,6 +18,10 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 ### Added (plots that can be read without seeing them, 2026-12-17)
 - The S11 plot has a readout cursor: point at the curve, or Tab to the plot and use the arrow keys (Page Up and
   Page Down jump a tenth, Home and End go to the ends); it shows and reads out the point ("2.430 GHz, -12.4 dB").
+- The Smith chart and the impedance plot have the same readout cursor, read out as "2.430 GHz, impedance 48.2
+  minus j3.1 Ω, VSWR 1.07"; on the Smith chart the mouse picks the nearest point of the curve; the three views
+  share one cursor. The Smith chart's words no longer overlap at large text sizes or run off the right edge
+  (they go under the chart when that leaves it bigger), and the two band-end labels no longer cover each other.
 - "Show as a table" lists the S11 views' numbers, one row per frequency (|S11| in dB, impedance, VSWR); a screen
   reader steps through the rows.
 - The field slice has a scale bar in millimetres.

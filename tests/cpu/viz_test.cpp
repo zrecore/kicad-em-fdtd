@@ -422,6 +422,16 @@ SCENARIO("Plot text stays readable: round scale bars, labels that do not overlap
       REQUIRE(viz::readout(2.43e9, -12.44, "dB", 1) == "2.430 GHz, -12.4 dB");
     }
   }
+  GIVEN("a point of the Smith chart or the impedance plot: 48.24 - j3.06 ohm, VSWR 1.071") {
+    THEN("the screen reader hears the sign as a word, the picture shows it as a sign") {
+      REQUIRE(viz::impedanceReadout(2.43e9, 48.24, -3.06, 1.071, true) ==
+              "2.430 GHz, impedance 48.2 minus j3.1 Ω, VSWR 1.07");
+      REQUIRE(viz::impedanceReadout(2.43e9, 48.24, -3.06, 1.071, false) ==
+              "2.430 GHz, 48.2 − j3.1 Ω, VSWR 1.07");
+      REQUIRE(viz::impedanceReadout(2.43e9, 48.24, 3.06, 1.071, true) ==
+              "2.430 GHz, impedance 48.2 plus j3.1 Ω, VSWR 1.07");
+    }
+  }
 }
 
 SCENARIO("The text size follows the system unless the user picks one, within safe limits") {
