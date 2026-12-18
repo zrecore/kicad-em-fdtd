@@ -400,6 +400,30 @@ SCENARIO("The accessibility tree has panes, headings, tabs and lists a screen re
   }
 }
 
+#include "viz/plot_text.hpp"
+
+SCENARIO("Plot text stays readable: round scale bars, labels that do not overlap, spoken readouts") {
+  GIVEN("the room a scale bar has") {
+    THEN("its length is the longest 1, 2 or 5 times a power of ten that fits") {
+      REQUIRE(viz::niceLength(7.3) == Catch::Approx(5.0));
+      REQUIRE(viz::niceLength(0.38) == Catch::Approx(0.2));
+      REQUIRE(viz::niceLength(100.0) == Catch::Approx(100.0));
+      REQUIRE(viz::niceLength(0.0) == 0.0);
+    }
+  }
+  GIVEN("three channel labels 40 px wide at 2.412, 2.437 and 2.462 GHz drawn 30 px apart") {
+    const auto keep = viz::labelsThatFit({100, 130, 160}, {40, 40, 40}, 4);
+    THEN("the first and the third are drawn, the middle one would touch both") {
+      REQUIRE(keep == std::vector<bool>{true, false, true});
+    }
+  }
+  GIVEN("a point of the S11 plot") {
+    THEN("it reads with its units, as a screen reader says it") {
+      REQUIRE(viz::readout(2.43e9, -12.44, "dB", 1) == "2.430 GHz, -12.4 dB");
+    }
+  }
+}
+
 SCENARIO("The text size follows the system unless the user picks one, within safe limits") {
   using viz::resolveTextScale;
   GIVEN("a system text scale and a user choice") {

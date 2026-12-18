@@ -9,6 +9,7 @@ namespace viz {
 
 struct SystemAccess {
   bool reduceMotion = false, highContrast = false, reduceTransparency = false;
+  bool differentiateWithoutColor = false; // macOS only (NSWorkspace, macOS 10.10); elsewhere off
 };
 
 // What the operating system says right now. macOS: com.apple.universalaccess (reduceMotion, increaseContrast,

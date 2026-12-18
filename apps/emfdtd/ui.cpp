@@ -11,6 +11,7 @@
 #include <fstream>
 #include <map>
 #include <numbers>
+#include <span>
 #include <sstream>
 
 #include "app/phasor_feed.hpp"
@@ -24,6 +25,7 @@
 #include "imgui.h"
 #include "viz/a11y.hpp"
 #include "viz/colormap.hpp"
+#include "viz/plot_text.hpp"
 #include "viz/poynting.hpp"
 #include "viz/theme.hpp"
 #include "viz/triangulate.hpp"
@@ -136,12 +138,13 @@ constexpr ImGuiKey kViewKeys[] = {ImGuiKey_LeftArrow, ImGuiKey_RightArrow,     I
                                   ImGuiKey_DownArrow, ImGuiKey_Equal,          ImGuiKey_Minus,
                                   ImGuiKey_KeypadAdd, ImGuiKey_KeypadSubtract, ImGuiKey_Home};
 
-// For the item just drawn (the slice or the 3D view): while it has the keyboard focus it owns kViewKeys, so
-// the arrows move the picture instead of moving the focus away; Tab still leaves it. True while focused.
-bool viewOwnsKeys() {
+// For the item just drawn (a picture or a plot): while it has the keyboard focus it owns `keys`, so the
+// arrows move the picture or the plot's cursor instead of moving the focus away; Tab still leaves it. It
+// draws a focus ring inside its edge. True while focused.
+bool ownKeys(std::span<const ImGuiKey> keys) {
   if (!ImGui::IsItemFocused())
     return false;
-  for (const ImGuiKey k : kViewKeys)
+  for (const ImGuiKey k : keys)
     ImGui::SetKeyOwner(k, ImGui::GetItemID());
   // Its own ring, inside the edge: the picture is drawn under the UI layer, and ImGui hides its focus ring
   // after a mouse click and while the arrows belong to the view, so without this nothing showed where the
@@ -151,6 +154,11 @@ bool viewOwnsKeys() {
                                       {ImGui::GetItemRectMax().x - t, ImGui::GetItemRectMax().y - t},
                                       ImGui::GetColorU32(ImGuiCol_NavCursor), 0, 0, t);
   return true;
+}
+
+// ownKeys for the slice and the 3D view.
+bool viewOwnsKeys() {
+  return ownKeys(kViewKeys);
 }
 
 // Whether `key` was pressed (or repeats) for the focused view just drawn.
@@ -171,6 +179,61 @@ ImVec2 arrowStep(float step) {
   if (viewKey(ImGuiKey_DownArrow))
     d.y -= step;
   return d;
+}
+
+// The readout cursor of a plot whose InvisibleButton is the item just drawn, over points at screen x `xs`:
+// the point under the mouse while hovered; with the keyboard focus, the arrows move it one point, Page Up and
+// Page Down a tenth of the points, Home and End to the ends (the plot keeps those keys; Tab leaves it).
+// `cursor` keeps the point between frames (-1: none yet; the keyboard starts at `start`). Only points between
+// `left` and `right` (the plot's edges) are reached: a saved run's sweep can be wider than the axis. Returns
+// the point to show, or -1 when the plot is neither hovered nor focused or no point is inside.
+int plotCursor(const std::vector<float>& xs, int& cursor, std::size_t start, float left, float right) {
+  int first = -1, last = -1;
+  const int count = static_cast<int>(xs.size());
+  for (int i = 0; i < count; ++i)
+    if (const float x = xs[static_cast<std::size_t>(i)]; x >= left - 0.5f && x <= right + 0.5f) {
+      if (first < 0)
+        first = i;
+      last = i;
+    }
+  if (first < 0)
+    return -1;
+  // The mouse only: ImGui also reports the keyboard-focused item as hovered, which put the cursor where the
+  // pointer was (nowhere, so the first point) whatever key was pressed.
+  const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
+  if (hovered) {
+    const float mx = ImGui::GetIO().MousePos.x;
+    int nearest = first;
+    for (int i = first + 1; i <= last; ++i)
+      if (std::abs(xs[static_cast<std::size_t>(i)] - mx) <
+          std::abs(xs[static_cast<std::size_t>(nearest)] - mx))
+        nearest = i;
+    cursor = nearest;
+  }
+  static constexpr ImGuiKey plotKeys[] = {ImGuiKey_LeftArrow, ImGuiKey_RightArrow, ImGuiKey_PageUp,
+                                          ImGuiKey_PageDown,  ImGuiKey_Home,       ImGuiKey_End};
+  const bool focused = ownKeys(plotKeys);
+  if (focused) {
+    if (cursor < 0)
+      cursor = static_cast<int>(start);
+    const int jump = std::max(1, (last - first + 1) / 10);
+    if (viewKey(ImGuiKey_LeftArrow))
+      --cursor;
+    if (viewKey(ImGuiKey_RightArrow))
+      ++cursor;
+    if (viewKey(ImGuiKey_PageDown))
+      cursor -= jump;
+    if (viewKey(ImGuiKey_PageUp))
+      cursor += jump;
+    if (viewKey(ImGuiKey_Home))
+      cursor = first;
+    if (viewKey(ImGuiKey_End))
+      cursor = last;
+  }
+  if (!focused && !hovered)
+    return -1;
+  cursor = std::clamp(cursor, first, last);
+  return cursor;
 }
 
 // Zoom steps asked for this frame: + (or keypad +) in, - out.
@@ -568,6 +631,28 @@ std::string fmtBytes(double b) {
   char buf[32];
   std::snprintf(buf, sizeof buf, b < 1e9 ? "%.0f MB" : "%.1f GB", b < 1e9 ? b * 1e-6 : b * 1e-9);
   return buf;
+}
+
+// A plot's y-axis numbers and grid lines: `values` from the top down, at screen y `Y(v)`, right-aligned at
+// `right`, written by `text(v)`; a number that would touch the one above it is left out (its grid line
+// stays), so a short plot at a large text size does not stack them (2026-12-17). `strong(v)` draws that grid
+// line darker (the zero line).
+template <class Y, class Text, class Strong>
+void axisNumbers(ImDrawList* dl, float right, std::initializer_list<double> values, Y y, Text text, float x0,
+                 float x1, Strong strong) {
+  std::vector<float> centres, heights;
+  std::vector<std::string> texts;
+  for (const double v : values) {
+    dl->AddLine({x0, y(v)}, {x1, y(v)}, strong(v) ? pal.dim : pal.gridLine);
+    texts.push_back(text(v));
+    centres.push_back(y(v));
+    heights.push_back(ImGui::GetTextLineHeight());
+  }
+  const auto keep = viz::labelsThatFit(centres, heights, 0);
+  for (std::size_t i = 0; i < texts.size(); ++i)
+    if (keep[i])
+      dl->AddText({right - ImGui::CalcTextSize(texts[i].c_str()).x, centres[i] - heights[i] / 2}, pal.dim,
+                  texts[i].c_str());
 }
 
 // "2.41 GHz" style tick labels.
@@ -2301,8 +2386,8 @@ void Ui::drawS11Tab(float w, float h) {
   for (int i = 0; i < 4; ++i) {
     if (!available(i))
       continue;
-    if (!first)
-      ImGui::SameLine();
+    if (!first) // the row wraps instead of running off the pane (at 200 % text it did, 2026-12-17)
+      sameLineIfFits(names[i]);
     first = false;
     const bool on = s11View_ == i;
     if (on)
@@ -2317,29 +2402,74 @@ void Ui::drawS11Tab(float w, float h) {
     }
   }
   if (haveRun) { // freeze-and-compare: keep this run's S11 as a grey dashed reference under the next runs
-    ImGui::SameLine();
-    if (button(pinnedS11_.s11.empty() ? "Pin this S11 as a reference" : "Replace the pinned S11")) {
+    const char* pinLabel = pinnedS11_.s11.empty() ? "Pin this S11 as a reference" : "Replace the pinned S11";
+    sameLineIfFits(pinLabel);
+    if (button(pinLabel)) {
       std::lock_guard<std::mutex> lock(mu_);
       pinnedS11_ = liveS11_;
       pinnedLabel_ = "pinned " + app::timestamp();
     }
     if (!pinnedS11_.s11.empty()) {
-      ImGui::SameLine();
+      sameLineIfFits("Clear the pin");
       if (button("Clear the pin")) {
         std::lock_guard<std::mutex> lock(mu_);
         pinnedS11_ = {};
       }
     }
   }
-  const float rowH = ImGui::GetFrameHeightWithSpacing();
-  if (s11View_ == 3)
-    drawSweepOverlay(w, h - rowH);
+  if (haveRun && s11View_ != 3) { // the numbers behind the plots, for a screen reader or exact values
+    flowSameLine(checkboxWidth("Show as a table"));
+    checkbox("Show as a table", &s11Table_);
+  }
+  // What is left under the buttons, however many rows they took (`h` was the room above them).
+  const float rest = std::max(px(120), std::min(h, ImGui::GetContentRegionAvail().y));
+  if (s11Table_ && haveRun && s11View_ != 3)
+    drawS11Table(w, rest);
+  else if (s11View_ == 3)
+    drawSweepOverlay(w, rest);
   else if (s11View_ == 1)
-    drawSmithChart(w, h - rowH);
+    drawSmithChart(w, rest);
   else if (s11View_ == 2)
-    drawImpedancePlot(w, h - rowH);
+    drawImpedancePlot(w, rest);
   else
-    drawS11Plot(w, h - rowH);
+    drawS11Plot(w, rest);
+}
+
+void Ui::drawS11Table(float w, float h) {
+  fdtd::SParam1 s;
+  {
+    std::scoped_lock lock(mu_);
+    s = liveS11_;
+  }
+  const double z0 = prepared_ ? prepared_->plan.portImpedanceOhm : 50.0;
+  beginGroup(viz::access::Role::List, strf("S11 table, %zu frequencies", s.s11.size()));
+  constexpr ImGuiTableFlags flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
+                                    ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp;
+  if (ImGui::BeginTable("##s11table", 4, flags, {w, std::max(px(120), h)})) {
+    ImGui::TableSetupScrollFreeze(0, 1); // the column names stay at the top
+    for (const char* name : {"Frequency (GHz)", "|S11| (dB)", "Impedance (Ω)", "VSWR"})
+      ImGui::TableSetupColumn(name);
+    ImGui::TableHeadersRow();
+    for (std::size_t i = 0; i < s.s11.size(); ++i) {
+      const double db = 20 * std::log10(std::max(std::abs(s.s11[i]), 1e-6));
+      const auto z = fdtd::impedanceFromGamma(s.s11[i], z0);
+      const double vswr = fdtd::vswr(s.s11[i]);
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      ImGui::Text("%.4f", s.frequenciesHz[i] * 1e-9);
+      ImGui::TableNextColumn();
+      ImGui::Text("%.2f", db);
+      ImGui::TableNextColumn();
+      ImGui::Text("%.1f %s j%.1f", z.real(), z.imag() < 0 ? "−" : "+", std::abs(z.imag()));
+      ImGui::TableNextColumn();
+      ImGui::Text("%.2f", vswr);
+      noteText(strf("%s, impedance %.1f %s j%.1f Ω, VSWR %.2f",
+                    viz::readout(s.frequenciesHz[i], db, "dB", 2).c_str(), z.real(),
+                    z.imag() < 0 ? "minus" : "plus", std::abs(z.imag()), vswr));
+    }
+    ImGui::EndTable();
+  }
+  endGroup();
 }
 
 void Ui::drawS11Plot(float w, float h) {
@@ -2350,7 +2480,11 @@ void Ui::drawS11Plot(float w, float h) {
   }
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 o = ImGui::GetCursorScreenPos();
-  const float L = 60, B = 40, T = 10, R = 20;
+  // Margins from the text they hold, so they grow with the text size (fixed pixels overlapped at 200 %,
+  // 2026-12-17): the y axis's title above it, its numbers at the left, two lines (numbers, title) below.
+  const float lineH = ImGui::GetTextLineHeight(), pad = px(6);
+  const float L = ImGui::CalcTextSize("-100").x + 2 * pad, T = lineH + 2 * pad, B = 2 * lineH + 3 * pad,
+              R = px(20);
   const ImVec2 p0{o.x + L, o.y + T}, p1{o.x + w - R, o.y + h - B};
   dl->AddRectFilled(o, {o.x + w, o.y + h}, pal.plotBg);
   const auto& plan = prepared_ ? prepared_->plan : app::RunPlan{};
@@ -2369,28 +2503,51 @@ void Ui::drawS11Plot(float w, float h) {
   auto Y = [&](double db) { return p0.y + static_cast<float>((0 - db) / (0 - lo)) * (p1.y - p0.y); };
   // band of interest and channel markers
   dl->AddRectFilled({X(plan.bandHz[0]), p0.y}, {X(plan.bandHz[1]), p1.y}, alpha(pal.curve, 40));
-  int channelRow = 0;
-  for (const auto& ch :
-       env_.settings.currentVariant().channels) { // labels staggered so neighbours stay readable
-    dl->AddLine({X(ch.centerHz), p0.y}, {X(ch.centerHz), p1.y}, alpha(pal.geoBox, 160), 1);
-    dl->AddText({X(ch.centerHz) + 3, p0.y + 2 + 14.0f * static_cast<float>(channelRow++ % 3)}, pal.dim,
-                ch.label.c_str());
+  // Channel lines, and their names on up to three rows: each on the first row where it does not touch a
+  // neighbour, else left out (the line stays; the legend says what the lines are).
+  {
+    const auto& channels = env_.settings.currentVariant().channels;
+    std::vector<float> rowEnd(3, -1e9f);
+    for (const auto& ch : channels) {
+      const float x = X(ch.centerHz);
+      dl->AddLine({x, p0.y}, {x, p1.y}, alpha(pal.geoBox, 160), 1);
+      const float width = ImGui::CalcTextSize(ch.label.c_str()).x;
+      for (std::size_t row = 0; row < rowEnd.size(); ++row)
+        if (x + 3 >= rowEnd[row] + pad && x + 3 + width <= p1.x) {
+          dl->AddText({x + 3, p0.y + 2 + lineH * static_cast<float>(row)}, pal.dim, ch.label.c_str());
+          rowEnd[row] = x + 3 + width;
+          break;
+        }
+    }
   }
-  for (double db = 0; db >= lo; db -= 10) { // dB grid
+  for (double db = 0; db >= lo; db -= 10) { // dB grid, numbers right-aligned against the axis
     dl->AddLine({p0.x, Y(db)}, {p1.x, Y(db)}, pal.gridLine);
-    char t[16];
-    std::snprintf(t, sizeof t, "%.0f", db);
-    dl->AddText({o.x + 24, Y(db) - 7}, pal.dim, t);
+    const std::string t = strf("%.0f", db);
+    dl->AddText({p0.x - pad - ImGui::CalcTextSize(t.c_str()).x, Y(db) - lineH / 2}, pal.dim, t.c_str());
   }
-  // -10 dB reference, dashed so it does not rely on colour
+  dl->AddText({o.x + pad, o.y + pad}, pal.dim, "|S11| (dB)"); // the y axis's title, above its numbers
+  // -10 dB reference, dashed so it does not rely on colour; its name at the left, over the line, where the
+  // legend (lower right) does not cover it
   for (float x = p0.x; x < p1.x; x += 12)
     dl->AddLine({x, Y(-10)}, {std::min(x + 6, p1.x), Y(-10)}, pal.good, 1.5f);
-  dl->AddText({p1.x - 190, Y(-10) - 16}, pal.good, "-10 dB: a good match");
-  for (int i = 0; i <= 4; ++i) { // frequency ticks
-    const double f = f0 + (f1 - f0) * i / 4.0;
-    dl->AddText({X(f) - 14, p1.y + 6}, pal.dim, ghz(f).c_str());
+  dl->AddText({p0.x + pad, Y(-10) - lineH - 2}, pal.good, "-10 dB: a good match");
+  { // frequency numbers centred under their ticks, kept inside the plot's width, then the axis title
+    std::vector<float> centres, widths;
+    std::vector<std::string> texts;
+    for (int i = 0; i <= 4; ++i) {
+      const double f = f0 + (f1 - f0) * i / 4.0;
+      texts.push_back(ghz(f));
+      widths.push_back(ImGui::CalcTextSize(texts.back().c_str()).x);
+      centres.push_back(std::clamp(X(f), o.x + widths.back() / 2, o.x + w - widths.back() / 2));
+    }
+    const auto keep = viz::labelsThatFit(centres, widths, pad);
+    for (std::size_t i = 0; i < texts.size(); ++i)
+      if (keep[i])
+        dl->AddText({centres[i] - widths[i] / 2, p1.y + pad}, pal.dim, texts[i].c_str());
+    const char* title = "frequency (GHz)";
+    dl->AddText({(p0.x + p1.x - ImGui::CalcTextSize(title).x) / 2, p1.y + lineH + 2 * pad}, pal.dim, title);
   }
-  dl->AddText({o.x + w / 2 - 60, p1.y + 22}, pal.dim, "frequency (GHz)    |S11| (dB)");
+  dl->PushClipRect(p0, p1, true); // a saved run's sweep can be wider than the axis
   std::vector<ImVec2> line;
   for (std::size_t i = 0; i < s.s11.size(); ++i)
     line.push_back(
@@ -2404,6 +2561,10 @@ void Ui::drawS11Plot(float w, float h) {
       dl->AddLine(ref[i], ref[i + 1], pal.dim, 2.0f);
   }
   dl->AddPolyline(line.data(), static_cast<int>(line.size()), pal.curve, 0, 2.5f);
+  if (noColourOnly_) // Differentiate without color: the curve also has marks, the pinned one is dashed
+    for (std::size_t i = 0; i < line.size(); i += std::max<std::size_t>(1, line.size() / 20))
+      dl->AddRect({line[i].x - 3, line[i].y - 3}, {line[i].x + 3, line[i].y + 3}, pal.curve, 0, 0, 1.5f);
+  dl->PopClipRect();
   std::array<float, 4> bestLabel{}; // x0, y0, x1, y1 of the label and dot, so the legend keeps clear of it
   std::size_t best = 0;
   for (std::size_t i = 1; i < s.s11.size(); ++i)
@@ -2433,10 +2594,44 @@ void Ui::drawS11Plot(float w, float h) {
       }
     below = first > 0 ? strf("Better than -10 dB from %.3f to %.3f GHz.", first * 1e-9, last * 1e-9)
                       : "Never better than -10 dB: the antenna is not matched in this sweep.";
-    noteText(strf("Plot of S11 in dB against frequency, %.3f to %.3f GHz. Best match %.1f dB at %.3f GHz. %s",
-                  s.frequenciesHz.front() * 1e-9, s.frequenciesHz.back() * 1e-9, bdb,
-                  s.frequenciesHz[best] * 1e-9, below.c_str()),
-             viz::access::Role::Image);
+    gTree->add(
+        {.id = controlId(ImGui::GetID("##s11plot")), // the plot below: focus moves to it
+         .role = viz::access::Role::Image,
+         .name = strf("Plot of S11 in dB against frequency, %.3f to %.3f GHz. Best match %.1f dB at %.3f "
+                      "GHz. %s",
+                      s.frequenciesHz.front() * 1e-9, s.frequenciesHz.back() * 1e-9, bdb,
+                      s.frequenciesHz[best] * 1e-9, below.c_str()),
+         .help = "With the keyboard focus here, the arrow keys move a cursor along the curve and it is "
+                 "read out; Page Up and Page Down jump a tenth, Home and End go to the ends.",
+         .x = p0.x,
+         .y = p0.y,
+         .w = p1.x - p0.x,
+         .h = p1.y - p0.y,
+         .focusable = true});
+  }
+  { // the readout cursor: the mouse over the plot, or the keyboard once the plot has the focus
+    std::vector<float> xs;
+    xs.reserve(line.size());
+    for (const ImVec2& q : line)
+      xs.push_back(q.x);
+    ImGui::SetCursorScreenPos(p0);
+    ImGui::SetNextItemAllowOverlap(); // the legend drawn later keeps its own clicks
+    // a11y: recorded above as the plot's image node; this takes the mouse and the keyboard
+    ImGui::InvisibleButton("##s11plot", {std::max(1.0f, p1.x - p0.x), std::max(1.0f, p1.y - p0.y)});
+    serveRequest(controlId(ImGui::GetItemID()));
+    const int at = plotCursor(xs, s11Cursor_, best, p0.x, p1.x);
+    if (at >= 0) {
+      const auto i = static_cast<std::size_t>(at);
+      const double db = 20 * std::log10(std::max(std::abs(s.s11[i]), 1e-6));
+      const std::string text = viz::readout(s.frequenciesHz[i], db, "dB", 1);
+      dl->AddLine({xs[i], p0.y}, {xs[i], p1.y}, pal.text, 1.0f);
+      dl->AddCircle(line[i], 5, pal.text, 0, 2.0f);
+      const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+      const float tx = std::clamp(xs[i] - size.x / 2, p0.x, p1.x - size.x);
+      dl->AddRectFilled({tx - 4, p0.y + 2}, {tx + size.x + 4, p0.y + size.y + 6}, alpha(pal.plotBg, 230));
+      dl->AddText({tx, p0.y + 4}, pal.text, text.c_str());
+      noteStatus(text, "plot readout"); // read out as it moves
+    }
   }
   {
     std::vector<LegendItem> items = {
@@ -2473,6 +2668,7 @@ void Ui::drawS11Plot(float w, float h) {
     if (!forcedShut) // a click on a chip that was only shut for lack of room changes nothing
       legendOpen_[1] = open;
   }
+  ImGui::SetCursorScreenPos(o);
   ImGui::Dummy({w, h});
 }
 
@@ -2566,13 +2762,16 @@ void Ui::drawImpedancePlot(float w, float h) {
   const double z0 = prepared_ ? prepared_->plan.portImpedanceOhm : 50.0;
   const auto& plan = prepared_->plan;
   const double f0 = plan.sweepHz[0], f1 = plan.sweepHz[1];
-  const float L = 70, R = 20, gap = 30;
-  const float plotH = (h - 2 * gap - 50) / 2;
+  // Margins from the text they hold, so they grow with the text size (as in drawS11Plot): a title line above
+  // each panel, the numbers at the left, the frequency numbers and title below.
+  const float line = ImGui::GetTextLineHeight(), pad = px(6);
+  const float L = ImGui::CalcTextSize("-250").x + 2 * pad, R = px(20), titleH = line + 2 * pad;
+  const float plotH = std::max(px(40), (h - 2 * titleH - (2 * line + 3 * pad)) / 2);
   struct Panel {
     ImVec2 p0, p1;
   };
-  const Panel top{{o.x + L, o.y + 24}, {o.x + w - R, o.y + 24 + plotH}};
-  const Panel bottom{{o.x + L, o.y + 24 + plotH + gap + 10}, {o.x + w - R, o.y + 24 + 2 * plotH + gap + 10}};
+  const Panel top{{o.x + L, o.y + titleH}, {o.x + w - R, o.y + titleH + plotH}};
+  const Panel bottom{{o.x + L, top.p1.y + titleH}, {o.x + w - R, top.p1.y + titleH + plotH}};
   auto X = [&](const Panel& p, double f) {
     return p.p0.x + static_cast<float>((f - f0) / (f1 - f0)) * (p.p1.x - p.p0.x);
   };
@@ -2584,10 +2783,10 @@ void Ui::drawImpedancePlot(float w, float h) {
   };
   dl->AddRectFilled({X(top, plan.bandHz[0]), top.p0.y}, {X(top, plan.bandHz[1]), top.p1.y},
                     alpha(pal.curve, 40));
-  for (const double v : {-lim, -z0, 0.0, z0, lim}) {
-    dl->AddLine({top.p0.x, Yz(v)}, {top.p1.x, Yz(v)}, v == 0 ? pal.dim : pal.gridLine);
-    dl->AddText({o.x + 10, Yz(v) - 7}, pal.dim, strf("%.0f", v).c_str());
-  }
+  axisNumbers(
+      dl, top.p0.x - pad, {lim, z0, 0.0, -z0, -lim}, Yz, [](double v) { return strf("%.0f", v); }, top.p0.x,
+      top.p1.x, [](double v) { return v == 0; });
+  dl->PushClipRect(top.p0, top.p1, true); // a saved run's sweep can be wider than the axis
   std::vector<ImVec2> rl, xl;
   for (std::size_t i = 0; i < s.s11.size(); ++i) {
     const auto z = fdtd::impedanceFromGamma(s.s11[i], z0);
@@ -2595,9 +2794,23 @@ void Ui::drawImpedancePlot(float w, float h) {
     xl.push_back({X(top, s.frequenciesHz[i]), Yz(z.imag())});
   }
   dl->AddPolyline(rl.data(), static_cast<int>(rl.size()), pal.curve, 0, 2.5f);
-  dl->AddPolyline(xl.data(), static_cast<int>(xl.size()), pal.warn, 0, 2.5f);
-  dl->AddText({top.p0.x, o.y + 4}, pal.curve, "R (resistance, Ω)");
-  dl->AddText({top.p0.x + 190, o.y + 4}, pal.warn, "X (reactance, Ω; above 0 is inductive)");
+  if (noColourOnly_) // Differentiate without color: X dashed, R solid, as the titles say
+    for (std::size_t i = 0; i + 1 < xl.size(); i += 2)
+      dl->AddLine(xl[i], xl[i + 1], pal.warn, 2.5f);
+  else
+    dl->AddPolyline(xl.data(), static_cast<int>(xl.size()), pal.warn, 0, 2.5f);
+  dl->PopClipRect();
+  { // the two titles side by side if they fit, else X goes in the gap under the top panel
+    const char* rTitle = "R (resistance, Ω)";
+    const char* xTitle = noColourOnly_ ? "X (reactance, Ω, dashed; above 0 is inductive)"
+                                       : "X (reactance, Ω; above 0 is inductive)";
+    const float rw = ImGui::CalcTextSize(rTitle).x;
+    dl->AddText({top.p0.x, o.y + pad}, pal.curve, rTitle);
+    if (top.p0.x + rw + 2 * pad + ImGui::CalcTextSize(xTitle).x <= o.x + w)
+      dl->AddText({top.p0.x + rw + 2 * pad, o.y + pad}, pal.warn, xTitle);
+    else
+      dl->AddText({o.x + pad, top.p1.y + pad}, pal.warn, xTitle); // in the gap under the top panel
+  }
   // bottom: VSWR up to 10, with the 2:1 line
   const double vmax = 10;
   auto Yv = [&](double v) {
@@ -2606,22 +2819,37 @@ void Ui::drawImpedancePlot(float w, float h) {
   };
   dl->AddRectFilled({X(bottom, plan.bandHz[0]), bottom.p0.y}, {X(bottom, plan.bandHz[1]), bottom.p1.y},
                     alpha(pal.curve, 40));
-  for (const double v : {1.0, 2.0, 3.0, 5.0, 10.0}) {
-    dl->AddLine({bottom.p0.x, Yv(v)}, {bottom.p1.x, Yv(v)}, pal.gridLine);
-    dl->AddText({o.x + 24, Yv(v) - 7}, pal.dim, strf("%g", v).c_str());
-  }
+  axisNumbers(
+      dl, bottom.p0.x - pad, {10.0, 5.0, 3.0, 2.0, 1.0}, Yv, [](double v) { return strf("%g", v); },
+      bottom.p0.x, bottom.p1.x, [](double) { return false; });
   for (float x = bottom.p0.x; x < bottom.p1.x; x += 12)
     dl->AddLine({x, Yv(2)}, {std::min(x + 6, bottom.p1.x), Yv(2)}, pal.good, 1.5f);
   std::vector<ImVec2> vl;
   for (std::size_t i = 0; i < s.s11.size(); ++i)
     vl.push_back({X(bottom, s.frequenciesHz[i]), Yv(fdtd::vswr(s.s11[i]))});
+  dl->PushClipRect(bottom.p0, bottom.p1, true);
   dl->AddPolyline(vl.data(), static_cast<int>(vl.size()), pal.curve, 0, 2.5f);
-  dl->AddText({bottom.p0.x, bottom.p0.y - 18}, pal.curve, "VSWR (1 = perfect; dashed: 2, a common limit)");
-  for (int i = 0; i <= 4; ++i) {
-    const double f = f0 + (f1 - f0) * i / 4.0;
-    dl->AddText({X(bottom, f) - 14, bottom.p1.y + 6}, pal.dim, ghz(f).c_str());
+  dl->PopClipRect();
+  dl->AddText({bottom.p0.x, bottom.p0.y - line - pad}, pal.curve,
+              "VSWR (1 = perfect; dashed: 2, a common limit)");
+  {
+    std::vector<float> centres, widths;
+    std::vector<std::string> texts;
+    for (int i = 0; i <= 4; ++i) {
+      const double f = f0 + (f1 - f0) * i / 4.0;
+      texts.push_back(ghz(f));
+      widths.push_back(ImGui::CalcTextSize(texts.back().c_str()).x);
+      centres.push_back(std::clamp(X(bottom, f), o.x + widths.back() / 2, o.x + w - widths.back() / 2));
+    }
+    const auto keep = viz::labelsThatFit(centres, widths, pad);
+    for (std::size_t i = 0; i < texts.size(); ++i)
+      if (keep[i])
+        dl->AddText({centres[i] - widths[i] / 2, bottom.p1.y + pad}, pal.dim, texts[i].c_str());
+    const char* title = "frequency (GHz)";
+    dl->AddText(
+        {(bottom.p0.x + bottom.p1.x - ImGui::CalcTextSize(title).x) / 2, bottom.p1.y + line + 2 * pad},
+        pal.dim, title);
   }
-  dl->AddText({o.x + w / 2 - 40, bottom.p1.y + 22}, pal.dim, "frequency (GHz)");
   std::size_t best = 0;
   for (std::size_t i = 1; i < s.s11.size(); ++i)
     if (std::abs(s.s11[i]) < std::abs(s.s11[best]))
@@ -4153,7 +4381,26 @@ void Ui::drawSliceTab(float w, float /*h*/) {
           return light ? viz::divergingLight(2 * t - 1, 0.5f, neg, pos)
                        : viz::divergingDark(2 * t - 1, 0.5f, neg, pos);
         },
-        "negative", "0", "positive", "legendSlice", legendOpen_[2]);
+        noColourOnly_ ? "− negative" : "negative", "0", noColourOnly_ ? "+ positive" : "positive",
+        "legendSlice", legendOpen_[2]);
+  }
+  if (sliceMPerPx_ > 0) { // scale bar, lower right: a round length in mm about a fifth of the picture wide
+    const double mmPerPx = sliceMPerPx_ * 1e3;
+    const double mm = viz::niceLength(0.2 * sliceRect_.w * mmPerPx);
+    const float len = static_cast<float>(mm / mmPerPx), pad = px(8);
+    if (mm > 0 && len > px(20)) {
+      const std::string label = strf("%g mm", mm);
+      const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+      const float x1 = sliceRect_.x + sliceRect_.w - pad, x0 = x1 - len;
+      const float y = sliceRect_.y + sliceRect_.h - pad - ts.y - px(4);
+      ImDrawList* dl = ImGui::GetWindowDrawList();
+      dl->AddRectFilled({x0 - pad, y - pad}, {x1 + pad, y + ts.y + px(6)}, alpha(pal.plotBg, 200));
+      dl->AddLine({x0, y}, {x1, y}, pal.text, 2.0f);
+      dl->AddLine({x0, y - px(4)}, {x0, y + px(4)}, pal.text, 2.0f);
+      dl->AddLine({x1, y - px(4)}, {x1, y + px(4)}, pal.text, 2.0f);
+      dl->AddText({(x0 + x1 - ts.x) / 2, y + px(4)}, pal.text, label.c_str());
+      noteText("Scale bar: " + label);
+    }
   }
   if (showOutline_ && sliceCrop_[1] > sliceCrop_[0] && snapshot_.outline.size() > 1) {
     const auto& m = prepared_->model;
@@ -4837,6 +5084,8 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
     reduceMotion_ = motion;
     // Keyboard focus ring: ImGui hides it after a mouse click unless asked to keep it (setting "focus_ring").
     ImGui::GetIO().ConfigNavCursorVisibleAlways = env_.settings.text("focus_ring") == "always";
+    noColourOnly_ = viz::resolve(viz::parseTri(env_.settings.text("differentiate_without_color")),
+                                 sys.differentiateWithoutColor);
     opaquePanels_ =
         hc || viz::resolve(viz::parseTri(env_.settings.text("reduce_transparency")), sys.reduceTransparency);
     const double text = viz::resolveTextScale(env_.settings.text("text_scale"), viz::systemTextScale());

@@ -56,7 +56,8 @@ double resolveTextScale(const std::string& choice, double system) {
 }
 
 #if defined(__APPLE__)
-double macTextScale(); // a11y_mac.mm
+double macTextScale();               // a11y_mac.mm
+bool macDifferentiateWithoutColor(); // a11y_mac.mm
 #endif
 
 double systemTextScale() {
@@ -97,6 +98,7 @@ SystemAccess systemAccess() {
   a.reduceMotion = flag(CFSTR("reduceMotion"));
   a.highContrast = flag(CFSTR("increaseContrast"));
   a.reduceTransparency = flag(CFSTR("reduceTransparency"));
+  a.differentiateWithoutColor = macDifferentiateWithoutColor();
 #elif defined(_WIN32)
   BOOL animations = TRUE;
   if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0))

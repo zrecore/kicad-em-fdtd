@@ -263,6 +263,9 @@ private:
   void drawSweepPanel();
   void startSweep();
   void drawFarFieldTab(float w, float h);
+  // The S11 views as numbers, one row per frequency (|S11| in dB, impedance, VSWR): for a screen reader,
+  // which steps through the rows, and for anyone who wants the exact values.
+  void drawS11Table(float w, float h);
   void drawS11Plot(float w, float h);
   void drawSmithChart(float w, float h);
   void drawImpedancePlot(float w, float h);
@@ -271,6 +274,9 @@ private:
   bool pinAfterRun_ = false; // screenshots: pin the finished run's S11 at once (a smoke test of the overlay)
   bool showVoxelModel_ = false; // the preview shows the model as the solver sees it
   int s11View_ = 0;             // 0 dB plot, 1 Smith chart, 2 impedance and VSWR, 3 sweep overlay
+  int s11Cursor_ = -1;          // the plots' readout cursor: a frequency index (-1: not placed yet)
+  bool s11Table_ = false;       // the S11 views as a table of numbers instead of a plot
+  bool noColourOnly_ = false;   // Differentiate without color, resolved against the system each second
   // Export, isosurface and probes (docs/PLAN.md, Next steps 11h)
   bool showIso_ = false;
   float isoLevel_ = 0.5f; // fraction of the 92nd-percentile magnitude

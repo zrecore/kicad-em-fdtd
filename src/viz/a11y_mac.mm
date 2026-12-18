@@ -11,4 +11,12 @@ double macTextScale() {
   }
 }
 
+// The system's Differentiate Without Color setting (Accessibility, Display): plots then tell their curves
+// apart by line pattern and markers too. Read through AppKit, whose property is documented (macOS 10.10).
+bool macDifferentiateWithoutColor() {
+  @autoreleasepool {
+    return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldDifferentiateWithoutColor];
+  }
+}
+
 } // namespace viz

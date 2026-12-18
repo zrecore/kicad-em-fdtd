@@ -1120,9 +1120,10 @@ SCENARIO("View and accessibility settings belong to the person, not to the board
     s.set("colour_dark_negative", std::string("#112233"));
     s.set("mesh_preset", std::string("coarse"));
     THEN("the personal keys are the appearance and accessibility ones, not those that change a result") {
-      for (const char* k : {"ui_theme", "reduce_motion", "high_contrast", "reduce_transparency", "text_scale",
-                            "ui_font", "slice_panel", "volume_panel", "volume_colour_map", "spoken_progress",
-                            "focus_ring", "colour_dark_negative", "colour_light_positive"})
+      for (const char* k :
+           {"ui_theme", "reduce_motion", "high_contrast", "reduce_transparency", "text_scale", "ui_font",
+            "slice_panel", "volume_panel", "volume_colour_map", "spoken_progress", "focus_ring",
+            "differentiate_without_color", "colour_dark_negative", "colour_light_positive"})
         REQUIRE(app::isPersonal(k));
       for (const char* k :
            {"mesh_preset", "field_component", "far_field_mode", "volume_resolution", "profile"})

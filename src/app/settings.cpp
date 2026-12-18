@@ -444,6 +444,11 @@ void Settings::build() {
       "Follow the system's Reduce Transparency setting, or force it on or off. When on, legends and panels "
       "drawn over the views are opaque.",
       "View", Tier::Essential, {"accessibility", "a11y", "transparency", "opaque", "legend"});
+  choice(
+      "differentiate_without_color", "Differentiate without color",
+      "Follow the system's Differentiate Without Color setting, or force it on or off. When on, plot curves "
+      "also differ by line pattern and markers, and the field legend marks values with + and −.",
+      "View", Tier::Essential, {"accessibility", "a11y", "colour", "color", "color blind", "pattern"});
   choice("focus_ring", "Keyboard focus ring",
          "Shows which control the keyboard is on. Always keeps it visible after a mouse click too.", "View",
          Tier::Essential, {"accessibility", "a11y", "keyboard", "focus", "outline", "highlight"});
@@ -714,7 +719,7 @@ Value Settings::defaultValue(const std::string& key) const {
   if (key == "focus_ring")
     return std::string("while using the keyboard");
   if (key == "slice_panel" || key == "volume_panel" || key == "reduce_motion" || key == "high_contrast" ||
-      key == "reduce_transparency" || key == "text_scale")
+      key == "reduce_transparency" || key == "differentiate_without_color" || key == "text_scale")
     return std::string("follow");
   if (key.rfind("colour_", 0) == 0)
     return catalog_.uiColours().at(key.substr(7));
@@ -854,7 +859,8 @@ std::vector<std::string> Settings::choices(const std::string& key) const {
     return {"auto", "light", "dark"};
   if (key == "slice_panel" || key == "volume_panel")
     return {"follow", "light", "dark"};
-  if (key == "reduce_motion" || key == "high_contrast" || key == "reduce_transparency")
+  if (key == "reduce_motion" || key == "high_contrast" || key == "reduce_transparency" ||
+      key == "differentiate_without_color")
     return {"follow", "on", "off"};
   if (key == "text_scale")
     return {"follow", "100%", "125%", "150%", "200%", "250%"};
@@ -933,8 +939,9 @@ void Settings::reset(const std::string& key) {
 
 bool isPersonal(const std::string& key) {
   static const std::set<std::string> keys{
-      "ui_theme",    "reduce_motion", "high_contrast",     "reduce_transparency", "text_scale", "ui_font",
-      "slice_panel", "volume_panel",  "volume_colour_map", "spoken_progress",     "focus_ring"};
+      "ui_theme",          "reduce_motion",   "high_contrast", "reduce_transparency",
+      "text_scale",        "ui_font",         "slice_panel",   "volume_panel",
+      "volume_colour_map", "spoken_progress", "focus_ring",    "differentiate_without_color"};
   return keys.count(key) || key.starts_with("colour_");
 }
 

@@ -15,6 +15,21 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - Settings group "View" is headed "View and accessibility" in the window (its name in `--list-settings --json`
   is unchanged).
 
+### Added (plots that can be read without seeing them, 2026-12-17)
+- The S11 plot has a readout cursor: point at the curve, or Tab to the plot and use the arrow keys (Page Up and
+  Page Down jump a tenth, Home and End go to the ends); it shows and reads out the point ("2.430 GHz, -12.4 dB").
+- "Show as a table" lists the S11 views' numbers, one row per frequency (|S11| in dB, impedance, VSWR); a screen
+  reader steps through the rows.
+- The field slice has a scale bar in millimetres.
+- Setting "Differentiate without color" (follow the system, or on or off): the S11 curve gets marks, the
+  reactance in the impedance plot is dashed, and the field legend marks values with + and −.
+
+### Fixed (plot text at large text sizes, 2026-12-17)
+- The S11 and impedance plots placed their text at fixed pixel offsets, so at 200 % text the -10 dB label ran
+  under the legend, "-30" sat on "2.04", channel names overlapped, the axis title was cut off and the view
+  buttons ran off the pane. Margins now follow the text size, the y axis has its title above it, numbers that
+  would touch are left out, curves stay inside the plot and the buttons wrap.
+
 ### Added (accessibility, 2026-12-17)
 - The field slice and the 3D view work from the keyboard: Tab to the picture, then the arrow keys pan the slice
   or rotate the 3D view 15° (Shift+arrows pan it), + and - zoom, Home resets or refits; the focused picture
