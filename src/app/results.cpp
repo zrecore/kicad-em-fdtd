@@ -3,6 +3,7 @@
 #include "app/build_info.hpp"
 #include "app/host_memory.hpp"
 #include "app/mesh_report.hpp"
+#include "core/parallel.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -47,6 +48,7 @@ void writeResults(const fs::path& runDir, const std::string& boardText, const bo
       << "grid: " << g.cells(fdtd::X) << " x " << g.cells(fdtd::Y) << " x " << g.cells(fdtd::Z)
       << " cells, smallest cell " << estimate.smallestCell * 1e3 << " mm\n"
       << "solver build: " << buildInfoLine() << "\n"
+      << "CPU threads: " << core::threadBudgetText() << "\n"
       << "steps: " << result.steps << ", time step " << result.dt * 1e12 << " ps, backend " << backendName
       << "\n";
   sum << hostMemoryLine(hostMemoryPeak()) << "\n";

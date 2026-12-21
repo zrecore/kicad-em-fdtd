@@ -15,6 +15,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(FDTD_SANITIZE "ASan + UBSan" OFF)
 option(FDTD_VALIDATION "Run GPU tests with the Vulkan validation layer" ON)
 option(FDTD_WARNINGS_AS_ERRORS "-Werror" OFF)
+option(FDTD_TSAN "ThreadSanitizer (not with FDTD_SANITIZE: the two cannot be combined)" OFF)
 
 # One place for compile flags: every target links fdtd_options.
 add_library(fdtd_options INTERFACE)
@@ -39,6 +40,15 @@ else()
   if(FDTD_SANITIZE)
     target_compile_options(fdtd_options INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(fdtd_options INTERFACE -fsanitize=address,undefined)
+  endif()
+  # Every threaded path (core::parallelFor, the window's solve thread, the farm client) runs under it in CI
+  # (docs/PLAN.md, "CPU and GPU parallelism"); tests/tsan_canary.cpp proves it is really on.
+  if(FDTD_TSAN)
+    if(FDTD_SANITIZE)
+      message(FATAL_ERROR "FDTD_TSAN and FDTD_SANITIZE cannot be combined")
+    endif()
+    target_compile_options(fdtd_options INTERFACE -fsanitize=thread -fno-omit-frame-pointer -g)
+    target_link_options(fdtd_options INTERFACE -fsanitize=thread)
   endif()
 endif()
 
@@ -111,6 +121,7 @@ add_custom_target(build_rev ALL
   COMMENT "Recording the git revision of this build")
 add_dependencies(fdtd_version build_rev)
 
+add_subdirectory(src/core)
 add_subdirectory(src/fdtd)
 add_subdirectory(src/board)
 add_subdirectory(src/sim)

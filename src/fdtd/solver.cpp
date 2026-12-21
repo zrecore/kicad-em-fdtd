@@ -4,6 +4,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "core/parallel.hpp"
 #include "core/units.hpp"
 
 namespace fdtd {
@@ -32,6 +33,20 @@ void forEdgeCells(const Grid& g, Axis axis, std::size_t i, std::size_t j, std::s
       c[v] = static_cast<std::size_t>(cv);
       f(g.cellIndex(c[X], c[Y], c[Z]));
     }
+}
+
+// Runs fn(k) for every z plane k in [k0, k1) through core::parallelFor, one plane per chunk. Every field
+// update that goes through here writes only plane k of its own component and reads the other field kind (E
+// reads H, H reads E, CPML reads its own psi at the same sample), so planes are independent and the result is
+// the same bit for bit at any thread count (scenario in tests/cpu/parallel_test.cpp). Measured on the real
+// solver: 2.3 times faster at 3 threads than at 1 (docs/PLAN.md, "CPU and GPU parallelism").
+template <class F> void forPlanes(std::size_t k0, std::size_t k1, F&& fn) {
+  if (k1 <= k0)
+    return;
+  core::parallelFor(k1 - k0, 1, [&](std::size_t b, std::size_t e) {
+    for (std::size_t k = k0 + b; k < k0 + e; ++k)
+      fn(k);
+  });
 }
 
 } // namespace
@@ -289,7 +304,7 @@ template <class T> void Solver<T>::step() {
   auto& [ex, ey, ez] = e_;
   auto& [hx, hy, hz] = h_;
 
-  for (std::size_t k = 0; k < nz; ++k)
+  forPlanes(0, nz, [&](std::size_t k) {
     for (std::size_t j = 0; j < ny; ++j)
       for (std::size_t i = 0; i <= nx; ++i) { // Hx
         const T dy = invCell_[Y][j], dz = invCell_[Z][k];
@@ -297,7 +312,8 @@ template <class T> void Solver<T>::step() {
         hx[n] -=
             mu * ((ez[g.nodeIndex(i, j + 1, k)] - ez[n]) * dy - (ey[g.nodeIndex(i, j, k + 1)] - ey[n]) * dz);
       }
-  for (std::size_t k = 0; k < nz; ++k)
+  });
+  forPlanes(0, nz, [&](std::size_t k) {
     for (std::size_t j = 0; j <= ny; ++j)
       for (std::size_t i = 0; i < nx; ++i) { // Hy
         const T dx = invCell_[X][i], dz = invCell_[Z][k];
@@ -305,7 +321,8 @@ template <class T> void Solver<T>::step() {
         hy[n] -=
             mu * ((ex[g.nodeIndex(i, j, k + 1)] - ex[n]) * dz - (ez[g.nodeIndex(i + 1, j, k)] - ez[n]) * dx);
       }
-  for (std::size_t k = 0; k <= nz; ++k)
+  });
+  forPlanes(0, nz + 1, [&](std::size_t k) {
     for (std::size_t j = 0; j < ny; ++j)
       for (std::size_t i = 0; i < nx; ++i) { // Hz
         const T dx = invCell_[X][i], dy = invCell_[Y][j];
@@ -313,6 +330,7 @@ template <class T> void Solver<T>::step() {
         hz[n] -=
             mu * ((ey[g.nodeIndex(i + 1, j, k)] - ey[n]) * dx - (ex[g.nodeIndex(i, j + 1, k)] - ex[n]) * dy);
       }
+  });
   if (cpml_)
     applyCpmlH();
 
@@ -321,7 +339,7 @@ template <class T> void Solver<T>::step() {
 
   // E on interior samples only: samples on a wall stay zero (PEC), as do samples inside a conductor (ca = cb
   // = 0).
-  for (std::size_t k = 1; k < nz; ++k)
+  forPlanes(1, nz, [&](std::size_t k) {
     for (std::size_t j = 1; j < ny; ++j)
       for (std::size_t i = 0; i < nx; ++i) { // Ex
         const std::size_t n = g.nodeIndex(i, j, k);
@@ -329,7 +347,8 @@ template <class T> void Solver<T>::step() {
         ex[n] = ca_[X][n] * ex[n] + cb_[X][n] * ((hz[n] - hz[g.nodeIndex(i, j - 1, k)]) * dy -
                                                  (hy[n] - hy[g.nodeIndex(i, j, k - 1)]) * dz);
       }
-  for (std::size_t k = 1; k < nz; ++k)
+  });
+  forPlanes(1, nz, [&](std::size_t k) {
     for (std::size_t j = 0; j < ny; ++j)
       for (std::size_t i = 1; i < nx; ++i) { // Ey
         const std::size_t n = g.nodeIndex(i, j, k);
@@ -337,7 +356,8 @@ template <class T> void Solver<T>::step() {
         ey[n] = ca_[Y][n] * ey[n] + cb_[Y][n] * ((hx[n] - hx[g.nodeIndex(i, j, k - 1)]) * dz -
                                                  (hz[n] - hz[g.nodeIndex(i - 1, j, k)]) * dx);
       }
-  for (std::size_t k = 0; k < nz; ++k)
+  });
+  forPlanes(0, nz, [&](std::size_t k) {
     for (std::size_t j = 1; j < ny; ++j)
       for (std::size_t i = 1; i < nx; ++i) { // Ez
         const std::size_t n = g.nodeIndex(i, j, k);
@@ -345,6 +365,7 @@ template <class T> void Solver<T>::step() {
         ez[n] = ca_[Z][n] * ez[n] + cb_[Z][n] * ((hy[n] - hy[g.nodeIndex(i - 1, j, k)]) * dx -
                                                  (hx[n] - hx[g.nodeIndex(i, j - 1, k)]) * dy);
       }
+  });
 
   if (cpml_)
     applyCpmlE();
@@ -388,7 +409,7 @@ template <class T> void Solver<T>::applyCpmlH() {
   const auto& [ex, ey, ez] = e_;
   auto& [hx, hy, hz] = h_;
   auto& [pxy, pxz, pyz, pyx, pzx, pzy, e0, e1, e2, e3, e4, e5] = psi_;
-  for (std::size_t k = 0; k < nz; ++k)
+  forPlanes(0, nz, [&](std::size_t k) {
     for (std::size_t j = 0; j < ny; ++j)
       for (std::size_t i = 0; i <= nx; ++i) { // Hx
         const std::size_t n = g.nodeIndex(i, j, k);
@@ -401,7 +422,8 @@ template <class T> void Solver<T>::applyCpmlH() {
               convolve(pxz[n], bH_[Z][k], aH_[Z][k], (ey[g.nodeIndex(i, j, k + 1)] - ey[n]) * invCell_[Z][k]);
         hx[n] -= mu * sum;
       }
-  for (std::size_t k = 0; k < nz; ++k)
+  });
+  forPlanes(0, nz, [&](std::size_t k) {
     for (std::size_t j = 0; j <= ny; ++j)
       for (std::size_t i = 0; i < nx; ++i) { // Hy
         const std::size_t n = g.nodeIndex(i, j, k);
@@ -414,7 +436,8 @@ template <class T> void Solver<T>::applyCpmlH() {
               convolve(pyx[n], bH_[X][i], aH_[X][i], (ez[g.nodeIndex(i + 1, j, k)] - ez[n]) * invCell_[X][i]);
         hy[n] -= mu * sum;
       }
-  for (std::size_t k = 0; k <= nz; ++k)
+  });
+  forPlanes(0, nz + 1, [&](std::size_t k) {
     for (std::size_t j = 0; j < ny; ++j)
       for (std::size_t i = 0; i < nx; ++i) { // Hz
         const std::size_t n = g.nodeIndex(i, j, k);
@@ -427,6 +450,7 @@ template <class T> void Solver<T>::applyCpmlH() {
               convolve(pzy[n], bH_[Y][j], aH_[Y][j], (ex[g.nodeIndex(i, j + 1, k)] - ex[n]) * invCell_[Y][j]);
         hz[n] -= mu * sum;
       }
+  });
   (void)e0, (void)e1, (void)e2, (void)e3, (void)e4, (void)e5;
 }
 
@@ -436,7 +460,7 @@ template <class T> void Solver<T>::applyCpmlE() {
   auto& [ex, ey, ez] = e_;
   const auto& [hx, hy, hz] = h_;
   auto& [h0, h1, h2, h3, h4, h5, qxy, qxz, qyz, qyx, qzx, qzy] = psi_;
-  for (std::size_t k = 1; k < nz; ++k)
+  forPlanes(1, nz, [&](std::size_t k) {
     for (std::size_t j = 1; j < ny; ++j)
       for (std::size_t i = 0; i < nx; ++i) { // Ex
         const std::size_t n = g.nodeIndex(i, j, k);
@@ -449,7 +473,8 @@ template <class T> void Solver<T>::applyCpmlE() {
               convolve(qxz[n], bE_[Z][k], aE_[Z][k], (hy[n] - hy[g.nodeIndex(i, j, k - 1)]) * invDual_[Z][k]);
         ex[n] += cb_[X][n] * sum;
       }
-  for (std::size_t k = 1; k < nz; ++k)
+  });
+  forPlanes(1, nz, [&](std::size_t k) {
     for (std::size_t j = 0; j < ny; ++j)
       for (std::size_t i = 1; i < nx; ++i) { // Ey
         const std::size_t n = g.nodeIndex(i, j, k);
@@ -462,7 +487,8 @@ template <class T> void Solver<T>::applyCpmlE() {
               convolve(qyx[n], bE_[X][i], aE_[X][i], (hz[n] - hz[g.nodeIndex(i - 1, j, k)]) * invDual_[X][i]);
         ey[n] += cb_[Y][n] * sum;
       }
-  for (std::size_t k = 0; k < nz; ++k)
+  });
+  forPlanes(0, nz, [&](std::size_t k) {
     for (std::size_t j = 1; j < ny; ++j)
       for (std::size_t i = 1; i < nx; ++i) { // Ez
         const std::size_t n = g.nodeIndex(i, j, k);
@@ -475,6 +501,7 @@ template <class T> void Solver<T>::applyCpmlE() {
               convolve(qzy[n], bE_[Y][j], aE_[Y][j], (hx[n] - hx[g.nodeIndex(i, j - 1, k)]) * invDual_[Y][j]);
         ez[n] += cb_[Z][n] * sum;
       }
+  });
   (void)h0, (void)h1, (void)h2, (void)h3, (void)h4, (void)h5;
 }
 

@@ -168,3 +168,8 @@ Feature: A worker may offer its CPU as one more slot; CPU jobs and GPU jobs neve
   Scenario: The agent's settings carry the CPU slot and the agent window keeps it when it saves
     Then the agent accepts cpu_slot with a cpu_lock_command, refuses a cpu_lock_command without cpu_slot, and leaves both out when the slot is off
     And the agent window's settings round-trip cpu_slot and cpu_lock_command
+
+  Scenario: The owner's CPU thread count goes with the CPU slot, reaches the solver as --threads, and survives a window save
+    Then the agent accepts cpu_threads 3 with the CPU slot, drops it for auto, and refuses 0, "3", true or a count without the slot
+    And a CPU job's command line ends with --threads 3 when cpu_threads is 3, and has no --threads when it is unset or on a GPU
+    And the agent window's settings round-trip cpu_threads

@@ -1,0 +1,340 @@
+#include "core/parallel.hpp"
+
+#include <algorithm>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#else
+#include <fstream>
+#include <map>
+#include <set>
+#include <string>
+#endif
+
+namespace core {
+
+// One branch per system, as in app/host_memory.cpp.
+CpuCores cpuCores() {
+  CpuCores c;
+  c.logical = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
+#if defined(_WIN32)
+  // Cores of the highest efficiency class are the performance cores on a hybrid CPU; on others every core has
+  // class 0, so all physical cores count.
+  DWORD len = 0;
+  GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
+  std::vector<unsigned char> buf(len);
+  auto* first = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data());
+  if (len > 0 && GetLogicalProcessorInformationEx(RelationProcessorCore, first, &len)) {
+    int maxClass = -1, count = 0;
+    for (DWORD off = 0; off < len;) {
+      auto* p = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data() + off);
+      const int cls = p->Processor.EfficiencyClass;
+      if (cls > maxClass) {
+        maxClass = cls;
+        count = 0;
+      }
+      if (cls == maxClass)
+        ++count;
+      off += p->Size;
+    }
+    if (count > 0)
+      c.performance = count;
+  }
+#elif defined(__APPLE__)
+  // perflevel0 is the fastest cluster on Apple silicon; Intel Macs have no perflevels, so physicalcpu.
+  for (const char* key : {"hw.perflevel0.physicalcpu", "hw.physicalcpu"}) {
+    int n = 0;
+    std::size_t size = sizeof n;
+    if (sysctlbyname(key, &n, &size, nullptr, 0) == 0 && n > 0) {
+      c.performance = n;
+      break;
+    }
+  }
+#else
+  // Physical cores are distinct (package, core) pairs; on a hybrid CPU only those of the largest cpu_capacity
+  // count (the file is absent where all cores are alike).
+  std::map<std::pair<int, int>, int> capacity; // (package, core) -> capacity
+  for (int cpu = 0; cpu < c.logical * 4 + 64; ++cpu) {
+    const std::string dir = "/sys/devices/system/cpu/cpu" + std::to_string(cpu);
+    std::ifstream core(dir + "/topology/core_id"), pkg(dir + "/topology/physical_package_id");
+    int coreId = -1, pkgId = -1, cap = 0;
+    if (!(core >> coreId) || !(pkg >> pkgId))
+      continue;
+    std::ifstream capFile(dir + "/cpu_capacity");
+    capFile >> cap;
+    auto& slot = capacity[{pkgId, coreId}];
+    slot = std::max(slot, cap);
+  }
+  int maxCap = 0;
+  for (const auto& [key, cap] : capacity)
+    maxCap = std::max(maxCap, cap);
+  int count = 0;
+  for (const auto& [key, cap] : capacity)
+    count += cap == maxCap;
+  if (count > 0)
+    c.performance = count;
+#endif
+  c.performance = std::clamp(c.performance, 1, c.logical);
+  return c;
+}
+
+int autoThreads(const CpuCores& cores, int granted) {
+  int n = std::max(1, (31 * cores.logical + 20) / 40); // round(0.775 * logical) in integers
+  if (cores.logical > 1)
+    n = std::min(n, cores.logical - 1);
+  if (granted > 0)
+    n = std::min(n, granted);
+  return std::max(1, n);
+}
+
+ThreadChoice resolveThreads(const std::string& flag, const std::string& env, const std::string& setting,
+                            int autoValue, int maxThreads) {
+  const std::pair<const std::string*, const char*> sources[] = {
+      {&flag, "flag"}, {&env, "EMFDTD_THREADS"}, {&setting, "setting"}};
+  for (const auto& [value, source] : sources) {
+    if (value->empty())
+      continue;
+    if (*value == "auto")
+      return {autoValue, source, true};
+    const bool digits = std::ranges::all_of(*value, [](char ch) { return ch >= '0' && ch <= '9'; });
+    const int n =
+        digits && value->size() <= 6 ? static_cast<int>(std::strtol(value->c_str(), nullptr, 10)) : 0;
+    if (n < 1 || n > maxThreads) {
+      const std::string where = std::string(source) == "flag"      ? "--threads"
+                                : std::string(source) == "setting" ? "the setting cpu_threads"
+                                                                   : "EMFDTD_THREADS";
+      throw std::invalid_argument(where + " is '" + *value + "': it takes auto or a whole number from 1 to " +
+                                  std::to_string(maxThreads) + " (this computer's logical processors)");
+    }
+    return {n, source, false};
+  }
+  return {autoValue, "auto", true};
+}
+
+namespace {
+// The process's choice. Written by main before any parallel work and read by every parallelFor; the mutex
+// makes a later write (a test, or the window applying a changed setting between runs) safe as well.
+std::mutex gChoiceMutex;
+std::unique_ptr<ThreadChoice> gChoice; // guarded by gChoiceMutex; null until set or first read
+
+std::string gFlag, gEnv; // guarded by gChoiceMutex: the kept --threads and EMFDTD_THREADS values
+
+// The automatic count on this machine, capped by the CPU lock's grant (scripts/with_cpu_lock.sh -c).
+int autoHere() {
+  const char* granted = std::getenv("EMFDTD_CPU_CORES_GRANTED");
+  const long g = granted ? std::strtol(granted, nullptr, 10) : 0; // not a number reads as 0: no grant
+  return autoThreads(cpuCores(), g > 0 && g < 100000 ? static_cast<int>(g) : 0);
+}
+
+// The choice before main sets one: auto.
+ThreadChoice initialChoice() {
+  return {autoHere(), "auto", true};
+}
+} // namespace
+
+void setThreadChoice(const ThreadChoice& choice) {
+  std::scoped_lock lock(gChoiceMutex);
+  gChoice = std::make_unique<ThreadChoice>(choice);
+  gChoice->threads = std::max(1, gChoice->threads);
+}
+
+ThreadChoice threadChoice() {
+  std::scoped_lock lock(gChoiceMutex);
+  if (!gChoice)
+    gChoice = std::make_unique<ThreadChoice>(initialChoice());
+  return *gChoice;
+}
+
+void setThreadSources(const std::string& flag, const std::string& env) {
+  std::scoped_lock lock(gChoiceMutex);
+  gFlag = flag;
+  gEnv = env;
+}
+
+ThreadChoice applyThreadSetting(const std::string& setting) {
+  std::string flag, env;
+  {
+    std::scoped_lock lock(gChoiceMutex);
+    flag = gFlag;
+    env = gEnv;
+  }
+  const ThreadChoice c = resolveThreads(flag, env, setting, autoHere(), cpuCores().logical);
+  setThreadChoice(c);
+  return c;
+}
+
+int threadBudget() {
+  return threadChoice().threads;
+}
+
+std::string threadBudgetText() {
+  const ThreadChoice c = threadChoice();
+  const std::string from = c.automatic                    ? "auto"
+                           : c.source == "flag"           ? "--threads"
+                           : c.source == "EMFDTD_THREADS" ? "EMFDTD_THREADS"
+                                                          : "setting cpu_threads";
+  return std::to_string(c.threads) + " of " + std::to_string(cpuCores().logical) + " (" + from + ")";
+}
+
+namespace {
+
+// True on a thread while it runs chunks of a parallelFor (the caller as well as the workers): a parallelFor
+// called there runs inline, so a pool never waits for itself.
+thread_local bool tInsideChunks = false;
+
+// A persistent pool owned by one calling thread. Workers sleep on a condition variable between calls. A call
+// publishes its job under the mutex with a new generation number; every chunk is claimed under the same mutex
+// and only for the generation the claimer woke for, so a worker that wakes late can never run a chunk of a
+// finished job (or of the next one) with stale arguments. The caller returns once every chunk has been
+// counted finished. One uncontended lock per chunk costs far less than a chunk (a z plane of the solver). The
+// mutex and condition variable hand-off is the pattern ThreadSanitizer verified clean; std::barrier was
+// reported racy under libc++ (docs/PLAN.md, "CPU and GPU parallelism").
+class Pool {
+public:
+  // Starts `threads - 1` workers (the caller is the last thread).
+  explicit Pool(int threads) : threads_(threads) {
+    for (int t = 1; t < threads_; ++t)
+      workers_.emplace_back([this] { workerLoop(); });
+  }
+  // Wakes and joins the workers.
+  ~Pool() {
+    {
+      std::scoped_lock lock(mu_);
+      stop_ = true;
+    }
+    wake_.notify_all();
+    for (auto& w : workers_)
+      w.join();
+  }
+  Pool(const Pool&) = delete;
+  Pool& operator=(const Pool&) = delete;
+
+  // The thread count this pool was built for (workers plus the caller).
+  int threads() const { return threads_; }
+
+  // Runs every chunk across the pool and the caller; rethrows the first exception after all chunks ended.
+  void run(std::size_t count, std::size_t chunk, const std::function<void(std::size_t, std::size_t)>& fn) {
+    std::uint64_t gen;
+    {
+      std::scoped_lock lock(mu_);
+      fn_ = &fn;
+      count_ = count;
+      chunk_ = chunk;
+      nChunks_ = (count + chunk - 1) / chunk;
+      next_ = 0;
+      finished_ = 0;
+      error_ = nullptr;
+      gen = ++generation_;
+    }
+    wake_.notify_all();
+    claim(gen);
+    std::unique_lock<std::mutex> lock(mu_);
+    done_.wait(lock, [&] { return finished_ == nChunks_; });
+    fn_ = nullptr;
+    if (error_)
+      std::rethrow_exception(std::exchange(error_, nullptr));
+  }
+
+private:
+  // Sleeps until a new job (or stop), claims its chunks, repeats.
+  void workerLoop() {
+    std::uint64_t seen = 0;
+    for (;;) {
+      {
+        std::unique_lock<std::mutex> lock(mu_);
+        wake_.wait(lock, [&] { return stop_ || generation_ != seen; });
+        if (stop_)
+          return;
+        seen = generation_;
+      }
+      claim(seen);
+    }
+  }
+  // Claims and runs chunks of job `gen` until none is left (or another job has started); each chunk is
+  // claimed and counted finished under the mutex.
+  void claim(std::uint64_t gen) {
+    const bool outer = tInsideChunks;
+    tInsideChunks = true;
+    std::unique_lock<std::mutex> lock(mu_);
+    while (!stop_ && generation_ == gen && next_ < nChunks_) {
+      const std::size_t c = next_++;
+      const auto* fn = fn_;
+      const std::size_t b = c * chunk_, e = std::min(count_, (c + 1) * chunk_);
+      lock.unlock();
+      std::exception_ptr err;
+      try {
+        (*fn)(b, e);
+      } catch (...) {
+        err = std::current_exception();
+      }
+      lock.lock();
+      if (err && !error_)
+        error_ = err;
+      if (++finished_ == nChunks_)
+        done_.notify_one();
+    }
+    lock.unlock();
+    tInsideChunks = outer;
+  }
+
+  const int threads_;
+  std::vector<std::thread> workers_;
+  std::mutex mu_;
+  std::condition_variable wake_, done_;
+  // The current job, all guarded by mu_.
+  const std::function<void(std::size_t, std::size_t)>* fn_ = nullptr;
+  std::size_t count_ = 0, chunk_ = 1, nChunks_ = 0, next_ = 0, finished_ = 0;
+  std::uint64_t generation_ = 0;
+  bool stop_ = false;
+  std::exception_ptr error_;
+};
+
+// The calling thread's pool, rebuilt when it is asked for another thread count.
+thread_local std::unique_ptr<Pool> tPool;
+
+} // namespace
+
+void parallelFor(std::size_t count, std::size_t chunk,
+                 const std::function<void(std::size_t, std::size_t)>& fn, int threads) {
+  chunk = std::max<std::size_t>(chunk, 1);
+  const std::size_t nChunks = (count + chunk - 1) / chunk;
+  if (threads <= 0)
+    threads = threadBudget();
+  threads = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(threads), nChunks));
+  if (threads <= 1 || tInsideChunks) { // serial, or nested inside a parallelFor: inline, in chunk order
+    const bool outer = tInsideChunks;
+    tInsideChunks = true;
+    try {
+      for (std::size_t c = 0; c < nChunks; ++c)
+        fn(c * chunk, std::min(count, (c + 1) * chunk));
+    } catch (...) {
+      tInsideChunks = outer;
+      throw;
+    }
+    tInsideChunks = outer;
+    return;
+  }
+  if (!tPool || tPool->threads() != threads)
+    tPool = std::make_unique<Pool>(threads);
+  tPool->run(count, chunk, fn);
+}
+
+} // namespace core

@@ -5,9 +5,9 @@
 #include <limits>
 #include <map>
 #include <numbers>
-#include <thread>
 #include <tuple>
 
+#include "core/parallel.hpp"
 #include "core/units.hpp"
 
 namespace fdtd {
@@ -117,9 +117,11 @@ FarField farField(const NtffPlan& plan, const PhasorOf& phasor, double frequency
   for (std::size_t j = 0; j < nPhi; ++j)
     ff.phi.push_back((static_cast<double>(j) + 0.5) * 2 * pi / static_cast<double>(nPhi));
   ff.u.assign(nTheta * nPhi, 0.0);
-  const unsigned threads = std::max(1u, std::thread::hardware_concurrency());
-  auto work = [&](std::size_t first, std::size_t step) {
-    for (std::size_t it = first; it < nTheta; it += step)
+  // One theta row per chunk through core::parallelFor (the thread budget): each direction writes only its own
+  // u, and the sums below run afterwards on this thread in a fixed order, so any thread count gives the same
+  // numbers.
+  core::parallelFor(nTheta, 1, [&](std::size_t firstRow, std::size_t endRow) {
+    for (std::size_t it = firstRow; it < endRow; ++it)
       for (std::size_t ip = 0; ip < nPhi; ++ip) {
         const double st = std::sin(ff.theta[it]), ct = std::cos(ff.theta[it]);
         const double sp = std::sin(ff.phi[ip]), cp = std::cos(ff.phi[ip]);
@@ -141,13 +143,7 @@ FarField farField(const NtffPlan& plan, const PhasorOf& phasor, double frequency
         ff.u[it * nPhi + ip] =
             k * k / (32 * pi * pi * eta) * (std::norm(lp + eta * nt) + std::norm(lt - eta * np));
       }
-  };
-  std::vector<std::thread> pool;
-  for (unsigned t = 1; t < threads; ++t)
-    pool.emplace_back(work, t, threads);
-  work(0, threads);
-  for (auto& t : pool)
-    t.join();
+  });
   const double dTheta = pi / static_cast<double>(nTheta), dPhi = 2 * pi / static_cast<double>(nPhi);
   for (std::size_t i = 0; i < nTheta; ++i)
     for (std::size_t j = 0; j < nPhi; ++j) {

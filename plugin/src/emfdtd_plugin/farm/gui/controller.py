@@ -271,6 +271,7 @@ class Settings:
     # rewrites the whole agent.json (it would otherwise switch the slot off without a word)
     cpu_slot: bool = False
     cpu_lock_command: list = field(default_factory=list)
+    cpu_threads: object = None  # cores per CPU job (`agent configure --cpu-threads`); kept the same way
     # Task jobs (docs/farm.md, "Task jobs"): no control here either; every task_* key is kept through a Save
     task: dict = field(default_factory=dict)
     # The agent's Python (docs/farm.md, "The agent's Python"): no control here; kept through a Save, or a Save
@@ -297,6 +298,8 @@ class Settings:
         if self.cpu_slot:
             d["cpu_slot"] = True
             d["cpu_lock_command"] = list(self.cpu_lock_command)
+            if self.cpu_threads:
+                d["cpu_threads"] = self.cpu_threads
         d.update(self.task)
         if self.python:
             d["python"] = self.python
@@ -329,6 +332,9 @@ class Settings:
             work=s("work"),
             cpu_slot=d.get("cpu_slot") is True,
             cpu_lock_command=[str(x) for x in d.get("cpu_lock_command") or [] if isinstance(x, str)],
+            cpu_threads=d.get("cpu_threads")
+            if isinstance(d.get("cpu_threads"), int) and not isinstance(d.get("cpu_threads"), bool)
+            else None,
             task={k: v for k, v in d.items() if k.startswith("task_")},
             python=s("python"),
         )

@@ -701,3 +701,73 @@ def _window_settings():
     back = Settings.from_json(saved).to_json()
     assert back["cpu_slot"] is True and back["cpu_lock_command"] == saved["cpu_lock_command"]
     assert "cpu_slot" not in Settings.from_json({**saved, "cpu_slot": False}).to_json()
+
+
+@then(
+    "the agent accepts cpu_threads 3 with the CPU slot, drops it for auto, and refuses 0, "
+    '"3", true or a count without the slot'
+)
+def _cpu_threads_config():
+    base = {"solver": STUB, "devices": ["stub gpu a"], "turn": {"mode": "none"}}
+    assert agent.validate({**base, "cpu_slot": True, "cpu_threads": 3})["cpu_threads"] == 3
+    assert "cpu_threads" not in agent.validate({**base, "cpu_slot": True})
+    for bad in (0, "3", True, 2000):
+        with pytest.raises(agent.AgentError):
+            agent.validate({**base, "cpu_slot": True, "cpu_threads": bad})
+    with pytest.raises(agent.AgentError, match="cpu_slot"):
+        agent.validate({**base, "cpu_threads": 3})
+    # `agent configure --cpu-threads`: a number is saved, auto removes it, --no-cpu-slot drops it too
+    args = argparse.Namespace(
+        lock_command=None, no_lock=True, turn_from_coordinator=False, solver=STUB, device=["stub gpu a"],
+        max_minutes=None, max_steps=None, max_input_mb=None, max_tier=None, watchdog=None, work=None,
+        log=None, cpu_slot=True, cpu_lock_command=None, cpu_threads="3",
+    )  # fmt: skip
+    cfg = agent.validate(agent.config_from_args(args))
+    assert cfg["cpu_threads"] == 3
+    unset = dict.fromkeys(
+        ("cpu_slot", "cpu_lock_command", "cpu_threads", "task_jobs", "task_commands", "task_capabilities")
+    )
+    unset["task_wrapper"] = None
+    merged = dict(cfg)
+    agent._merge_cpu_and_tasks(merged, argparse.Namespace(**{**unset, "cpu_threads": "auto"}))
+    assert "cpu_threads" not in merged
+    merged = dict(cfg)
+    agent._merge_cpu_and_tasks(merged, argparse.Namespace(**{**unset, "cpu_slot": False}))
+    assert "cpu_threads" not in merged and "cpu_slot" not in merged
+    with pytest.raises(agent.AgentError, match="--cpu-threads"):
+        agent.config_from_args(argparse.Namespace(**{**vars(args), "cpu_threads": "x"}))
+    # what `worker --from-agent` takes from agent.json
+    agent_load = agent.load
+    try:
+        agent.load = lambda: cfg
+        ns = cli._args_from_agent(argparse.Namespace(cmd="worker"))
+    finally:
+        agent.load = agent_load
+    assert ns.cpu_threads == 3
+
+
+@then(
+    "a CPU job's command line ends with --threads 3 when cpu_threads is 3, and has no --threads when it is "
+    "unset or on a GPU"
+)
+def _cpu_threads_argv():
+    argv = [STUB, "board.json", "--cpu"]
+    w = Worker({}, "127.0.0.1", 1, STUB, Path("."), [], no_lock=True, cpu_slot=True, cpu_threads=3)
+    cmd, marker = w._wrap("job1", jobs.CPU_DEVICE, argv)
+    assert cmd[-2:] == ["--threads", "3"] and marker is None
+    gpu, _ = w._wrap("job1", "stub gpu a", [STUB, "board.json", "--gpu"])
+    assert "--threads" not in gpu  # a GPU job's CPU work (the far field) keeps the solver's own choice
+    plain = Worker({}, "127.0.0.1", 1, STUB, Path("."), [], no_lock=True, cpu_slot=True)
+    assert "--threads" not in plain._wrap("job1", jobs.CPU_DEVICE, argv)[0]
+    with pytest.raises(ValueError):
+        Worker({}, "127.0.0.1", 1, STUB, Path("."), [], no_lock=True, cpu_slot=True, cpu_threads=0)
+
+
+@then("the agent window's settings round-trip cpu_threads")
+def _window_cpu_threads():
+    saved = {
+        "solver": STUB, "devices": ["stub gpu a"], "turn": {"mode": "none", "lock_command": []},
+        "cpu_slot": True, "cpu_lock_command": [], "cpu_threads": 3,
+    }  # fmt: skip
+    assert Settings.from_json(saved).to_json()["cpu_threads"] == 3
+    assert "cpu_threads" not in Settings.from_json({**saved, "cpu_threads": None}).to_json()

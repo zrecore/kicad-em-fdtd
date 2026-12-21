@@ -44,6 +44,7 @@ CONFIG_KEYS = (
     "log",
     "cpu_slot",  # offer this machine's CPU as one more job slot (docs/farm.md, "CPU jobs"); off by default
     "cpu_lock_command",  # this machine's own CPU queue for those jobs, e.g. with_cpu_lock.sh -l farm_{job}
+    "cpu_threads",  # cores each of those jobs may use (the solver's --threads); absent: the solver's own auto
     # task jobs (docs/farm.md, "Task jobs"): off unless task_jobs is true; then only the programs on
     # task_commands start; task_capabilities, task_wrapper and task_env are the owner's, never a job's
     "task_jobs",
@@ -236,9 +237,10 @@ def _task_settings(cfg, cpu_slot):
 
 
 def _cpu_settings(cfg):
-    """{"cpu_slot": True, "cpu_lock_command": [...]} when the CPU slot is on, else {} (the keys are left out,
-    so a configuration without the slot reads exactly as before CPU jobs existed). AgentError for a lock
-    command without the slot, or one that is not a list of words."""
+    """{"cpu_slot": True, "cpu_lock_command": [...], "cpu_threads": N} when the CPU slot is on
+    (cpu_threads only when set), else {} (the keys are left out, so a configuration without the slot reads
+    exactly as before CPU jobs existed). AgentError for a lock command or thread count without the slot, a
+    lock command that is not a list of words, or a thread count that is not a whole number from 1 to 1024."""
     slot = cfg.get("cpu_slot")
     if slot is not None and not isinstance(slot, bool):
         raise AgentError("cpu_slot must be true or false")
@@ -247,7 +249,16 @@ def _cpu_settings(cfg):
         raise AgentError("cpu_lock_command must be a list of words (the command that waits for the CPU)")
     if lock and not slot:
         raise AgentError("a cpu_lock_command is only for a worker with cpu_slot on")
-    return {"cpu_slot": True, "cpu_lock_command": list(lock)} if slot else {}
+    threads = cfg.get("cpu_threads")
+    if threads is not None and (
+        isinstance(threads, bool) or not isinstance(threads, int) or not 1 <= threads <= 1024
+    ):
+        raise AgentError("cpu_threads must be a whole number of cores from 1 to 1024 (or left out for auto)")
+    if threads is not None and not slot:
+        raise AgentError("cpu_threads is only for a worker with cpu_slot on")
+    if not slot:
+        return {}
+    return {"cpu_slot": True, "cpu_lock_command": list(lock), **({"cpu_threads": threads} if threads else {})}
 
 
 def load():
@@ -259,6 +270,16 @@ def save(cfg):
     cfg = validate(cfg)
     _write_json(config_file(), cfg)
     return cfg
+
+
+def _cpu_threads_arg(value):
+    """The --cpu-threads value as a number of cores, None for "auto" or not given. AgentError for anything
+    else."""
+    if value is None or value == "auto":
+        return None
+    if not (isinstance(value, str) and value.isdigit() and 1 <= int(value) <= 1024):
+        raise AgentError(f"--cpu-threads takes auto or a whole number of cores from 1 to 1024, not {value!r}")
+    return int(value)
 
 
 def config_from_args(args):
@@ -276,10 +297,12 @@ def config_from_args(args):
         turn = {"mode": "coordinator" if args.turn_from_coordinator else "none", "lock_command": []}
     cpu_lock = getattr(args, "cpu_lock_command", None)
     cpu = {}
-    if getattr(args, "cpu_slot", False) or cpu_lock:
+    threads = _cpu_threads_arg(getattr(args, "cpu_threads", None))
+    if getattr(args, "cpu_slot", False) or cpu_lock or threads:
         cpu = {
             "cpu_slot": bool(getattr(args, "cpu_slot", False)),
             "cpu_lock_command": shlex.split(cpu_lock, posix=os.name != "nt") if cpu_lock else [],
+            **({"cpu_threads": threads} if threads else {}),
         }
     task = {}
     if getattr(args, "task_jobs", False) or getattr(args, "task_commands", None):
@@ -341,10 +364,17 @@ def _merge_cpu_and_tasks(cfg, args):
     if args.cpu_slot is False:
         cfg.pop("cpu_slot", None)
         cfg.pop("cpu_lock_command", None)
+        cfg.pop("cpu_threads", None)
     elif args.cpu_slot:
         cfg["cpu_slot"] = True
     if args.cpu_lock_command is not None:
         cfg["cpu_lock_command"] = _words(args.cpu_lock_command)
+    if getattr(args, "cpu_threads", None) is not None:  # "auto" removes the number: the solver decides
+        threads = _cpu_threads_arg(args.cpu_threads)
+        if threads:
+            cfg["cpu_threads"] = threads
+        else:
+            cfg.pop("cpu_threads", None)
     if args.task_jobs is False:
         for key in ("task_jobs", "task_commands", "task_capabilities", "task_wrapper", "task_env"):
             cfg.pop(key, None)
@@ -1015,6 +1045,13 @@ def add_parsers(sub):
         "--cpu-lock-command",
         help="with --cpu-slot: this machine's own CPU queue for CPU jobs, as one quoted string ({job} is "
         "replaced by the job id)",
+    )
+    s.add_argument(
+        "--cpu-threads",
+        metavar="N|auto",
+        help="with the CPU slot: cores each CPU job may use (passed to the solver as --threads); auto (the "
+        "default) lets the solver choose: 75 to 80 % of this machine's processor threads, or fewer if the "
+        "CPU queue grants fewer",
     )
     s.add_argument(
         "--task-jobs",

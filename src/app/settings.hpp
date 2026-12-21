@@ -117,8 +117,13 @@ using Value = std::variant<double, std::string>;
 // size, contrast, motion, transparency, font, panels, field colours): they belong to the person and are saved
 // in their own preferences file for every board (the user's decision, 2026-12-17), never in a board's
 // settings.json or a run record. Board settings are everything else.
-enum class Scope : std::uint8_t { All, Board, Personal };
+// Machine is the part of Personal that sets how a run uses this computer and never changes its result (the
+// thread count: results are bit-identical at any count); headless runs read only these from the preferences
+// file.
+enum class Scope : std::uint8_t { All, Board, Personal, Machine };
 bool isPersonal(const std::string& key);
+// True for the personal keys a headless run also reads (Scope::Machine): today only cpu_threads.
+bool isMachine(const std::string& key);
 
 struct SettingDef {
   std::string key, label, help, group, unit;

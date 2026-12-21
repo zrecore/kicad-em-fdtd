@@ -217,6 +217,8 @@ private:
   void addGateNotes();   // the gate's lines as the last of the model's notes, in place of earlier ones
   void drawGateWait();   // what waits for the check, and the way past it, on whatever screen it was asked for
   void startAfterGate(); // start() once the gate has let it pass
+  // Makes the cpu_threads setting the process's thread count (on a change in Settings and before a run).
+  void applyThreads();
   // The gate's lines for a run that starts now (app::drc::notes).
   std::vector<std::string> gateNotes() const;
   // Something waits to start until KiCad's check is done.

@@ -6,12 +6,14 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "FDTD_SANITIZE": "ON", "FDTD_VALIDATION": "ON" } },
     { "name": "release", "inherits": "base",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "FDTD_VALIDATION": "OFF" } },
-    { "name": "ci", "inherits": "debug", "cacheVariables": { "FDTD_WARNINGS_AS_ERRORS": "ON" } }
+    { "name": "ci", "inherits": "debug", "cacheVariables": { "FDTD_WARNINGS_AS_ERRORS": "ON" } },
+    { "name": "tsan", "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "FDTD_VALIDATION": "OFF", "FDTD_TSAN": "ON", "FDTD_WARNINGS_AS_ERRORS": "ON" } }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
     { "name": "release", "configurePreset": "release" },
-    { "name": "ci", "configurePreset": "ci" }
+    { "name": "ci", "configurePreset": "ci" },
+    { "name": "tsan", "configurePreset": "tsan", "targets": ["tests_cpu", "tsan_canary"] }
   ],
   "testPresets": [
     { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true },

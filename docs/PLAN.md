@@ -191,7 +191,7 @@ FDTD is data-parallel: within one time step every cell's update depends only on 
 - **Many steps per submission.** Record N time steps into one command buffer, with barriers only between E and H passes, so the CPU is never in the per-step loop. Readback is limited to probes and accumulators every N steps.
 - **Compute and rendering.** The viewer does not read the solver arrays directly; see Viewer design. MoltenVK exposes four queue families (probe below), but whether the Apple GPU runs work from them concurrently is unmeasured, so do not rely on async compute until measured.
 - **Graded grid and parallelism.** Keep the grid structured (a regular index space with per-axis cell sizes), so the kernels stay branch-free and coalesced. Cell sizes are 1D lookup tables per axis.
-- **CPU backend parallelism.** Same update structure, split across threads by z-slabs, with vectorized inner loops over x. It doubles as the correctness reference.
+- **CPU backend parallelism.** Built 2026-12-20: the CPU solver's field loops run by z plane through `core::parallelFor`, bit-identical at any thread count, by default on 75 to 80 % of the processor threads (the user's decision); details, measurements and the thread-safety rules are in "CPU and GPU parallelism, and sharing the machine" below.
 - **Later options (only if measurements justify them):** ~~fp16 field storage to halve bandwidth~~ (tried in CPU emulation 2026-12-15, dropped: rounding every stored E and H value to fp16 kept S11 within 0.002 at coarse time steps, but at 0.109 ps the fields grew to infinity late in the ringdown (step 182,584 of the 285,648 the fp32 run needed), and at 0.491 ps the run never met its 1e-5 decay rule although |dS11| was 0.0003: the port voltage stayed at 1.4 to 4.8e-5 of its peak. Scaling the fields into fp16's normal range (10x fewer subnormal values) did not make it end, nor did stochastic rounding (with or without the scale). The cause, measured from the port voltage per step (2026-12-15): what stays is rounding noise, 99.9 % of it above 10 GHz and 85 % at 100 to 170 GHz (near the grid's highest frequencies in the substrate), with no DC part; in the band the fp16 runs agree with fp32 to 1e-4 to 3e-4, and a stop rule that low-passes the port voltage ends them with fp32 (17,248 to 17,264 steps against 17,248). Such a rule was then researched for fp32 and parked: at the default threshold it gains nothing on the three test cases (two ring down physically to the end, and fp32's own high-frequency residue is 550 to 1,100 times below the threshold), it only adds its 0.26 ns delay; the band-pass tried on the sweep alone (204 MHz edges) was about 9 ns long and stopped early on a mode just outside the sweep. The same study found a known limit of the current rule: two modes of equal size a few MHz apart can stop it in their beat null, worst 2e-5 to 3e-5 at loaded Q 20 to 36 (2.4 times one mode's) and up to 4.5e-3 for Q 200 to 500; a longer window or a lower threshold left the realistic case at 1e-5 to 3e-5 too, so nothing was changed; the one resonator among the test cases rings down as one mode of Q 18 (`docs/trust.md`); storing only E or only H in fp16 gave |dS11| 0.02-0.05 at 0.109 ps. Production runs use 0.224 ps or less. A byte-identical no-op control and a bf16 control that failed everywhere checked the emulation. Plain fp16 of SI-unit fields is dropped; one scale factor per field (E and H) was tried only on the 0.491 ps case, and any retry must pass the same three cases), temporal blocking (several steps per tile) [12], splitting the domain across two GPUs with halo exchange, and a CUDA backend.
 - **Measure first, against a measured ceiling.** gprMax reached about 320 GB/s of the 360 GB/s that the BabelStream copy benchmark measured on a GTX 1080 Ti (about 89 %), and BabelStream itself reached only 66 to 75 % of the theoretical peak on the NVIDIA cards tested [16]. So our denominator is a copy-kernel bandwidth measured on this machine, not the spec-sheet number, and the target is about 85 to 90 % of it.
 
@@ -531,6 +531,28 @@ Bibliographic details of every entry below were checked against Crossref on 2026
 33. A. Smoktunowicz and I. Wrobel, "Numerical aspects of computing the Goertzel algorithm," arXiv:math/0407177, 2004 (abstract only: Goertzel is much less accurate than the FFT; divide-and-conquer variants improve it; not read).
 34. W. Kahan, "Further remarks on reducing truncation errors," Commun. ACM 8(1):40, 1965, DOI 10.1145/363707.363723, and A. Neumaier, "Rundungsfehleranalyse einiger Verfahren zur Summation endlicher Summen," ZAMM 54(1):39-51, 1974, DOI 10.1002/zamm.19740540106 (both DOIs from memory, not verified; neither read; cited for compensated summation, which the accumulator and the planned far-field sums use).
 35. N. J. Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed., SIAM, 2002 (textbook; not read here; search results attributing a particular complex-multiplication constant to it came from patent documents and were not checked).
+36. PCB power and heat (2026-12-20; every DOI checked against Crossref; abstracts read only unless marked, nothing read in full): J. R. Culham and M. M. Yovanovich, "Factors affecting the calculation of effective conductivity in printed circuit boards," ITherm 1998, DOI 10.1109/ITHERM.1998.689603.
+37. M.-N. Nguyen, E. Monier-Vinard, N. Laraqi, C.-T. Dia and V. Bissuel, "Calculation limits of the homogeneous effective thermal conductivity approach ...," THERMINIC 2014, DOI 10.1109/THERMINIC.2014.6972484 (abstract only).
+38. J. Xie and M. Swaminathan, "Fast electrical-thermal co-simulation using multigrid method for 3D integration," IEEE ECTC 2012, pp. 651-657, DOI 10.1109/ECTC.2012.6248901 (abstract only).
+39. R. A. Matula, "Electrical resistivity of copper, gold, palladium, and silver," J. Phys. Chem. Ref. Data 8(4), 1979, DOI 10.1063/1.555614 (abstract only).
+40. C. J. M. Lasance, H. Vinke and H. Rosten, "Thermal characterization of electronic devices with boundary condition independent compact models," IEEE Trans. CPMT-A 18(4), 1995, DOI 10.1109/95.477457 (abstract only).
+41. S. W. Churchill and H. H. S. Chu, "Correlating equations for laminar and turbulent free convection from a vertical plate," Int. J. Heat Mass Transfer 18(11):1323-1329, 1975, DOI 10.1016/0017-9310(75)90243-4 (Crossref record only; not read).
+42. R. E. Alcouffe, A. Brandt, J. E. Dendy and J. W. Painter, "The multi-grid method for the diffusion equation with strongly discontinuous coefficients," SIAM J. Sci. Stat. Comput. 2(4), 1981, DOI 10.1137/0902035 (abstract only).
+43. J. E. Dendy, "Two multigrid methods for three-dimensional problems with discontinuous and anisotropic coefficients," SIAM J. Sci. Stat. Comput. 8(5), 1987, DOI 10.1137/0908059 (abstract only).
+44. S. Schaffer, "A semicoarsening multigrid method for elliptic partial differential equations with highly discontinuous and anisotropic coefficients," SIAM J. Sci. Comput. 20(1), 1998, DOI 10.1137/S1064827595281587 (abstract only).
+45. O. Tatebe and Y. Oyanagi, "Efficient implementation of the multigrid preconditioned conjugate gradient method on distributed memory machines," Supercomputing '94, p. 194, DOI 10.1145/602770.602807 (abstract only; Tatebe's 1993 Copper Mountain paper on MGCG itself has no DOI).
+46. D. Göddeke, R. Strzodka and S. Turek, "Performance and accuracy of hardware-oriented native-, emulated- and mixed-precision solvers in FEM simulations," Int. J. Parallel Emergent Distrib. Syst. 22(4), 2007, DOI 10.1080/17445760601122076 (abstract only).
+47. R. E. Bank, W. M. Coughran, W. Fichtner, E. H. Grosse, D. J. Rose and R. K. Smith, "Transient simulation of silicon devices and circuits," IEEE Trans. CAD 4(4), 1985, DOI 10.1109/TCAD.1985.1270142 (abstract only; TR-BDF2).
+48. M. M. Yovanovich, Y. S. Muzychka and J. R. Culham, "Spreading resistance of isoflux rectangles and strips on compound flux channels," J. Thermophys. Heat Transfer 13(4), 1999, DOI 10.2514/2.6467 (abstract only).
+49. J. Adam, "New correlations between electrical current and temperature rise in PCB traces," SEMI-THERM XX, 2004, pp. 292-299, DOI 10.1109/STHERM.2004.1291337 (abstract only).
+50. F. Crameri, G. E. Shephard and P. J. Heron, "The misuse of colour in science communication," Nat. Commun. 11:5444, 2020, DOI 10.1038/s41467-020-19160-7 (abstract only).
+51. Parallelism and thread safety (2026-12-20; DOIs checked against Crossref; read depth marked): N. Ruiz-Cabello Núñez et al., "Performance of parallel FDTD method for shared- and distributed-memory architectures," PLOS ONE 15(9):e0238115, 2020, DOI 10.1371/journal.pone.0238115 (read in full: speedup saturates quickly within one shared-memory machine; no thread-scaling curve).
+52. T. Malas, J. Hornich, G. Hager, H. Ltaief et al., "Optimization of an electromagnetics code with multicore wavefront diamond blocking and multi-dimensional intra-tile parallelization," IEEE IPDPS 2016, DOI 10.1109/IPDPS.2016.87 (abstract only; memory bandwidth filled at 6 of 18 cores; a frequency-domain Maxwell kernel, not FDTD).
+53. K. Datta, M. Murphy, V. Volkov, S. Williams et al., "Stencil computation optimization and auto-tuning on state-of-the-art multicore architectures," SC 2008, DOI 10.1109/SC.2008.5222004 (abstract only).
+54. S. Williams, A. Waterman and D. Patterson, "Roofline: an insightful visual performance model for multicore architectures," Commun. ACM 52(4), 2009, DOI 10.1145/1498765.1498785 (abstract only).
+55. J. Demmel and H. D. Nguyen, "Parallel reproducible summation," IEEE Trans. Computers 64(7), 2015, DOI 10.1109/TC.2014.2345391 (title only); P. Ahrens, J. Demmel and H. D. Nguyen, "Algorithms for efficient reproducible floating point summation," ACM TOMS 46(3), 2020, DOI 10.1145/3389360 (abstract only). We need less: a fixed chunk order, not order-independent sums.
+56. K. Serebryany and T. Iskhodzhanov, "ThreadSanitizer: data race detection in practice," WBIA 2009, DOI 10.1145/1791194.1791203, and K. Serebryany, A. Potapenko, T. Iskhodzhanov and D. Vyukov, "Dynamic race detection with LLVM compiler," RV 2011, LNCS 7186, DOI 10.1007/978-3-642-29860-8_9 (abstracts only: a dynamic detector sees only the code that runs).
+57. D. Hutchins, A. Ballman and D. Sutherland, "C/C++ thread safety analysis," IEEE SCAM 2014, DOI 10.1109/SCAM.2014.34 (abstract only: Clang's -Wthread-safety checks lock use by annotations).
 Candidates not yet pinned down: non-uniform-grid FDTD papers giving practical grading-ratio limits; GPU FDTD implementation papers (to read, not to copy code from).
 
 - 2026-11-19, **plugin works inside KiCAD 10.0.7 (macOS)**: after the icons were added and installed with `plugin/tools/install.sh`, the Simulate button appears (see `plugin/README.md` for the install steps and what was learned: toolbar buttons need icons, tracing with WXTRACE=KICAD_API, the user plugin path). Run from outside KiCAD against a live editor, the action exported the W3008 board (12 copper polygons), defined the port across J1 pads 1 and 2, and started the solver window.
@@ -1003,3 +1025,415 @@ One solver commit for 1 to 3 and 9 (and the mesh.cpp and fdtd_vk MSVC fixes) aft
 **Calibration coupon redesigned and re-judged (2026-12-06; details private in out/, docs/trust.md Provisional).** The error budget failed on the 0 ohm parts (their series inductance is not in the model), so the coupon's SHORT became copper (a net tie) and the series link a copper bridge. All four standards were rerun on 40 and 60 core cells: stage 1 F 0.0077, the SHORT's fitted L 0.206 / 0.207 nH, every pre-registered budget row passes (worst 0.0352 of 0.05). The load control rerun at R2's new mesh (4 cells) reads 49.74 ohm on both grids (rule 50 +- 1). Not covered: a cut-and-refitted series link (its part's inductance must go into the model). Margin: the bench short must match the model within about 0.07 nH. Lateral mesh (2026-12-07, information only, no verdict changed): the four standards rerun with the lateral cell halved (0.1 to 0.05 mm; by the per-axis refine it also refined the cells beside the lines). The pre-registered fitted reading tripped: the chain fit's SHORT L moved +0.087 nH, over the 0.07 margin, and the fitted sets as bench put the budget's corner row at 0.071. Read from the raw runs, the de-embedded test load moves 0.008 (limit 0.05), the SHORT's L about 0.005 nH, the open end about -9 fF and the load about +0.15 ohm, both over their budget corners (+-5 fF, +-0.1 ohm); post-hoc, every budget row still passes with them at +-10 fF and +-0.3 ohm (worst 0.0387). The fitted shift is consistent with the chain fit tying the OPEN's and STUB's ends to one length while only the OPEN's end was remeshed (not tested by a refit): mesh effects are read on raw data, not on fitted plane values. One halving is not convergence; on paper (post-hoc) every budget row still passes at twice the observed shifts (open +-20 fF, load +-0.3 ohm: worst 0.046; the open end breaks even at +-24 fF), so a further halving was dry-run but not sent (it would also have remeshed the strips themselves); a clean one is the user's call. The user lifted the hold and ordered the coupons on 2026-12-07 (three of each); next is the bench measurement. New Gerbers made and checked the same day (private, in out/): DRC clean on refilled copies, every read-back check passed, the copper link and the net-tie short checked as copper (the checks were shown to fail on the pre-redesign Gerbers), and the calibration coupon's ordered copper equal to the solver's model of it (both layers, every via, the same stack); board checks 101 of 101 on all four coupons.
 **The printed inverted-F coupon's prediction: rule written before its runs (2026-12-07; private, in out/).** The one coupon with no fitted parameter (TI's inverted-F in copper behind the same launch and line as the calibration coupon) is to be predicted, de-embedded through the calibration coupon by one script for the simulated and the bench files, and frozen before the boards arrive. Judged over 2.15 to 2.40 GHz: the |Gamma| minimum, the -10 dB edges and max |dGamma|, not the depth; limits are sums of measured terms (mesh, grid shift, er from the bench stub, mask, loss, bench floor) with caps of 1 % and 0.10 above which a pass is reported as not discriminating. Gate 1 passed: the snapshot carries the ordered copper (fab check, 0 px, 151 of 151 vias). RULE.md sha256 108e51ce83712d62f999deb044473b0eb6e03d7d1ef4ce413403e3119ef7a796 (21:47 PST); with Amendment 1 73e9db13681a0e0613fb0ee2e6cc56808816a88fae7422baa25b75180a3d9fc3 (21:53 PST). Gate 2 (D on the calibration coupon's grids) failed and cannot pass by any recipe: this mesher's grid follows all of a board's copper, so the two boards' grids are never equal; by feature, the line's gap cells differ (5 against 6), and the calibration coupon's own four lines already mix 5 and 6 cells per gap in one grid (a 1.2 % line impedance difference by the line series, about 0.006 to 0.012 in reflection: the size of the 0.01 threshold; recorded against its row in docs/trust.md). (A first reading put the standards on D's own grid; withdrawn the same evening: vias cannot be hidden, and the calibration coupon's on-axis via would land on D's feed.) Amendment 2 sha256 1b9c4972729ac7cbec9337947ce18c175864407d4559d1c1fbbf3b3956bb62b7 (21:58 PST; two section headings first carried times ahead of the clock and were corrected before hashing); with the gate results b4f5fdf026357900943976090bfa4f9411785dd0b48b7f1c039cb070c3718c62 (22:05 PST). **Amendment 3 (22:19 PST, sha256 79f5dd2fc6a394403295c8bd6478729b8187bd029cd493c4b09b2406f40722ca):** one recipe for both boards, fine cell 0.0315 mm instead of 0.03 (a 0.1529 mm gap over 5 cells is 0.0306 mm, 2 % over 0.03, so neighbours tipped lines between 5 and 6 cells): every GCPW gap on all five lines gets 5 cells, gated on every run's own dry run; strip and port cells and the y lines are reported, and the residual is measured by one control (the stub with D's outlines hidden on its axis, threshold 0.01). The calibration coupon reruns on this recipe and is judged by its unchanged rules. **Amendment 4 (22:23 PST, sha256 d2e3f3f6c8da6f4f19313f5c8d58ceb7006e9036aaa58c835811c0ad6b602253):** D's radiator box widened and refined (0.085 mm) so its open ends sit under 0.1 mm cells; the earlier lateral check's SHORT shift was measured on a grid that flipped every line's gap cells (not a clean lateral effect); how the SHORT's fitted L is read on the rerun. Sent 22:21 to 22:28: the four standards and D at 60 and 40 core cells (10 jobs, RTX and M1). The de-embedding script is one shared implementation (the NanoVNA tool's correction) and reproduces the stored stage-1 F of 0.0077 exactly. **Mask and copper, sized in 2-D (23:00 PST; Amendment 5, sha256 dda7430bb2bce41aa6a7cc45c88a8290dfe4d973ae355259edc746a6a799763f):** the ordered inverted-F coupon's radiator is bare (its mask Gerber opens the whole antenna area), the lines and the plane region are masked alike on both coupons, so the mask cancels in the de-embedding. Against the model's bare sheet-copper section (which reads the closed form: eeff 2.855, 49.96 ohm against 2.86, 50.0) the board's line (35 um copper + 10 to 25 um mask) is +4.8 to +8.1 % in eeff, and the bare 35 um radiator arm resonates about +0.7 to +1.1 % above the sheet model: a copper term the limits lacked, about the size of the 1 % cap. So the resonance alone is not expected to discriminate with sheet copper; the -10 dB width and the shape after sliding by the resonance ratio are added as judged quantities, the stub's er reading is a consistency check only (it carries the line's copper-plus-mask shift), and slab copper for both coupons is the candidate next series. **Amendment 6 (sha256 e1d67f0d642f3985247fde4d0a132756fa697fd617060c661080bb93195f3ace):** the resonance is read by a resonant-circle fit, chosen on synthetic resonances with a known f0: unbiased and unmoved (<= 0.001 %) by the constant offsets and small rotations an imperfect de-embedding leaves, where the |Gamma|-minimum parabola is biased 3.6 to 6 MHz and moves up to 0.44 %; confirmed or replaced on the de-embedded D60 by a rule fixed beforehand. **Slab copper:** the dry runs cost the same as sheet (copper one exact 35 um z cell on both surfaces, both splits; gaps still pass); a known-answer test is running on the Radeon (the line series' two-length pair on the current build, sheet and slab; pass if the slab/sheet ratios match the 2-D solver's -6.71 % eeff and -7.44 % Z0 within a quarter; rule hashed 08d87572c72c2daa40a3304f3b9b45a70f1f011449ab2622d49d54e0a89facd6). Even with slab, the laminate's er band (4.4 to 4.8) keeps the resonance from discriminating unless er is pinned to about 0.1; the fab publishes no solder-mask thickness or Dk, so the mask's step height is now on the arrival measurements. **2026-12-08, overnight:** the slab test's first four runs were void and are rerunning: the line snapshots carry no copper thickness, so "slab" fell back to sheet (bit-identical files; the run summary said so), and the along-line box of the stored pair was left out (its x grid differs; the sheet pair's eeff moved +2.65 %, one more measurement of the along-line grid's effect). Amendment 1 (sha256 fdb05271bb2b9556751420c68fa9e3479eba92fd7c40a9ea1259eddaae883c87, 03:59 PST) with a correction (8aa211873a7db189ca035f283b61bd7656818fdc3c225e0a944bb5f6c28b14b3) and Amendment 2 (ed9b91ffd0b60801308f5ece522e5af73271b88279abb86af621ff5d0231a121; the dry run shows one 35 um copper cell per face; what an inconclusive fit or a build difference means) were hashed before the reruns are read. The calibration coupon's four standards at 60 cells on the frozen recipe pass the gap gate on their own meshes; their chain fit moved little against the stored one (Ls 0.177 against 0.207 nH, eeff +0.5 %, open end -11.6 fF), cause provisional (gap cells, fine cell and build changed together); the 40-cell runs settle it (rule sha256 e80636d7895f4c24dd4b1f038930d6ab5c5aca2c802b47b52d6b737d8a91a7e9 before them). **The calibration coupon is judged on the frozen recipe and passes its rules unchanged** (06:12 PST, sha256 ef926a110de695ff6ec4b1384042518072a08ec40fdb18a513412e71d70c56da, written before any inverted-F result was opened): stage 1 between 60 and 40 cells F = 0.0075 (limit 0.1; the stored 0.0077); the short's fitted L 0.177 nH at both, settled (limit 0.035); every budget row passes, worst 0.0351 against 0.05 (stored 0.0352). The bench's copper short must match 0.177 nH within 0.055 to 0.08 nH. **The inverted-F at 60 cells, opened after that** (sha256 6270215c1ca7b5996520dff408963029a0dbcda604bcf98170b94daff9de14f6): de-embedded, |Gamma| at its minimum 0.171 (-15.3 dB) near 2.31 GHz, -10 dB edges 2.186 and 2.457 GHz. Its curve is not the resonant circle the resonance estimator was chosen on (R stays near 35 ohm while X crosses zero at 2.31-2.32 GHz, with an asymmetric slope), and the three estimators spread 60 MHz (2.6 %); on it every estimator moves 0.9 to 1.3 % under a budget-size de-embedding offset. **Amendment 7** (06:15 PST, sha256 c401786bc5f30e84730b6d6d9d0d4e296b3f5be8030262aee968b0dd83c579fd; written before the 40-cell run, the control and the loss run are opened, with no bench data): by the earlier amendment's own criterion the resonance is the reactance zero (1.04 % against 1.87 and 1.94 %); the frequency limits gain a de-embedding term from the budget rerun with the inverted-F as the load; the edges and the width get the same offset and noise cases; a quantity whose limit exceeds its cap is reported as not discriminating. Its computed terms (sha256 8ef19694e7afdba59b95fcfb30049672611392b77853ac63a0c57d73d2353a81, from the 60-cell run only, before the 40-cell, control and loss runs were opened): the reflection limit's B_D 0.020; the de-embedding term 0.31 % on the resonance, 0.56 % on the -10 dB edges and 2.8 % on the width, so the width does not discriminate. **The slab-copper test passes** (08:54 PST, sha256 9fc79ccea00d18843d07731ab0b561433a3b3581a9b15bc506e1f6b642bd026e): both reruns on one build, both fits pass the band-stability gate, and the sheet rerun equals the stored pair to the last digit (Z0 47.074, eeff 2.9628), so the build change does not move the line. Slab against sheet: eeff -5.54 % (band -8.39 to -5.03 %; 2-D -6.71 %), Z0 -6.99 % (band -9.30 to -5.58 %; 2-D -7.44 %). Z0 lands within 0.45 points of the 2-D shift; eeff falls 1.17 points short of it (70 % of the allowed quarter). Slab is eligible as the prediction's copper model; using it for the two coupons is a new series with its own amendment, written before any run is sent. **The inverted-F at 40 cells** (sha256 88203583b180b18eef44bb83f65e2b1855609d5041ed0e5183e702813453eeab): through the 40-cell calibration runs it sits 0.021 % from the 60-cell resonance (edges 0.011 and 0.012 %, max |dGamma| 0.0015). Only the cells through the core changed between the two, so this is the z part of the mesh term; the in-plane and coarse cells are still open. The circle estimator turned out pinned to its search floor on the inverted-F (void there; the reactance zero stands against the parabola). **Amendment 8** (09:01 PST, sha256 2123099513542c98c347433aeb1daf2a27ed6d239538dd2d2268029765bf2f29; before any slab run, the grid control and the loss run are opened): on sheet copper the resonance's limit is already 1.04 to 1.44 % (over the 1 % cap) and the reflection limits carry no copper term, so the series is rerun on slab copper (10 runs, x and y grid lines identical to the sheet runs). The calibration coupon is judged again by the same rules before the inverted-F's slab run is opened. If it passes, the prediction becomes the slab model: the copper term becomes an unsigned 0.28 % residual, and the reflection limits gain a quarter of the sheet-to-slab change. The grid control and loss run carry over unless they exceed half their thresholds. All ten slab jobs were checked against their sheet twins before running: x and y identical, one copper cell per face, the core's cells unchanged (sha256 992d15efce1e7a0b4980201bb1ecaad5f1d7297e736dd9173dcae2c48d2c601d, with **Amendment 9**, 09:12 PST): the in-plane and coarse-cell runs (R2, R3, R3b) on slab copper, one inverted-F job each through the unchanged calibration runs. Their dry runs show that none changes only its named axis: the radiator box acts per axis and also refines the line's ground in x, and the box-size and coarse-cell runs move the along-line grid lines by up to 1 mm. Each is therefore taken as measured, as an upper bound, with nothing subtracted. The calibration coupon cannot follow the coarse-cell change, which breaks its gap-cell gate. The loss run was read at 11:01 PST (sha256 094a46759cde7f073080ec6fb616b2e288b011cc85cc545934ede817aeb465d1): the laminate's loss tangent scaled from the solver's 2.75 GHz reference to the resonance (0.016 to 0.01318) moves the resonance by 0.02 % and each -10 dB edge inward by 0.17 to 0.18 % (the band narrows by 3 % of its width; the solver sets each loss tangent as one conductivity at the band center, so the model is about 1.2 times too lossy at 2.3 GHz), max |dGamma| 0.008. It enters the limits as a term; because the edge shift is over an eighth of the cap, it is rerun on slab copper before the freeze. The grid control was read at 12:22 PST (sha256 f6c13c1b531f456598e9b328a7f55ec2afdceb6f5d3abf7dc8dd9e2885a1dbe1): the calibration coupon's stub, rebuilt so its along-line grid moves as the inverted-F's does, then de-embedded through the unperturbed standards, differs from the unperturbed stub by at most 0.0055 in reflection over 2.15 to 2.40 GHz (the 40-cell stub through the 60-cell standards: 0.0051). That is under the 0.01 threshold, so the standards need not be rebuilt on the inverted-F's grid and the term enters the reflection limit; it is just over half the threshold, so it too is rerun on slab copper before the freeze. **The calibration coupon passes on slab copper** (18:39 PST, sha256 1b47d983e28ed6b3ec57d3023761b2c592e97a28fbddd2573b27f2c3c3f80376; judged by one script that reproduces the sheet verdict byte for byte): stage 1 F 0.0055 (limit 0.1), the short's fitted L 0.172 / 0.173 nH at 60 / 40 cells (settled), every budget row passes (worst 0.036 of 0.05). Its fitted line moves from sheet to slab by -6.96 % in Z0 and -5.54 % in eeff, the same as the slab known-answer test on the 50 ohm line (-6.99 % and -5.54 %). The inverted-F's prediction is therefore the slab model; its slab run is opened only after this is pushed. **The inverted-F on slab copper, opened** (18:58 PST, sha256 8d0ef0ffb7c0711490ec0dc03f8a41be13f84b82e1de00a4dfd7b01a14339d3a): through the slab standards it resonates (reactance zero) at 2.3327 GHz with -10 dB edges 2.1944 and 2.4673 GHz and a minimum of -15.2 dB; slab copper moves it +0.57 % from sheet (the edges +0.40 / +0.44 %), below the 2-D estimate of +0.7 to +1.1 % and near the project's earlier slab figure of +0.65 %. Its de-embedding terms are almost unchanged (0.32 % on the resonance, 0.52 % on the edges, 0.019 in reflection). With the terms read so far the edges already use their whole 1 % cap and will not discriminate; the resonance uses 0.64 % before the mesh, grid-shift, permittivity and mask terms; the reflection uses 0.042 of its 0.10 cap and remains the quantity the bench can test. **Amendment 10** (19:34 PST, sha256 4554f986ababa28c2e7ebf32f058f652b8b98973278e707c6f68e2e9a867a080; before any of its runs): the planned grid-shift runs would have measured nothing, because moving the board together with its refinement boxes reproduces the same grid shifted line for line; they are replaced by two runs that move only the radiator's refinement box (0.33 mm in x, -0.33 mm in y), which moves the grid lines over the radiator by up to half a cell. The permittivity table (4.4 and 4.8) runs with cells per wavelength scaled by sqrt(4.6 / er), which keeps the grid identical line for line, so the table holds the material change alone; because an ignored setting would now leave the grid unchanged too, no job is sent unless the solver's own note shows the value on both layers. Every new reflection term is computed plain and after sliding the curves onto a common resonance; the plain reflection limit will very likely not discriminate (a 1 % shift alone reads 0.06), so the slid limit is the judged reflection test. The 40-cell slab run read the same evening: from 40 to 60 core cells the resonance moves -0.112 % (0.021 % on sheet copper), the -10 dB edges -0.081 and -0.126 %, the reflection 0.0075 plain and 0.0021 slid. So on slab copper the core cell count matters five times more, the error left at 60 cells is 0.09 to 0.22 % (second to first order; reported beside the judged total, which stays the measured sum), and with this term both edges exceed the 1 % cap (1.06 and 1.09 %); the resonance stands at 0.73 % and the reflection at 0.048 plain and 0.043 slid of 0.10, with the in-plane cell, boundary, placement and permittivity terms still to come. The ten permittivity runs (er 4.4 and 4.8) were sent after this read, as pre-registered. The loss run repeated on slab copper (loss tangent scaled to the resonance) moves the resonance +0.025 %, the edges +0.174 and -0.163 %, the reflection 0.0080 plain and 0.0075 slid (loss changes the depth, not the position, so sliding cannot remove it); under a quarter of each cap, it enters the limits and the prediction stays on the unscaled run. Both edges now stand at 1.05 and 1.09 %, and every remaining term only adds, so the edges will be reported as not discriminating; the resonance stands at 0.73 % and the reflection at 0.048 plain, 0.042 slid. The larger boundary (0.68 to 1.02 wavelengths of air) moves the resonance +0.017 %, the edges +0.033 and +0.045 %, the reflection 0.0027 plain and 0.0024 slid: the boundary is far enough, and the totals become 0.75 % and 0.050 / 0.044. Halving the radiator cell (0.085 to 0.0425 mm) moves the resonance +0.095 %, the edges +0.10 %, and the reflection 0.0062 plain but only 0.0008 slid: the finer grid shifts the curve without changing its shape. The resonance total is now 0.85 % of its 1 % cap before the placement, permittivity and mask terms, so it too will almost certainly be reported as not discriminating; the reflection stands at 0.057 plain and 0.045 slid. The grid control repeated on slab copper reads 0.0049 (0.0055 on sheet), under its 0.01 threshold. The first placement run (the board 0.33 mm along y against the grid) moves the resonance +0.021 % and the reflection 0.0013 plain, 0.0004 slid; the x run is still on the farm. Totals: resonance 0.87 %, reflection 0.057 plain and 0.045 slid. The x placement run moves the resonance -0.011 % and the reflection 0.0015 both plain and slid (a change of shape, not of position); the placement range from the two runs is 0.032 % in resonance and 0.0015 in reflection, a lower bound. Totals: resonance 0.88 %, reflection 0.058 plain and 0.046 slid. The finer coarse cell (11.4 to 17.1 cells per wavelength) leaves the resonance where it was (-0.002 %) but deepens the dip (minimum |Gamma| 0.173 to 0.167): 0.0089 plain and slid, the largest slid term after the de-embedding bound. With every grid, placement, loss and control term read, the reflection stands at 0.066 plain and 0.055 slid of 0.10, before the permittivity and thickness runs. The permittivity extremes (4.4 and 4.8 against the fab's 4.6, each through its own calibration coupon run at the same permittivity; 2026-12-09) move the resonance +1.19 % and -1.14 % and the edges up to 1.40 %; the reflection changes 0.077 plain but only 0.020 slid, the rest being depth and width. As said before the runs: the resonance (2.07 % of 1 %) and the plain reflection (0.143) are now not discriminating, and the judged test is the slid reflection, at 0.075 of 0.10 before the thickness runs (next, on the RTX), the mask term and the bench's own measurement error. The core-thickness extremes (1.424 and 1.624 mm against the nominal 1.524 mm, each of its two layers 0.05 mm thinner or thicker; each through its own calibration coupon run, all ten on the RTX; 2026-12-10, sha256 9bc23ff96e3aab346a80ad65bce5062727c505c86925736ad34763c220dedc03) move the resonance +0.87 % and -0.80 % and the edges up to 1.13 %, the reflection 0.055 plain and 0.015 slid, nearly linear in thickness. Since the bench core will be measured to +-0.025 mm (calipers less the mask) and the prediction then moved to it by interpolation, the rule fixed before the runs takes a quarter of the larger extreme as the term: 0.22 % on the resonance and 0.0037 slid. The slid reflection stands at 0.078 of 0.10 before the mask term and the bench's own error; the resonance (2.29 %), the edges and the plain reflection (0.157) remain not discriminating. **The prediction is frozen (2026-12-10 11:53 PST; PREDICTION.md sha256 2d565513c012ad5581bbec48a564f2887f1e8750b7dd36688ba9b01882017a1b, rule record sha256 1a3562f98fd52c52efcc1d768bae3d9126c2321b0efd1f362b43064c6e0e61b5).** Before it, the solder mask was sized by a method fixed in advance. The antenna itself is bare, but 2.08 mm of its feed trace is masked (2-D: up to +13.8 % in eeff, -6.3 % in impedance at the widest bracket, mask Dk 3.5 to 4.5 and 10 to 30 um). Swapped into the predicted curve, it moves the resonance 0.08 % and the slid reflection 0.012: sliding does not remove an impedance change. The calibration coupon's open end is also masked on the board and bare in the model, about 41 fF more, which no budget row covered; adding that row raises the de-embedding bound from 0.0186 to 0.0229. The thickness interpolation's own error, checked on the three rows, adds 0.0007. Frozen limits: resonance 2.37 % (2.59 % with the 60-cell residual), edges 2.59 / 3.38 %, plain reflection 0.172, all not discriminating. The slid reflection is 0.0952 of 0.10, so it discriminates only if the bench's own spread and loss together stay under 0.0048. Said before the boards arrive: the expected verdict is not discriminating on every judged quantity. The largest term of the slid test is the de-embedding bound (0.0229), then the laminate's permittivity band (0.0197), which is also the largest term of the resonance's limit. The permittivity band cannot be narrowed from the fab's laminate datasheet: its 4.6 at 1 GHz is a typical value, and its only specification is a 5.4 maximum at 1 MHz. Nor can the bench's stub line pick it, because the mask's unknown on that line (0.29 in effective permittivity over the bracket) is larger than the whole 4.4 to 4.8 band (0.18). Measuring the mask on arrival is what could change that. **The bench judgment, fixed before any measurement (2026-12-10, rule record v48 sha256 e7a82aa197f28dbc2fc751bde3c02e9359fdd29c74a47ead4fab45fc6b265532; private, in out/).** Narrowing the de-embedding bound was closed: only 0.0043 of it is removable, less than either bench term below. The rule's loss reading was ambiguous (on de-embedded data a lossless open reads 1 by construction) and is pinned to the calibration series' own reading: the model's raw OPEN |S11| minus the bench's calibrated OPEN, which only widens the limits. One script (judge_d.py) turns the bench folder into a verdict per quantity, VOID (calibration load above 0.02 or drifting more than 0.01, or the cable moving the resonance more than 0.1 % or the reflection more than 0.01) or NOT COVERED (a core outside 1.424 to 1.624 mm); its dry runs on synthetic data (exact, noise, a 3 % stretch that fails, a thick board, load drift, a short sweep, three cores) behave as written. Its first frozen version would have mixed the analyzer tool's uncalibrated .raw.s1p siblings into its averages; found in review and corrected before any bench file existed, both hashes kept. The session protocol (private) needs every sweep at 2.00 to 3.00 GHz, 101 points, averaging 16 (unaveraged, the analyzer's noise alone drifts the load past the VOID limit), three re-seats per antenna board, the load read at the start and the end, a cable-moved pair and three caliper readings of the core. Two findings said before the bench: the unmodelled loss (copper, roughness, the SMA; closed-form 0.019 to 0.064) and the noise part of the bench spread (about 0.006 at averaging 16) each exceed the slid test's room of 0.0048, so not discriminating stays the expected verdict.
 **Not part tolerance:** the model's own reading of a lumped element is not yet trusted (2026-12-05, `out/w3008-coupons/lumped-20261205-121530/RESULT.md`: a fitted 50 ohm resistor reads 53.7 ohm with 0.05 mm in-plane cells and 57.5 with 0.03 mm, i.e. 7-15 % high, more than the 5 % warning; a vertical one-strip 50 ohm port reads 50.3 on the same grid). Cause found and confirmed (the same box with pad 1 squared off reads 50.01; `out/lumped-box-20261205-163328/RESULT.md`, docs/trust.md): `expandGap` lays a part's strips across the pads' bounding boxes, and on rounded-rectangle pads the corner strips start on a node not joined to the pad's copper; they carry no current but count in the per-edge share, so the part reads R n / n_live (L the same, C the inverse), a grid-dependent 7 to 44 % on R2. Fixed the same day (the user: "include the fixes"): the voxelizer leaves dead strips out and spreads the part's value over the live ones (the box with the rounded pad 50.04 ohm, rule 50 +- 1); a note says how many strips were left out, and a part with none left is a WARNING that `submit --strict` refuses. Models of boards with fitted parts on rounded pads change with this fix.
+
+## PCB power and heat (researched 2026-12-20 with the advisor; proposals, nothing decided; requested by the user)
+
+The user: "we will want the option to simulate power and heat for our PCBs", on the GPU as with FDTD, with a 3D
+animation of how the board and its parts heat up. Research notes, sources and the prototype are in
+`out/thermal-20261220/` (`NOTES.md`, `SOURCES.md` with 60 Crossref-checked DOIs, abstracts read only;
+`VISUALS.md`; `poc/`). Nothing here is built in `src/`. Sources: References [36]-[50].
+
+**What it would compute.** Two solves on the board: (1) DC conduction in the copper, ∇·(σ∇φ) = 0, for IR drop,
+current density and Joule heat J²/σ; (2) heat conduction, ρc ∂T/∂t = ∇·(k∇T) + q, steady and transient, with the
+parts' dissipation and the Joule heat as sources, and copper's σ(T) closing the loop by a Picard iteration (as in
+Xie and Swaminathan, ECTC 2012, doi:10.1109/ECTC.2012.6248901, abstract; copper's ρ(T): Matula 1979,
+doi:10.1063/1.555614, abstract; board copper is not bulk pure copper). RF loss from an FDTD run as a source is a
+later option.
+
+**Why not the FDTD recipe (computed).** Explicit diffusion steps are limited to Δt ≤ Δz²/(6α): copper
+(α 1.16e-4 m²/s) in a 35 µm cell gives 1.8 µs, 3.4e7 steps for 60 s of heating (18 µm copper: 1.3e8), while a
+1.6 mm board's lumped time constant at h = 10 W/m²K is about 160 s. So: a steady elliptic solve, and implicit time
+steps (each animation frame one solve). The GPU side is matrix-free stencils on the same graded rectilinear grid
+(`fdtd::Grid`'s edges), no air box and no CPML.
+
+**Model.** Copper layers resolved as their own cells, not lumped into one orthotropic slab: lumping errs by more
+than 100 % (Culham and Yovanovich, ITherm 1998, doi:10.1109/ITHERM.1998.689603, abstract) and can badly
+underestimate (Nguyen et al., THERMINIC 2014, doi:10.1109/THERMINIC.2014.6972484, abstract). Parts as fixed
+power (W), never as fixed temperature (a fixed temperature's heat depends on the grid; a lesson from another
+simulator project, 2026-12-20), through a two-resistor θJC/θJB network when the datasheet gives one;
+θJA is a test-board number, never a model input (Lasance, Vinke, Rosten 1995, doi:10.1109/95.477457, abstract).
+**The film coefficient h dominates the absolute error,** far more than the numerics: the default would come from
+a sourced correlation (vertical plates: Churchill and Chu 1975, doi:10.1016/0017-9310(75)90243-4, not read, [41]; horizontal plates and the mask's emissivity: no
+source read yet) with linearized radiation, h a setting, and the window would say that absolute temperatures are
+only as good as h; the rise above ambient is shown first. Thermal k, ρ, c and emissivity go into
+`data/fab_profiles.json` with sources, never into code.
+
+**Prototype measurements (2026-12-20, `out/thermal-20261220/poc/`, CPU, numpy).** Its k, ρ, c and h = 10 W/m²K
+are typical unsourced values and its rise of nearly 300 K is a stress case for the solver, not a realistic board. Finite volumes, harmonic face
+conductances, convection faces; unknown = rise above ambient. A synthetic public board (40 x 30 x 1.6 mm, top
+pour with an island and a slot, bottom plane, 24 vias, parts of 1, 0.5 and 0.25 W, h = 10 W/m²K):
+- Analytical slab (uniform heat, convection below): error falls 4.00 times per halving (second order).
+- Energy balance: heat out equals heat in to 1e-12 relative.
+- Solver: CG preconditioned by a multigrid V-cycle whose smoother solves whole z columns exactly (red-black by
+  column, Thomas algorithm; the stiff through-thickness coupling of thin copper is solved directly) with 2x2
+  aggregation in xy only and Galerkin coarse operators: 34, 51, 73 iterations to 1e-6 at 0.4, 0.2, 0.1 mm cells
+  (75 k to 1.2 M cells), against 546, 1079, 2160 for Jacobi-preconditioned CG: 30 times fewer iterations, but
+  only 3 to 8 times less time in the numpy prototype (one multigrid iteration costs several Jacobi ones; the timings
+  varied with the machine's load, the same Jacobi run took 26 s and 60 s), so time is what decides it on the GPU.
+  Repeated with features on edges common to all three grids (34, 49, 69): it grows 1.42 to 1.45 times per refinement: piecewise-constant aggregation is not grid independent; better interpolation
+  (operator-dependent, Alcouffe et al. 1981, doi:10.1137/0902035; semicoarsening for anisotropy, Dendy 1987,
+  doi:10.1137/0908059; Schaffer 1998, doi:10.1137/S1064827595281587; abstracts) is the next measurement.
+  Wrapping multigrid in CG is the MGCG method (Tatebe and Oyanagi 1994, doi:10.1145/602770.602807, abstract; [45]).
+- **fp32 is enough when the operator is written as differences:** Σ G (T_c − T_nb) + B T_c in fp32 is within
+  1.8e-4 K of the fp64 answer at a 292 K peak (0.1 mm), against 2.68 K for the same solve written as
+  diag·T − Σ G T_nb (cancellation); an outer refinement with an fp64 residual reaches 6e-11 K (mixed precision as
+  in Göddeke, Strzodka, Turek 2007, doi:10.1080/17445760601122076, abstract). Dot products are summed in fp64
+  (on the GPU: per-workgroup partial sums finished on the host).
+- Transient (backward Euler, fp32 difference form, warm start, 0.2 mm, 300 k cells): a median of 20, 25 and 38
+  iterations per step at steps of 0.1, 1 and 10 s; each step's energy balance (heat in = stored + heat out) holds to
+  2e-7 or better; after 600 s in 10 s steps the peak is 273.9 K of the steady 275.3 K. The prototype gives the parts
+  no heat capacity of their own (the source goes into the copper under them), so its early rise is too fast.
+- **The peak converges when the geometry is held fixed:** 258.5, 254.6, 252.3 K at 0.4, 0.2, 0.1 mm (the first run's
+  rise from 269 to 292 K was its traces changing width with the grid, 0.4/0.4/0.2 mm, not the solver); the hottest
+  part's mean (191.6, 183.5, 179.6 K) still moves 2 % at the last halving, the others 0.2 %. A peak is shown with its
+  grid and a refinement check.
+- **Lumping the layers into one orthotropic slab is wrong both ways** on the same board: the hottest part 28 to 31 %
+  too cool, the other two 26 to 29 % too hot, at every grid; resolved copper layers it is (our measurement agrees
+  with [36], [37] in direction, not in size).
+- No temperature below ambient (minimum rise 60 K with non-negative sources); energy balance exact.
+
+**GPU design (proposal; costs DERIVED, not measured).** Kernels: the difference-form operator, one z-column
+tridiagonal solve per thread (columns are 10 to 60 cells), restriction and prolongation, coarse operators built
+once per board, partial dot products. Arithmetic (DERIVED, an estimate to measure): one MGCG iteration moves about
+200 bytes per fine cell (operator 24, two z-line sweeps 56, residual 24, transfers 12, CG vectors 30, coarse levels
+a third more), 240 MB at 1.2 M cells, 1.3 ms at the measured 182 GB/s copy bandwidth, say 2 to 3 ms in practice:
+a steady solve of about 75 iterations in 0.2 s and a transient frame of 20 to 40 iterations in 40 to 120 ms. Through `vkcore` and `core::dispatchGroups`, with the CPU solver as the
+reference behind the same interface, as for FDTD; that reference is threaded by z columns of one red-black
+color through `core::parallelFor`, bit-identical at any thread count ("CPU and GPU parallelism" below). Every boundary slot has exactly one writer and the heat budget
+is checked on all six faces (another simulator's costliest bug leaked a fifth of the heat on one face only).
+
+**Time stepping.** Backward Euler (L-stable) by default; TR-BDF2 for second order (Bank et al. 1985,
+doi:10.1109/TCAD.1985.1270142, abstract); not plain Crank–Nicolson at the large steps an animation wants
+(oscillation; not read in full). "Settled" is judged by rate × time constant against the shown precision, not by
+two equal windows (in another simulator two windows stopped 0.43 K short).
+
+**What it would look like (`out/thermal-20261220/VISUALS.md`; looked at, nothing copied).** Vendor tools mostly
+use rainbow maps in 8 to 15 bands with a legend rescaled per image, which hides gradients and makes two panels
+200 K apart look alike. Proposed instead: the 3D board and part bodies colored by temperature with a sequential
+map from `data/colormaps.json` (inferno or magma), one fixed legend range per run (never rescaled per frame),
+isotherm surfaces and contour lines, the peak and the minimum as text with their places, a per-part table
+(reference, temperature, limit, margin, status in words), a temperature-against-time plot of chosen points that
+shares the animation's time cursor, simulated time and playback speed always on screen, and the same text
+readouts and table a screen reader reaches (docs/ux.md). A diverging map for differences between runs does not
+exist in `data/colormaps.json` yet.
+
+**Verification, written before any code.** Analytical: the slab (passed), an isoflux rectangle on a two-layer
+board against the spreading-resistance closed forms (Yovanovich, Muzychka, Culham 1999, doi:10.2514/2.6467,
+abstract), a lumped transient, trace heating against Adam 2004 (doi:10.1109/STHERM.2004.1291337, abstract).
+Invariants: the energy balance every step on all faces, no temperature below ambient with non-negative sources,
+CPU against GPU, grid convergence. Then the same boards in Elmer (GPL: run and read its docs only). Then a bench
+measurement, with an instrument the user has.
+
+**Clean room.** Open tools found: KiTherm and KiPI (GPL-3), kicad_thermal_sim (MIT), kicad-cop-therm (Apache-2.0),
+Elmer and OpenFOAM (GPL). The user's rule (2026-12-20): nothing is copied from other projects, permissive ones
+included; their behavior is learned, the code is written here from the papers.
+
+**Questions for the user before anything is built.** (1) Where a part's watts come from: typed per part, a
+field in the schematic, or both. (2) For IR drop: which nets, the regulator as the source, loads as current
+sinks. (3) Ambient temperature, natural convection or a fan (air speed), the board's orientation; an enclosure
+later. (4) Which instrument there is for a bench check (thermocouple, IR thermometer, thermal camera). (5) First
+milestone: steady temperatures and IR drop, or the transient animation too.
+
+**Proposed order.** T1 CPU reference solver (`src/thermal`) with the analytical ladder as scenarios; T2 GPU
+kernels checked against it; T3 DC conduction and the σ(T) loop; T4 transient and the 3D animation; T5 the
+inputs in the window, after the UX is discussed with the user; T6 a bench check.
+
+## CPU and GPU parallelism, and sharing the machine (planned and built 2026-12-20; requested by the user)
+
+The user asked whether the CPU fallback is multithreaded, then for research and empirical tests of threading on
+the CPU and the GPU, with defaults that do not starve other work on the machine and options to change them, and
+then: "guarantee thread safety". The user approved research and measurements first (steps A to C); the settings,
+the code and the CI job come back to the user with the measured tables and the exact texts.
+
+**State (read from the code, 2026-12-20).** The CPU FDTD solver is single-threaded (`docs/farm.md`, "one CPU
+slot per worker"). Threads exist in four places: the far field (`src/fdtd/ntff.cpp`, every core, interleaved
+elevation rows, disjoint writes, sums after the join), the CPU 3D renderer (`src/viz/volume.cpp`, every core by
+default, rows split), the window's solve thread and its feeds (`src/app/phasor_feed.hpp`, `field_recorder`, a
+`std::mutex`), and the farm client (`src/app/farm_client.cpp`, a `std::mutex`). No setting limits the thread
+count. `scripts/with_cpu_lock.sh` decides when a heavy job starts, not how many cores it takes. The GPU solver
+sizes a submit to about 25 ms (watchdog); nothing yields the GPU between submits; the shared GPU lock orders runs.
+CI runs ASan and UBSan, not ThreadSanitizer: thread safety rests on the code's structure today.
+
+**Built (2026-12-20, after the user approved steps 4 to 6 on the measured tables; uncommitted until the user
+says).**
+- `core::parallelFor` (`src/core/parallel.{hpp,cpp}`): fixed chunks claimed one at a time under a mutex, checked
+  against the job's generation (a worker that wakes late can never run a chunk of the next job with stale
+  arguments: a race found in review of the first draft, which claimed from an atomic counter); one persistent
+  pool per calling thread (thread_local), so the window's solve thread and its drawing never share one; a call
+  from inside a chunk runs inline; the first exception is rethrown after every chunk ends.
+- The thread count: `--threads N|auto` over `EMFDTD_THREADS` over the setting `cpu_threads` (Advanced, Run,
+  personal: saved in `preferences.json`; a new settings scope, Machine, lets headless runs read only it) over
+  auto = the whole number closest to 75 to 80 % of the logical processors (round(0.775 N): 6 of 8 here, 9 of 12
+  on the PC; the user's decision, 2026-12-20, replacing half the performance cores), at most all but one,
+  capped by the CPU lock's grant
+  (`EMFDTD_CPU_CORES_GRANTED`). The run summary prints `CPU threads: 6 of 8 (auto)`; Settings shows "In use:" under
+  the setting; a change there applies at once (a running solve picks it up at its next half step).
+- The CPU FDTD's twelve field loops (E, H and both CPML passes) run by z plane through `parallelFor`; the far
+  field by elevation row, the CPU renderer by rows of 8 (claimed, so 3 threads no longer draw slower than 2).
+- Bit-identical (MEASURED): `scripts/bit_identical.sh` against the pinned 7e5ebb2 binary (single-threaded) on its
+  three CPU cases: S11, mesh and every field file the same byte for byte at the default 3 threads; the scenario
+  "The CPU solver gives the same fields, port voltage and S11 at any thread count" at 1, 2, 9 and the default.
+- Enforced: `scripts/thread_lint.py` (in `check.sh` and CI) refuses a thread started anywhere but
+  `src/core/parallel.cpp` and an allowlist of the long-lived threads that are not numerical (the window's solve,
+  sweep and feed threads, `--view`, the farm client), each with its reason, matched by line text; a stale entry
+  fails too. A `tsan` preset and CI job run the `[threads]` and `[farm]` scenarios and the far-field integral
+  under ThreadSanitizer, after a canary with a deliberate race that must be reported (MEASURED locally: the canary
+  is caught; `[threads]` clean in 74 s).
+- Farm: `agent configure --cpu-threads N|auto` (with the CPU slot); the worker adds `--threads N` to CPU jobs only
+  when a number is set, since a solver older than the flag refuses it; the Farm window keeps the value through a
+  Save.
+- Left out (the user left it to the advisor, 2026-12-20): `cpu_priority` (no measured benefit on either machine:
+  a memory-bound neighbor lost 30 % against 31 %, the GPU solve 21 % against 17 %), `gpu_duty` (no use found) and
+  `gpu_submit_ms` (one run per configuration; the 25 ms submits' 99th-percentile frame of 16.1 ms is still inside
+  a 60 Hz frame; revisited after a median of five).
+- Not built yet: Clang `-Wthread-safety` annotations on the long-lived threads' shared state (layer 1's last
+  item). Probed (2026-12-20, `out/parallel-20261220/tsa-probe`): with this Mac's libc++, Apple clang and
+  Homebrew clang already treat `std::mutex` and `std::lock_guard` as capabilities, so a member marked
+  `guarded_by(mu)` written without the lock warns and the locked write does not; no wrapper is needed here. GCC
+  has no such analysis and MSVC none either, so the attributes go behind macros that are empty there, and the
+  check runs in the macOS CI build. Until then the lock use of those threads rests on review and the
+  ThreadSanitizer runs.
+
+**A. Research (before code).** Parallel FDTD on multicore CPUs and bandwidth-bound stencil scaling (the roofline
+model), reproducible parallel sums, ThreadSanitizer and Clang's thread-safety analysis (what each can and cannot
+show), the operating systems' priority and core-type controls (macOS quality-of-service classes; which class keeps
+threads off the performance cores is to be read, not assumed; Windows thread priority and efficiency classes;
+Linux nice and core capacity), and Vulkan's synchronization validation. Sources with Crossref-checked DOIs go into
+References with their read depth.
+
+**B. Measurements (a bench harness and throwaway builds in `out/`; no product change; medians of at least five
+runs because other agents share the machine).**
+- Profile a real CPU run and a GPU run by stage (prepare and voxelize, step loop, far field, checkpoint write):
+  setup may be a better threading target than the fallback solver's step.
+- CPU FDTD scaling: a threaded copy of the E/H update by z-slabs, in the bench only, at 1, 2, 4, ... cores on
+  this Mac and on the Windows PC (its session runs it under its own locks, at idle times; the user's yes,
+  2026-12-20); where the memory bandwidth saturates decides the default.
+- Starvation: a victim runs beside the job (a CPU-bound loop of known length, the window's frame time with
+  `--ui-frames`, a GPU solve's step rate while a CPU solve runs, which is the farm's own case) at all cores
+  against half the performance cores, normal against lower priority.
+- The existing threaded code (far field, renderer) at 1 to N threads.
+- GPU sharing: submits of 10, 25 and 50 ms and a pause between submits, measured as our throughput, another GPU
+  process's throughput, the window's frame time and our lock hold time, on both Apple drivers. How two GPU
+  processes can run under one lock hold is settled before this test.
+- Determinism: any threaded kernel gives bit-identical results at 1, 2 and N threads.
+- A ThreadSanitizer baseline of the existing code in a throwaway build: the CPU tests and the window's solve path.
+  A race found is fixed first, with a lessons entry.
+
+**First measurements (2026-12-20, this Mac, 6 performance and 2 efficiency cores; a throwaway Yee-style stencil,
+4.1 M cells, fp32, z-slabs, median of five).** 1, 2, 3, 4, 6, 8 threads: 631, 1031, 1235, 1389, 1370, 1322 Mcells/s
+(1.00 to 2.20 times): throughput peaked at 4 threads and 3 reached 89 % of the peak, cause not isolated (the
+bench used static slabs on mixed cores and started threads every half step, the design the research argues
+against, on a loaded machine); the result was bit-identical at every count. A rerun with the design proposed in
+D (a persistent pool, chunks of two z planes claimed as threads finish, a mutex barrier; runs of 1 to 2.5 s, the
+first ones were too short to time) gave the same shape: 689, 1066, 1289, 1461, 1487, 1493, 1489 Mcells/s at 1, 2,
+3, 4, 6, 7, 8 threads, with 4 threads at 98 % of the peak, and one checksum over all 35 runs. A copy-only control
+rose from 73 to 135 GB/s; at about 72 bytes per cell update (derived) the stencil's peak is some 107 GB/s, 80 % of
+the copy rate, but the copy rate still rose 9 % from 4 to 7 threads while the stencil rose 2 %, and two
+processes together went 8 to 12 % past one process's plateau (below), so part of the plateau is inside one
+process: chunks of 1, 2, 8 and 20 planes gave 1472, 1522, 1577 and 1513 Mcells/s at 6 threads, run in a fixed
+order while the load rose, so several planes per chunk may help by a few percent (to be rerun interleaved; the
+boundaries stay fixed whatever the thread count). Two 3-thread stencils at once ran at 804 and 802 Mcells/s, each
+62 % of its rate alone (1296), and a 3-thread stencil beside a 4-thread one ran at 800: for a memory-bound
+neighbor, one more thread in a second job past the knee changed nothing (measured for this step only; a
+1-thread neighbor lost 30 % beside 3 threads and 45 % beside 8 above, so the count matters below the knee). The
+two 3-thread jobs together (1606) did 6 % more than one 6-thread job (1520), and 3 + 4 threads did 1668 against
+1493 for one 7-thread job. A compute-bound victim slowed by 8 % beside 8 threads and 4 % beside 3;
+the lower priority class changed it within the noise. A memory-bound victim (a 1-thread stencil) lost 30 % beside 3
+threads and 45 % beside 8, with or without the lower priority class (31 and 41 %): the scheduler does not divide
+memory bandwidth, so only the thread count (and the lock's core budget, F) protects such a neighbor. On the Windows PC (6 cores,
+12 threads, no efficiency cores; its session ran the same bench under its locks): throughput rose to 12 threads
+(61.5 to 288 Mcells/s, 4.7 times); its single-thread rate is a tenth of the Mac's and an AVX2 build changed it by
+6 % (measured), so the loop is memory-bound there too, each core drawing much less bandwidth (at about 72 bytes per
+cell update, derived: some 21 GB/s at 12 threads against about 100 GB/s at the Mac's peak); a memory-bound victim lost 7 % beside 4 threads and 57 %
+beside 12, the lower priority again no help. The farm's case on this Mac (a GPU solve of the patch sample, 8.0 M
+cells, its own step-loop rate, median of three): 1290 Mcells/s alone, 1018 beside a 3-thread CPU stencil (21 %
+slower) and 967 beside a 6-thread one (25 % slower). The controls settle the cause: beside a compute-bound
+neighbor of 3 or 6 threads (no memory traffic, at a higher priority than the solve) the solve did not slow down
+(1356 and 1295 against 1315 alone), and beside the 3-thread stencil at the lower priority class it was still 17 %
+slower. The GPU and the CPU share one memory here, and a memory-bound CPU job takes the GPU job's bandwidth;
+priority barely helps (measured with the plain stencil at 3 and 6 threads). With our own CPU solver as the
+neighbor the GPU solve lost 9 % beside 1 thread (today's farm CPU job) and 18 % beside 3 (the proposed default). Only not running memory-bound CPU work during a GPU solve protects it, which
+bears on whether the CPU and GPU locks should know about each other (F). On a machine whose GPU has its own
+memory the effect should be small (untested).
+ThreadSanitizer on the existing code (a throwaway build): a deliberate race under the same flags is reported (the
+positive control); the CPU tests and the 13 threaded scenarios the quick suite skips (far field, field recorder,
+CPU renderer) ran with no report (measured), and so did the window's own path, headless with the CPU solver: the solve
+thread with the feeds every frame reads, a stopped run, a run that ended by itself, its field saving, and the
+far field computed on threads and drawn (three runs, since the sanitizer slows the solve about a hundredfold).
+The GPU window path is left to Vulkan's validation (one thread submits to the queue).
+
+*The real solver threaded (2026-12-20, a throwaway prototype outside the repository: the twelve z-plane loops of
+the step, CPML included, through a pool of threads claiming one plane at a time; ports and sources serial; the
+patch sample, 400 steps, three runs each):* 102, 182, 237, 292, 345, 356 Mcells/s at 1, 2, 3, 4, 6, 8 threads
+(2.33 times at 3, 3.5 at 8; ThreadSanitizer found nothing at 2, 4 and 9 threads; the machine was loaded when it started and one thread read 102 against 108
+Mcells/s in the profile, so the gains may be a few percent high), the S11 files identical in all 18 runs. It scales further than the plain
+stencil because it does more work per byte. The far field and the end of a run (the small load board) took 14.7,
+7.4, 3.9 and 2.9 s at 1, 2, 4 and 8 threads; today it uses every core. The CPU renderer (full resolution, 1280
+by 800) took 111, 64, 79, 55, 43 and 34 ms at 1, 2, 3, 4, 6 and 8 threads: 3 slower than 2, because today's equal
+row bands put the volume's center, where the work is, in one band. Claimed chunks (D) fix that, and the renderer
+moves to them before a lower default applies to it. So threading the CPU solver is worth
+building (step 5), and a default of 3 threads trades about 2 s of far field for a quieter machine.
+
+*Where a CPU run's time goes (2026-12-20, the patch sample, 8.0 M cells, capped at 1008 steps):* 0.5 s of setup
+before the first step, 75.1 s for the steps (108 Mcells/s on one thread), nothing measurable after them: the step
+loop is the threading target. The solver does about six times the work per cell of the plain stencil above (108
+against 631 Mcells/s), so its own gain from threads is measured on the solver, not inferred from the bench.
+
+*GPU sharing (2026-12-20, a throwaway prototype outside the repository; one run per setting, both Apple
+drivers):* with our solve running, an idle window's frame time stayed at 8.8 to 9.7 ms (95th percentile; 8.8 to
+9.3 alone) whether a submit lasted 10, 25 or 50 ms or the solve paused a quarter or half of the time. The submit
+length changed neither our rate nor another GPU solve's. Pausing half the time cost our solve 53 % and gave the
+other solve 27 %; a quarter cost us 30 % and gave it nothing. This window was another process on its idle
+preview, which mostly measures the display's own pacing. The case the submit length exists for, the window's own
+solve sharing its queue with the drawing while the 3D view is shown (one run each): on KosmicKrisp the 95th and
+99th percentile frames were 10.8 and 13.2 ms with 10 ms submits against 13.9 and 16.1 with 25 ms (9.3 with no
+run), the solve about 3 % slower; on MoltenVK 9.3 ms whatever the length. So a shorter submit while the window
+draws helps a little on the target driver, and a pause between submits has no use found.
+
+**C. Proposed defaults and options (to be settled by B and approved by the user).** One resolver,
+`core::threadBudget()` (a per-system branch, as in `src/app/host_memory.cpp`), used by every threaded piece.
+Default `auto`: half the performance cores, at least 1, at most all cores but one, also inside a held CPU slot
+(the user's decision). No source supports that number: a blocked Maxwell kernel filled the memory bandwidth at 6
+of 18 cores, plain stencils ran fastest below the full core count, and FDTD speedup saturates quickly within one
+machine [51]-[53], so the default comes from measuring each machine's knee in B. A setting `cpu_threads` (auto or a number) that belongs to the machine, not to a board or a
+run: kept with the personal preferences and read by headless and farm runs too, since a thread count cannot change
+a result; it stays out of the checkpoint's run hash, so a resume with another count is not refused. Flag
+`--threads N|auto` and environment `EMFDTD_THREADS` (flag over environment over setting). A setting `cpu_priority`
+(low by default, for worker threads only, never the window's own thread) and `--priority`. Research
+(2026-12-20) makes "low" system-specific and unproven: on macOS the UTILITY class (Apple's pages say BACKGROUND is
+"more likely" to use efficiency cores, nowhere that it is confined to them); on Windows a lower thread priority
+"can imply a lower QoS level" and EcoQoS always uses efficiency cores, so "low" may slow the solve itself unless
+execution-speed throttling is opted out of (untested); on Linux, nice ranks a process only within its own session
+when autogroup is on. Each is measured before it becomes a default. The farm agent gets
+`--cpu-threads`. For the GPU: `gpu_submit_ms` (default 25, within the watchdog's range) and `gpu_duty` (default
+100 %; a pause between submits for the desktop and for machines without the lock; under the shared lock it stays
+at 100 %, since pausing while holding the lock only lengthens the hold). The run summary and a line in Settings
+say what is in use.
+
+**D. Thread safety, guaranteed in three layers (the user's requirement).** No tool proves every run free of
+races, so all three are required:
+1. *Races impossible by construction:* one primitive, `core::parallelFor`, is the only way numerical code starts
+   worker threads. The work is cut into fixed chunks whose boundaries do not depend on the thread count, and
+   threads claim chunks as they finish (performance and efficiency cores finish static shares at very different
+   times; Apple advises dynamic claiming with several tasks per core, research notes 2026-12-20). Each chunk
+   writes only its own index range, shared inputs are read-only, the call returns after all chunks finish, and
+   partial sums are added in chunk order, so results are bit-identical at any thread count (our reasoning, to be
+   tested by the bit-identical scenario); a budget of 1 runs the same code inline. The phases are separated by a
+   barrier built from a mutex and a condition variable, not `std::barrier`: a prototype of this pool with Apple
+   clang 21's `std::barrier` drew a ThreadSanitizer race report at every run (the next phase's chunk count against
+   a worker's claim loop) and none with the mutex barrier (2026-12-20; whether the first was a false positive is not
+   established), and the checker must be able to see the ordering the guarantee rests on. State shared by long-lived threads (the window's solve thread,
+   the farm client, the feeds) carries Clang thread-safety annotations and builds with `-Wthread-safety -Werror`.
+2. *Enforced:* a lint in `check.sh` and CI fails on a thread, async task, OpenMP or parallel algorithm started
+   outside `parallelFor` and a short reviewed list of long-lived threads, and on a mutex without annotations.
+3. *Checked by running:* a ThreadSanitizer job in CI from the start runs every threaded path at 1, 2, the
+   default and more threads than cores; the bit-identical scenario is a second net (a clean ThreadSanitizer run
+   only covers the code that ran, and Clang's analysis checks lock use, not disjoint ranges); GPU tests run
+   Vulkan's synchronization validation and the layer's separate thread-safety check (a queue or command pool used
+   from two threads at once); every kernel has one writer per output slot, and the GPU queue is used from one
+   thread.
+
+**E. Several kernels on the GPU at once (added 2026-12-20 at the user's request: "explore multi-kernel GPU
+acceleration as applicable to our work"; research and measurements first, as for A to C).** Three different
+things go by this name, and each is judged on our own work:
+1. *Concurrent kernels on one GPU.* Today each submit is one queue's sequence of dispatches with a barrier after
+   each, and the window's drawing and the solve share that queue. Candidates: (a) no barrier between dispatches
+   that do not depend on each other (independent frequency banks of the DFT accumulation, the far-field and
+   snapshot copies, the heat solver's per-level transfers where they are independent); (b) a second queue for the
+   solve, so the window's frame time no longer waits behind a 25 ms submit (not possible on KosmicKrisp, which
+   exposes a single queue, measured 2026-12-20), and a transfer queue to overlap
+   readback and checkpoint copies with compute; (c) batching small jobs: a small board fills a fraction of a big
+   GPU (the RTX), so two to four small jobs of a sweep at once, in one process on separate queues or interleaved
+   in one submit, may raise throughput. Whether the Apple drivers run work from two queues at the same time is
+   unmeasured (four queue families are exposed, "Compute and rendering" above); NVIDIA's behavior is also to be
+   measured, not assumed. Synchronization between queues by timeline semaphores; each queue is used from one
+   thread only (D); Vulkan's synchronization validation in the tests.
+2. *Fewer, fused kernels (the opposite trade).* Fusion cuts memory traffic, which is what limits us: the fused H
+   and E pass (0.65 to 0.70 times the time on the RTX, 1.08 to 1.19 on the Mac) and the CPML fold are measured
+   and held until the coupon verdict (the user's gate, 2026-12-16: anything not bit-identical waits). For the
+   heat solver: the operator fused with the CG dot product's partial sums, and the z-line smoother fused with the
+   residual. The fused prototype's lesson stands: updating a field in place from another workgroup raced and gave
+   run-to-run different fields, so a fused kernel keeps one writer per slot and a second copy where needed.
+3. *One job across several GPUs* (listed under "Later options"): the farm already spreads whole jobs over GPUs;
+   splitting one board with a halo exchange through the host is worth measuring only for a board that does not
+   fit one GPU's memory.
+
+*First measurement (2026-12-20, this Mac, a throwaway test of 16-workgroup compute jobs and of whole-GPU
+memory-bound ones; wall time, median of five; validation layer on and silent):* KosmicKrisp exposes one queue
+family with one compute queue, so a second queue is not possible there; but two small jobs interleaved in one
+command buffer (one barrier per pair of dispatches) took 26.6 ms against 49.1 ms one after the other (1.85 times).
+MoltenVK exposes four queue families: two small jobs on two queues took 33.2 ms against 51.1 (1.54 times), and
+interleaved in one command buffer 50.4 (no overlap). Two memory-bound whole-GPU jobs gained 1.01 to 1.06 times in
+every form. So overlap exists on both drivers by opposite means (interleaving on KosmicKrisp, queues on
+MoltenVK), and a large memory-bound job gains nothing; whether it pays for real boards is not shown (the small job
+was 4096 elements of pure arithmetic): next, a sweep of job size with the real step kernel on the smallest
+samples, timed without the validation layer, with a checksum showing the interleaved result is identical. On the PC
+the same test overlapped small jobs in both forms: the RTX 4060 Ti 1.83 to 1.90 times on two queues and 1.61 to
+1.64 interleaved, the Radeon Pro 555X 1.64 and 1.53; memory-bound jobs 0.98 to 1.01 on both.
+
+*Two real solves on one GPU, as two processes (2026-12-20, this Mac, the three smallest samples of 1.3 to 3.7 M
+cells, 6000 steps, each solve's own step-loop time, three rounds after a warm-up; the farm's case of two jobs on
+one GPU, not the in-process interleaving above):* run together they got through the work 1.08 to 1.10 times faster
+than one after the other on KosmicKrisp, and 1.14 to 1.29 times on MoltenVK (one round 0.99); the S11 of every run was identical,
+alone or together. KosmicKrisp stayed the faster driver for the pair (12.3 s against 13.5 to 16.9 s for two
+1.26 M-cell boards). Two jobs at once gain about a tenth on the target driver; why is not isolated (the driver
+exposes one queue, so the gain may come from one job filling the other's gaps between submits rather than from
+running at the same time). The RTX, with more room per small board, is not yet measured with real solves.
+
+Measurements, under the GPU lock, both Apple drivers and the RTX (through the PC session, under its locks):
+two independent compute streams on two queues against one queue (do they overlap, and by how much); one to four
+small boards at once against one after another (throughput, and each one's time); the window's frame time with
+the solve on its own queue; the gain from removing barriers between independent dispatches. Results must stay
+bit-identical (the same kernels in another order of submission change no arithmetic); a change that is not
+bit-identical waits for the coupon verdict.
+
+**F. The machine-wide CPU lock as a core budget (proposed 2026-12-20 by another project's session that shares
+this Mac, refined here; the user: "go for it", 2026-12-20).** *Built (version 2 of the script, installed by an
+atomic rename so running copies keep their file):* the canonical start time ("stamp", `LC_ALL=C TZ=UTC`) beside
+the old `lstart`, which is still written and read when no stamp exists; an empty `ps` reply and a pid still
+running the script count as alive; two looks before anything is removed; the log (`$LOCK.log`); a removed ticket
+is put back, and every pass of the wait counts the queue again (the self-test found that a waiter already past
+the queue check could be overtaken: the hole was in version 1 too); `-c CORES` shares the lock within the budget
+(`EMFDTD_CPU_CORES`, default the performance cores) as a group whose small keeper process owns `$LOCK.0`, so an
+older copy of the script sees one live holder until the last member leaves; a call without `-c` is exclusive as
+before; the child gets `EMFDTD_CPU_CORES_GRANTED`. Thirteen self-test cases, among them another time zone and
+language, a removed ticket, the old and new scripts in both orders (`tests/data/with_cpu_lock_v1.sh` is the old
+script), sharing, and a group outliving its founder. *Not built:* the protocol-version refusal (compatibility
+both ways is tested instead), signalling the job's whole process group, `--container`, and coupling with the GPU
+lock (the GPU lock belongs to another project; a farm-worker rule, no CPU-slot job while its own GPU job runs, is
+the proposal if wanted). The original proposal follows. Today
+one slot gives a job the whole machine, so a job using one core holds the queue for hours while seven cores sit
+idle, and nothing limits a job's threads inside the slot. Proposal: `-c CORES` asks for that many cores; the lock
+admits jobs while the cores in use plus the request stay within a budget (6 of 8 proposed: the performance-core
+count, keeping the efficiency cores for the desktop; settled by the starvation measurement in B); the queue stays
+first come, first served, and a small job may go ahead only when it cannot delay the head. A call without `-c`
+keeps today's meaning, the whole machine (`-c all`), so existing callers (sanitizer builds, ninja at full width,
+timing-sensitive benchmarks) are never silently oversubscribed. The lock exports `EMFDTD_CPU_CORES` (the cores
+granted) to the job: `core::threadBudget()` caps itself at it, and other tools size their workers from it. On an
+interrupt the lock signals the job's whole process group (today only the direct child) and waits for it before
+releasing; `--container NAME` makes it stop that container on exit, interrupt and stale-slot takeover (only
+`docker stop` on a validated name, never a command read from the lock folder). `nice` does not reach processes in
+the Docker virtual machine, so for Docker jobs the core request, enforced by Docker's CPU limit, is the real
+protection. The lock appends each ticket, grant, release and cleanup to a log, so an ordering problem can be traced
+(2026-12-20: a job queued later got the slot first, and nothing recorded why). Reproduced in a private lock folder:
+when a waiting job's ticket is removed, that job counts every later ticket as ahead of it, so later jobs go first.
+Only the dead-owner cleanup removes another job's ticket, and it decides "dead" by comparing the text of
+`ps -o lstart=`, which depends on the caller's time zone and locale (the same process reads 11:32:37 by default,
+19:32:37 with TZ=UTC, and in German with a German locale; measured): one caller with another time zone or
+locale would take every live job for dead and remove its ticket, or a holder's slot, which breaks mutual
+exclusion. No caller sets them today, so the slip seen is not explained yet (an empty reply from `ps` would do the
+same). Fix, with the self-test cases first: one fixed format (`LC_ALL=C TZ=UTC`) for the start time, an empty
+reply from `ps` counted as alive, a second check before removing anything, and the log. Copies of the lock run elsewhere
+(another project's CI runner installs a copy of this script), so a changed record format would make an old copy
+take every new record for dead, the very double grant the fix is for: the new lock keeps writing the old `lstart`
+file unchanged and adds a canonical start time beside it, accepts either when it checks, and writes a protocol
+version into the queue folder; a lock that finds a newer version than its own refuses to run, saying to update
+its copy. The other project reinstalls its copy the day the fix lands; the old file is dropped only after that. The GPU lock
+stays exclusive, and a GPU job also takes one core. The self-test
+(`scripts/with_cpu_lock_selftest.sh`) grows a case for each rule before the change.
+
+**Then (after approval):** the budget and options; the far field and renderer on `parallelFor`; z-slab threads
+in the CPU FDTD only if B shows a worthwhile gain, and only after `src/fdtd/solver.cpp` is read for state that
+crosses a slab (CPML, lumped elements, sources, ports: untested); the heat solver's CPU reference threaded by
+columns of one color; the GPU pacing options; the multi-kernel options of E that the measurements support.
+

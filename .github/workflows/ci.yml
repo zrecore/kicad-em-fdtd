@@ -44,11 +44,43 @@ jobs:
         run: python3 scripts/doc_check.py
       - name: Every control the window draws is told to a screen reader
         run: python3 scripts/a11y_lint.py
+      - name: Threads start only through core::parallelFor
+        run: python3 scripts/thread_lint.py
       - name: CPU tests
         timeout-minutes: 30
         # The whole CPU suite is one ctest test: 473 to 600 s in December 2026 (one green run at 599.95 s, the next
         # timed out at 600), so the ceiling is about 3 times the typical run (docs/lessons.md 9 and 17).
         run: ctest --preset ci -L '^cpu$' --timeout 1500
+
+  tsan:
+    # ThreadSanitizer on every threaded path (the user: "guarantee thread safety", 2026-12-20; docs/PLAN.md, "CPU
+    # and GPU parallelism"): core::parallelFor at 1, 2, more-than-cores and the default thread count, the CPU
+    # solver bit-identical across them, the far field and the farm client. The canary is a deliberate race that
+    # must be reported, so a sanitizer that silently stopped working fails this job. Measured locally
+    # (2026-12-20): the [threads] scenarios take about 75 s under the sanitizer.
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: brew install ninja shaderc vulkan-headers vulkan-loader molten-vk
+      - name: Build (ThreadSanitizer, warnings are errors)
+        timeout-minutes: 20
+        run: |
+          cmake --preset tsan
+          cmake --build --preset tsan
+      - name: The sanitizer is on (the canary's race must be reported)
+        run: |
+          if TSAN_OPTIONS=halt_on_error=1 build/tsan/tests/tsan_canary; then
+            echo "ThreadSanitizer did not report the canary's race: the sanitizer is not working"; exit 1
+          fi
+      - name: Threaded scenarios under ThreadSanitizer
+        timeout-minutes: 15
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+          FDTD_TEST_TMP: ${{ github.workspace }}/build/tsan/test-tmp
+        # [threads] includes the far field's threaded integral; [farm] is the farm client's thread
+        run: build/tsan/tests/tests_cpu "[threads],[farm]"
 
   windows:
     # The farm's Windows worker builds with MSVC; two faults reached it first because nothing here compiled

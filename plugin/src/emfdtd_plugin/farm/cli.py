@@ -239,6 +239,13 @@ def _parser():
         "({job} is replaced by the job id); the wait does not count against a job's ceiling",
     )
     s.add_argument(
+        "--cpu-threads",
+        type=int,
+        default=None,
+        help="with --cpu-slot: cores each CPU job may use (the solver's --threads; default: the solver's "
+        "auto)",
+    )
+    s.add_argument(
         "--task-jobs",
         action="store_true",
         help="with --cpu-slot: also run task jobs (commands from a submitter's source tree; docs/farm.md, "
@@ -655,6 +662,7 @@ def _args_from_agent(args):
     ns.watchdog, ns.work = cfg["watchdog"], cfg["work"]
     ns.cpu_slot = bool(cfg.get("cpu_slot"))
     ns.cpu_lock_command = list(cfg.get("cpu_lock_command") or [])
+    ns.cpu_threads = cfg.get("cpu_threads")  # absent: the solver's own auto
     ns.task_jobs = bool(cfg.get("task_jobs"))  # task jobs: docs/farm.md, "Task jobs" (absent: off)
     ns.task_commands = ",".join(cfg.get("task_commands") or [])
     ns.task_capabilities = ",".join(cfg.get("task_capabilities") or [])
@@ -977,6 +985,7 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
                 watchdog_s=args.watchdog, status_file=agent.status_file(),
                 solver_source=_agent_solver if args.from_agent else None,
                 cpu_slot=args.cpu_slot, cpu_lock_command=args.cpu_lock_command,
+                cpu_threads=getattr(args, "cpu_threads", None),
                 task_jobs=args.task_jobs, task_commands=_names(args.task_commands),
                 task_capabilities=_names(args.task_capabilities), task_wrapper=args.task_wrapper,
                 task_env=getattr(args, "task_env", None),

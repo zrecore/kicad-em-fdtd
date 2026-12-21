@@ -451,14 +451,19 @@ CPU jobs never go to a GPU. The solver's headless `--cpu` path creates no Vulkan
 **Turn the slot on** (off by default) on the worker machine, then restart its agent:
 
 ```
-emfdtd-farm agent configure --cpu-slot [--cpu-lock-command "sh /path/to/with_cpu_lock.sh -l farm_{job}"]
+emfdtd-farm agent configure --cpu-slot [--cpu-lock-command "sh /path/to/with_cpu_lock.sh -c 3 -l farm_{job}"] [--cpu-threads N|auto]
 emfdtd-farm agent restart
 ```
 
 or by hand in `agent.json`: `"cpu_slot": true` and optionally `"cpu_lock_command": [...]` (a list of words, like
 `turn.lock_command`; `{job}` is replaced by the first 12 characters of the job id). `worker` takes the same as
 `--cpu-slot` and `--cpu-lock-command CMD...`. The worker then offers one extra device, uuid `cpu`, named
-`CPU (N cores)`; it is never in `devices.json` and needs no Vulkan call. The CPU solver itself runs on one core.
+`CPU (N cores)`; it is never in `devices.json` and needs no Vulkan call. The CPU solver runs on several threads
+(2026-12-20; bit-identical at any count): by default 75 to 80 % of the machine's processor threads (9 of 12 on a six-core PC with two threads per
+core), or fewer when the CPU
+queue grants fewer (`with_cpu_lock.sh -c 3` lets the job share the queue with others and caps it at 3). `--cpu-threads
+N` (or `"cpu_threads": N` in `agent.json`) passes `--threads N` to every CPU job; `auto` removes it. A solver built
+before 2026-12-20 refuses `--threads`, so set a number only once the pinned solver is newer.
 An agent older than this version refuses an `agent.json` with these keys (unknown setting): update the agent first,
 then add the keys, then restart it.
 
@@ -519,7 +524,7 @@ capacity, only a way to queue farm CPU jobs there; give it `--cpu-lock-command` 
 its turn like any heavy local job. The capacity is another machine's CPU (win-egpu: its MSVC solver, no local CPU
 queue there unless one is set up).
 
-**Limits.** One CPU slot per worker (the CPU solver is single-threaded); no RAM check; a CPU job slows a GPU job on
+**Limits.** One CPU slot per worker (one CPU job at a time, on the threads above); no RAM check; a CPU job slows a GPU job on
 the same machine and skews the GPU's measured speed (the Mac's GPU lost about 18 % with the CPU busy, docs/PLAN.md); the agent window has no control
 for the slot yet (it keeps the settings when it saves); the emfdtd window's Farm tab shows the slot as a device row,
 but its "Solved on" line names a worker's last device row (being changed to use the job's `device`), so a CPU job

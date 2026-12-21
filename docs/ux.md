@@ -33,6 +33,12 @@ Prior art (RFsim, an open-source KiCAD 10 plugin) was read for what it does, and
 - *RFsim:* presets and a margin setting match; putting every setting in one dialog does not match progressive disclosure (nothing is prioritized).
 - **Conflict in current code:** the hard-coded `--fine 0.15` and the 2 to 3 GHz band default in `action_simulate.py` and `emfdtd` are silent. They must become visible, labeled defaults.
 
+**CPU threads (built 2026-12-20; the user approved the setting, its texts to be shown before a commit).** Settings,
+group Run, Advanced: "CPU threads", a list of auto and 1 to this computer's logical processors, personal (saved
+with the view and accessibility preferences, never in a board's file). Under its help a line "In use: 6 of 8
+(auto)" says what runs now, and names `--threads` or `EMFDTD_THREADS` when one of them wins; a screen reader reads
+it. A change applies at once. The run summary has the same text after "CPU threads:".
+
 ### 4. First thing the user sees
 - **Open on a live S11 plot with the field slice beside it**, not on the 3D volume. The user's question is "does it resonate where I want"; S11 answers it, the field explains why. The volume is costly, hard to read cold and not built yet.
 - **Progress:** a solve takes longer than 10 s, so show elapsed time, steps done, estimated remaining time and a stop button in the window (today only the window title changes). The S11 curve filling in as the run proceeds is itself status feedback.

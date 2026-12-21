@@ -19,6 +19,7 @@
 #include "app/selection_store.hpp"
 #include "board/kicad_text.hpp"
 #include "board/netwalk.hpp"
+#include "core/parallel.hpp"
 #include "core/resources.hpp"
 #include "fdtd/impedance.hpp"
 #include "fdtd/sparam.hpp"
@@ -986,7 +987,19 @@ void Ui::startAfterGate() {
   runStart_ = std::chrono::steady_clock::now();
   screen_ = Screen::Running;
   pendingTab_ = "S11 plot";
+  applyThreads();
   worker_ = std::thread([this] { runWorker(); });
+}
+
+// The cpu_threads setting made the process's thread count (when it changes in Settings, and again before a
+// run starts). A --threads flag or EMFDTD_THREADS still wins; the setting only holds values from its own
+// list, so nothing throws here in practice; if it did, the reason is shown and the previous count stays.
+void Ui::applyThreads() {
+  try {
+    core::applyThreadSetting(env_.settings.text("cpu_threads"));
+  } catch (const std::invalid_argument& e) {
+    message_ = e.what(); // the previous count stays
+  }
 }
 
 // ---- the gate on KiCad's checks
@@ -1541,6 +1554,8 @@ void Ui::drawSetting(const std::string& key) {
         for (const std::string& c : choices)
           if (selectable(label(c), c == current)) {
             env_.settings.set(key, c);
+            if (key == "cpu_threads") // at once: a running solve picks it up at its next half step, and the
+              applyThreads();         // count never changes a result
             errors.erase(key);
             dirty_ = true;
             lastEdit_ = now_;
@@ -1555,6 +1570,12 @@ void Ui::drawSetting(const std::string& key) {
     ImGui::TextColored(ImColor(pal.bad), "%s", errors[key].c_str());
   ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
   ImGui::TextWrapped("%s", d.help.c_str());
+  if (key ==
+      "cpu_threads") { // what the next run will use: the setting, unless --threads or EMFDTD_THREADS wins
+    const std::string line = "In use: " + core::threadBudgetText();
+    ImGui::TextWrapped("%s", line.c_str());
+    noteText(line);
+  }
   if (key == "band_min_ghz") {
     const auto& v = env_.settings.currentVariant();
     ImGui::TextWrapped("%s: %s", v.status.c_str(),
@@ -1715,7 +1736,10 @@ void Ui::drawSettings() {
         drawSetting(key);
       if (g == "View") {
         if (button("Reset accessibility settings")) {
-          env_.settings.resetAll(app::Scope::Personal);
+          for (const app::SettingDef& d :
+               env_.settings.defs()) // this group only: CPU threads is personal too
+            if (d.group == "View" && app::isPersonal(d.key))
+              env_.settings.reset(d.key);
           message_ = "Accessibility settings reset: following the system.";
         }
         if (gTree)
@@ -3144,6 +3168,7 @@ void Ui::startSweep() {
   sweepStatus_ = "Running...";
   sweepRunning_ = true;
   backend_ = env_.chooseBackend(env_.settings.text("backend"));
+  applyThreads();
   const auto stamp = app::timestamp();
   const std::vector<std::string> notes = gateNotes();
   const std::string shownText = shownText_;

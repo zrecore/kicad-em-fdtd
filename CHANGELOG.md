@@ -5,6 +5,20 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (the CPU solver uses several cores, 2026-12-20)
+- The CPU solver, the far field and the CPU drawing run on several threads through one shared primitive; the
+  result is the same bit for bit at any thread count (checked against the single-threaded build on S11, the mesh
+  and every field file). By default each uses 75 to 80 % of the computer's processor threads (the nearest whole
+  number; 6 of 8 on the development machine, where a CPU solve is 3.3 times faster at 6 threads than at 1).
+- Setting "CPU threads" (Run, Advanced; auto or 1 to the computer's logical processors), saved for the person,
+  not with the board; flag `--threads N|auto` and environment `EMFDTD_THREADS` (flag over environment over
+  setting). The run summary has a `CPU threads:` line and Settings shows the count in use.
+- Farm: `agent configure --cpu-threads N|auto` sets the thread count of a worker's CPU jobs.
+- `scripts/with_cpu_lock.sh` version 2: `-c CORES` lets jobs share the machine's CPU queue within a core budget;
+  the liveness check no longer depends on the caller's time zone or language; a waiter keeps its place; every
+  grant and cleanup is logged. Older copies of the script still share the queue safely.
+- CI: a ThreadSanitizer job and a check that threads start only through the shared primitive.
+
 ### Changed (accessibility settings follow the person, 2026-12-17)
 - The view and accessibility settings (appearance, reduce motion, high contrast, reduce transparency, spoken
   progress, text size, font, the slice and 3D panels, the field colours and the 3D colour map) are saved for the

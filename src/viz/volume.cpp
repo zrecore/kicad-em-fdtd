@@ -3,7 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <thread>
+
+#include "core/parallel.hpp"
 
 namespace viz {
 namespace {
@@ -269,13 +270,17 @@ std::vector<std::uint8_t> renderVolume(const DisplayVolume& dv, const std::vecto
             std::clamp((spec.lightTheme ? b : toneMap(b, spec.emission)) + (1 - alpha) * bg.b, 0.0, 255.0));
       }
   };
-  const unsigned n = spec.threads > 0 ? static_cast<unsigned>(spec.threads)
-                                      : std::max(1u, std::thread::hardware_concurrency());
-  std::vector<std::thread> pool;
-  for (unsigned t = 0; t < n; ++t)
-    pool.emplace_back(renderRows, spec.height * t / n, spec.height * (t + 1) / n);
-  for (auto& th : pool)
-    th.join();
+  // Rows of 8 claimed through core::parallelFor (spec.threads, or the thread budget when 0): each pixel is
+  // written once by the thread that owns its row, so any thread count gives the same image. Claimed chunks
+  // instead of one equal band per thread: the volume's centre, where the work is, fell into one band, and 3
+  // threads drew slower than 2 (111/64/79 ms at 1/2/3 threads, 1280 x 800; docs/PLAN.md, "CPU and GPU
+  // parallelism").
+  core::parallelFor(
+      static_cast<std::size_t>(spec.height), 8,
+      [&](std::size_t y0, std::size_t y1) {
+        renderRows(static_cast<std::uint32_t>(y0), static_cast<std::uint32_t>(y1));
+      },
+      spec.threads);
   return img;
 }
 

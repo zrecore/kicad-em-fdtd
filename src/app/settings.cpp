@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 #include <sstream>
 
+#include "core/parallel.hpp"
 #include "core/units.hpp"
 #include "sim/simulation.hpp"
 
@@ -643,6 +644,15 @@ void Settings::build() {
       "Antenna", "mm", Tier::Advanced, 0, 1000, {"antenna", "test board", "evaluation board", "ground"});
   choice("backend", "Compute backend", "auto uses the GPU when one is available.", "Run", Tier::Advanced,
          {"gpu", "cpu", "vulkan", "device"});
+  choice("cpu_threads", "CPU threads",
+         "How many processor cores each CPU task may use: the CPU solver, the far field and the CPU drawing. "
+         "auto (default): 75 to 80 % of this computer's processor threads (the nearest whole number), "
+         "leaving the "
+         "rest for other programs. "
+         "More cores make a CPU task faster until the computer's memory speed limits it, and leave less for "
+         "everything else. The number never changes a result. Saved for you on this computer, not with the "
+         "board.",
+         "Run", Tier::Advanced, {"cores", "threads", "processor", "parallel", "speed", "multithreading"});
 }
 
 const SettingDef& Settings::def(const std::string& key) const {
@@ -734,6 +744,8 @@ Value Settings::defaultValue(const std::string& key) const {
   if (key == "volume_resolution")
     return 64.0;
   if (key == "backend")
+    return std::string("auto");
+  if (key == "cpu_threads")
     return std::string("auto");
   if (key == "volume_colour_map")
     return std::string("signed");
@@ -835,6 +847,12 @@ std::vector<std::string> Settings::choices(const std::string& key) const {
   }
   if (key == "backend")
     return {"auto", "gpu", "cpu"};
+  if (key == "cpu_threads") { // auto, or 1 up to this computer's logical processors (src/core/parallel.hpp)
+    std::vector<std::string> ids{"auto"};
+    for (int n = 1; n <= core::cpuCores().logical; ++n)
+      ids.push_back(std::to_string(n));
+    return ids;
+  }
   if (key == "volume_colour_map") {
     std::vector<std::string> ids{"signed"};
     for (const auto& [id, def] : catalog_.colourMaps())
@@ -937,17 +955,25 @@ void Settings::reset(const std::string& key) {
   }
 }
 
+// The thread count is the only machine key: it sets how a run uses this computer, never its numbers.
+bool isMachine(const std::string& key) {
+  return key == "cpu_threads";
+}
+
 bool isPersonal(const std::string& key) {
   static const std::set<std::string> keys{
       "ui_theme",          "reduce_motion",   "high_contrast", "reduce_transparency",
       "text_scale",        "ui_font",         "slice_panel",   "volume_panel",
-      "volume_colour_map", "spoken_progress", "focus_ring",    "differentiate_without_color"};
+      "volume_colour_map", "spoken_progress", "focus_ring",    "differentiate_without_color",
+      "cpu_threads"}; // a machine's cores belong to the person's computer, not to a board
   return keys.count(key) || key.starts_with("colour_");
 }
 
 namespace {
 // Whether a setting is in a file's or a reset's scope.
 bool inScope(const std::string& key, Scope scope) {
+  if (scope == Scope::Machine)
+    return isMachine(key);
   return scope == Scope::All || (scope == Scope::Personal) == isPersonal(key);
 }
 } // namespace
@@ -1010,7 +1036,7 @@ void Settings::fromJson(const std::string& textIn, std::vector<std::string>& pro
     return;
   }
   try {
-    if (j.contains("profile") && scope != Scope::Personal)
+    if (j.contains("profile") && scope != Scope::Personal && scope != Scope::Machine)
       selectProfile(j.at("profile").get<std::string>(), j.value("variant", std::string()));
   } catch (const std::exception& e) {
     problems.push_back(e.what());
@@ -1035,13 +1061,13 @@ void Settings::fromJson(const std::string& textIn, std::vector<std::string>& pro
       problems.push_back(e.what());
     }
   }
-  if (!skipped.empty())
+  if (!skipped.empty() && scope != Scope::Machine) // a headless run takes only the machine keys, on purpose
     problems.push_back(
         scope == Scope::Board
-            ? "not applied from this board's file, because view and accessibility settings are "
+            ? "not applied from this board's file, because view, accessibility and CPU thread settings are "
               "saved for you, not per board: " +
                   skipped
-            : "not applied from the preferences file, which holds only view and accessibility "
+            : "not applied from the preferences file, which holds only view, accessibility and CPU thread "
               "settings: " +
                   skipped);
 }

@@ -187,6 +187,7 @@ class Worker:
         solver_source=None,
         cpu_slot=False,
         cpu_lock_command=(),
+        cpu_threads=None,
         cpu_wait_s=None,
         task_jobs=False,
         task_commands=(),
@@ -267,6 +268,13 @@ class Worker:
         if self.cpu_lock_command and not self.cpu_slot:
             raise ValueError("a CPU lock command needs the CPU slot (cpu_slot)")
         self.cpu_wait_s = self.lock_wait_s if cpu_wait_s is None else float(cpu_wait_s)
+        # Cores each CPU job may use, passed as the solver's --threads; None leaves it to the solver (75 to
+        # 80 % of the processor threads, capped by what a CPU queue such as with_cpu_lock.sh -c grants). A
+        # solver older than --threads (2026-12-20) refuses the flag, so it is only passed when the owner set a
+        # number.
+        if cpu_threads is not None and (isinstance(cpu_threads, bool) or int(cpu_threads) < 1):
+            raise ValueError("cpu_threads must be a whole number of at least 1")
+        self.cpu_threads = int(cpu_threads) if cpu_threads is not None else None
         # Task jobs (docs/farm.md, "Task jobs"): commands from the submitter's tree on the CPU slot. Off
         # unless the owner turns them on; only programs named in task_commands start (bare names, checked here
         # for every job whatever the coordinator offers). task_wrapper (the owner's, never the job's) goes in
@@ -1124,9 +1132,12 @@ class Worker:
     def _wrap(self, job, device, argv):
         """(command, start marker or None) for a solver run on `device`. A GPU run goes behind the GPU's lock
         command (lock mode); a CPU run never does: it goes behind this machine's CPU queue when one is set,
-        through the launcher that prints the marker once the queue lets it start."""
+        through the launcher that prints the marker once the queue lets it start, with --threads when the
+        owner set cpu_threads."""
         if not jobs.is_cpu_device(device):
             return self._gpu_prefix() + argv, None
+        if self.cpu_threads:
+            argv = list(argv) + ["--threads", str(self.cpu_threads)]
         if not self.cpu_lock_command:
             return list(argv), None
         queue = [a.replace("{job}", job[:12]) for a in self.cpu_lock_command]  # replace, not format: braces

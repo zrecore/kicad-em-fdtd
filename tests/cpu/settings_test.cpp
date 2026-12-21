@@ -1187,3 +1187,44 @@ SCENARIO("View and accessibility settings belong to the person, not to the board
     }
   }
 }
+
+SCENARIO(
+    "CPU threads belongs to the person's computer: saved with the preferences, read alone by headless runs",
+    "[threads]") {
+  GIVEN("settings with cpu_threads 2 and a dark theme, saved as the person's preferences") {
+    app::Settings s(catalog());
+    REQUIRE(s.text("cpu_threads") == "auto");
+    REQUIRE(contains(s.choices("cpu_threads"), "auto"));
+    REQUIRE(contains(s.choices("cpu_threads"), "1"));
+    s.set("cpu_threads", std::string("2"));
+    s.set("ui_theme", std::string("dark"));
+    const std::string prefs = s.toJson(app::Scope::Personal);
+    THEN("it is personal and a machine key, and never in a board's file") {
+      REQUIRE(app::isPersonal("cpu_threads"));
+      REQUIRE(app::isMachine("cpu_threads"));
+      REQUIRE_FALSE(app::isMachine("ui_theme"));
+      REQUIRE(s.toJson(app::Scope::Board).find("cpu_threads") == std::string::npos);
+      REQUIRE(prefs.find("cpu_threads") != std::string::npos);
+    }
+    WHEN("a headless run reads the file with the Machine scope") {
+      app::Settings h(catalog());
+      std::vector<std::string> problems;
+      h.fromJson(prefs, problems, app::Scope::Machine);
+      THEN("it takes cpu_threads and nothing else, silently") {
+        REQUIRE(h.text("cpu_threads") == "2");
+        REQUIRE(h.text("ui_theme") != "dark");
+        REQUIRE(problems.empty());
+      }
+    }
+    WHEN("a value beyond this computer's logical processors is read (a file from a bigger machine)") {
+      app::Settings h(catalog());
+      std::vector<std::string> problems;
+      h.fromJson(R"({"format":"kicad-em-fdtd.preferences","version":1,"values":{"cpu_threads":"100000"}})",
+                 problems, app::Scope::Machine);
+      THEN("it is refused with a reason and the count stays auto") {
+        REQUIRE(h.text("cpu_threads") == "auto");
+        REQUIRE(problems.size() == 1);
+      }
+    }
+  }
+}

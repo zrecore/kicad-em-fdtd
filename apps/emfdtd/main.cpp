@@ -50,6 +50,7 @@
 #include "board/refine_suggest.hpp"
 #include "board/snapshot.hpp"
 #include "board/voxelize.hpp"
+#include "core/parallel.hpp"
 #include "core/resources.hpp"
 #include "fdtd_vk/gpu_engine.hpp"
 #include "imgui.h"
@@ -112,6 +113,12 @@ void usage() {
       "EMFDTD_DEVICE)\n"
       "  --list-devices           (first argument) list the Vulkan devices with UUID and driver, then exit\n"
       "  --cpu | --gpu            force a backend (default: setting 'backend', auto = GPU if present)\n"
+      "  --threads N|auto         processor cores each CPU task may use (solver, far field, CPU drawing); "
+      "beats "
+      "env\n"
+      "                           EMFDTD_THREADS, which beats the setting 'cpu_threads' (default auto: 75 to "
+      "80\n"
+      "                           percent of the processor threads); never changes a result\n"
       "  --view                   open a window and animate the field while the solve runs\n"
       "  --frames N               write N animation frames into the run folder\n"
       "  --dry-run                prepare and print the plan and estimate, do not solve\n"
@@ -456,6 +463,7 @@ int main(int argc, char** argv) {
     // variable, not a setting. A named device that cannot be used is an error, never a silent CPU fallback.
     std::string deviceSel = std::getenv("EMFDTD_DEVICE") ? std::getenv("EMFDTD_DEVICE") : "";
     int pruneKeep = -1;
+    std::string threadsFlag; // --threads: this run's thread count (src/core/parallel.hpp)
     for (int i = 2; i < argc; ++i) {
       const std::string a = argv[i];
       auto next = [&]() -> const char* {
@@ -576,6 +584,8 @@ int main(int argc, char** argv) {
         refine.push_back({v[0], v[1], v[2], v[3], v[4]});
       } else if (a == "--device")
         deviceSel = next();
+      else if (a == "--threads")
+        threadsFlag = next();
       else if (a == "--cpu" || a == "--gpu")
         backendFlag = a.substr(2);
       else if (a == "--view")
@@ -703,6 +713,17 @@ int main(int argc, char** argv) {
       for (const auto& p : problems)
         std::printf("preferences file: %s\n", p.c_str());
     }
+    // A run without a preferences file (headless, a screenshot) still takes the machine keys from the
+    // person's own file: they set how the run uses this computer and never its numbers or images.
+    if (prefsFile.empty()) {
+      const fs::path own = app::userConfigDir() / "preferences.json";
+      if (fs::exists(own)) {
+        std::vector<std::string> problems;
+        settings.fromJson(slurp(own), problems, app::Scope::Machine);
+        for (const auto& p : problems)
+          std::printf("preferences file: %s\n", p.c_str());
+      }
+    }
     if (fs::exists(paths.settingsFile)) {
       std::vector<std::string> problems;
       settings.fromJson(slurp(paths.settingsFile), problems, app::Scope::Board);
@@ -723,6 +744,14 @@ int main(int argc, char** argv) {
     }
     if (!backendFlag.empty())
       settings.set("backend", backendFlag);
+    // The thread count for everything this process runs: --threads, then EMFDTD_THREADS, then the setting.
+    try {
+      const char* env = std::getenv("EMFDTD_THREADS");
+      core::setThreadSources(threadsFlag, env ? env : "");
+      core::applyThreadSetting(settings.text("cpu_threads"));
+    } catch (const std::invalid_argument& e) {
+      return fail(2, e.what());
+    }
 
     const std::string snapshotText = slurp(snapshotPath); // the file may hold another board when the run ends
     auto snap = board::parseSnapshot(snapshotText);
@@ -1463,8 +1492,9 @@ int main(int argc, char** argv) {
           << "\nprofile: " << settings.text("profile") << " / " << variant.name << " [" << variant.status
           << "]\nsource of the band: " << variant.source << "\ngrid: " << g.cells(fdtd::X) << " x "
           << g.cells(fdtd::Y) << " x " << g.cells(fdtd::Z) << " cells, smallest cell "
-          << est.smallestCell * 1e3 << " mm\nsolver build: " << app::buildInfoLine() << "\nsteps: " << r.steps
-          << ", dt " << r.dt * 1e12 << " ps, backend " << (gpu ? "GPU" : "CPU") << "\n";
+          << est.smallestCell * 1e3 << " mm\nsolver build: " << app::buildInfoLine()
+          << "\nCPU threads: " << core::threadBudgetText() << "\nsteps: " << r.steps << ", dt " << r.dt * 1e12
+          << " ps, backend " << (gpu ? "GPU" : "CPU") << "\n";
       sum << app::hostMemoryLine(hostPeak) << "\n";
       if (r.resumedFromStep)
         sum << "resumed at step " << r.resumedFromStep

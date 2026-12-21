@@ -14,7 +14,7 @@ namespace {
 const double kEta = std::sqrt(units::kMu0 / units::kEps0);
 }
 
-SCENARIO("The far-field integral of a short current element is the textbook pattern") {
+SCENARIO("The far-field integral of a short current element is the textbook pattern", "[threads]") {
   GIVEN("one electric current element I l = 2 A m along z at the origin, at 1 GHz") {
     NtffPlan plan;
     plan.channels.push_back({Kind::H, Z, 0});

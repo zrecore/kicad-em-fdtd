@@ -61,7 +61,7 @@ struct RenderSpec {
   // Non-empty: colour by |value| through this table (dark to light) instead of the two colours by sign.
   std::vector<Rgb> lut;
   bool skipEmpty = true;
-  int threads = 0; // 0 = hardware concurrency
+  int threads = 0; // 0 = the thread budget (core::threadBudget)
 };
 
 inline constexpr Rgb kBackground{20, 20, 24};
