@@ -121,7 +121,7 @@ jobs:
         shell: pwsh
         run: |
           $env:PATH = "$env:VULKAN_SDK\Bin;$env:PATH"
-          build/win/tests/Release/tests_cpu.exe "~[slow]"
+          build/win/tests/Release/tests_cpu.exe "~[slow]" -d yes # durations: a hang names the test before it
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   plugin:

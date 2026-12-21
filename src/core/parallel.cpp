@@ -200,29 +200,87 @@ namespace {
 // called there runs inline, so a pool never waits for itself.
 thread_local bool tInsideChunks = false;
 
-// A persistent pool owned by one calling thread. Workers sleep on a condition variable between calls. A call
-// publishes its job under the mutex with a new generation number; every chunk is claimed under the same mutex
-// and only for the generation the claimer woke for, so a worker that wakes late can never run a chunk of a
-// finished job (or of the next one) with stale arguments. The caller returns once every chunk has been
-// counted finished. One uncontended lock per chunk costs far less than a chunk (a z plane of the solver). The
-// mutex and condition variable hand-off is the pattern ThreadSanitizer verified clean; std::barrier was
-// reported racy under libc++ (docs/PLAN.md, "CPU and GPU parallelism").
+// The state a pool's workers share with it. It lives in a shared_ptr that every worker holds, so it outlives
+// the Pool object until the last worker has left (see ~Pool).
+struct PoolState {
+  std::mutex mu;
+  std::condition_variable wake, done;
+  // The current job, all guarded by mu.
+  const std::function<void(std::size_t, std::size_t)>* fn = nullptr;
+  std::size_t count = 0, chunk = 1, nChunks = 0, next = 0, finished = 0;
+  std::uint64_t generation = 0;
+  bool stop = false;
+  std::exception_ptr error;
+};
+
+// Claims and runs chunks of job `gen` until none is left (or another job has started); each chunk is claimed
+// and counted finished under the mutex, so a worker that wakes late can never run a chunk of a finished job
+// (or of the next one) with stale arguments. One uncontended lock per chunk costs far less than a chunk (a z
+// plane of the solver).
+void claimChunks(PoolState& st, std::uint64_t gen) {
+  const bool outer = tInsideChunks;
+  tInsideChunks = true;
+  std::unique_lock<std::mutex> lock(st.mu);
+  while (!st.stop && st.generation == gen && st.next < st.nChunks) {
+    const std::size_t c = st.next++;
+    const auto* fn = st.fn;
+    const std::size_t b = c * st.chunk, e = std::min(st.count, (c + 1) * st.chunk);
+    lock.unlock();
+    std::exception_ptr err;
+    try {
+      (*fn)(b, e);
+    } catch (...) {
+      err = std::current_exception();
+    }
+    lock.lock();
+    if (err && !st.error)
+      st.error = err;
+    if (++st.finished == st.nChunks)
+      st.done.notify_one();
+  }
+  lock.unlock();
+  tInsideChunks = outer;
+}
+
+// A worker: sleeps until a new job (or stop), claims its chunks, repeats; holds the state alive while it
+// runs.
+void workerLoop(const std::shared_ptr<PoolState>& st) {
+  std::uint64_t seen = 0;
+  for (;;) {
+    {
+      std::unique_lock<std::mutex> lock(st->mu);
+      st->wake.wait(lock, [&] { return st->stop || st->generation != seen; });
+      if (st->stop)
+        return;
+      seen = st->generation;
+    }
+    claimChunks(*st, seen);
+  }
+}
+
+// A persistent pool owned by one calling thread. Workers sleep on a condition variable between calls; a call
+// publishes its job under the mutex with a new generation number and returns once every chunk has been
+// counted finished. The mutex and condition variable hand-off is the pattern ThreadSanitizer verified clean;
+// std::barrier was reported racy under libc++ (docs/PLAN.md, "CPU and GPU parallelism").
 class Pool {
 public:
   // Starts `threads - 1` workers (the caller is the last thread).
-  explicit Pool(int threads) : threads_(threads) {
+  explicit Pool(int threads) : threads_(threads), st_(std::make_shared<PoolState>()) {
     for (int t = 1; t < threads_; ++t)
-      workers_.emplace_back([this] { workerLoop(); });
+      workers_.emplace_back([st = st_] { workerLoop(st); });
   }
-  // Wakes and joins the workers.
+  // Tells the workers to stop and lets them finish on their own (detached) instead of joining them. The pool
+  // is thread_local, and MSVC runs thread_local destructors under the loader lock, which an exiting thread
+  // also needs: a join there deadlocked the Windows CI (2026-12-20). No chunk can be running here (every call
+  // waits for all its chunks), and each worker keeps the shared state alive until it has returned.
   ~Pool() {
     {
-      std::scoped_lock lock(mu_);
-      stop_ = true;
+      std::scoped_lock lock(st_->mu);
+      st_->stop = true;
     }
-    wake_.notify_all();
+    st_->wake.notify_all();
     for (auto& w : workers_)
-      w.join();
+      w.detach();
   }
   Pool(const Pool&) = delete;
   Pool& operator=(const Pool&) = delete;
@@ -232,79 +290,32 @@ public:
 
   // Runs every chunk across the pool and the caller; rethrows the first exception after all chunks ended.
   void run(std::size_t count, std::size_t chunk, const std::function<void(std::size_t, std::size_t)>& fn) {
+    PoolState& st = *st_;
     std::uint64_t gen;
     {
-      std::scoped_lock lock(mu_);
-      fn_ = &fn;
-      count_ = count;
-      chunk_ = chunk;
-      nChunks_ = (count + chunk - 1) / chunk;
-      next_ = 0;
-      finished_ = 0;
-      error_ = nullptr;
-      gen = ++generation_;
+      std::scoped_lock lock(st.mu);
+      st.fn = &fn;
+      st.count = count;
+      st.chunk = chunk;
+      st.nChunks = (count + chunk - 1) / chunk;
+      st.next = 0;
+      st.finished = 0;
+      st.error = nullptr;
+      gen = ++st.generation;
     }
-    wake_.notify_all();
-    claim(gen);
-    std::unique_lock<std::mutex> lock(mu_);
-    done_.wait(lock, [&] { return finished_ == nChunks_; });
-    fn_ = nullptr;
-    if (error_)
-      std::rethrow_exception(std::exchange(error_, nullptr));
+    st.wake.notify_all();
+    claimChunks(st, gen);
+    std::unique_lock<std::mutex> lock(st.mu);
+    st.done.wait(lock, [&] { return st.finished == st.nChunks; });
+    st.fn = nullptr;
+    if (st.error)
+      std::rethrow_exception(std::exchange(st.error, nullptr));
   }
 
 private:
-  // Sleeps until a new job (or stop), claims its chunks, repeats.
-  void workerLoop() {
-    std::uint64_t seen = 0;
-    for (;;) {
-      {
-        std::unique_lock<std::mutex> lock(mu_);
-        wake_.wait(lock, [&] { return stop_ || generation_ != seen; });
-        if (stop_)
-          return;
-        seen = generation_;
-      }
-      claim(seen);
-    }
-  }
-  // Claims and runs chunks of job `gen` until none is left (or another job has started); each chunk is
-  // claimed and counted finished under the mutex.
-  void claim(std::uint64_t gen) {
-    const bool outer = tInsideChunks;
-    tInsideChunks = true;
-    std::unique_lock<std::mutex> lock(mu_);
-    while (!stop_ && generation_ == gen && next_ < nChunks_) {
-      const std::size_t c = next_++;
-      const auto* fn = fn_;
-      const std::size_t b = c * chunk_, e = std::min(count_, (c + 1) * chunk_);
-      lock.unlock();
-      std::exception_ptr err;
-      try {
-        (*fn)(b, e);
-      } catch (...) {
-        err = std::current_exception();
-      }
-      lock.lock();
-      if (err && !error_)
-        error_ = err;
-      if (++finished_ == nChunks_)
-        done_.notify_one();
-    }
-    lock.unlock();
-    tInsideChunks = outer;
-  }
-
   const int threads_;
+  std::shared_ptr<PoolState> st_;
   std::vector<std::thread> workers_;
-  std::mutex mu_;
-  std::condition_variable wake_, done_;
-  // The current job, all guarded by mu_.
-  const std::function<void(std::size_t, std::size_t)>* fn_ = nullptr;
-  std::size_t count_ = 0, chunk_ = 1, nChunks_ = 0, next_ = 0, finished_ = 0;
-  std::uint64_t generation_ = 0;
-  bool stop_ = false;
-  std::exception_ptr error_;
 };
 
 // The calling thread's pool, rebuilt when it is asked for another thread count.
