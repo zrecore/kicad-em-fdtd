@@ -318,8 +318,11 @@ void parallelFor(std::size_t count, std::size_t chunk,
   const std::size_t nChunks = (count + chunk - 1) / chunk;
   if (threads <= 0)
     threads = threadBudget();
-  threads = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(threads), nChunks));
-  if (threads <= 1 || tInsideChunks) { // serial, or nested inside a parallelFor: inline, in chunk order
+  // The pool is sized by the requested count, never by this call's chunk count: the solver's loops alternate
+  // between nz - 1, nz and nz + 1 planes, and a pool rebuilt to each would join and start threads up to 12
+  // times a step once the count reached nz. With fewer chunks than threads the surplus workers find none.
+  if (threads <= 1 || nChunks <= 1 ||
+      tInsideChunks) { // serial, or nested inside a parallelFor: inline, in chunk order
     const bool outer = tInsideChunks;
     tInsideChunks = true;
     try {

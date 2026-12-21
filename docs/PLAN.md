@@ -1169,9 +1169,9 @@ says).**
   (`EMFDTD_CPU_CORES_GRANTED`). The run summary prints `CPU threads: 6 of 8 (auto)`; Settings shows "In use:" under
   the setting; a change there applies at once (a running solve picks it up at its next half step).
 - The CPU FDTD's twelve field loops (E, H and both CPML passes) run by z plane through `parallelFor`; the far
-  field by elevation row, the CPU renderer by rows of 8 (claimed, so 3 threads no longer draw slower than 2).
+  field by elevation row, the CPU renderer by rows of 8 (claimed chunks, which should remove the 3-slower-than-2 effect of equal bands; not measured again on the product).
 - Bit-identical (MEASURED): `scripts/bit_identical.sh` against the pinned 7e5ebb2 binary (single-threaded) on its
-  three CPU cases: S11, mesh and every field file the same byte for byte at the default 3 threads; the scenario
+  three CPU cases: S11, mesh and every field file the same byte for byte at 3 threads and again at the new default of 6 (far-field files compared separately, identical); the scenario
   "The CPU solver gives the same fields, port voltage and S11 at any thread count" at 1, 2, 9 and the default.
 - Enforced: `scripts/thread_lint.py` (in `check.sh` and CI) refuses a thread started anywhere but
   `src/core/parallel.cpp` and an allowlist of the long-lived threads that are not numerical (the window's solve,
@@ -1186,6 +1186,22 @@ says).**
   a memory-bound neighbor lost 30 % against 31 %, the GPU solve 21 % against 17 %), `gpu_duty` (no use found) and
   `gpu_submit_ms` (one run per configuration; the 25 ms submits' 99th-percentile frame of 16.1 ms is still inside
   a 60 Hz frame; revisited after a median of five).
+- Pool sizing: the pool keeps the requested size when a call has fewer chunks than threads (the surplus workers
+  find none); rebuilding it to each call's chunk count would have joined and restarted threads up to 12 times a
+  step on a machine whose thread count reaches the solver's plane count (found by the advisor's review; scenario
+  "Calls with fewer chunks than threads keep the same pool").
+- Shared budget (the user left it to the advisor and research, 2026-12-20): one total for the process, split by
+  role, is the decision, to be measured before it is built. With the CPU drawing on during a CPU solve (the
+  no-GPU fallback), today each takes the full count: 6 + 6 threads on 8 here. Plan: the drawing gets r threads
+  (1 up to a budget of 4, else 2; it adapts its resolution to hold about 20 ms a frame, the solve cannot adapt)
+  and the solver the rest; otherwise each gets the full budget; not first come, first served, since the drawing
+  runs every frame and would starve the solve. Measure 6 + 6 against 4 + 2 and 5 + 1 (solve Mcells/s, frame time
+  at the 95th percentile) first. Rationale, not read in full: independent thread pools in one process oversubscribe
+  the cores (Intel's oneTBB guide, "Mixing with other threading packages", documentation; read through a search
+  summary), and the Lithe paper (H. Pan, B. Hindman, K. Asanović, "Composing parallel software efficiently with
+  Lithe", PLDI 2010, DOI 10.1145/1806596.1806639, Crossref checked; abstract only) shows parallel libraries that
+  share cores without coordinating slow each other down, and fixes it with one shared set of hardware threads.
+  The help text says "each CPU task may use"; it changes with the split and goes to the user first.
 - Not built yet: Clang `-Wthread-safety` annotations on the long-lived threads' shared state (layer 1's last
   item). Probed (2026-12-20, `out/parallel-20261220/tsa-probe`): with this Mac's libc++, Apple clang and
   Homebrew clang already treat `std::mutex` and `std::lock_guard` as capabilities, so a member marked

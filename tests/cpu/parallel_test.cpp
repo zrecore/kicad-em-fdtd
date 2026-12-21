@@ -68,6 +68,29 @@ SCENARIO("parallelFor runs every index exactly once, in chunks that do not depen
       }
 }
 
+SCENARIO("Calls with fewer chunks than threads keep the same pool instead of rebuilding it", "[threads]") {
+  GIVEN("2000 calls at 6 threads alternating 5, 6 and 7 chunks (as the solver's nz - 1, nz, nz + 1 planes)") {
+    std::vector<int> hits(7, 0);
+    std::mutex mu; // guards `ids`: the test's own bookkeeping
+    std::set<std::thread::id> ids;
+    for (int rep = 0; rep < 2000; ++rep)
+      core::parallelFor(
+          static_cast<std::size_t>(5 + rep % 3), 1,
+          [&](std::size_t b, std::size_t) {
+            ++hits[b];
+            std::lock_guard<std::mutex> lock(mu);
+            ids.insert(std::this_thread::get_id());
+          },
+          6);
+    THEN("every chunk ran each time it was asked for, on at most the caller and 5 workers") {
+      REQUIRE(hits[0] == 2000);
+      REQUIRE(hits[5] == 1333);
+      REQUIRE(hits[6] == 666);
+      REQUIRE(ids.size() <= 6); // a pool rebuilt per call would show new thread ids
+    }
+  }
+}
+
 SCENARIO("A sum kept per chunk and combined in chunk order is the same at any thread count", "[threads]") {
   GIVEN("100003 values whose float sum depends on the order of addition") {
     std::vector<float> v(100003);
