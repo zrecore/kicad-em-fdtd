@@ -1,8 +1,9 @@
 // Clang's thread-safety analysis (-Wthread-safety): members marked FDTD_GUARDED_BY(mu) may be read or written
 // only while `mu` is held, and the compiler checks every access (docs/PLAN.md, "CPU and GPU parallelism",
 // layer 1). The attributes are on only with Clang and libc++, whose std::mutex and std::lock_guard carry the
-// capability attributes the analysis needs (probed 2026-12-20 with Apple and Homebrew clang); elsewhere (GCC,
-// MSVC, libstdc++) the macros are empty, and the macOS CI build is where the check runs.
+// capability attributes the analysis needs (libc++ 22 and 23 always; older ones, such as the macOS 15 SDK's,
+// only with _LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS, which CMakeLists.txt defines for Clang); elsewhere
+// (GCC, MSVC, libstdc++) the macros are empty, and the macOS CI build is where the check runs.
 #pragma once
 
 #if defined(__clang__) && defined(_LIBCPP_VERSION)

@@ -35,9 +35,11 @@ else()
     # Vulkan create-info structs are initialised as {sType}; the other fields are intentionally zero.
     -Wno-missing-field-initializers)
   # Clang checks lock use on members marked FDTD_GUARDED_BY (src/core/thread_annotations.hpp); GCC has no such
-  # analysis and would refuse the flag.
+  # analysis and would refuse the flag. libc++ older than about 21 (the macOS 15 SDK on CI) marks std::mutex
+  # as a capability only with _LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS; newer ones always do, and accept it.
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     target_compile_options(fdtd_options INTERFACE -Wthread-safety)
+    target_compile_definitions(fdtd_options INTERFACE _LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS)
   endif()
   if(FDTD_WARNINGS_AS_ERRORS)
     target_compile_options(fdtd_options INTERFACE -Werror)
