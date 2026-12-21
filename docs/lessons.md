@@ -373,3 +373,17 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     measuring. *Enforced:* yes, for the cause. glslc writes a depfile (`-MD -MF`, `DEPFILE` in `Spirv.cmake`), so
     an include edit now recompiles every shader that uses it; checked on a fresh build (8 compiles), an unchanged
     rebuild (0) and a touch of the shared header (6), with every `.spv` byte-identical to the old build (42d17e6).
+
+51. **The machine's CPU lock let a later job go first, and its liveness check could break mutual exclusion
+    (2026-12-20).** A job queued after another got the slot first, and the lock kept no record of why. Reproducing
+    it in a private lock folder found two faults. The dead-owner check compared the text of `ps -o lstart=`, which
+    depends on the caller's time zone and language, so one caller with another `TZ` or `LC_ALL` would take every
+    live job for dead and delete its ticket or its slot. And a waiter whose ticket was deleted, or that had already
+    passed the queue check and was waiting for the slot, could be overtaken by a younger job. The second fault was
+    only found when the new self-test case failed against the fix's first draft. *Rule:* a shared lock compares
+    process identity in a canonical form (`LC_ALL=C TZ=UTC`), counts an unreadable owner as alive (waiting a
+    second is harmless; taking a live holder's lock is not), and logs every grant and cleanup. A shell script that
+    other processes are running is replaced by writing a new file and renaming it over the old one, never edited
+    in place (`sh` reads a script as it runs). *Enforced:* `scripts/with_cpu_lock_selftest.sh` (in `check.sh`) has
+    a case for another time zone and language, a removed ticket, and the old and new scripts sharing one queue in
+    both orders (`tests/data/with_cpu_lock_v1.sh`); the atomic replacement is in CLAUDE.md, not a check.
