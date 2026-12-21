@@ -250,6 +250,50 @@ SCENARIO("The automatic thread count is the whole number closest to 75 to 80 % o
   }
 }
 
+SCENARIO(
+    "A CPU solve beside the CPU drawing shares one budget: the drawing takes 1 or 2, the solver the rest",
+    "[threads]") {
+  THEN("the drawing's share is 2 from a budget of 5 up, 1 below, none at a budget of 1") {
+    REQUIRE(core::drawingShare(6) == 2);
+    REQUIRE(core::drawingShare(5) == 2);
+    REQUIRE(core::drawingShare(4) == 1);
+    REQUIRE(core::drawingShare(2) == 1);
+    REQUIRE(core::drawingShare(1) == 0);
+  }
+  GIVEN("a thread limit of 2 set on one thread") {
+    std::set<std::thread::id> limited, other;
+    std::mutex mu; // guards the two sets: the test's own bookkeeping
+    {
+      core::ScopedThreadLimit limit(2);
+      core::parallelFor(64, 1, [&](std::size_t, std::size_t) {
+        std::lock_guard<std::mutex> lock(mu);
+        limited.insert(std::this_thread::get_id());
+      });
+      std::thread t([&] { // test code: another thread is not limited
+        core::parallelFor(
+            64, 1,
+            [&](std::size_t, std::size_t) {
+              std::lock_guard<std::mutex> lock(mu);
+              other.insert(std::this_thread::get_id());
+            },
+            4);
+      });
+      t.join();
+    }
+    THEN("the summary text on a limited thread names its share and the drawing's") {
+      KeepChoice keep;
+      core::setThreadChoice({6, "auto", true});
+      core::ScopedThreadLimit limit(4);
+      REQUIRE(core::threadBudgetText() ==
+              "4 of " + std::to_string(core::cpuCores().logical) + " (auto; the CPU drawing has 2)");
+    }
+    THEN("calls at the budget on that thread use at most 2 threads, and other threads are not affected") {
+      REQUIRE(limited.size() <= 2);
+      REQUIRE(other.size() <= 4);
+    }
+  }
+}
+
 SCENARIO("The thread count comes from the flag, then EMFDTD_THREADS, then the setting, then auto",
          "[threads]") {
   THEN("the first source that is set wins, and auto anywhere means the automatic count") {

@@ -644,15 +644,16 @@ void Settings::build() {
       "Antenna", "mm", Tier::Advanced, 0, 1000, {"antenna", "test board", "evaluation board", "ground"});
   choice("backend", "Compute backend", "auto uses the GPU when one is available.", "Run", Tier::Advanced,
          {"gpu", "cpu", "vulkan", "device"});
-  choice("cpu_threads", "CPU threads",
-         "How many processor cores each CPU task may use: the CPU solver, the far field and the CPU drawing. "
-         "auto (default): 75 to 80 % of this computer's processor threads (the nearest whole number), "
-         "leaving the "
-         "rest for other programs. "
-         "More cores make a CPU task faster until the computer's memory speed limits it, and leave less for "
-         "everything else. The number never changes a result. Saved for you on this computer, not with the "
-         "board.",
-         "Run", Tier::Advanced, {"cores", "threads", "processor", "parallel", "speed", "multithreading"});
+  choice(
+      "cpu_threads", "CPU threads",
+      "How many processor cores the CPU solver, the far field and the CPU drawing may use. auto (default): "
+      "75 "
+      "to 80 % of this computer's processor threads (the nearest whole number), leaving the rest for other "
+      "programs. While a CPU solve runs beside the CPU drawing, the two share this number: the drawing takes "
+      "2 (1 when the number is 4 or less) and lowers its resolution to keep up. More cores make a CPU task "
+      "faster until the computer's memory speed limits it, and leave less for everything else. The number "
+      "never changes a result. Saved for you on this computer, not with the board.",
+      "Run", Tier::Advanced, {"cores", "threads", "processor", "parallel", "speed", "multithreading"});
 }
 
 const SettingDef& Settings::def(const std::string& key) const {

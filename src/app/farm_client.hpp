@@ -13,6 +13,7 @@
 
 #include "board/parts.hpp"
 #include "board/voxelize.hpp"
+#include "core/thread_annotations.hpp"
 
 namespace farm {
 
@@ -193,19 +194,23 @@ private:
   void loop();
   void pollOnce();
   void pumpInvite();
+  void waitForWake(); // up to 1.5 s, or until touch() sets wake_ or the client quits
 
   mutable std::mutex mu_;
   std::condition_variable cv_;
   std::thread thread_;
   std::atomic<bool> quit_{false};
   std::atomic<double> touched_{0};
-  bool wake_ = false; // set under mu_ by touch(): the polling thread wakes at once
+  bool wake_ FDTD_GUARDED_BY(mu_) = false; // set by touch(): the polling thread wakes at once
   std::atomic<bool> agentChecksOpen_{false}, agentLogOpen_{false};
-  Snapshot snap_;
-  Action action_;
-  Invite invite_;
-  std::unique_ptr<Child> inviteChild_;
-  std::string inviteBuffer_;
+  Snapshot snap_ FDTD_GUARDED_BY(mu_);
+  Action action_ FDTD_GUARDED_BY(mu_);
+  Invite invite_ FDTD_GUARDED_BY(mu_);
+  // Shared, not unique: pumpInvite reads from the child with the lock released, and stopInvite on the UI
+  // thread must not destroy it under that read (a use-after-free found 2026-12-20 while adding the lock
+  // annotations).
+  std::shared_ptr<Child> inviteChild_ FDTD_GUARDED_BY(mu_);
+  std::string inviteBuffer_ FDTD_GUARDED_BY(mu_);
   std::vector<std::thread> actions_;
 };
 

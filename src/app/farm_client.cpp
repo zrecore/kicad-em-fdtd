@@ -717,10 +717,19 @@ void Client::loop() {
     if (nowSeconds() - touched_ < 4.0)
       pollOnce();
     pumpInvite();
-    std::unique_lock<std::mutex> lock(mu_);
-    cv_.wait_for(lock, std::chrono::milliseconds(1500), [this] { return quit_.load() || wake_; });
-    wake_ = false;
+    waitForWake();
   }
+}
+
+// The condition variable needs a std::unique_lock, which this libc++ does not annotate for Clang's analysis,
+// so the analysis is off for these three lines only: wake_ is read and written here with mu_ held.
+void Client::waitForWake() FDTD_NO_THREAD_SAFETY_ANALYSIS {
+  std::unique_lock<std::mutex> lock(mu_);
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+  while (!quit_.load() && !wake_) // a loop, not a predicate lambda: the analysis checks a lambda on its own
+    if (cv_.wait_until(lock, until) == std::cv_status::timeout)
+      break;
+  wake_ = false;
 }
 
 void Client::pollOnce() {
@@ -859,7 +868,7 @@ void Client::startInvite(const std::string& name, const std::string& role, const
 }
 
 void Client::stopInvite() {
-  std::unique_ptr<Child> child;
+  std::shared_ptr<Child> child;
   {
     std::lock_guard<std::mutex> lock(mu_);
     child = std::move(inviteChild_);
@@ -869,15 +878,17 @@ void Client::stopInvite() {
 }
 
 void Client::pumpInvite() {
-  std::unique_lock<std::mutex> lock(mu_);
-  if (!inviteChild_)
+  std::shared_ptr<Child> held; // keeps the child alive through the read below, even if stopInvite runs
+  {
+    std::scoped_lock lock(mu_);
+    held = inviteChild_;
+  }
+  if (!held)
     return;
   std::string chunk;
-  Child* c = inviteChild_.get();
-  lock.unlock();
-  const bool alive = c->read(chunk, 20);
-  lock.lock();
-  if (!inviteChild_)
+  const bool alive = held->read(chunk, 20); // up to 20 ms, without the lock
+  std::scoped_lock lock(mu_);
+  if (inviteChild_ != held) // stopped, or another invite started meanwhile: what was read is not its output
     return;
   inviteBuffer_ += chunk;
   std::size_t nl;

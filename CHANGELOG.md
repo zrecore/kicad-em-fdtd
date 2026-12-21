@@ -14,6 +14,12 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   not with the board; flag `--threads N|auto` and environment `EMFDTD_THREADS` (flag over environment over
   setting). The run summary has a `CPU threads:` line and Settings shows the count in use.
 - Farm: `agent configure --cpu-threads N|auto` sets the thread count of a worker's CPU jobs.
+- A CPU solve and the window's CPU drawing share one thread budget (the drawing takes 2, the solver the rest),
+  so they no longer oversubscribe the cores: the solve ran 38 % slower beside the drawing, now 24 %.
+
+### Fixed (found by Clang's thread-safety analysis, 2026-12-20)
+- The farm client could read from the invite tool's process while the window was stopping and destroying it.
+- The window read a run's result every frame without its lock while the solve thread replaced it at the end.
 - `scripts/with_cpu_lock.sh` version 2: `-c CORES` lets jobs share the machine's CPU queue within a core budget;
   the liveness check no longer depends on the caller's time zone or language; a waiter keeps its place; every
   grant and cleanup is logged. Older copies of the script still share the queue safely.

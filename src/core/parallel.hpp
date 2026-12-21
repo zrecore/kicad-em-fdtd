@@ -66,13 +66,37 @@ void setThreadSources(const std::string& flag, const std::string& env);
 // Resolves the kept flag and environment, then `setting`, then auto (capped by EMFDTD_CPU_CORES_GRANTED),
 // makes the result the process's choice and returns it. Throws std::invalid_argument as resolveThreads does.
 ThreadChoice applyThreadSetting(const std::string& setting);
-// "6 of 8 (auto)": the budget, the logical processors, and where the count came from.
+// "6 of 8 (auto)": the budget, the logical processors, and where the count came from; on a thread under a
+// ScopedThreadLimit, that thread's share: "4 of 8 (auto; the CPU drawing has 2)".
 std::string threadBudgetText();
 
+// The CPU drawing's share of the budget while a CPU solve runs beside it in the same process (the solver
+// takes the rest): 2 from a budget of 5 up, 1 below that, 0 (no split) at a budget of 1. Measured 2026-12-20
+// on the patch (docs/PLAN.md, "CPU and GPU parallelism"): with 6 threads each the 8 cores were oversubscribed
+// and the solve lost 38 %; 4 + 2 lost 24 % and the drawing, which lowers its resolution to keep its frame
+// time, took about 63 ms a frame at full resolution instead of 35.
+int drawingShare(int budget);
+
+// While alive, parallelFor calls on the creating thread that ask for the budget (threads 0) use at most
+// `threads` instead (0 = no limit). For a CPU solve that shares the budget with the CPU drawing. Not
+// copyable.
+class ScopedThreadLimit {
+public:
+  // Sets this thread's limit to `threads` (0 = none), keeping the one it replaces.
+  explicit ScopedThreadLimit(int threads);
+  // Puts the replaced limit back.
+  ~ScopedThreadLimit();
+  ScopedThreadLimit(const ScopedThreadLimit&) = delete;
+  ScopedThreadLimit& operator=(const ScopedThreadLimit&) = delete;
+
+private:
+  int saved_;
+};
+
 // Runs fn(begin, end) for every chunk [c * chunk, min(count, (c + 1) * chunk)) of [0, count) on up to
-// `threads` threads (0 = threadBudget()), and returns when all chunks are done. chunk 0 is taken as 1. The
-// first exception a chunk throws is rethrown here after the other chunks have finished. See the rules at the
-// top of this file.
+// `threads` threads (0 = threadBudget(), or less under this thread's ScopedThreadLimit), and returns when all
+// chunks are done. chunk 0 is taken as 1. The first exception a chunk throws is rethrown here after the other
+// chunks have finished. See the rules at the top of this file.
 void parallelFor(std::size_t count, std::size_t chunk,
                  const std::function<void(std::size_t, std::size_t)>& fn, int threads = 0);
 

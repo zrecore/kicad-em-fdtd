@@ -37,7 +37,9 @@ Prior art (RFsim, an open-source KiCAD 10 plugin) was read for what it does, and
 group Run, Advanced: "CPU threads", a list of auto and 1 to this computer's logical processors, personal (saved
 with the view and accessibility preferences, never in a board's file). Under its help a line "In use: 6 of 8
 (auto)" says what runs now, and names `--threads` or `EMFDTD_THREADS` when one of them wins; a screen reader reads
-it. A change applies at once. The run summary has the same text after "CPU threads:".
+it. A change applies at once. The run summary has the same text after "CPU threads:". While a CPU solve runs and
+the window draws on the CPU, the two share the count: the drawing takes 2 (1 at a count of 4 or less) and lowers
+its resolution to keep up; the solve takes the rest (measured: docs/PLAN.md).
 
 ### 4. First thing the user sees
 - **Open on a live S11 plot with the field slice beside it**, not on the 3D volume. The user's question is "does it resonate where I want"; S11 answers it, the field explains why. The volume is costly, hard to read cold and not built yet.

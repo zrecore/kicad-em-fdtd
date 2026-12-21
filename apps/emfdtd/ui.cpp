@@ -276,6 +276,13 @@ void note(viz::access::Role role, std::string name, std::string value = {}, std:
   gTree->add(std::move(n));
 }
 
+// Clears a flag when the scope ends, however it ends (a solve thread's "CPU solve running" mark).
+struct ClearOnExit {
+  std::atomic<bool>& flag;
+  // Clears the flag.
+  ~ClearOnExit() { flag = false; }
+};
+
 // Text that is not a control (a status line, a result): read in order, no id of its own.
 void noteText(std::string text, viz::access::Role role = viz::access::Role::Label) {
   if (!gTree || text.empty())
@@ -980,20 +987,30 @@ void Ui::startAfterGate() {
   finished_ = false;
   steps_ = 0;
   progress_ = 0;
-  runWarning_.clear();
-  liveS11_ = {};
-  runError_.clear();
+  {
+    std::scoped_lock lock(mu_); // no run thread yet; the lock lets the analysis see it
+    runWarning_.clear();
+    liveS11_ = {};
+    runError_.clear();
+  }
   jumped_ = false;
   runStart_ = std::chrono::steady_clock::now();
   screen_ = Screen::Running;
   pendingTab_ = "S11 plot";
   applyThreads();
+  planCpuSplit();
   worker_ = std::thread([this] { runWorker(); });
 }
 
 // The cpu_threads setting made the process's thread count (when it changes in Settings, and again before a
 // run starts). A --threads flag or EMFDTD_THREADS still wins; the setting only holds values from its own
 // list, so nothing throws here in practice; if it did, the reason is shown and the previous count stays.
+void Ui::planCpuSplit() {
+  const int budget = core::threadBudget();
+  const int share = !backend_.gpu && !renderCtx_ ? core::drawingShare(budget) : 0;
+  solverLimit_ = share > 0 ? budget - share : 0;
+}
+
 void Ui::applyThreads() {
   try {
     core::applyThreadSetting(env_.settings.text("cpu_threads"));
@@ -1149,6 +1166,9 @@ void Ui::drawGateWait() {
 }
 
 void Ui::runWorker() {
+  const core::ScopedThreadLimit limit(solverLimit_); // the split planned before this thread started
+  cpuSolveRunning_ = solverLimit_ > 0;
+  const ClearOnExit running{cpuSolveRunning_};
   try {
     sim::RunOptions opt = prepared_->options;
     const fdtd::Grid& g = prepared_->model.grid;
@@ -1231,13 +1251,13 @@ void Ui::runWorker() {
       std::lock_guard<std::mutex> lock(mu_);
       liveS11_ = r.s;
       runWarning_ = app::limitWarning(r);
-      result_ = std::move(r);
+      result_ = r; // a copy: this thread goes on with its own `r`, the screens read result_ under the lock
     }
     if (pinAfterRun_) {
       std::lock_guard<std::mutex> lock(mu_);
       pinnedS11_ = liveS11_;
     }
-    app::writeResults(runDir_, shownText_, snapshot_, env_.settings, *prepared_, estimate_, result_,
+    app::writeResults(runDir_, shownText_, snapshot_, env_.settings, *prepared_, estimate_, r,
                       backend_.details.empty() ? backend_.name : backend_.name + "; " + backend_.details);
     { // the manifest, and the field data unless the user turned that off (a stopped run is incomplete)
       app::RunManifest m;
@@ -1245,13 +1265,13 @@ void Ui::runWorker() {
       m.board = snapshot_.boardName;
       m.profile = env_.settings.text("profile");
       m.backend = backend_.name;
-      m.steps = result_.steps;
+      m.steps = r.steps;
       m.wallSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart_).count();
-      for (std::size_t i = 0; i < result_.s.s11.size(); ++i) {
-        const double db = 20 * std::log10(std::max(std::abs(result_.s.s11[i]), 1e-6));
+      for (std::size_t i = 0; i < r.s.s11.size(); ++i) {
+        const double db = 20 * std::log10(std::max(std::abs(r.s.s11[i]), 1e-6));
         if (i == 0 || db < m.bestDb) {
           m.bestDb = db;
-          m.bestHz = result_.s.frequenciesHz[i];
+          m.bestHz = r.s.frequenciesHz[i];
         }
       }
       if (env_.settings.text("save_fields") == "on" && !stop_) {
@@ -1339,18 +1359,21 @@ bool Ui::openRun(const fs::path& dir) {
     rec_.ntffAcc.reset(); // the far-field figures were computed at the end of the run and are kept as results
     if (rec_.farResults.empty())
       rec_.ntffNote = "The run kept no far field (the board fills the space inside the absorbing layer).";
-    result_ = {};
-    result_.s = s11;
-    runWarning_ = app::savedWarning(dir);
-    liveS11_ = s11;
     app::RunManifest info;
     for (const auto& m : app::scanRuns(dir.parent_path()))
       if (m.dir == dir)
         info = m;
-    result_.steps = info.steps;
+    {
+      std::scoped_lock lock(mu_); // no run thread now; the lock lets the analysis see it
+      result_ = {};
+      result_.s = s11;
+      result_.steps = info.steps;
+      runWarning_ = app::savedWarning(dir);
+      liveS11_ = s11;
+      runError_.clear();
+    }
     runSeconds_ = info.wallSeconds;
     runDir_ = dir;
-    runError_.clear();
     jumped_ = false;
     freq_ = rec_.phasors->frequencies() / 2;
     ++phasorVersion_;
@@ -3169,10 +3192,14 @@ void Ui::startSweep() {
   sweepRunning_ = true;
   backend_ = env_.chooseBackend(env_.settings.text("backend"));
   applyThreads();
+  planCpuSplit();
   const auto stamp = app::timestamp();
   const std::vector<std::string> notes = gateNotes();
   const std::string shownText = shownText_;
   sweepWorker_ = std::thread([this, spec, stamp, notes, shownText] {
+    const core::ScopedThreadLimit limit(solverLimit_); // the split planned before this thread started
+    cpuSolveRunning_ = solverLimit_ > 0;
+    const ClearOnExit running{cpuSolveRunning_};
     try {
       const board::Snapshot snap = snapshot_;
       const board::Selection selection = env_.selection;
@@ -3743,14 +3770,17 @@ bool Ui::openFarmResult(const fs::path& dir) {
     }
     if (worker_.joinable())
       worker_.join();
-    result_ = {};
-    result_.s = s11;
-    runWarning_ = app::savedWarning(dir);
-    liveS11_ = s11;
+    {
+      std::scoped_lock lock(mu_); // the run thread was joined above; the lock lets the analysis see it
+      result_ = {};
+      result_.s = s11;
+      runWarning_ = app::savedWarning(dir);
+      liveS11_ = s11;
+      runError_.clear();
+    }
     gateGo_ = nullptr; // what waited would start behind the results shown now
     runDir_ = dir;
     runSeconds_ = 0;
-    runError_.clear();
     finished_ = true;
     farmResult_ = true;
     screen_ = Screen::Done;
@@ -5131,9 +5161,15 @@ void Ui::drawStatusBar() {
     ImGui::TextUnformatted(eta);
     noteText(eta);
   } else {
-    if (!runError_.empty()) {
-      ImGui::TextColored(ImColor(pal.bad), "The run failed: %s", runError_.c_str());
-      noteStatus("The run failed: " + runError_, "run status", true);
+    std::string runError, runWarning; // copies: the run thread writes them under the lock
+    {
+      std::scoped_lock lock(mu_);
+      runError = runError_;
+      runWarning = runWarning_;
+    }
+    if (!runError.empty()) {
+      ImGui::TextColored(ImColor(pal.bad), "The run failed: %s", runError.c_str());
+      noteStatus("The run failed: " + runError, "run status", true);
     } else {
       if (farmResult_) {
         ImGui::TextColored(ImColor(pal.good), "Fetched from the farm.");
@@ -5143,8 +5179,8 @@ void Ui::drawStatusBar() {
         noteStatus("Finished in " + fmtTime(runSeconds_) + ". Results are in " + runDir_.string(),
                    "run status");
       }
-      if (!runWarning_.empty())
-        coloured(ImColor(pal.warn), runWarning_);
+      if (!runWarning.empty())
+        coloured(ImColor(pal.warn), runWarning);
       coloured(ImColor(pal.accent), "Results: " + runDir_.string());
     }
     if (button("Open results folder"))
@@ -5183,7 +5219,10 @@ void Ui::startFeedSolve(const board::FeedReport& report, const std::string& key)
     feedWorker_.join(); // the previous one has finished (feedSolveRunning_ is false)
   feedSolveKey_ = key;
   feedSolveRunning_ = true;
-  feedSolve_ = {};
+  {
+    std::scoped_lock lock(feedMutex_); // no other thread runs now (joined above); the lock says so
+    feedSolve_ = {};
+  }
   feedWorker_ = std::thread([this, report] {
     board::FeedSolve result = board::solveFeed(report);
     std::lock_guard<std::mutex> lock(feedMutex_);
@@ -5298,16 +5337,23 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
   if (screen_ != Screen::Preview && rec_.phasors && !paused_)
     phase_ += 2 * 3.14159265358979 * animCyclesPerSecond_ * std::max(0.0, now - lastFrame_);
   lastFrame_ = now;
-  if (screen_ != Screen::Preview && !jumped_ && !result_.s.s11.empty() &&
-      rec_.phasors) { // jump to the best match
+  // Jump to the best match once a result exists. The run thread replaces result_ under the lock at the end of
+  // a run, so the check reads it under the lock too (it read it bare until 2026-12-20: a data race, found by
+  // the lock annotations).
+  fdtd::SParam1 shown;
+  if (screen_ != Screen::Preview && !jumped_) {
+    std::scoped_lock lock(mu_);
+    shown = result_.s;
+  }
+  if (!shown.s11.empty() && rec_.phasors) {
     jumped_ = true;
     std::size_t best = 0;
-    for (std::size_t i = 1; i < result_.s.s11.size(); ++i)
-      if (std::abs(result_.s.s11[i]) < std::abs(result_.s.s11[best]))
+    for (std::size_t i = 1; i < shown.s11.size(); ++i)
+      if (std::abs(shown.s11[i]) < std::abs(shown.s11[best]))
         best = i;
     for (std::size_t i = 0; i < rec_.phasors->frequencies(); ++i)
-      if (std::abs(rec_.phasors->frequencyHz(i) - result_.s.frequenciesHz[best]) <
-          std::abs(rec_.phasors->frequencyHz(freq_) - result_.s.frequenciesHz[best]))
+      if (std::abs(rec_.phasors->frequencyHz(i) - shown.frequenciesHz[best]) <
+          std::abs(rec_.phasors->frequencyHz(freq_) - shown.frequenciesHz[best]))
         freq_ = i;
   }
 
@@ -5646,6 +5692,8 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
           else
             volField_ = volMag_; // the magnitude of the phasor: no sign, no phase
         }
+        // beside a CPU solve the drawing takes its share of the budget and adapts its resolution to it
+        rs.threads = cpuSolveRunning_.load() ? core::drawingShare(core::threadBudget()) : 0;
         volImg_ = viz::renderVolume(rec_.dv, volField_, cam_, rs);
       }
       volImgW_ = rs.width;

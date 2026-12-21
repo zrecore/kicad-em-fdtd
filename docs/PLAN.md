@@ -1190,25 +1190,31 @@ says).**
   find none); rebuilding it to each call's chunk count would have joined and restarted threads up to 12 times a
   step on a machine whose thread count reaches the solver's plane count (found by the advisor's review; scenario
   "Calls with fewer chunks than threads keep the same pool").
-- Shared budget (the user left it to the advisor and research, 2026-12-20): one total for the process, split by
-  role, is the decision, to be measured before it is built. With the CPU drawing on during a CPU solve (the
-  no-GPU fallback), today each takes the full count: 6 + 6 threads on 8 here. Plan: the drawing gets r threads
-  (1 up to a budget of 4, else 2; it adapts its resolution to hold about 20 ms a frame, the solve cannot adapt)
-  and the solver the rest; otherwise each gets the full budget; not first come, first served, since the drawing
-  runs every frame and would starve the solve. Measure 6 + 6 against 4 + 2 and 5 + 1 (solve Mcells/s, frame time
-  at the 95th percentile) first. Rationale, not read in full: independent thread pools in one process oversubscribe
-  the cores (Intel's oneTBB guide, "Mixing with other threading packages", documentation; read through a search
-  summary), and the Lithe paper (H. Pan, B. Hindman, K. Asanović, "Composing parallel software efficiently with
-  Lithe", PLDI 2010, DOI 10.1145/1806596.1806639, Crossref checked; abstract only) shows parallel libraries that
-  share cores without coordinating slow each other down, and fixes it with one shared set of hardware threads.
-  The help text says "each CPU task may use"; it changes with the split and goes to the user first.
-- Not built yet: Clang `-Wthread-safety` annotations on the long-lived threads' shared state (layer 1's last
-  item). Probed (2026-12-20, `out/parallel-20261220/tsa-probe`): with this Mac's libc++, Apple clang and
-  Homebrew clang already treat `std::mutex` and `std::lock_guard` as capabilities, so a member marked
-  `guarded_by(mu)` written without the lock warns and the locked write does not; no wrapper is needed here. GCC
-  has no such analysis and MSVC none either, so the attributes go behind macros that are empty there, and the
-  check runs in the macOS CI build. Until then the lock use of those threads rests on review and the
-  ThreadSanitizer runs.
+- Shared budget (the user left it to the advisor and research, 2026-12-20; BUILT): one total for the process,
+  split by role. While a CPU solve runs and the window draws on the CPU (no GPU drawing context), the drawing
+  takes `core::drawingShare` (2 from a budget of 5 up, 1 below, none at 1) and the solve thread a
+  `core::ScopedThreadLimit` of the rest, planned on the UI thread before the solve thread starts and fixed for
+  the run; otherwise each takes the whole budget. Measured first (MEASURED 2026-12-20, two processes on the same
+  cores: a headless CPU solve of the patch at S threads beside the renderer benchmark at R threads, 1280 x 800,
+  full resolution, two rounds; out/parallel-20261220/budget): solve alone 326 to 337 Mcells/s, drawing alone 22
+  ms a frame; 6 + 6 (before): solve 195 to 210 (-38 %), frames 26 to 44 ms; 4 + 2: solve 245 to 261 (-24 %),
+  frames 56 to 81 ms; 5 + 1: solve 300 to 304 (-9 %), frames 110 to 127 ms. 4 + 2 keeps the solve about 25 %
+  faster than the oversubscribed 6 + 6; the drawing lowers its resolution to hold its frame time, so the 3D image
+  is coarser while a CPU solve runs. Rationale, not read in full: independent thread pools in one process
+  oversubscribe the cores (Intel's oneTBB guide, "Mixing with other threading packages", documentation, read
+  through a search summary); the Lithe paper (H. Pan, B. Hindman, K. Asanović, "Composing parallel software
+  efficiently with Lithe", PLDI 2010, DOI 10.1145/1806596.1806639, Crossref checked; abstract only) shows
+  libraries that share cores without coordinating slow each other down.
+- Clang `-Wthread-safety` (layer 1's last item; PARTLY BUILT 2026-12-20): `src/core/thread_annotations.hpp`
+  (attributes only with Clang and libc++, empty elsewhere), `-Wthread-safety` on every Clang build. Annotated:
+  the thread choice's globals, the farm client's shared members (wake flag, snapshot, action, invite, the
+  invite child and its buffer), the window's feed-solve result and its run results (S11, result, warning,
+  error). The annotations found two real races, both fixed: the farm client read from the invite child with the
+  lock released while the UI thread could destroy it (now a shared_ptr held through the read), and the window
+  read the run's result every frame without the lock while the solve thread replaced it at the end of a run
+  (now read under the lock). Not annotated: the window's `rec_` (field recorder), which mixes fixed layout with
+  live accumulators and needs per-field annotations (114 accesses), and the condition-variable wait in the farm
+  client (one three-line function exempt, with the reason: libc++'s unique_lock carries no annotations).
 
 **A. Research (before code).** Parallel FDTD on multicore CPUs and bandwidth-bound stencil scaling (the roofline
 model), reproducible parallel sums, ThreadSanitizer and Clang's thread-safety analysis (what each can and cannot
@@ -1395,6 +1401,16 @@ alone or together. KosmicKrisp stayed the faster driver for the pair (12.3 s aga
 1.26 M-cell boards). Two jobs at once gain about a tenth on the target driver; why is not isolated (the driver
 exposes one queue, so the gain may come from one job filling the other's gaps between submits rather than from
 running at the same time). The RTX, with more room per small board, is not yet measured with real solves.
+
+*The real step kernel interleaved in one process (E.1c, MEASURED 2026-12-20, this Mac; throwaway prototype
+out/parallel-20261220/wt2: vkcore records two solvers' dispatches alternately in one submit, one barrier per
+pair; two identical boards of N^3 uniform 1 mm cells with an 8-cell CPML and a port, 2000 steps, median of three,
+order alternated; fields and port voltages compared byte for byte, identical in every case):* paired against one
+after the other, KosmicKrisp 1.57x at 0.01 M cells per board, 1.35x at 0.03 M, 1.23x at 0.11 M, 1.09x at 0.26 M,
+0.94x at 0.88 M and 1.02x at 2.1 and 4.1 M; MoltenVK 1.56, 1.39, 1.25, 1.19, 1.03, 1.08 and 1.06x. So interleaving
+pays only for tiny grids, and real boards (0.6 to 8 M cells) gain 0 to 8 %: not built. It would pay for sweeps of
+very small structures (test coupons of a few tens of thousands of cells), not for antenna boards; the RTX, with
+more room per small board, is the remaining measurement (through the PC session).
 
 Measurements, under the GPU lock, both Apple drivers and the RTX (through the PC session, under its locks):
 two independent compute streams on two queues against one queue (do they overlap, and by how much); one to four

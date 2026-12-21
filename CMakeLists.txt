@@ -34,6 +34,11 @@ else()
   target_compile_options(fdtd_options INTERFACE -Wall -Wextra -Wshadow
     # Vulkan create-info structs are initialised as {sType}; the other fields are intentionally zero.
     -Wno-missing-field-initializers)
+  # Clang checks lock use on members marked FDTD_GUARDED_BY (src/core/thread_annotations.hpp); GCC has no such
+  # analysis and would refuse the flag.
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(fdtd_options INTERFACE -Wthread-safety)
+  endif()
   if(FDTD_WARNINGS_AS_ERRORS)
     target_compile_options(fdtd_options INTERFACE -Werror)
   endif()

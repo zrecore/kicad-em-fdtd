@@ -30,6 +30,7 @@
 #include "board/feed_solve.hpp"
 #include "board/refine_suggest.hpp"
 #include "board/snapshot.hpp"
+#include "core/thread_annotations.hpp"
 #include "fdtd/ntff.hpp"
 #include "fdtd/surface_current.hpp"
 #include "imgui.h"
@@ -205,7 +206,7 @@ private:
   std::mutex feedMutex_;
   std::string feedSolveKey_;
   bool feedSolveRunning_ = false;
-  board::FeedSolve feedSolve_;
+  board::FeedSolve feedSolve_ FDTD_GUARDED_BY(feedMutex_);
   const board::AntennaRule* antennaRule_ = nullptr;
   // The gate on KiCad's own checks (app/drc_gate.hpp). Every way to start a solve asks passGate first: it
   // returns true if the solve may start, else it keeps `go` for when the check is done or the user has
@@ -219,6 +220,9 @@ private:
   void startAfterGate(); // start() once the gate has let it pass
   // Makes the cpu_threads setting the process's thread count (on a change in Settings and before a run).
   void applyThreads();
+  // Sets solverLimit_ for the run about to start: a CPU solve while the window draws on the CPU shares one
+  // budget with the drawing (core::drawingShare); otherwise no limit.
+  void planCpuSplit();
   // The gate's lines for a run that starts now (app::drc::notes).
   std::vector<std::string> gateNotes() const;
   // Something waits to start until KiCad's check is done.
@@ -339,16 +343,20 @@ private:
   std::thread worker_;
   std::mutex mu_;
   // the field data a run records (src/app/field_recorder.hpp): layout, accumulators, far-field results
-  app::FieldRecorder rec_;
+  app::FieldRecorder rec_; // not annotated yet: it mixes fixed layout with live accumulators (docs/PLAN.md)
   std::atomic<bool> stop_{false}, finished_{false};
   std::atomic<std::size_t> steps_{0};
   std::atomic<double> progress_{0}; // the run's own estimate of how far it is, 0 to 1
-  std::string runWarning_;          // of the run shown: cut short, or a port that saw nothing
-  int farmBoards_ = 0;              // boards sent to the farm from this window, for their file names
-  fdtd::SParam1 liveS11_;
+  // The solve thread's share of the thread budget (0 = all of it): written by planCpuSplit on this thread
+  // before a run's thread starts, read once by that thread, never changed while it runs.
+  int solverLimit_ = 0;
+  std::atomic<bool> cpuSolveRunning_{false}; // a CPU solve shares the budget: the CPU drawing takes its share
+  std::string runWarning_ FDTD_GUARDED_BY(mu_); // of the run shown: cut short, or a port that saw nothing
+  int farmBoards_ = 0; // boards sent to the farm from this window, for their file names
+  fdtd::SParam1 liveS11_ FDTD_GUARDED_BY(mu_);
   std::vector<std::uint8_t> mask_;
-  sim::RunResult result_;
-  std::string runError_;
+  sim::RunResult result_ FDTD_GUARDED_BY(mu_);
+  std::string runError_ FDTD_GUARDED_BY(mu_);
   std::filesystem::path runDir_;
   std::chrono::steady_clock::time_point runStart_;
   double runSeconds_ = 0;

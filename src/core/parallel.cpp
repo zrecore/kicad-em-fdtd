@@ -1,5 +1,7 @@
 #include "core/parallel.hpp"
 
+#include "core/thread_annotations.hpp"
+
 #include <algorithm>
 #include <condition_variable>
 #include <cstdint>
@@ -133,9 +135,10 @@ namespace {
 // The process's choice. Written by main before any parallel work and read by every parallelFor; the mutex
 // makes a later write (a test, or the window applying a changed setting between runs) safe as well.
 std::mutex gChoiceMutex;
-std::unique_ptr<ThreadChoice> gChoice; // guarded by gChoiceMutex; null until set or first read
+std::unique_ptr<ThreadChoice> gChoice FDTD_GUARDED_BY(gChoiceMutex); // null until set or first read
 
-std::string gFlag, gEnv; // guarded by gChoiceMutex: the kept --threads and EMFDTD_THREADS values
+std::string gFlag FDTD_GUARDED_BY(gChoiceMutex); // the kept --threads value
+std::string gEnv FDTD_GUARDED_BY(gChoiceMutex);  // the kept EMFDTD_THREADS value
 
 // The automatic count on this machine, capped by the CPU lock's grant (scripts/with_cpu_lock.sh -c).
 int autoHere() {
@@ -185,12 +188,21 @@ int threadBudget() {
   return threadChoice().threads;
 }
 
+namespace {
+// This thread's ScopedThreadLimit (0 = none).
+thread_local int tLimit = 0;
+} // namespace
+
 std::string threadBudgetText() {
   const ThreadChoice c = threadChoice();
   const std::string from = c.automatic                    ? "auto"
                            : c.source == "flag"           ? "--threads"
                            : c.source == "EMFDTD_THREADS" ? "EMFDTD_THREADS"
                                                           : "setting cpu_threads";
+  if (tLimit > 0 &&
+      tLimit < c.threads) // a CPU solve sharing the budget with the CPU drawing, on its own thread
+    return std::to_string(tLimit) + " of " + std::to_string(cpuCores().logical) + " (" + from +
+           "; the CPU drawing has " + std::to_string(c.threads - tLimit) + ")";
   return std::to_string(c.threads) + " of " + std::to_string(cpuCores().logical) + " (" + from + ")";
 }
 
@@ -323,12 +335,26 @@ thread_local std::unique_ptr<Pool> tPool;
 
 } // namespace
 
+int drawingShare(int budget) {
+  return budget <= 1 ? 0 : budget <= 4 ? 1 : 2;
+}
+
+// Sets this thread's limit, keeping the one it replaces.
+ScopedThreadLimit::ScopedThreadLimit(int threads) : saved_(tLimit) {
+  tLimit = std::max(0, threads);
+}
+
+// Puts the replaced limit back.
+ScopedThreadLimit::~ScopedThreadLimit() {
+  tLimit = saved_;
+}
+
 void parallelFor(std::size_t count, std::size_t chunk,
                  const std::function<void(std::size_t, std::size_t)>& fn, int threads) {
   chunk = std::max<std::size_t>(chunk, 1);
   const std::size_t nChunks = (count + chunk - 1) / chunk;
   if (threads <= 0)
-    threads = threadBudget();
+    threads = tLimit > 0 ? std::min(tLimit, threadBudget()) : threadBudget();
   // The pool is sized by the requested count, never by this call's chunk count: the solver's loops alternate
   // between nz - 1, nz and nz + 1 planes, and a pool rebuilt to each would join and start threads up to 12
   // times a step once the count reached nz. With fewer chunks than threads the surplus workers find none.
