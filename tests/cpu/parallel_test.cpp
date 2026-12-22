@@ -329,6 +329,195 @@ SCENARIO("The thread count comes from the flag, then EMFDTD_THREADS, then the se
   }
 }
 
+SCENARIO("The CPU drawing takes the fewest threads that reach its target picture, within a cap",
+         "[threads]") {
+  // Pixel figures are what the view renders in its 16 ms frame at the current share, as fractions of the
+  // panel; the target is 0.35^2 = 0.1225. Cases: this Mac's 1-thread view (0.139, 2026-12-21) and the PC's
+  // smoke check (0.39 at 3 threads: 0.051 a thread).
+  const double target = 0.1225;
+  THEN("the cap leaves the solver the majority, and a budget of 1 has nothing to share") {
+    REQUIRE(core::maxDrawingShare(1) == 0);
+    REQUIRE(core::maxDrawingShare(2) == 1);
+    REQUIRE(core::maxDrawingShare(3) == 1);
+    REQUIRE(core::maxDrawingShare(6) == 2);
+    REQUIRE(core::maxDrawingShare(9) == 4);
+    REQUIRE(core::maxDrawingShare(12) == 5);
+    REQUIRE(core::maxDrawingShare(25) == 12);
+    REQUIRE(core::adaptDrawingShare(1, 1, 0.139, target, 10.0, 1) == 0);
+  }
+  THEN("a picture below 85 % of the target takes one more thread at a time, up to the cap") {
+    // the PC (2026-12-21): at a budget of 9, 2 threads reached 0.283^2 and 3 reached 0.346^2 (98 % of the
+    // target); a jump by proportion (2 x 0.1225 / 0.080 = 3.06, so 4) would have overshot
+    REQUIRE(core::adaptDrawingShare(9, 2, 0.080, target, 10.0, 1) == 3);
+    REQUIRE(core::adaptDrawingShare(9, 3, 0.1197, target, 10.0, 1) == 3); // 98 %: hold
+    REQUIRE(core::adaptDrawingShare(6, 2, 0.010, target, 10.0, 1) == 2);  // capped
+    REQUIRE(core::adaptDrawingShare(3, 1, 0.051, target, 10.0, 1) == 1);  // the low end: the cap decides
+  }
+  THEN("a picture near the target keeps its share: no flipping on this Mac's numbers") {
+    REQUIRE(core::adaptDrawingShare(6, 1, 0.139, target, 10.0, 1) == 1); // 113 % of the target
+    REQUIRE(core::adaptDrawingShare(6, 2, 0.278, target, 10.0, 1) == 2); // one fewer: 0.139 < 125 %
+  }
+  THEN("a thread is given back one at a time when one fewer would still reach 125 % of the target") {
+    REQUIRE(core::adaptDrawingShare(9, 3, 0.300, target, 10.0, 1) == 2); // two: 0.200 >= 0.153
+    REQUIRE(core::adaptDrawingShare(9, 2, 0.200, target, 10.0, 1) == 2); // one: 0.100: keep
+  }
+  THEN("never below the floor: a share the picture was measured too coarse at is not tried again") {
+    // the window flipped 2 <-> 3 at a budget of 8 when the floor was missing (2026-12-21)
+    REQUIRE(core::adaptDrawingShare(9, 3, 0.300, target, 10.0, 3) == 3);
+  }
+  THEN("a share moves only after 1.5 s at it, and is given back only after 5 s") {
+    REQUIRE(core::adaptDrawingShare(9, 1, 0.051, target, 1.0, 1) == 1);
+    REQUIRE(core::adaptDrawingShare(9, 1, 0.051, target, 1.5, 1) == 2);
+    REQUIRE(core::adaptDrawingShare(9, 3, 0.300, target, 3.0, 1) == 3);
+    REQUIRE(core::adaptDrawingShare(9, 3, 0.300, target, 5.0, 1) == 2);
+  }
+  THEN("with no measurement yet the current share stays, clamped to 1 .. cap") {
+    REQUIRE(core::adaptDrawingShare(6, 2, 0.0, target, 10.0, 1) == 2);
+    REQUIRE(core::adaptDrawingShare(6, 5, 0.0, target, 10.0, 1) == 2);
+    REQUIRE(core::adaptDrawingShare(6, 0, 0.0, target, 10.0, 1) == 1);
+  }
+}
+
+SCENARIO(
+    "The drawing adds threads on top of the budget only where that measured faster, within the processors",
+    "[threads]") {
+  THEN("under the automatic count the drawing may add its whole share on top, past the processors too") {
+    // the user, 2026-12-21: "we can make a reasonable effort to leave some for other programs, but no
+    // guarantees. we take priority." The trial below still decides whether adding is faster.
+    REQUIRE(core::maxDrawingAdd(6, true) == 2);  // this Mac: auto 6 of 8
+    REQUIRE(core::maxDrawingAdd(9, true) == 4);  // the PC: auto 9 of 12
+    REQUIRE(core::maxDrawingAdd(3, true) == 1);  // a 4-thread machine
+    REQUIRE(core::maxDrawingAdd(8, true) == 3);  // 8 of 8: past the processors
+    REQUIRE(core::maxDrawingAdd(6, false) == 0); // --threads, EMFDTD_THREADS, the setting or a lock grant
+  }
+  THEN("a CPU-lock grant forbids adding only when it is a shared slot, smaller than the performance cores") {
+    // scripts/with_cpu_lock.sh exports the grant for every job; a job without -c holds the whole machine
+    REQUIRE(core::grantAllowsAdding(0, 6));       // no lock
+    REQUIRE(core::grantAllowsAdding(6, 6));       // the lock, exclusive
+    REQUIRE_FALSE(core::grantAllowsAdding(3, 6)); // -c 3: sharing with another job
+  }
+  THEN("a share is reserved from the solve only for what the room cannot hold") {
+    REQUIRE(core::drawingReserve(core::DrawMode::Add, 2, 2) == 0);
+    REQUIRE(core::drawingReserve(core::DrawMode::Add, 3, 2) == 1);
+    REQUIRE(core::drawingReserve(core::DrawMode::Take, 2, 2) == 2);
+  }
+  // The solve's speed in three arms one after another: take, add, take (Mcells/s from 2026-12-21's tables).
+  THEN("adding wins where it was faster by more than 3 %: the PC at a budget of 9, this Mac at 6 + 2") {
+    REQUIRE(core::pickDrawMode(57, 70, 57) == core::DrawMode::Add);
+    REQUIRE(core::pickDrawMode(259, 287, 260) == core::DrawMode::Add);
+  }
+  THEN("taking stays where adding was no faster than the margin: this Mac at 6 + 1 against 5 + 1") {
+    REQUIRE(core::pickDrawMode(296, 302, 297) == core::DrawMode::Take);
+  }
+  THEN("taking stays when the two take arms disagree by more than 10 % (something else changed)") {
+    REQUIRE(core::pickDrawMode(296, 330, 250) == core::DrawMode::Take);
+  }
+  THEN("taking stays without a reading") {
+    REQUIRE(core::pickDrawMode(0, 300, 0) == core::DrawMode::Take);
+  }
+}
+
+SCENARIO("A solve's threads can leave out a share the window reserves and changes while it runs",
+         "[threads]") {
+  GIVEN("a budget of 6 and a reserve that another thread may move, followed on this thread") {
+    KeepChoice keep;
+    core::setThreadChoice({6, "auto", true});
+    std::atomic<int> reserved{4};
+    std::set<std::thread::id> atTwo, atFour;
+    std::mutex mu; // guards the two sets: the test's own bookkeeping
+    const std::string logical = std::to_string(core::cpuCores().logical);
+    {
+      core::ScopedThreadLimit limit(reserved);
+      core::parallelFor(64, 1, [&](std::size_t, std::size_t) {
+        std::lock_guard<std::mutex> lock(mu);
+        atTwo.insert(std::this_thread::get_id());
+      });
+      reserved = 2;
+      core::parallelFor(64, 1, [&](std::size_t, std::size_t) {
+        std::lock_guard<std::mutex> lock(mu);
+        atFour.insert(std::this_thread::get_id());
+      });
+      const std::string varied = core::threadBudgetText();
+      THEN("each call uses the budget minus the reserve at its start; the summary gives the range") {
+        REQUIRE(atTwo.size() <= 2);
+        REQUIRE(atFour.size() <= 4);
+        REQUIRE(varied == "2 to 4 of " + logical +
+                              " (auto; the CPU drawing borrowed up to 4 while it drew the 3D view)");
+      }
+    }
+    THEN("calls with nothing reserved count too: the summary shows the whole budget in the range") {
+      std::atomic<int> moving{0};
+      core::ScopedThreadLimit limit(moving);
+      core::parallelFor(8, 1, [](std::size_t, std::size_t) {});
+      moving = 2;
+      core::parallelFor(8, 1, [](std::size_t, std::size_t) {});
+      REQUIRE(core::threadBudgetText() ==
+              "4 to 6 of " + logical + " (auto; the CPU drawing borrowed up to 2 while it drew the 3D view)");
+    }
+    THEN("a reserve that stayed 0 reads as no split") {
+      std::atomic<int> none{0};
+      core::ScopedThreadLimit limit(none);
+      core::parallelFor(8, 1, [](std::size_t, std::size_t) {});
+      REQUIRE(core::threadBudgetText() == "6 of " + logical + " (auto)");
+    }
+    THEN("threads the drawing added on top of the budget are named too") {
+      std::atomic<int> none{0};
+      core::ScopedThreadLimit limit(none);
+      core::resetDrawingAdded();
+      core::noteDrawingAdded(2);
+      core::parallelFor(8, 1, [](std::size_t, std::size_t) {});
+      REQUIRE(core::threadBudgetText() ==
+              "6 of " + logical + " (auto; the CPU drawing added up to 2 more while it drew the 3D view)");
+      core::resetDrawingAdded();
+    }
+    THEN("a reserve that never changed reads as before") {
+      std::atomic<int> fixed{2};
+      core::ScopedThreadLimit limit(fixed);
+      core::parallelFor(8, 1, [](std::size_t, std::size_t) {});
+      REQUIRE(core::threadBudgetText() == "4 of " + logical + " (auto; the CPU drawing has 2)");
+    }
+    THEN("a budget changed in Settings while the reserve stands is followed at the next call") {
+      std::atomic<int> two{2};
+      core::ScopedThreadLimit limit(two);
+      std::set<std::thread::id> used;
+      core::setThreadChoice({3, "setting cpu_threads", false}); // the window's Settings, mid-run
+      core::parallelFor(64, 1, [&](std::size_t, std::size_t) {
+        std::lock_guard<std::mutex> lock(mu);
+        used.insert(std::this_thread::get_id());
+      });
+      REQUIRE(used.size() <= 1); // 3 - 2: an absolute limit of 4 would have kept 4
+    }
+  }
+}
+
+SCENARIO("A CPU solve whose thread limit changes between advances gives the serial run's results",
+         "[threads]") {
+  GIVEN("the checkpoint scenarios' board and a reserve that cycles through 0 to 4 as the run goes") {
+    const auto model = checkpoint_test::loadModel();
+    KeepChoice keep;
+    core::setThreadChoice({1, "flag", false});
+    const auto serial = sim::runOnePort(model, checkpoint_test::options(), sim::makeCpuEngine);
+    core::setThreadChoice({std::max(5, core::cpuCores().logical), "flag", false});
+    std::atomic<int> reserved{0};
+    int changes = 0;
+    sim::RunOptions opt = checkpoint_test::options();
+    opt.onProgress =
+        [&](const sim::RunResult&) {            // on the solve thread, between advances; the window moves it
+          reserved = (reserved.load() + 1) % 5; // from the UI thread, also between parallelFor calls
+          ++changes;
+        };
+    core::ScopedThreadLimit limit(reserved);
+    const auto r = sim::runOnePort(model, opt, sim::makeCpuEngine);
+    THEN("the port voltage and S11 equal the serial run's bit for bit") {
+      REQUIRE(changes > 5);
+      REQUIRE(checkpoint_test::same(r.portVoltage, serial.portVoltage));
+      REQUIRE(r.s.s11.size() == serial.s.s11.size());
+      for (std::size_t i = 0; i < r.s.s11.size(); ++i)
+        REQUIRE(r.s.s11[i] == serial.s.s11[i]);
+    }
+  }
+}
+
 SCENARIO("The CPU solver gives the same fields, port voltage and S11 at any thread count", "[threads]") {
   GIVEN("the checkpoint scenarios' board: a port, a lumped load and CPML, 640 steps") {
     const auto model = checkpoint_test::loadModel();

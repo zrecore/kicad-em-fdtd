@@ -1007,8 +1007,142 @@ void Ui::startAfterGate() {
 // list, so nothing throws here in practice; if it did, the reason is shown and the previous count stays.
 void Ui::planCpuSplit() {
   const int budget = core::threadBudget();
-  const int share = !backend_.gpu && !renderCtx_ ? core::drawingShare(budget) : 0;
-  solverLimit_ = share > 0 ? budget - share : 0;
+  const bool sharing = !backend_.gpu && !renderCtx_ && core::maxDrawingShare(budget) > 0;
+  // the solver starts with the whole budget; the drawing takes its share when it draws (frame)
+  sharingRun_ = sharing;
+  drawReserve_ = 0;
+  drawMode_ = core::DrawMode::Take;
+  modeDecided_ = false;
+  trialArm_ = 0;
+  core::resetDrawingAdded();
+  drawShare_ = 0;
+  shareFloor_ = 1;
+  // where the share starts the first time the view is drawn: the measured 2026-12-20 split, then it adapts
+  settledShare_ = std::clamp(core::drawingShare(budget), 1, std::max(1, core::maxDrawingShare(budget)));
+}
+
+// The picture the CPU 3D view should reach beside a CPU solve, in rendered pixels: 0.35 of the linear size of
+// the view's panel in a 1280 x 800 window, whose full size is about 734 000 pixels (measured 2026-12-21: 559
+// 488 pixels at a settled 0.873), so 0.35^2 x 734 000 = 90 000 (out/drawshare-20261221/CRITERION.md). A pixel
+// count, not a fraction of the window, so a bigger window does not ask for more threads to show the same
+// picture: one drawing thread rendered 98 000 pixels a frame here at 1280 x 800 and 93 000 at 1920 x 1080.
+constexpr double kDrawTargetPixels = 90000;
+
+void Ui::adaptDrawShare(double now, double tookMs, double pixels) {
+  // the first frames after a change run on a rebuilt pool and on content that is still filling in: skip them
+  if (++shareSamples_ <= 3)
+    return;
+  if (trialArm_ != 0) // the add-or-take trial holds the share still: it compares the solve, not the picture
+    return;
+  const int kept = shareSamples_ - 3;
+  pixelSamples_[static_cast<std::size_t>(kept - 1) % pixelSamples_.size()] =
+      pixels * (16.0 / std::max(tookMs, 1.0));
+  if (std::cmp_less(kept, pixelSamples_.size()))
+    return;
+  std::array<double, 15> sorted = pixelSamples_; // a median: one slow or fast frame does not move the share
+  std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
+  const double achieved = sorted[sorted.size() / 2];
+  const int budget = core::threadBudget();
+  const int next = core::adaptDrawingShare(budget, drawShare_, achieved, kDrawTargetPixels,
+                                           now - shareChangedAt_, shareFloor_);
+  if (next == drawShare_)
+    return;
+  if (next > drawShare_) // measured too coarse at this share: do not come back to it while the view is shown
+    shareFloor_ = drawShare_ + 1;
+  const int was = drawShare_;
+  drawShare_ = settledShare_ = next;
+  applyDrawMode(drawMode_);
+  std::fprintf(stderr,
+               "CPU split: the 3D view draws with %d thread%s, the solve has %d (it reached %.0f pixels "
+               "with %d)\n",
+               next, next == 1 ? "" : "s", budget - drawReserve_.load(), achieved, was);
+  shareChangedAt_ = now;
+  shareSettledClock_ =
+      std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  shareSamples_ = 0;
+}
+
+void Ui::applyDrawMode(core::DrawMode mode) {
+  drawMode_ = mode;
+  const int room = core::drawingMayAdd() ? core::maxDrawingAdd(core::threadBudget(), true) : 0;
+  drawReserve_ = core::drawingReserve(mode, drawShare_, room);
+  if (mode == core::DrawMode::Add)
+    core::noteDrawingAdded(std::min(drawShare_, room));
+}
+
+void Ui::driveDrawMode() {
+  const int room = core::drawingMayAdd() ? core::maxDrawingAdd(core::threadBudget(), true) : 0;
+  if (room == 0) { // nothing may be added: the drawing takes, as within the budget
+    if (drawMode_ != core::DrawMode::Take)
+      applyDrawMode(core::DrawMode::Take);
+    trialArm_ = 0;
+    return;
+  }
+  const double t =
+      std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); // real time
+  const std::size_t st = steps_.load();
+  if (trialArm_ == 0) {
+    if (!modeDecided_) { // start once the share has held for 5 s
+      if (t - shareSettledClock_ < 5.0)
+        return;
+      trialArm_ = 1;
+      armStarted_ = false;
+      armSteps0_ = st;
+      trialClock0_ = t;
+      applyDrawMode(core::DrawMode::Take);
+      return;
+    }
+    // decided: watch the solve's speed over windows of at least 10 s and 96 steps; a slowdown under 80 % of
+    // the chosen arm's (other programs arrived, or the board changed) tries again
+    if (t - watchClock0_ < 10.0 || st - watchSteps0_ < 96)
+      return;
+    const double rate = static_cast<double>(st - watchSteps0_) / (t - watchClock0_);
+    watchSteps0_ = st;
+    watchClock0_ = t;
+    if (rate < 0.8 * chosenRate_)
+      modeDecided_ = false;
+    return;
+  }
+  if (t - trialClock0_ > 30.0) { // no steps to measure (a sweep reports none, or a huge board): keep taking
+    trialArm_ = 0;
+    modeDecided_ = true;
+    chosenRate_ = 0; // nothing to watch for a slowdown either
+    applyDrawMode(core::DrawMode::Take);
+    std::fprintf(stderr, "CPU split: the solve's speed could not be measured in 30 s; the 3D view takes its "
+                         "threads from the solve\n");
+    return;
+  }
+  if (!armStarted_) { // drop the first advance after a switch: it ran partly in the other mode
+    if (st > armSteps0_) {
+      armStarted_ = true;
+      armSteps0_ = st;
+      armClock0_ = t;
+    }
+    return;
+  }
+  if (t - armClock0_ < 2.0 || st - armSteps0_ < 96) // at least 2 s and 96 steps (6 advances of 16) an arm
+    return;
+  armRate_[static_cast<std::size_t>(trialArm_ - 1)] = static_cast<double>(st - armSteps0_) / (t - armClock0_);
+  if (trialArm_ < 3) {
+    ++trialArm_;
+    armStarted_ = false;
+    armSteps0_ = st;
+    applyDrawMode(trialArm_ == 2 ? core::DrawMode::Add : core::DrawMode::Take);
+    return;
+  }
+  const core::DrawMode mode = core::pickDrawMode(armRate_[0], armRate_[1], armRate_[2]);
+  applyDrawMode(mode);
+  chosenRate_ = mode == core::DrawMode::Add ? armRate_[1] : std::max(armRate_[0], armRate_[2]);
+  modeDecided_ = true;
+  trialArm_ = 0;
+  watchSteps0_ = st;
+  watchClock0_ = t;
+  std::fprintf(
+      stderr,
+      "CPU split: the 3D view %s its %d thread%s (the solve ran %.0f steps/s taking them, %.0f adding, "
+      "%.0f taking)\n",
+      mode == core::DrawMode::Add ? "adds" : "takes", drawShare_, drawShare_ == 1 ? "" : "s", armRate_[0],
+      armRate_[1], armRate_[2]);
 }
 
 void Ui::applyThreads() {
@@ -1166,8 +1300,9 @@ void Ui::drawGateWait() {
 }
 
 void Ui::runWorker() {
-  const core::ScopedThreadLimit limit(solverLimit_); // the split planned before this thread started
-  cpuSolveRunning_ = solverLimit_ > 0;
+  // follows the split the drawing moves (planCpuSplit, adaptDrawShare); 0 = the whole budget
+  const core::ScopedThreadLimit limit(drawReserve_);
+  cpuSolveRunning_ = sharingRun_.load();
   const ClearOnExit running{cpuSolveRunning_};
   try {
     sim::RunOptions opt = prepared_->options;
@@ -3197,8 +3332,9 @@ void Ui::startSweep() {
   const std::vector<std::string> notes = gateNotes();
   const std::string shownText = shownText_;
   sweepWorker_ = std::thread([this, spec, stamp, notes, shownText] {
-    const core::ScopedThreadLimit limit(solverLimit_); // the split planned before this thread started
-    cpuSolveRunning_ = solverLimit_ > 0;
+    // follows the split the drawing moves (planCpuSplit, adaptDrawShare); 0 = the whole budget
+    const core::ScopedThreadLimit limit(drawReserve_);
+    cpuSolveRunning_ = sharingRun_.load();
     const ClearOnExit running{cpuSolveRunning_};
     try {
       const board::Snapshot snap = snapshot_;
@@ -5248,6 +5384,19 @@ vkcore::Context* Ui::renderContext() {
 
 void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::uint8_t>& rgba) {
   using Clock = std::chrono::steady_clock;
+  // the drawing gives its threads back to the solve when no 3D view has been drawn on the CPU for 5 s
+  // (another tab, the GPU draws it, or a paused view): 5 s, not 1, so a view that redraws only now and then
+  // (paused, reduce motion, slow frames) does not take and give back every second (measured flapping,
+  // 2026-12-21)
+  if (drawShare_ > 0 && (!cpuSolveRunning_.load() || now - lastCpuVolumeAt_ > 5.0)) {
+    drawShare_ = 0;
+    shareFloor_ = 1; // the view may be smaller or simpler when it comes back
+    if (cpuSolveRunning_.load()) {
+      drawReserve_ = 0;
+      std::fprintf(stderr, "CPU split: the 3D view is not drawn; the solve has all %d threads again\n",
+                   core::threadBudget());
+    }
+  }
   const auto tStart = Clock::now();
   auto ms = [](Clock::time_point a, Clock::time_point b) {
     return std::chrono::duration<double, std::milli>(b - a).count();
@@ -5692,9 +5841,28 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
           else
             volField_ = volMag_; // the magnitude of the phasor: no sign, no phase
         }
-        // beside a CPU solve the drawing takes its share of the budget and adapts its resolution to it
-        rs.threads = cpuSolveRunning_.load() ? core::drawingShare(core::threadBudget()) : 0;
+        // beside a CPU solve the drawing takes its share of the budget, from the solver, only while it draws
+        const bool shared = cpuSolveRunning_.load();
+        if (shared && drawShare_ == 0) {
+          drawShare_ = settledShare_;
+          applyDrawMode(drawMode_);
+          shareChangedAt_ = now;
+          shareSettledClock_ =
+              std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+          shareSamples_ = 0;
+          std::fprintf(stderr, "CPU split: the 3D view takes %d thread%s from the solve\n", drawShare_,
+                       drawShare_ == 1 ? "" : "s");
+        }
+        rs.threads = shared ? drawShare_ : 0;
+        const auto tCpu = Clock::now();
         volImg_ = viz::renderVolume(rec_.dv, volField_, cam_, rs);
+        if (shared) {
+          lastCpuVolumeAt_ = now;
+          if (adaptive_) { // stills and checks keep the starting share and mode
+            adaptDrawShare(now, ms(tCpu, Clock::now()), static_cast<double>(rs.width) * rs.height);
+            driveDrawMode();
+          }
+        }
       }
       volImgW_ = rs.width;
       volImgH_ = rs.height;

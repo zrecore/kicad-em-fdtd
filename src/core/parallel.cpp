@@ -3,6 +3,7 @@
 #include "core/thread_annotations.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
@@ -189,8 +190,19 @@ int threadBudget() {
 }
 
 namespace {
-// This thread's ScopedThreadLimit (0 = none).
+// This thread's ScopedThreadLimit (0 = none), or the value it follows (tLive, when set).
 thread_local int tLimit = 0;
+thread_local const std::atomic<int>* tLive = nullptr;
+// The smallest and largest limit this thread's parallelFor calls used under the current scope (0 = none yet),
+// for the summary of a run whose limit moved.
+thread_local int tUsedMin = 0, tUsedMax = 0;
+// The most threads the drawing ran on top of the budget since the last reset (noteDrawingAdded); any thread.
+std::atomic<int> gDrawingAdded{0};
+
+// This thread's limit now (0 = none): a fixed limit, or the budget minus the reserve it follows.
+int currentLimit() {
+  return tLive ? std::max(1, threadBudget() - tLive->load(std::memory_order_relaxed)) : tLimit;
+}
 } // namespace
 
 std::string threadBudgetText() {
@@ -199,10 +211,20 @@ std::string threadBudgetText() {
                            : c.source == "flag"           ? "--threads"
                            : c.source == "EMFDTD_THREADS" ? "EMFDTD_THREADS"
                                                           : "setting cpu_threads";
-  if (tLimit > 0 &&
-      tLimit < c.threads) // a CPU solve sharing the budget with the CPU drawing, on its own thread
-    return std::to_string(tLimit) + " of " + std::to_string(cpuCores().logical) + " (" + from +
-           "; the CPU drawing has " + std::to_string(c.threads - tLimit) + ")";
+  const std::string logical = std::to_string(cpuCores().logical);
+  const int added = tLive ? gDrawingAdded.load() : 0; // on the solve's thread only (it follows a reserve)
+  const std::string addedText = added > 0 ? " added up to " + std::to_string(added) + " more" : std::string();
+  if (tUsedMax > 0 && tUsedMin < tUsedMax) // the limit moved during the run: the drawing took and gave back
+    return std::to_string(tUsedMin) + " to " + std::to_string(tUsedMax) + " of " + logical + " (" + from +
+           "; the CPU drawing borrowed up to " + std::to_string(c.threads - tUsedMin) +
+           (added > 0 ? " and" + addedText : std::string()) + " while it drew the 3D view)";
+  const int used = tUsedMax > 0 ? tUsedMax : currentLimit();
+  if (used > 0 && used < c.threads) // a CPU solve sharing the budget with the CPU drawing, on its own thread
+    return std::to_string(used) + " of " + logical + " (" + from + "; the CPU drawing has " +
+           std::to_string(c.threads - used) + (added > 0 ? "," + addedText : std::string()) + ")";
+  if (added > 0) // the solve kept the whole budget and the drawing ran on top of it
+    return std::to_string(c.threads) + " of " + logical + " (" + from + "; the CPU drawing" + addedText +
+           " while it drew the 3D view)";
   return std::to_string(c.threads) + " of " + std::to_string(cpuCores().logical) + " (" + from + ")";
 }
 
@@ -339,22 +361,101 @@ int drawingShare(int budget) {
   return budget <= 1 ? 0 : budget <= 4 ? 1 : 2;
 }
 
+int maxDrawingShare(int budget) {
+  return budget <= 1 ? 0 : std::max(1, (budget - 1) / 2);
+}
+
+int adaptDrawingShare(int budget, int current, double achievedPixels, double targetPixels,
+                      double secondsAtShare, int floor) {
+  const int cap = maxDrawingShare(budget);
+  if (cap == 0)
+    return 0;
+  current = std::clamp(current, 1, cap);
+  if (!(achievedPixels > 0) || !(targetPixels > 0) || secondsAtShare < 1.5)
+    return current;
+  if (achievedPixels <
+      0.85 * targetPixels) // too coarse: one more (a fixed cost per frame makes a jump overshoot)
+    return std::min(current + 1, cap);
+  if (current > std::max(floor, 1) && secondsAtShare >= 5.0 &&
+      achievedPixels * (current - 1) / current >= 1.25 * targetPixels) // sharp enough with one fewer
+    return current - 1;
+  return current;
+}
+
+int maxDrawingAdd(int budget, bool automatic) {
+  return automatic ? maxDrawingShare(budget) : 0;
+}
+
+bool grantAllowsAdding(long granted, int performanceCores) {
+  return granted <= 0 || granted >= performanceCores;
+}
+
+bool drawingMayAdd() {
+  const char* granted = std::getenv("EMFDTD_CPU_CORES_GRANTED");
+  const long g = granted ? std::strtol(granted, nullptr, 10) : 0; // not a number reads as 0: no grant
+  return threadChoice().automatic && grantAllowsAdding(g > 0 && g < 100000 ? g : 0, cpuCores().performance);
+}
+
+int drawingReserve(DrawMode mode, int share, int addRoom) {
+  return mode == DrawMode::Take ? share : std::max(0, share - addRoom);
+}
+
+DrawMode pickDrawMode(double take1, double add, double take2) {
+  if (!(take1 > 0) || !(add > 0) || !(take2 > 0))
+    return DrawMode::Take;
+  const double hi = std::max(take1, take2), lo = std::min(take1, take2);
+  if (lo < 0.9 * hi) // the take arms disagree: something else changed the machine's load meanwhile
+    return DrawMode::Take;
+  return add >= 1.03 * hi ? DrawMode::Add : DrawMode::Take;
+}
+
+void noteDrawingAdded(int threads) {
+  int seen = gDrawingAdded.load();
+  while (threads > seen && !gDrawingAdded.compare_exchange_weak(seen, threads)) {
+  }
+}
+
+void resetDrawingAdded() {
+  gDrawingAdded = 0;
+}
+
 // Sets this thread's limit, keeping the one it replaces.
-ScopedThreadLimit::ScopedThreadLimit(int threads) : saved_(tLimit) {
+ScopedThreadLimit::ScopedThreadLimit(int threads)
+    : saved_(tLimit), savedMin_(tUsedMin), savedMax_(tUsedMax), savedLive_(tLive) {
   tLimit = std::max(0, threads);
+  tLive = nullptr;
+  tUsedMin = tUsedMax = 0;
+}
+
+// Makes this thread's calls leave out a reserve that may move, keeping the limit it replaces.
+ScopedThreadLimit::ScopedThreadLimit(const std::atomic<int>& reserved)
+    : saved_(tLimit), savedMin_(tUsedMin), savedMax_(tUsedMax), savedLive_(tLive) {
+  tLimit = 0;
+  tLive = &reserved;
+  tUsedMin = tUsedMax = 0;
 }
 
 // Puts the replaced limit back.
 ScopedThreadLimit::~ScopedThreadLimit() {
   tLimit = saved_;
+  tLive = savedLive_;
+  tUsedMin = savedMin_;
+  tUsedMax = savedMax_;
 }
 
 void parallelFor(std::size_t count, std::size_t chunk,
                  const std::function<void(std::size_t, std::size_t)>& fn, int threads) {
   chunk = std::max<std::size_t>(chunk, 1);
   const std::size_t nChunks = (count + chunk - 1) / chunk;
-  if (threads <= 0)
-    threads = tLimit > 0 ? std::min(tLimit, threadBudget()) : threadBudget();
+  if (threads <= 0) {
+    const int limit = currentLimit(), budget = threadBudget();
+    threads = limit > 0 ? std::min(limit, budget) : budget;
+    if (limit >
+        0) { // under a ScopedThreadLimit (a reserve too, even of 0): what it used, for threadBudgetText
+      tUsedMin = tUsedMin > 0 ? std::min(tUsedMin, threads) : threads;
+      tUsedMax = std::max(tUsedMax, threads);
+    }
+  }
   // The pool is sized by the requested count, never by this call's chunk count: the solver's loops alternate
   // between nz - 1, nz and nz + 1 planes, and a pool rebuilt to each would join and start threads up to 12
   // times a step once the count reached nz. With fewer chunks than threads the surplus workers find none.

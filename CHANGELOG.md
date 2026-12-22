@@ -20,8 +20,12 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   not with the board; flag `--threads N|auto` and environment `EMFDTD_THREADS` (flag over environment over
   setting). The run summary has a `CPU threads:` line and Settings shows the count in use.
 - Farm: `agent configure --cpu-threads N|auto` sets the thread count of a worker's CPU jobs.
-- A CPU solve and the window's CPU drawing share one thread budget (the drawing takes 2, the solver the rest),
-  so they no longer oversubscribe the cores: the solve ran 38 % slower beside the drawing, now 24 %.
+- A CPU solve and the window's CPU drawing share one thread budget, so they no longer oversubscribe the cores
+  (the solve ran 38 % slower beside the drawing). The window finds the split itself: the drawing uses threads only
+  while it draws the 3D view, and only as many as its picture needs, measured as it draws (fewer than half the
+  budget); with the automatic count it also measures whether the solve is faster with them taken from it or added
+  on top of the budget, and keeps the faster (on a 12-thread test machine adding was faster: the solve lost 12 %
+  instead of 23 %, with a sharper view). The run summary says what the solve used.
 
 ### Fixed (found by Clang's thread-safety analysis, 2026-12-20)
 - The farm client could read from the invite tool's process while the window was stopping and destroying it.

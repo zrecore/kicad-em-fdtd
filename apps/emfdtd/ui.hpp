@@ -2,6 +2,7 @@
 // field slice) and Done (results and where they are). One class, drawn with Dear ImGui through the CPU
 // rasteriser, so it can also render to an image without a window (used to check the layout).
 #pragma once
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <complex>
@@ -30,6 +31,7 @@
 #include "board/feed_solve.hpp"
 #include "board/refine_suggest.hpp"
 #include "board/snapshot.hpp"
+#include "core/parallel.hpp"
 #include "core/thread_annotations.hpp"
 #include "fdtd/ntff.hpp"
 #include "fdtd/surface_current.hpp"
@@ -220,9 +222,19 @@ private:
   void startAfterGate(); // start() once the gate has let it pass
   // Makes the cpu_threads setting the process's thread count (on a change in Settings and before a run).
   void applyThreads();
-  // Sets solverLimit_ for the run about to start: a CPU solve while the window draws on the CPU shares one
-  // budget with the drawing (core::drawingShare); otherwise no limit.
+  // Prepares the split for the run about to start: a CPU solve while the window draws on the CPU shares one
+  // budget with the drawing, which takes threads only while it draws the 3D view and only as many as it needs
+  // (adaptDrawShare); otherwise no limit.
   void planCpuSplit();
+  // After a CPU render of the 3D view beside a CPU solve, at `now` (s): measures the drawing's pixels per
+  // thread and moves its share (core::adaptDrawingShare) at most every 1.5 s. UI thread.
+  void adaptDrawShare(double now, double tookMs, double pixels);
+  // While the CPU drawing draws beside a CPU solve: decides, by measuring the solve's steps per second in
+  // three arms (take, add, take; core::pickDrawMode), whether the drawing's threads are taken from the solve
+  // or added on top of the budget, and tries again when the solve slows to under 80 % of that. UI thread.
+  void driveDrawMode();
+  // Publishes the reserve for the current share and mode (and notes threads added on top, for the summary).
+  void applyDrawMode(core::DrawMode mode);
   // The gate's lines for a run that starts now (app::drc::notes).
   std::vector<std::string> gateNotes() const;
   // Something waits to start until KiCad's check is done.
@@ -347,10 +359,32 @@ private:
   std::atomic<bool> stop_{false}, finished_{false};
   std::atomic<std::size_t> steps_{0};
   std::atomic<double> progress_{0}; // the run's own estimate of how far it is, 0 to 1
-  // The solve thread's share of the thread budget (0 = all of it): written by planCpuSplit on this thread
-  // before a run's thread starts, read once by that thread, never changed while it runs.
-  int solverLimit_ = 0;
+  // The threads the CPU drawing reserves from the solve's budget (0 = none): the solve thread's
+  // ScopedThreadLimit leaves them out at the start of each parallelFor call, and the UI thread moves them as
+  // the drawing takes or gives back threads. A count to subtract, not a limit, so a budget changed in
+  // Settings mid-run is followed. sharingRun_: this run's solve shares the budget with the CPU drawing
+  // (planCpuSplit).
+  std::atomic<int> drawReserve_{0};
+  std::atomic<bool> sharingRun_{false};
+  // UI thread only: the add-or-take decision. drawMode_ in force; trialArm_ 0 (none) or 1-3 (take, add,
+  // take); an arm's start (steps, steady-clock s; armStarted_ once the first advance after the switch has
+  // passed) and the three rates (steps/s); after a decision, the chosen rate and the window that watches for
+  // a slowdown.
+  core::DrawMode drawMode_ = core::DrawMode::Take;
+  bool modeDecided_ = false, armStarted_ = false;
+  int trialArm_ = 0;
+  std::size_t armSteps0_ = 0, watchSteps0_ = 0;
+  double armClock0_ = 0, watchClock0_ = 0, chosenRate_ = 0;
+  double shareSettledClock_ = 0; // steady-clock s when the share last changed or was taken
+  double trialClock0_ = 0;       // steady-clock s when the current add-or-take trial began
+  std::array<double, 3> armRate_{};
   std::atomic<bool> cpuSolveRunning_{false}; // a CPU solve shares the budget: the CPU drawing takes its share
+  // UI thread only: the drawing's share now (0 while no 3D view is drawn on the CPU), the share it last
+  // settled at (taken again when the view comes back), its pixels per thread (smoothed) and how many frames
+  // that holds, and when (frame time, s) the share last changed and the view was last drawn on the CPU.
+  int drawShare_ = 0, settledShare_ = 1, shareSamples_ = 0, shareFloor_ = 1;
+  double shareChangedAt_ = -1e9, lastCpuVolumeAt_ = -1e9;
+  std::array<double, 15> pixelSamples_{}; // the last frames' pixels (per 16 ms), a ring; their median is used
   std::string runWarning_ FDTD_GUARDED_BY(mu_); // of the run shown: cut short, or a port that saw nothing
   int farmBoards_ = 0; // boards sent to the farm from this window, for their file names
   fdtd::SParam1 liveS11_ FDTD_GUARDED_BY(mu_);

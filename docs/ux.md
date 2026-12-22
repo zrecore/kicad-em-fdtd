@@ -38,8 +38,14 @@ group Run, Advanced: "CPU threads", a list of auto and 1 to this computer's logi
 with the view and accessibility preferences, never in a board's file). Under its help a line "In use: 6 of 8
 (auto)" says what runs now, and names `--threads` or `EMFDTD_THREADS` when one of them wins; a screen reader reads
 it. A change applies at once. The run summary has the same text after "CPU threads:". While a CPU solve runs and
-the window draws on the CPU, the two share the count: the drawing takes 2 (1 at a count of 4 or less) and lowers
-its resolution to keep up; the solve takes the rest (measured: docs/PLAN.md).
+the window draws on the CPU, the drawing uses threads only while it draws the 3D view, and only as many as its
+picture needs, measured as it draws (fewer than half the count); with auto it also measures whether the solve is
+faster with those threads taken from it or added on top of the count, and keeps the faster (the user, 2026-12-21:
+"ensure our code can automatically determine the best configuration", and on going past the count: "we can make a
+reasonable effort to leave some for other programs, but no guarantees. we take priority"; measured: docs/PLAN.md).
+It lowers its resolution to keep up. The run summary then says what the solve used, e.g. "4 to 6 of 8 (auto; the
+CPU drawing borrowed up to 2 while it drew the 3D view)" or "6 of 8 (auto; the CPU drawing added up to 2 more while
+it drew the 3D view)".
 
 ### 4. First thing the user sees
 - **Open on a live S11 plot with the field slice beside it**, not on the 3D volume. The user's question is "does it resonate where I want"; S11 answers it, the field explains why. The volume is costly, hard to read cold and not built yet.

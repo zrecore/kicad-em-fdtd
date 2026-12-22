@@ -648,11 +648,14 @@ void Settings::build() {
       "cpu_threads", "CPU threads",
       "How many processor cores the CPU solver, the far field and the CPU drawing may use. auto (default): "
       "75 "
-      "to 80 % of this computer's processor threads (the nearest whole number), leaving the rest for other "
-      "programs. While a CPU solve runs beside the CPU drawing, the two share this number: the drawing takes "
-      "2 (1 when the number is 4 or less) and lowers its resolution to keep up. More cores make a CPU task "
-      "faster until the computer's memory speed limits it, and leave less for everything else. The number "
-      "never changes a result. Saved for you on this computer, not with the board.",
+      "to 80 % of this computer's processor threads (the nearest whole number), leaving some for other "
+      "programs where it can; a run here comes first. While a CPU solve runs beside the CPU drawing, the "
+      "drawing uses threads only while it draws the 3D view, and only as many as it needs for a clear "
+      "picture "
+      "(fewer than half of this number). With auto it measures whether the solve is faster with those "
+      "threads taken from it or added on top of this number, and keeps the faster. The drawing lowers its "
+      "resolution to keep up. More cores make a CPU task faster until the computer's memory speed limits it. "
+      "The number never changes a result. Saved for you on this computer, not with the board.",
       "Run", Tier::Advanced, {"cores", "threads", "processor", "parallel", "speed", "multithreading"});
 }
 

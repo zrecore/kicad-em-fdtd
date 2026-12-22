@@ -1205,6 +1205,39 @@ says).**
   through a search summary); the Lithe paper (H. Pan, B. Hindman, K. Asanović, "Composing parallel software
   efficiently with Lithe", PLDI 2010, DOI 10.1145/1806596.1806639, Crossref checked; abstract only) shows
   libraries that share cores without coordinating slow each other down.
+- The split found at run time (BUILT 2026-12-21; the user: "ensure our code can automatically determine the best
+  configuration", after asking for a value tested for low-end and high-end CPUs; rule fixed before measuring in
+  out/drawshare-20261221/CRITERION.md, with its amendments and the PC's report). The solve thread's
+  `ScopedThreadLimit` leaves out a reserve the UI thread moves (an atomic read at the start of each `parallelFor`
+  call, so a change lands between parallel sections and a budget changed in Settings is followed; results do not
+  depend on the thread count, and a scenario moves the reserve every advance and gets the serial run's S11). The
+  drawing reserves threads only while it draws the 3D view on the CPU (5 s without a CPU render gives them back):
+  runs start on the S11 tab, where the fixed 4 + 2 had left the solve 22 % short for nothing (6 threads 331 Mcells/s
+  alone against 259 at 4 + 2, MEASURED 2026-12-21, 5 passes). While it draws it measures the pixels its view
+  reaches per 16 ms frame (median of 15 frames after skipping 3) against a target of 90 000 (0.35^2 of the panel at
+  1280 x 800, about 734 000 pixels; a pixel count, so a bigger window asks for no more threads: one thread drew 98
+  000 at 1280 x 800 and 93 000 at 1920 x 1080 on the saved 10 mm demo run, the benchmark scene), and
+  `core::adaptDrawingShare` moves its share: below 85 % one more thread (a jump by proportion overshot on the PC:
+  2 would have gone to 4 where 3 reached 98 %); one back only if one fewer would still reach 125 % by proportion,
+  after 5 s at the share, and never to a share it was measured too coarse at while the view stays up (a fixed
+  cost per frame made smaller shares look worse than proportion says: without that floor the window flipped
+  2 <-> 3 at a budget of 8); the solver keeps the majority (cap (budget - 1) / 2). MEASURED in the in-process
+  window path (CPU drawing of a live patch run, this Mac): budget 6 takes 2 (its cap) and holds; budget 3 takes 1;
+  budget 8 starts at 2, reaches 60 700 pixels on that scene, takes 3 and holds; ThreadSanitizer clean on that
+  path with the split moving. Solver scaling stops at the physical cores on both machines (this Mac 331, 339,
+  339 Mcells/s at 6, 7, 8 threads; the PC 67 at 6 and 79 at 12). Unpredicted and larger (the PC, 2026-12-21):
+  letting the drawing ADD threads on top of the budget beat taking them on every PC row (budget 9: 9 + 9 lost 12 %
+  with a sharper view, 6 + 3 lost 23 %; low end: 3 + 1 lost 17 %, 2 + 1 lost 38 %); the user approved adding, chosen by
+  measuring the solve both ways ("we can make a reasonable effort to leave some for other programs, but no
+  guarantees. we take priority"): up to the drawing's own share on top of the budget, past the logical processors
+  if need be, only under the automatic count and never inside a shared CPU-lock slot; the window runs three arms
+  (take, add, take; at least 2 s and 96 steps each, the first advance after each switch dropped) and keeps add only
+  if it beats both take arms by 3 % while they agree within 10 % (core::pickDrawMode). MEASURED in the in-process
+  window path on this Mac at auto: 34 / 40 / 32 steps per second, so it added (+18 %). The PC's added rows (budget 9, solve |
+  view): 9 + 0 74; 6 + 3 56 | 0.34; 9 + 1 67 | 0.20; 9 + 3 66 | 0.32; 9 + 4 66 | 0.36; 9 + 9 64 | 0.43: adding costs
+  about 10 % once and little more, so there the rule lands on 9 + 4, solve -11 % with the view above the bar, where
+  taking (6 + 3) cost 24 % for the same view. The summary says what the solve
+  used: "4 to 6 of 8 (auto; the CPU drawing borrowed up to 2 while it drew the 3D view)".
 - Clang `-Wthread-safety` (layer 1's last item; PARTLY BUILT 2026-12-20): `src/core/thread_annotations.hpp`
   (attributes only with Clang and libc++, empty elsewhere), `-Wthread-safety` on every Clang build. Annotated:
   the thread choice's globals, the farm client's shared members (wake flag, snapshot, action, invite, the
