@@ -5,6 +5,12 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (GPU runs submit once per step chunk, 2026-12-21)
+- On a discrete GPU each 16-step chunk of a run was three GPU submissions waited for one after the other, plus two
+  per recorded field list; the copies and field updates now go into the one step submission. Results are the same
+  bit for bit. Measured on an RTX 4060 Ti with fields recorded (as the window always does): 2.25 times faster at
+  0.26 M cells, 1.47 times at 0.88 M, 1.08 times at 2.4 M; on the development Mac's GPU 1.24, 1.06 and 1.02 times.
+
 ### Added (the CPU solver uses several cores, 2026-12-20)
 - The CPU solver, the far field and the CPU drawing run on several threads through one shared primitive; the
   result is the same bit for bit at any thread count (checked against the single-threaded build on S11, the mesh

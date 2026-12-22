@@ -55,6 +55,13 @@ public:
   void upload(VkDeviceSize offset = 0, VkDeviceSize size = VK_WHOLE_SIZE) const;
   // Device to host view; makes the staging copy first if needed.
   void download(VkDeviceSize offset = 0, VkDeviceSize size = VK_WHOLE_SIZE) const;
+  // upload() and download() of the whole buffer recorded into `cmd` instead of a submission of their own (no
+  // barriers: the caller orders them, as ComputePipeline::runSequence does). No-op when not staged; the same
+  // throws as upload() and download().
+  void recordUpload(VkCommandBuffer cmd) const;
+  // The download() half of the above: VRAM to the host view, which holds the data once the submission is
+  // done.
+  void recordDownload(VkCommandBuffer cmd) const;
   // Sets every 32-bit word of the buffer to `value`: on the device when staged (no host copy needed), on the
   // host view otherwise.
   void fill(std::uint32_t value) const;

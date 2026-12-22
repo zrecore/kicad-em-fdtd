@@ -93,6 +93,26 @@ void Buffer::fill(std::uint32_t value) const {
   std::ranges::fill(words, value);
 }
 
+// See the header.
+void Buffer::recordUpload(VkCommandBuffer cmd) const {
+  if (!staged())
+    return;
+  if (!staging_)
+    throw std::logic_error(
+        "vkcore::Buffer::recordUpload: no host copy to upload (call ensureStaging() and write it)");
+  const VkBufferCopy region{0, 0, bytes_};
+  vkCmdCopyBuffer(cmd, staging_, buffer_, 1, &region);
+}
+
+// See the header.
+void Buffer::recordDownload(VkCommandBuffer cmd) const {
+  if (!staged())
+    return;
+  ensureStaging();
+  const VkBufferCopy region{0, 0, bytes_};
+  vkCmdCopyBuffer(cmd, buffer_, staging_, 1, &region);
+}
+
 void Buffer::upload(VkDeviceSize offset, VkDeviceSize size) const {
   if (!staged())
     return;

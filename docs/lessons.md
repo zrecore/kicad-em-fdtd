@@ -387,3 +387,13 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     in place (`sh` reads a script as it runs). *Enforced:* `scripts/with_cpu_lock_selftest.sh` (in `check.sh`) has
     a case for another time zone and language, a removed ticket, and the old and new scripts sharing one queue in
     both orders (`tests/data/with_cpu_lock_v1.sh`); the atomic replacement is in CLAUDE.md, not a check.
+
+52. **A timing called "fields on" recorded no fields, and a prototype was declared useless from it (2026-12-21).**
+    A headless run records fields only with `--keep-fields`; `--set save_fields=off` changes only what a recording
+    run keeps. The harness compared `save_fields` on and off, saw no difference on either machine, and the report
+    said field recording cost nothing and the deferred-accumulate prototype gained nothing. With `--keep-fields`
+    the RTX was 33 to 64 % slower with recording, and the prototype 1.08 to 2.25 times faster. The same harness also
+    took `sample_every` for the steps per submission, which the solver caps at `min(sample_every, 5e7/nodes, 64)`.
+    *Rule:* before a timing is credited to a feature, show that the feature ran in that run (here: field files in
+    the run folder, or the run summary's fields line), and read how the knob being swept reaches the code. *Enforced:*
+    not by a tool; `out/submit-20261221/NOTES.md` keeps the withdrawn claim and the correction side by side.

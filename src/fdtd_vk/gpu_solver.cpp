@@ -298,13 +298,25 @@ vkcore::Timing GpuSolver::step(std::uint32_t n) {
           portVs_[p].push_back(vs);
         }
     }
-    if (portCount)
-      buffers_[10]->upload(); // counter header and source waveform (a few kB)
-    const auto t = pipeline_->runSequence(bound_, pushes_, std::span<const std::uint32_t>(groups_), chunk);
+    // One submission per chunk: the port buffer's counter header and source waveform (a few kB) go in, the
+    // samples queued by accumulate() run first (then nothing is queued; gpu_solver.hpp), the steps, and the
+    // E log comes back, so a discrete GPU waits once instead of three times plus two per sample.
+    std::vector<vkcore::Prelude> prelude;
+    for (const auto& l : lists_)
+      if (l->queued) {
+        prelude.push_back({accumPipeline_.get(), l->set, &l->params, l->groups, l->trig.get()});
+        l->queued = false;
+      }
+    const vkcore::Buffer* port[] = {buffers_[10].get()};
+    const vkcore::SubmitExtras extras{
+        prelude,
+        portCount ? std::span<const vkcore::Buffer* const>(port) : std::span<const vkcore::Buffer* const>{},
+        portCount ? std::span<const vkcore::Buffer* const>(port) : std::span<const vkcore::Buffer* const>{}};
+    const auto t =
+        pipeline_->runSequence(bound_, pushes_, std::span<const std::uint32_t>(groups_), chunk, extras);
     total.gpuMs += t.gpuMs;
     total.wallMs += t.wallMs;
-    if (portCount) {
-      buffers_[10]->download(); // the E log of this submit
+    if (portCount) { // the E log of this submit, downloaded with it
       const float* log = &words[4 + 8 * portCount + kMaxStepsPerSubmit * portCount];
       for (std::uint32_t s = 0; s < chunk; ++s)
         for (std::size_t p = 0; p < portCount; ++p)

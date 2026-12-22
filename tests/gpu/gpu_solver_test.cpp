@@ -5,6 +5,7 @@
 #include <complex>
 #include <numbers>
 #include <stdexcept>
+#include <string>
 
 #include "core/bytes.hpp"
 #include "fdtd_vk/gpu_engine.hpp"
@@ -603,6 +604,66 @@ SCENARIO(
         REQUIRE_FALSE(gpu.atLimit);
       }
       AND_THEN("the validation layer reported no errors") {
+        REQUIRE(ctx.validationErrors() == 0);
+      }
+    }
+  }
+}
+
+SCENARIO("A sample queued for the next submission counts the same as one run at once, also twice in a row",
+         "[gpu][phasor][staged]") {
+  // accumulate() only queues its dispatch; the next step() records it first, and a read runs it
+  // (gpu_solver.hpp). Two samples with no step between must both count, the first with its own trig table.
+  auto stagedOption = GENERATE(false, true);
+  GIVEN(std::string("a pulsed cavity and one phasor list on a ") + (stagedOption ? "staged" : "unified") +
+        " context, built twice") {
+    vkcore::Context ctx({.validation = kValidation, .stagedBuffers = stagedOption});
+    std::array<std::vector<double>, 3> edges;
+    for (auto& e : edges) {
+      double x = 0;
+      e.push_back(x);
+      for (int i = 0; i < 20; ++i)
+        e.push_back(x += 1e-3 * std::pow(1.03, i));
+    }
+    fdtd::Solver<float> cpu(fdtd::Grid(edges), 0.95);
+    seedPulse(cpu, 10, 10, 9);
+    fdtd_vk::GpuSolver a(ctx, cpu), b(ctx, cpu);
+    const std::vector<fdtd::PhasorChannel> channels = {
+        {fdtd::Kind::E, fdtd::Z, static_cast<std::uint32_t>(cpu.grid().nodeIndex(10, 10, 9))},
+        {fdtd::Kind::H, fdtd::Y, static_cast<std::uint32_t>(cpu.grid().nodeIndex(8, 11, 10))}};
+    const std::vector<double> freqs = {3e9, 7e9};
+    const auto la = a.addPhasorList(channels, freqs), lb = b.addPhasorList(channels, freqs);
+    const double w1 = 4 * cpu.dt(), w2 = 7 * cpu.dt();
+
+    WHEN("a queues two samples back to back while b reads its phasors between them, then both step on") {
+      a.step(12);
+      b.step(12);
+      a.accumulate(la, w1);
+      a.accumulate(la, w2); // the first is still queued here
+      b.accumulate(lb, w1);
+      (void)b.phasor(lb, 0, 0); // a read runs the queued sample at once
+      b.accumulate(lb, w2);
+      for (int n = 0; n < 5; ++n) { // the next samples ride in the step submissions
+        a.step(9);
+        b.step(9);
+        a.accumulate(la, w1);
+        b.accumulate(lb, w1);
+      }
+      THEN("every phasor is identical, bit for bit") {
+        for (std::size_t k = 0; k < freqs.size(); ++k)
+          for (std::size_t c = 0; c < channels.size(); ++c)
+            REQUIRE(a.phasor(la, k, c) == b.phasor(lb, k, c));
+      }
+      AND_THEN("both samples counted: a list that took only the first differs") {
+        fdtd_vk::GpuSolver one(ctx, cpu);
+        const auto lo = one.addPhasorList(channels, freqs);
+        one.step(12);
+        one.accumulate(lo, w1);
+        for (int n = 0; n < 5; ++n) {
+          one.step(9);
+          one.accumulate(lo, w1);
+        }
+        REQUIRE(one.phasor(lo, 0, 0) != a.phasor(la, 0, 0));
         REQUIRE(ctx.validationErrors() == 0);
       }
     }

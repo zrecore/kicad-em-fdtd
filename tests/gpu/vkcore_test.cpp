@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <string>
 #include <vector>
 
 #include "vkcore/compute.hpp"
@@ -102,6 +104,43 @@ SCENARIO("A device-resident buffer works on the staged path too", "[gpu][staged]
         for (std::uint32_t i = 0; i < n; ++i)
           bad += buf.as<float>()[i] != 2.0f * i + 1.0f;
         REQUIRE(bad == 0);
+      }
+    }
+  }
+}
+
+SCENARIO("A prelude dispatch and the downloads go in the same submission as the sequence", "[gpu][staged]") {
+  // vkcore::SubmitExtras: on a discrete GPU every separate upload or download is a submission waited for, so
+  // the solver records them with the steps (out/submit-20261221/NOTES.md).
+  GIVEN("a context forced onto staged buffers, the fill kernel, and two device buffers") {
+    vkcore::Context ctx({.validation = kValidation, .stagedBuffers = true});
+    constexpr std::uint32_t n = 1u << 14;
+    vkcore::Buffer a(ctx, n * sizeof(float), vkcore::Residency::Device);
+    vkcore::Buffer b(ctx, n * sizeof(float), vkcore::Residency::Device);
+    REQUIRE(a.staged());
+    vkcore::ComputePipeline fill(ctx, std::string(FDTD_SHADER_DIR) + "/hello.comp.spv", 1,
+                                 sizeof(std::uint32_t));
+    vkcore::ComputePipeline fillB(ctx, std::string(FDTD_SHADER_DIR) + "/hello.comp.spv", 1,
+                                  sizeof(std::uint32_t));
+    std::fill(a.as<float>().begin(), a.as<float>().end(), -1.0f);
+    std::fill(b.as<float>().begin(), b.as<float>().end(), -1.0f);
+    a.upload();
+    b.upload();
+    vkcore::Buffer* setA[] = {&a};
+    const std::size_t saved = fill.saveSet(setA);
+    WHEN("b's sequence runs with a's fill as its prelude and both downloads in its submission") {
+      const vkcore::Prelude prelude[] = {{&fill, saved, &n, (n + 63) / 64, nullptr}};
+      const vkcore::Buffer* back[] = {&a, &b};
+      vkcore::Buffer* bufs[] = {&b};
+      const void* pushes[] = {&n};
+      const std::uint32_t groups[] = {(n + 63) / 64};
+      fillB.runSequence(bufs, pushes, groups, 1, vkcore::SubmitExtras{prelude, {}, back});
+      THEN("both host views hold the kernel's values with no download() call") {
+        std::size_t bad = 0;
+        for (std::uint32_t i = 0; i < n; ++i)
+          bad += (a.as<float>()[i] != 2.0f * i + 1.0f) + (b.as<float>()[i] != 2.0f * i + 1.0f);
+        REQUIRE(bad == 0);
+        REQUIRE(ctx.validationErrors() == 0);
       }
     }
   }

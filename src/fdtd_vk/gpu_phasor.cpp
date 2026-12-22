@@ -36,12 +36,23 @@ std::size_t GpuSolver::addPhasorList(std::vector<PhasorChannel> channels, std::v
     accumPipeline_ = std::make_unique<vkcore::ComputePipeline>(
         ctx_, core::resourceDir("shaders", FDTD_SHADER_DIR) + "/phasor_accum.comp.spv", 9,
         static_cast<std::uint32_t>(sizeof(fdtd_gpu::AccumParams)));
+  std::vector<vkcore::Buffer*> bound;
+  for (int i = 0; i < 6; ++i)
+    bound.push_back(buffers_[i].get());
+  bound.push_back(l->list.get());
+  bound.push_back(l->acc.get());
+  bound.push_back(l->trig.get());
+  l->set = accumPipeline_->saveSet(bound);
+  l->params = {static_cast<std::uint32_t>(l->channels), static_cast<std::uint32_t>(n)};
+  l->groups = static_cast<std::uint32_t>((l->channels + 255) / 256);
   lists_.push_back(std::move(l));
   return lists_.size() - 1;
 }
 
 void GpuSolver::accumulate(std::size_t list, double weight) {
   PhasorList& l = *lists_.at(list);
+  if (l.queued) // two samples before a step: run the first before its trig table is overwritten
+    runQueued();
   const std::size_t n = l.frequencies.size();
   auto trig = l.trig->as<float>();
   const double tE = static_cast<double>(stepsDone_) * dt_;
@@ -51,17 +62,17 @@ void GpuSolver::accumulate(std::size_t list, double weight) {
       trig[2 * (kind * n + k)] = static_cast<float>(std::cos(w) * weight);
       trig[2 * (kind * n + k) + 1] = static_cast<float>(std::sin(w) * weight);
     }
-  l.trig->upload();
   l.stale = true;
-  std::vector<vkcore::Buffer*> bound;
-  for (int i = 0; i < 6; ++i)
-    bound.push_back(buffers_[i].get());
-  bound.push_back(l.list.get());
-  bound.push_back(l.acc.get());
-  bound.push_back(l.trig.get());
-  const fdtd_gpu::AccumParams params{static_cast<std::uint32_t>(l.channels), static_cast<std::uint32_t>(n)};
-  const std::uint32_t groups = static_cast<std::uint32_t>((l.channels + 255) / 256);
-  accumPipeline_->run(bound, &params, groups);
+  l.queued = true; // the table goes to the device with the dispatch (Prelude::upload)
+}
+
+// See the header.
+void GpuSolver::runQueued() const {
+  for (const auto& l : lists_)
+    if (l->queued) {
+      accumPipeline_->runSaved(l->set, &l->params, l->groups, l->trig.get());
+      l->queued = false;
+    }
 }
 
 std::complex<double> GpuSolver::phasor(std::size_t list, std::size_t frequency, std::size_t channel) const {
@@ -69,6 +80,7 @@ std::complex<double> GpuSolver::phasor(std::size_t list, std::size_t frequency, 
   const std::size_t n = l.frequencies.size(), at = frequency * l.channels + channel;
   if (frequency >= n || channel >= l.channels)
     throw std::out_of_range("phasor index");
+  runQueued();
   if (l.stale) {
     l.acc->download();
     l.stale = false;
@@ -86,6 +98,7 @@ void GpuSolver::copyPhasors(std::size_t list, std::span<float> re, std::span<flo
   const std::size_t total = l.frequencies.size() * l.channels;
   if (re.size() != total || im.size() != total)
     throw std::invalid_argument("phasor copy: wrong size");
+  runQueued();
   if (l.stale) {
     l.acc->download();
     l.stale = false;

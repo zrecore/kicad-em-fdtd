@@ -329,7 +329,7 @@ Reading across: items 1, 2, 3 and 4 need no new solver physics and are where an 
 - **Antenova Abdita SRCW090:** 1.0 x 0.5 x 0.5 mm ceramic, clearance 7 x 7 mm (larger than the W3008's 4.00 x 4.25), 2.8 dBi peak, 60.5 % efficiency on its evaluation board, "operates on various ground plane sizes"; pads 0.5 x 0.5 mm at 0.9 mm pitch (not the W3008 footprint); internal structure not stated.
 - **Ignion NANO mXTEND NN02-101:** 3.0 x 2.0 x 0.8 mm non-resonant booster "built on glass epoxy substrate" (the one stated material), two pads (feed and a mounting pad that must not be grounded), clearance 5 x 5 mm, a three-element match, 55 % (corner) or 65 % (edge) efficiency on an 80 x 40 mm board; HFSS and CST files are published (`ignion.io/files/HFSS_NN02-101.zip`, `CST_NN02-101.zip`; their terms were not read). Not a drop-in: different pads.
 - **Abracon AMCA31 (3.2 x 1.6 x 1.2 mm), Yageo W3008C and W3008G, Taoglas, TE:** datasheets could not be fetched (timeouts, HTTP 403, a script-rendered page). Land pattern, clearance and structure are unknown; the W3008C and W3008G have larger clearances per earlier search summaries.
-**What the application note shows (Ignion, April 2024, NN02-101 on 1 mm FR4 boards; a chip antenna of a different design, so a trend, not a prediction for any other part):** total efficiency about 59 % on 80 x 40 mm, 60 % on 40 x 20 mm, 77 % on 40 x 5 mm, **14 % on 15 x 10 mm**, 13 % on a 15 mm disk and 78 % on a 30 mm disk, each with a match re-fitted to the board. The user's island is in the 15 x 10 mm class, so a loss of this size comes from the ground, not from which chip is fitted; no alternative chip is a drop-in cure. What can help is more ground (or a longer one): a plug-in USB board borrows its host's ground when plugged in.
+**What the application note shows (Ignion, April 2024, NN02-101 on 1 mm FR4 boards; a chip antenna of a different design, so a trend, not a prediction for any other part; SIMULATED: the note says its form-factor comparison is free-space simulation and its figures are "simulated results obtained with CST", checked 2026-12-21):** total efficiency about 59 % on 80 x 40 mm, 60 % on 40 x 20 mm, 77 % on 40 x 5 mm, **14 % on 15 x 10 mm**, 13 % on a 15 mm disk and 78 % on a 30 mm disk, each with a match re-fitted to the board. The user's island is in the 15 x 10 mm class, so a loss of this size comes from the ground, not from which chip is fitted; no alternative chip is a drop-in cure. What can help is more ground (or a longer one): a plug-in USB board borrows its host's ground when plugged in.
 **Which candidates need internal structure to simulate:** all of them have some. LTCC parts (Johanson, Abracon, W3008-class) hide embedded conductors and mixed dielectrics; the glass-epoxy booster (Ignion) is a printed pattern on a known material, the most simulable of the set, and it has published HFSS and CST models to check an FDTD model against. For none of them could the permittivity, layer count or electrode metal be found, so each needs the same treatment as the W3008: a body-plus-conductors model with its dielectric constant fitted to a datasheet S11, labeled fitted. See the chip-model status above: sub-cell gaps decide that result, so a fitted model is not yet trustworthy.
 **Open:** read the Johanson Rev 4.0 clearance drawing and the Abracon PDF by hand; ask Johanson for the STEP and CAD; check the Ignion model terms; check the user's board edge (curved) against corner or edge mounting rules.
 
@@ -1411,6 +1411,31 @@ after the other, KosmicKrisp 1.57x at 0.01 M cells per board, 1.35x at 0.03 M, 1
 pays only for tiny grids, and real boards (0.6 to 8 M cells) gain 0 to 8 %: not built. It would pay for sweeps of
 very small structures (test coupons of a few tens of thousands of cells), not for antenna boards; the RTX, with
 more room per small board, is the remaining measurement (through the PC session).
+
+*One submission per 16-step chunk (BUILT 2026-12-21; the user: "every speed increment is valuable";
+out/submit-20261221/NOTES.md).* A run advances `sample_every` (16) steps per call. On a discrete GPU each call was
+three submissions waited for one after the other (the port buffer's upload, the steps, its download:
+`Context::copyBuffer` submits and waits), and with fields recorded two more per phasor list and sample (its trig
+table's upload, the accumulate); on unified memory the copies are no-ops, so one plus one per list. Now the copies
+and the queued accumulates are recorded in the step submission (`vkcore::SubmitExtras`: uploads, a prelude of
+another pipeline's dispatches over saved descriptor sets, downloads; `GpuSolver::accumulate` queues and the next
+`step()` records it first, so it still sees the same fields; a read of the phasors runs what is queued). The same
+dispatches in the same order: bit-identical (`scripts/bit_identical.sh --gpu-only`, every field file, on this Mac and
+on the RTX; `tests_gpu` passes on both). MEASURED, RTX 4060 Ti, fields recorded (`--keep-fields`, the window always
+records), microstrip_matched, median of 5 interleaved, Mcells/s: 0.26 M cells 776 to 1750 (2.25x), 0.88 M 1610 to
+2371 (1.47x), 2.41 M 1161 to 1250 (1.08x); with fields recorded the old code lost 33 to 64 % against no recording at
+16 steps per call. This Mac (KosmicKrisp), fields recorded, the pinned bad2040 build against the final one, same
+board and method, nothing else building: 583 to 720 (1.24x), 913 to 971 (1.06x), 1039 to 1064 (1.02x); with no
+recording, 16 against 64 steps per call is +5 % at 0.26 M and noise from 0.88 M. Window with validation on both
+Apple drivers: no validation messages. Not done, and why: running several 16-step chunks per submission would also need the
+stop rule proven unable to fire inside the batch and every `onSample` user able to wait (the field recorder reads
+the fields; the far-field record samples at its own steps); left until a measurement asks for it. *The RTX's L2 knee (MEASURED 2026-12-21, out/rtxknee-20261221/RESULT.md, prediction written first).* A size sweep
+with no recording (microstrip_matched, 0.26 to 8.43 M cells, median of 3): the RTX 4060 Ti peaks at 5253 Mcells/s
+at 0.71 M cells, falls smoothly over 0.88 to 1.42 M (5029 to 2427) and declines slowly to 1475 at 8.43 M; this Mac
+stays at 829 to 1256 with no knee. The fall is where the six fp32 fields (24 B/cell) outgrow the RTX's 32 MB L2
+(INFERRED, no cache counters read). Real boards mostly run past the knee, 2.5 to 3.5 times slower per cell than a
+board that fits; only fewer bytes per cell-step (the held CPML fold and fused kernel) or temporal blocking (several
+steps on a cache-sized tile, "Later options" above) can move that. The slow decline past 2 M is unexplained.
 
 Measurements, under the GPU lock, both Apple drivers and the RTX (through the PC session, under its locks):
 two independent compute streams on two queues against one queue (do they overlap, and by how much); one to four

@@ -51,7 +51,10 @@ public:
   std::size_t addPhasorList(std::vector<PhasorChannel> channels, std::vector<double> frequenciesHz);
   // Adds the current fields as one sample: X_k += value * weight * exp(-j 2 pi f_k t). E is at time
   // stepsDone*dt and H half a step earlier. weight is the time the sample stands for (every*dt when sampling
-  // every `every` steps), so X_k approximates the Fourier integral.
+  // every `every` steps), so X_k approximates the Fourier integral. The dispatch is queued and recorded at
+  // the start of the next step() submission (it still sees these fields: nothing runs before it), which saves
+  // one submission per list and sample; phasor() and copyPhasors() run what is queued first. Bit-identical to
+  // running it at once.
   void accumulate(std::size_t list, double weight);
   std::complex<double> phasor(std::size_t list, std::size_t frequency, std::size_t channel) const;
   void copyPhasors(std::size_t list, std::span<float> re, std::span<float> im) const;
@@ -71,7 +74,13 @@ private:
     std::vector<double> frequencies;
     std::unique_ptr<vkcore::Buffer> list, acc, trig;
     mutable bool stale = true; // acc changed on the device since the last download (staged buffers)
+    std::size_t set = 0;       // accumPipeline_'s saved descriptor set over this list's buffers
+    fdtd_gpu::AccumParams params{};
+    std::uint32_t groups = 1;
+    mutable bool queued = false; // a sample waits for the next submission (accumulate)
   };
+  // Runs every queued accumulate in one submission of its own (a read of the phasors cannot wait for a step).
+  void runQueued() const;
   vkcore::Context& ctx_;
   std::vector<std::unique_ptr<PhasorList>> lists_;
   std::unique_ptr<vkcore::ComputePipeline> accumPipeline_; // created with the first list
