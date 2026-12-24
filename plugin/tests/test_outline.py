@@ -89,7 +89,7 @@ def _t_notes(context, n):
 
 
 def _panel_items():
-    """60 x 40 mm frame, a 40 x 20 mm board centred, four 1.6 mm slots just outside its edges that stop 2 mm
+    """60 x 40 mm frame, a 40 x 20 mm board centerd, four 1.6 mm slots just outside its edges that stop 2 mm
     short of the corners (the tabs)."""
     s, g = 1.6 * MM, 2 * MM
     x0, x1, y0, y1 = 10 * MM, 50 * MM, 10 * MM, 30 * MM
@@ -109,14 +109,14 @@ def _g_panel(context):
     context["items"] = _panel_items()
 
 
-@when("the panel frame is excluded around the board centre")
+@when("the panel frame is excluded around the board center")
 def _w_panel(context):
-    """Runs the panel check around the scenario's board centre (default 30, 20 mm), with its holes, if any."""
+    """Runs the panel check around the scenario's board center (default 30, 20 mm), with its holes, if any."""
     outer, cuts, _ = outline.board_and_cutouts(context["items"])
     context["notes"] = []
-    centre = context.get("centre", (30 * MM, 20 * MM))
+    center = context.get("center", (30 * MM, 20 * MM))
     context["result"] = outline.board_proper(
-        outer, cuts, centre, mm=MM, holes=context.get("holes", ()), notes=context["notes"]
+        outer, cuts, center, mm=MM, holes=context.get("holes", ()), notes=context["notes"]
     )
 
 
@@ -174,7 +174,7 @@ def _l_slot_items(gap, s=1.6 * MM):
 
 
 def _tab_rows(pitch=1.0 * MM, n=7, inset=0.4 * MM):
-    """Centres of an n-hole perforation row across each mid-edge tab, `inset` inside the board edge."""
+    """Centers of an n-hole perforation row across each mid-edge tab, `inset` inside the board edge."""
     x0, x1, y0, y1 = BOARD
     xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
     off = [(k - (n - 1) / 2) * pitch for k in range(n)]
@@ -222,7 +222,7 @@ def _g_arcs(context):
         am = (a0 + a1) / 2
 
         def at(rad, ang):
-            """A point at radius `rad` and angle `ang` around the board centre."""
+            """A point at radius `rad` and angle `ang` around the board center."""
             return (cx + rad * math.cos(ang), cy + rad * math.sin(ang))
 
         items += [
@@ -250,7 +250,7 @@ def _g_short_slots(context):
     ):
         items.append(("poly", [(a, b), (c, b), (c, d), (a, d)]))
     context["items"] = items
-    context["centre"] = (10 * MM, 10 * MM)
+    context["center"] = (10 * MM, 10 * MM)
 
 
 @given(
@@ -264,7 +264,7 @@ def _g_grip(context):
 @given("a row of seven 0.5 mm holes at 1 mm pitch across the middle of the board")
 def _g_row_plain(context):
     context["holes"] = [((k * MM + 7 * MM, 5 * MM), 0.25 * MM) for k in range(7)]
-    context["centre"] = (10 * MM, 5 * MM)
+    context["center"] = (10 * MM, 5 * MM)
 
 
 @then(parsers.parse("the notes say {n:d} tabs were bridged"))
@@ -333,3 +333,114 @@ def _w_holes(context):
 @then("2 holes are found, of 0.5 mm and 3 mm")
 def _t_holes(context):
     assert sorted(round(2 * r / MM, 3) for _, r in context["holes"]) == [0.5, 3.0]
+
+
+@given(
+    "a 40 mm by 20 mm board with no frame and two thin slots 10 mm long whose ends are 3 mm apart, both "
+    "above its middle"
+)
+def _g_isolation(context):
+    slots = [((6.5, 14), (16.5, 15)), ((19.5, 14), (29.5, 15))]  # 1 mm wide, 3 mm between the facing ends
+    context["items"] = _rect_lines(40, 20) + [
+        ("rect", (a[0] * MM, a[1] * MM), (b[0] * MM, b[1] * MM)) for a, b in slots
+    ]
+    context["center"] = (20 * MM, 10 * MM)
+
+
+class BoardPolygon:
+    """Stand-in for kipy's BoardPolygon on Edge.Cuts (kicad_reader dispatches on the class name)."""
+
+    def __init__(self, points):
+        from kipy.proto.board.board_types_pb2 import BoardLayer
+
+        self.layer = BoardLayer.BL_Edge_Cuts
+        node = lambda p: types.SimpleNamespace(has_point=True, point=types.SimpleNamespace(x=p[0], y=p[1]))  # noqa: E731
+        self.polygons = [
+            types.SimpleNamespace(outline=types.SimpleNamespace(nodes=[node(p) for p in points]))
+        ]
+
+
+class _OpenBoard:
+    """Stand-in for an open kipy board: Edge.Cuts polygons, footprints at the board's middle, and pads."""
+
+    name = "panel-fixture"
+
+    def __init__(self, items, pads=()):
+        self._shapes = [BoardPolygon(item[1]) for item in items]
+        self._pads = list(pads)
+
+    def get_shapes(self):
+        """The Edge.Cuts shapes."""
+        return self._shapes
+
+    def get_footprints(self):
+        """Three footprints at the board's middle (the exporter's seed is their median)."""
+        return [types.SimpleNamespace(position=types.SimpleNamespace(x=30 * MM, y=20 * MM))] * 3
+
+    def get_pads(self):
+        """The footprints' pads."""
+        return self._pads
+
+
+@given(
+    "an open KiCad board drawn as a panel with tabs 8 mm wide between L-shaped slots and no perforation holes"
+)
+def _g_open_board(context):
+    context["board_items"] = _frame() + _l_slot_items(8 * MM)
+    context["pads"] = []
+
+
+@given("footprints on it with rows of unplated 0.5 mm holes across each tab")
+def _g_open_pads(context):
+    from kipy.proto.board.board_types_pb2 import PadType
+
+    context["pads"] = [
+        types.SimpleNamespace(
+            pad_type=PadType.PT_NPTH,
+            position=types.SimpleNamespace(x=c[0], y=c[1]),
+            padstack=types.SimpleNamespace(
+                drill=types.SimpleNamespace(diameter=types.SimpleNamespace(x=0.5 * MM, y=0.5 * MM))
+            ),
+        )
+        for c in _tab_rows()
+    ]
+
+
+@when("the open board is exported")
+def _w_export(context, monkeypatch):
+    """Runs kicad_reader.read_board on the stand-in board; only the stackup, copper, via and part readers are
+    replaced (minimal valid data), so the outline, the drill holes and the snapshot are the real code."""
+    board = _OpenBoard(context["board_items"], context["pads"])
+    kicad = types.SimpleNamespace(get_board=lambda: board, get_version=lambda: "9.0.0")
+    stack = [
+        {"name": "F.Cu", "kind": "copper", "thickness": 35e-6},
+        {"name": "core", "kind": "dielectric", "thickness": 1.5e-3, "epsilon_r": 4.4, "loss_tangent": 0.02},
+    ]
+    monkeypatch.setattr(kicad_reader, "read_stackup", lambda b, d, n: stack)
+    monkeypatch.setattr(kicad_reader, "read_copper", lambda b, layers, n: [])
+    monkeypatch.setattr(kicad_reader, "read_vias", lambda b: [])
+    monkeypatch.setattr(kicad_reader, "read_components", lambda b, n: [])
+    context["snap"] = kicad_reader.read_board(kicad, defaults={})
+
+
+@then("the snapshot has no board proper")
+def _t_no_proper(context):
+    assert "board_proper" not in context["snap"]
+
+
+@then("the snapshot's notes say the panel frame was not found")
+def _t_snap_miss(context):
+    assert any("panel frame not found" in n for n in context["snap"]["notes"]), context["snap"]["notes"]
+
+
+@then("the snapshot has a board proper about 40 mm by 20 mm")
+def _t_snap_proper(context):
+    ring = context["snap"]["board_proper"]["outline"]
+    xs, ys = [p[0] for p in ring], [p[1] for p in ring]
+    assert (max(xs) - min(xs)) * 1e3 == pytest.approx(40, abs=0.01)
+    assert (max(ys) - min(ys)) * 1e3 == pytest.approx(20, abs=0.01)
+
+
+@then(parsers.parse("the snapshot's notes say {n:d} tabs were bridged"))
+def _t_snap_tabs(context, n):
+    assert any(f"{n} tabs bridged" in note for note in context["snap"]["notes"]), context["snap"]["notes"]

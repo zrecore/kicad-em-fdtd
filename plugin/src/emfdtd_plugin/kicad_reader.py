@@ -102,7 +102,7 @@ def _edge_items(board):
 
 
 def drill_holes(pads):
-    """[(centre, radius)] in nm of the unplated round holes among `pads` (kipy pads): the perforation
+    """[(center, radius)] in nm of the unplated round holes among `pads` (kipy pads): the perforation
     candidates for the panel check (mouse bites are unplated drill holes in a footprint, not Edge.Cuts).
     Plated holes are left out, so a fine-pitch through-hole header is never taken for a perforation row; a pad
     whose drill cannot be read is skipped."""
@@ -124,7 +124,7 @@ def read_outline(board, notes, seed=None, holes=()):
     """(outline ring, cutout rings, board proper or None) in metres from Edge.Cuts: arcs, circles, slots and
     openings are kept as drawn. With `seed` (nm, a point on the board: the middle of the footprints) a panel
     frame is found at its breakaway tabs and the board proper is returned as (ring, cutouts); notes say so,
-    and say why when slots or perforation rows (`holes`, [(centre, radius)] nm, from drill_holes) exist but no
+    and say why when slots or perforation rows (`holes`, [(center, radius)] nm, from drill_holes) exist but no
     frame is found."""
     items = _edge_items(board)
     if not items:

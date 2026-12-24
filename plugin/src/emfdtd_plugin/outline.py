@@ -1,7 +1,7 @@
 """Board outline and cutouts from the shapes on Edge.Cuts (pure geometry, kipy shapes converted elsewhere).
 
 Items (coordinates in nm, any consistent unit works): ("line", p0, p1), ("arc", start, mid, end),
-("circle", centre, radius), ("rect", p0, p1), ("poly", [points]), ("bezier", p0, c1, c2, p1). Open pieces are
+("circle", center, radius), ("rect", p0, p1), ("poly", [points]), ("bezier", p0, c1, c2, p1). Open pieces are
 chained end to end into closed loops; the loop of largest area is the board and loops inside it are cutouts
 (routed slots, openings).
 """
@@ -167,8 +167,8 @@ SLOT_MIN_ASPECT = 3.0  # length over width; a real board's grip hole or notch is
 TAB_MAX_MM = 6.0  # slot ends farther apart than this are bridged only across a perforation row
 PERF_TAB_MAX_MM = 20.0  # the widest tab a perforation row may vouch for
 PERF_MAX_RADIUS_MM = 0.6  # perforation holes are at most 1.2 mm across
-PERF_PITCH_MM = (0.5, 1.3)  # centre spacing of neighboring holes in a row
-PERF_LINE_MM = 0.25  # a row's centres lie within this of their own line
+PERF_PITCH_MM = (0.5, 1.3)  # center spacing of neighboring holes in a row
+PERF_LINE_MM = 0.25  # a row's centers lie within this of their own line
 PERF_NEAR_LINE_MM = 1.0  # a row vouches for a bridge when both its end holes are this close to it
 PERF_MIN_HOLES = 3
 CAP_TURN_DEG = 150.0  # a slot's end turns the ring through about 180 degrees within a few widths
@@ -194,7 +194,7 @@ def _signed_area(ring):
 def slot_size(ring):
     """(length, width) of a thin cutout from its area and perimeter, or None when the ring is not thin.
 
-    A strip of width w along a centre line of length L (straight, bent or curved) has area about L*w and
+    A strip of width w along a center line of length L (straight, bent or curved) has area about L*w and
     perimeter about 2*(L + w), so L and w are the roots of t^2 - (P/2) t + A = 0. A compact shape (a circle, a
     square) has no real roots, or two nearly equal ones. This is why a slot that turns a corner still reads as
     narrow, where its bounding box or covariance does not."""
@@ -291,10 +291,10 @@ def _board_side_ends(ring, width, seed):
 
 
 def perforation_rows(holes, mm=1e6):
-    """Rows of perforation holes: [(first centre, last centre, number of holes)] from [(centre, radius)].
+    """Rows of perforation holes: [(first center, last center, number of holes)] from [(center, radius)].
 
-    Small holes whose centres are PERF_PITCH_MM apart chain into groups; a group of PERF_MIN_HOLES or more
-    whose centres all lie within PERF_LINE_MM of the line through its two farthest centres is a row (a mouse
+    Small holes whose centers are PERF_PITCH_MM apart chain into groups; a group of PERF_MIN_HOLES or more
+    whose centers all lie within PERF_LINE_MM of the line through its two farthest centers is a row (a mouse
     bite)."""
     small = [c for c, r in holes if r <= PERF_MAX_RADIUS_MM * mm]
     lo, hi = PERF_PITCH_MM[0] * mm, PERF_PITCH_MM[1] * mm
@@ -430,9 +430,20 @@ def _seed_face(rings, segments, seed):
     return None
 
 
-def _miss(notes, slots, rows, why):
-    """Adds the note for a panel that looks likely (slots or perforation rows) but was not found."""
-    if notes is None or (not slots and not rows):
+def _surrounds(slots, seed):
+    """True when the slots' points cover at least half a turn around `seed`: a panel's slots ring the board,
+    while a board's own isolation slots sit to one side of its middle."""
+    angles = sorted(math.atan2(p[1] - seed[1], p[0] - seed[0]) for ring in slots if ring for p in ring)
+    if len(angles) < 2:
+        return False
+    gaps = [b - a for a, b in zip(angles, angles[1:])] + [angles[0] + 2 * math.pi - angles[-1]]
+    return 2 * math.pi - max(gaps) >= math.pi
+
+
+def _miss(notes, slots, rows, why, seed):
+    """Adds the note for a panel that looks likely but was not found: a perforation row, or slots that ring
+    the board's middle (slot-like cutouts to one side are a board's own isolation slots: no note)."""
+    if notes is None or not (rows or _surrounds(slots, seed)):
         return None
     found = []
     if slots:
@@ -440,7 +451,7 @@ def _miss(notes, slots, rows, why):
     if rows:
         found.append(f"{len(rows)} perforation row(s)")
     notes.append(
-        f"panel frame not found: {' and '.join(found)} but {why}; the whole Edge.Cuts outline is modelled. "
+        f"panel frame not found: {' and '.join(found)} but {why}; the whole Edge.Cuts outline is modeled. "
         "If the board sits in a frame, delete the frame from Edge.Cuts on a copy of the board and export that"
     )
     return None
@@ -452,7 +463,7 @@ def board_proper(outer, cuts, seed, mm=1e6, holes=(), notes=None):
     A slot is a thin cutout (slot_size: width up to SLOT_MAX_WIDTH_MM, length SLOT_MIN_ASPECT widths or more,
     straight, bent or curved). Each slot end is bridged to the mutually nearest end of another slot within a
     tab's reach, by the segment between their corners on the board's side; a perforation row (`holes`,
-    [(centre, radius)], plus small circles among `cuts`) lets a bridge span a wider tab. The board is the face
+    [(center, radius)], plus small circles among `cuts`) lets a bridge span a wider tab. The board is the face
     of the slots' edges and these bridges that holds `seed` (coordinates in the unit where 1 mm is `mm`). When
     slots or rows exist but no board is found, a note saying why is added to `notes` (a list), so a miss is
     never silent."""
@@ -477,23 +488,24 @@ def board_proper(outer, cuts, seed, mm=1e6, holes=(), notes=None):
         slots.append(ring)
     if len(slots) < 2:
         why = "fewer than two slots have two clear ends" if capless else "fewer than two slots were found"
-        return _miss(notes, slots + [None] * capless, rows, why)
+        return _miss(notes, slots + [None] * capless, rows, why, seed)
     bridges = _bridges(ends, rows, mm)
     if len(bridges) < 2:
         why = (
             f"only {len(bridges)} tab(s) could be bridged (slot ends more than {TAB_MAX_MM:g} mm apart "
             "need a perforation row between them)"
         )
-        return _miss(notes, slots, rows, why)
+        return _miss(notes, slots, rows, why, seed)
     ring = _seed_face(slots, [(ends[a][2], ends[b][2]) for a, b in bridges], seed)
     if ring is None or not inside(ring, seed):
-        return _miss(notes, slots, rows, "the slots and tabs do not close around the board's centre")
+        return _miss(notes, slots, rows, "the slots and tabs do not close around the board's center", seed)
     if area(ring) < BOARD_MIN_SHARE * area(outer):
         return _miss(
             notes,
             slots,
             rows,
-            f"the closed area around the board's centre is under {BOARD_MIN_SHARE:.0%} of the outline",
+            f"the closed area around the board's center is under {BOARD_MIN_SHARE:.0%} of the outline",
+            seed,
         )
     slot_ids = {id(s) for s in slots}
     rest = [c for c in cuts if id(c) not in slot_ids and inside(ring, c[0])]
@@ -501,7 +513,7 @@ def board_proper(outer, cuts, seed, mm=1e6, holes=(), notes=None):
     note = (
         f"panel frame found: board proper {area(ring) / mm**2:.0f} mm2 of the "
         f"{area(outer) / mm**2:.0f} mm2 drawn, {len(slots)} slots and {len(bridges)} tabs bridged "
-        f"({how}); the window's Board outline setting picks which is modelled"
+        f"({how}); the window's Board outline setting picks which is modeled"
     )
     return ring, rest, [note]
 
