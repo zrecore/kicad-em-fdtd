@@ -1,8 +1,10 @@
 """A job is data, never a command line. The worker builds the solver's argv itself from a validated record:
 a fixed binary, allow-listed settings, nothing that reaches outside the job directory."""
 
+import json
 import math
 import re
+from pathlib import Path
 
 from . import preflight
 
@@ -25,6 +27,13 @@ CPU_DEVICE = "cpu"
 # Job fields of a CPU job, recorded only when true: a GPU job carries none of them, so its record is exactly
 # what it was before CPU jobs existed (an older worker refuses an unknown field; it never gets a CPU job).
 CPU_FIELDS = ("cpu", "dry_run", "mesh_edges")
+# The solver's --fixed-lines (an experiment option, docs/PLAN.md item 3): a job carries each box as numbers
+# and the worker writes it to a file it names in the project folder (never a path from the submitter). The
+# solver takes one box; a few are allowed here so the field need not change if that grows. 20000 lines is far
+# above a real box (the TI antenna region has about 140 x and 80 y lines) and keeps a job record small.
+MAX_FIXED_LINE_BOXES = 4
+MAX_FIXED_LINES = 20000
+FIXED_LINES_FILE = "fixed_lines_{}.json"  # the worker's file name for box i, inside the project folder
 DRY_RUN_EDGES = "mesh.edges"  # the file name a dry-run job's --mesh-edges writes, chosen by the worker
 PIN = re.compile(r"^[A-Za-z0-9_.-]{1,40}(:[A-Za-z0-9 _.+-]{1,60})?$")
 # Fields the scheduler uses and the worker never sees (an older worker would refuse an unknown field)
@@ -87,6 +96,60 @@ def _number(value, what):
     return value
 
 
+def _fixed_axis(box, unit_keys):
+    """The one line list of a fixed-lines box on one axis: (key, numbers) for whichever of `unit_keys` (metres
+    first, millimetres second) is present. JobError unless exactly one is, with 2 to MAX_FIXED_LINES finite,
+    strictly increasing numbers."""
+    present = [k for k in unit_keys if k in box]
+    if len(present) != 1:
+        raise JobError(f"fixed lines need exactly one of {' or '.join(unit_keys)}")
+    key = present[0]
+    lines = box[key]
+    if not isinstance(lines, list) or not 2 <= len(lines) <= MAX_FIXED_LINES:
+        raise JobError(f"fixed lines {key} must be a list of 2 to {MAX_FIXED_LINES} numbers")
+    out = [_number(x, f"fixed lines {key}") for x in lines]
+    if any(b <= a for a, b in zip(out, out[1:])):
+        raise JobError(f"fixed lines {key} must increase strictly")
+    return key, out
+
+
+def _fixed_lines(value):
+    """A validated fixed_lines field: a list of 1 to MAX_FIXED_LINE_BOXES boxes, each {"box_mm": [x0, y0, x1,
+    y1]} plus x_m or x_mm and y_m or y_mm (the solver's --fixed-lines file, docs/PLAN.md item 3), numbers
+    kept exactly as given. JobError, naming the fixed lines, for anything else."""
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_FIXED_LINE_BOXES:
+        raise JobError(f"fixed lines must be a list of 1 to {MAX_FIXED_LINE_BOXES} boxes")
+    boxes = []
+    for box in value:
+        if not isinstance(box, dict):
+            raise JobError("a fixed lines box must be an object")
+        extra = set(box) - {"box_mm", "x_m", "x_mm", "y_m", "y_mm"}
+        if extra:
+            raise JobError("fixed lines box has unknown key(s): {}".format(", ".join(sorted(extra))))
+        corners = box.get("box_mm")
+        if not isinstance(corners, list) or len(corners) != 4:
+            raise JobError("fixed lines box_mm must be four numbers [x0, y0, x1, y1]")
+        corners = [_number(x, "fixed lines box_mm") for x in corners]
+        if not (corners[2] > corners[0] and corners[3] > corners[1]):
+            raise JobError("fixed lines box_mm needs x1 > x0 and y1 > y0")
+        xk, xs = _fixed_axis(box, ("x_m", "x_mm"))
+        yk, ys = _fixed_axis(box, ("y_m", "y_mm"))
+        boxes.append({"box_mm": corners, xk: xs, yk: ys})
+    return boxes
+
+
+def write_fixed_lines(job, folder):
+    """Writes each of a validated job's fixed-lines boxes to its own file in `folder` (the run's project
+    folder, chosen by the caller) as JSON whose numbers read back to the same bits (json.dumps writes every
+    float's shortest round-trip form), and returns the paths, one per box. No field: nothing written, []."""
+    paths = []
+    for i, box in enumerate(job.get("fixed_lines") or []):
+        path = Path(folder) / FIXED_LINES_FILE.format(i)
+        path.write_text(json.dumps(box), encoding="utf-8")
+        paths.append(path)
+    return paths
+
+
 def _word(value, what, pattern=SAFE_WORD):
     if not isinstance(value, str) or not pattern.match(value) or value.startswith("-"):
         raise JobError(f"{what} has a value that is not allowed")
@@ -113,6 +176,7 @@ def validate(spec, tiers, limits):  # noqa: C901  (complexity ratchet: split whe
     if "task" in spec:
         return validate_task(spec)
     known = {"profile", "sets", "geoms", "refine", "parts", "bodies", "nets", "ground_nets", "keep_fields"}
+    known.add("fixed_lines")  # the solver's --fixed-lines as numbers (write_fixed_lines)
     known.add("fingerprint")  # the submitter's dry-run grid, for a worker that checks it (preflight.py)
     known |= set(CPU_FIELDS)
     known |= set(SCHEDULING_HINTS)
@@ -153,6 +217,8 @@ def validate(spec, tiers, limits):  # noqa: C901  (complexity ratchet: split whe
         if not isinstance(box, list) or len(box) != 5:
             raise JobError("a refine box is five numbers")
         out["refine"].append([_number(x, "refine box") for x in box])
+    if "fixed_lines" in spec:  # recorded only when given: a job without it is exactly what it was
+        out["fixed_lines"] = _fixed_lines(spec["fixed_lines"])
     out["parts"] = {
         _word(r, "part reference", REF): _word(t, "part treatment", PART_TREATMENT)
         for r, t in (spec.get("parts") or {}).items()
@@ -399,10 +465,12 @@ def worker_spec(spec, features=()):
     return {k: v for k, v in spec.items() if k not in drop}
 
 
-def model_args(job):
+def model_args(job, folder=None):
     """The model's flags of a validated job: the one list both the submitter's dry run and the worker's run
     use,
-    so the two build the same model (the GPU, project and checkpoint flags are each caller's own)."""
+    so the two build the same model (the GPU, project and checkpoint flags are each caller's own). A job with
+    fixed lines has them written to files in `folder` (the run's project folder, chosen by the caller, never
+    the job) and passed as --fixed-lines; JobError if such a job comes without a folder."""
     argv = []
     if "profile" in job:
         argv += ["--profile", job["profile"]]
@@ -420,6 +488,11 @@ def model_args(job):
         argv += ["--nets", ",".join(job["nets"])]
     if job["ground_nets"]:
         argv += ["--ground-nets", ",".join(job["ground_nets"])]
+    if job.get("fixed_lines"):
+        if folder is None:
+            raise JobError("fixed lines need a folder chosen by the caller to write their files in")
+        for path in write_fixed_lines(job, folder):
+            argv += ["--fixed-lines", str(path)]
     return argv
 
 
@@ -437,7 +510,7 @@ def build_argv(solver, snapshot, job, project_dir, device, checkpoint=None):
         raise JobError("this job and the device it was offered disagree on CPU or GPU")
     if job.get("dry_run"):
         raise JobError("a dry-run job has its own command line")
-    argv = [solver, str(snapshot)] + model_args(job)
+    argv = [solver, str(snapshot)] + model_args(job, project_dir)
     if job.get("keep_fields"):
         argv.append("--keep-fields")
     argv += ["--cpu"] if cpu else ["--gpu", "--device", str(device)]
@@ -457,7 +530,7 @@ def build_dry_run_argv(solver, snapshot, job, project_dir, edges=None):
     --dry-run, and a dry run has no ceiling to pause at."""
     if not job.get("dry_run") or not wants_cpu(job):
         raise JobError("not a dry-run job")
-    argv = [solver, str(snapshot)] + model_args(job) + ["--cpu", "--dry-run", "--json"]
+    argv = [solver, str(snapshot)] + model_args(job, project_dir) + ["--cpu", "--dry-run", "--json"]
     if job.get("mesh_edges"):
         if edges is None:
             raise JobError("the worker gives the edges file's path")

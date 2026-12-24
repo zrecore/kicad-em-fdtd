@@ -20,9 +20,11 @@ from . import config, jobs
 DRY_RUN_TIMEOUT_S = 180.0
 
 
-def _model_args(spec):
-    """The model's flags from a job spec: jobs.model_args of the validated job, the worker's own list."""
-    return jobs.model_args(jobs.validate(spec, None, {"max_steps": 10**9, "max_tier": "expert"}))
+def _model_args(spec, folder=None):
+    """The model's flags from a job spec: jobs.model_args of the validated job, the worker's own list (fixed
+    lines, if any, written to `folder`, the dry run's scratch project folder; a job with fixed lines and no
+    folder is a JobError)."""
+    return jobs.model_args(jobs.validate(spec, None, {"max_steps": 10**9, "max_tier": "expert"}), folder)
 
 
 def dry_run(solver, snapshot, spec, timeout=DRY_RUN_TIMEOUT_S):
@@ -38,7 +40,7 @@ def dry_run(solver, snapshot, spec, timeout=DRY_RUN_TIMEOUT_S):
     work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=str(work)) as project:
         argv = [str(solver), str(snapshot), "--cpu", "--dry-run", "--json", "--project-dir", project]
-        argv += _model_args(spec)
+        argv += _model_args(spec, project)
         try:
             done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
         except (OSError, subprocess.TimeoutExpired) as e:

@@ -332,6 +332,15 @@ def _parser():
     s.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     s.add_argument("--sweep", metavar="KEY=a,b,c", help="one job per value, all on one kind of device")
     s.add_argument("--refine", action="append", default=[], nargs=5, type=float, metavar="MM")
+    s.add_argument(
+        "--fixed-lines",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="the solver's --fixed-lines file (an experiment option): its numbers go in the job and the "
+        "worker "
+        "writes them to a file of its own (the solver takes one box)",
+    )
     s.add_argument("--part", action="append", default=[], metavar="REF=TREATMENT")
     s.add_argument("--body", action="append", default=[], metavar="REF=TREATMENT")
     s.add_argument("--nets")
@@ -459,7 +468,23 @@ def _spec(args):
         spec["dry_run"] = True
     if getattr(args, "mesh_edges", False):
         spec["mesh_edges"] = True
+    for path in getattr(args, "fixed_lines", None) or []:  # the numbers travel, never the local path
+        spec.setdefault("fixed_lines", []).append(_read_fixed_lines(path))
     return spec
+
+
+def _read_fixed_lines(path):
+    """One --fixed-lines file (the solver's JSON: box_mm plus x_m/x_mm and y_m/y_mm) as a dict of its
+    numbers, for the job record; SystemExit with the reason if it cannot be read or is not a JSON object
+    (jobs.validate checks the numbers)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            box = json.load(f)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"--fixed-lines {path}: {e}") from e
+    if not isinstance(box, dict):
+        raise SystemExit(f"--fixed-lines {path}: not a JSON object")
+    return box
 
 
 def _local_build_problem(solver):
