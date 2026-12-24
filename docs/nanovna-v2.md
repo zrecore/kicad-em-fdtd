@@ -156,3 +156,26 @@ calibration, has its phase falling with frequency at a constant round-trip delay
 extrapolates to +0.7 deg at 0 Hz, as an open's should (a swapped OPEN and SHORT would put it near 180 deg). The
 delay is about 30 cm of cable if its insulation is PTFE (an assumed 0.70 c; the cable was not measured). (A LOAD read through its own calibration is near zero whatever the sign, so this needs a
 cable.) Not run yet: the Windows path.
+
+## 5. Port 2: S21 with a through normalization
+
+The V2's second receiver (port 2, the manual's `rev1`) reads what arrives from port 1, so the tool can also read
+S21 = rev1 / fwd0. The V2 measures S11 and S21 only (no S22 or S12), so a full two-port calibration is not
+possible; the tool offers the response ("through") normalization instead:
+
+```
+python3 scripts/vna/nanovna_v2.py cal thru      --cal out/vna/s21-1 --start 2e9 --stop 3e9 --points 101 --average 64
+python3 scripts/vna/nanovna_v2.py cal isolation --cal out/vna/s21-1 --start 2e9 --stop 3e9 --points 101 --average 64
+python3 scripts/vna/nanovna_v2.py sweep --s21 --out out/vna/dut.s1p --cal out/vna/s21-1 --start 2e9 --stop 3e9 \
+    --points 101 --average 64
+```
+
+`cal thru` sweeps with port 1 joined straight to port 2 (the two leads through a female-female barrel), `cal
+isolation` with nothing joining them (the leakage between the ports). `sweep --s21` writes the raw S11 and the raw
+S21 (`dut.raw.s1p`, `dut.s21.raw.s1p`) always and, when the folder has a thru, the normalized S21 (`dut.s21.s1p`):
+(raw - isolation) / (thru - isolation), or raw / thru without an isolation reading; with open, short and load in
+the same folder it also writes the calibrated S11. A thru that reads no more than the isolation is refused (it was
+taken with the ports apart). The ports' own mismatch is not corrected, so S21 is good to a few tenths of a dB on a
+well-matched path: use it to compare setups measured the same way (one part against another in one fixture),
+not as an absolute value. The fake device of the selftest has a port-2 path (tracking and -60 dB leakage) and
+checks all of this; a thru and an isolation on the real device need the two leads joined and apart.

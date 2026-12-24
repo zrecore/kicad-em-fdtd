@@ -5,10 +5,10 @@ manual UG1101, Appendix II "USB data interface"), never from another program's s
 and the usual host programs are GPL, this project is MIT.
 
   python3 scripts/vna/nanovna_v2.py info [--port PORT]
-  python3 scripts/vna/nanovna_v2.py cal open|short|load --cal DIR --start HZ --stop HZ --points N
-        [--average N]
+  python3 scripts/vna/nanovna_v2.py cal open|short|load|thru|isolation --cal DIR --start HZ --stop HZ
+        --points N [--average N]
   python3 scripts/vna/nanovna_v2.py sweep --out FILE.s1p --start HZ --stop HZ --points N [--average N]
-        [--cal DIR]
+        [--cal DIR] [--s21]
 
 What the manual says and this follows: the device is a USB serial port (CDC); the host sends one-byte opcodes
 and the device answers only those that read; registers are little endian; writing the sweep registers ends
@@ -21,7 +21,16 @@ the reference channel).
 `sweep` always writes the raw S11 (FILE.raw.s1p), and the calibrated one (FILE.s1p) when --cal names a folder
 of standards taken with the same sweep (a calibration on other frequencies is refused: error terms are not
 interpolated). Standard definitions are ideal (+1, -1, 0), as on the device; a measurement that de-embeds
-with its own standards (a board's OPEN, SHORT and LOAD) can use the raw files directly. Serial port: pyserial
+with its own standards (a board's OPEN, SHORT and LOAD) can use the raw files directly.
+
+Port 2 (the manual's second receiver, rev1; the V2 measures S11 and S21 only): S21 = rev1 / fwd0, in every sweep.
+`cal thru` stores the raw S21 with port 1 joined straight to port 2 (cal_dir/thru.s1p) and `cal isolation` the raw
+S21 with nothing joining them (cal_dir/isolation.s1p: the leakage between the ports); `sweep --s21` writes the raw
+S21 (FILE.s21.raw.s1p) and, when the folder has a thru, the normalized S21 (FILE.s21.s1p):
+(raw - isolation) / (thru - isolation), or raw / thru without an isolation reading. This is a response
+(through) normalization only: the source and load match of the ports are not corrected (a full two-port
+calibration needs S22 and S12, which the V2 does not measure), so S21 is good to a few tenths of a dB on a
+well-matched path and best used to compare one setup against another. Serial port: pyserial
 when installed (needed on Windows), else termios (macOS, Linux; standard library only).
 """
 
@@ -308,16 +317,24 @@ def _stamp(dev_info):
             "scripts/vna/nanovna_v2.py (docs/nanovna-v2.md)"]  # fmt: skip
 
 
+S21_STANDARDS = ("thru", "isolation")  # read on port 2: the through and the leakage between the ports
+
+
 def save_standard(dev, cal_dir, name, start, stop, points, average=1):
-    """Sweeps the standard `name` (open, short or load) now on port 1 and stores its raw S11 in
-    cal_dir/NAME.s1p."""
-    if name not in ("open", "short", "load"):
-        raise VNAError("the standards are open, short and load")
+    """Sweeps the standard `name` and stores it in cal_dir/NAME.s1p: open, short or load on port 1 (raw S11), or
+    thru (port 1 joined straight to port 2) or isolation (nothing joining them), both as raw S21."""
+    if name not in ("open", "short", "load") + S21_STANDARDS:
+        raise VNAError("the standards are open, short, load, thru and isolation")
     info = dev.identify()
-    freqs, s11, _ = dev.sweep(start, stop, points, average)
+    freqs, s11, s21 = dev.sweep(start, stop, points, average)
     os.makedirs(cal_dir, exist_ok=True)
-    write_s1p(os.path.join(cal_dir, f"{name}.s1p"), freqs, s11,
-              [f"raw {name.upper()} standard on port 1, average {average}"] + _stamp(info))  # fmt: skip
+    if name in S21_STANDARDS:
+        what = "port 1 joined to port 2" if name == "thru" else "nothing joining port 1 and port 2"
+        write_s1p(os.path.join(cal_dir, f"{name}.s1p"), freqs, s21,
+                  [f"raw S21 {name.upper()} ({what}), average {average}"] + _stamp(info))  # fmt: skip
+    else:
+        write_s1p(os.path.join(cal_dir, f"{name}.s1p"), freqs, s11,
+                  [f"raw {name.upper()} standard on port 1, average {average}"] + _stamp(info))  # fmt: skip
     return freqs
 
 
@@ -334,6 +351,39 @@ def load_cal(cal_dir, freqs):
         if sorted(std[name]) != [float(f) for f in freqs]:
             raise VNAError(f"the {name} standard was taken on another sweep: calibrate again with this one")
     return [error_terms(std["open"][f], std["short"][f], std["load"][f]) for f in map(float, freqs)]
+
+
+def has_s11_cal(cal_dir):
+    """True when cal_dir holds all three one-port standards (open, short, load)."""
+    return all(os.path.isfile(os.path.join(cal_dir, f"{n}.s1p")) for n in ("open", "short", "load"))
+
+
+def load_thru(cal_dir, freqs):
+    """(thru, isolation or None): cal_dir's raw S21 standards on these frequencies; VNAError when the thru is
+    missing or either was taken on another sweep."""
+    out = []
+    for name in S21_STANDARDS:
+        path = os.path.join(cal_dir, f"{name}.s1p")
+        if not os.path.isfile(path):
+            if name == "thru":
+                raise VNAError(f"the calibration has no thru: run `cal thru` first ({path})")
+            out.append(None)
+            continue
+        std = read_s1p(path)
+        if sorted(std) != [float(f) for f in freqs]:
+            raise VNAError(f"the {name} was taken on another sweep: take it again with this one")
+        out.append([std[float(f)] for f in freqs])
+    return out[0], out[1]
+
+
+def normalize_s21(raw, thru, isolation=None):
+    """S21 normalized by the through: (raw - isolation) / (thru - isolation), or raw / thru without an isolation
+    reading; per frequency."""
+    iso = isolation if isolation is not None else [0j] * len(thru)
+    if any(abs(t - i) < 1e-9 for t, i in zip(thru, iso)):
+        # a thru no larger than the leakage: it was taken with nothing joining the ports (or a broken lead)
+        raise VNAError("the thru reads no more than the isolation: take `cal thru` again with the ports joined")
+    return [(r - i) / (t - i) for r, t, i in zip(raw, thru, iso)]
 
 
 def measure(dev, start, stop, points, average=1, cal=None):
@@ -367,13 +417,39 @@ def _connect(port, candidates=None):
     )
 
 
+def sweep_s21(dev, info, a):
+    """`sweep --s21`: S11 as usual (calibrated only when the folder has open, short and load) and S21, raw and,
+    when the folder has a thru, normalized; prints each file written."""
+    freqs, raw11, raw21 = dev.sweep(a.start, a.stop, a.points, a.average)
+    stem = a.out[:-4] if a.out.endswith(".s1p") else a.out
+    stamp = _stamp(info)
+    write_s1p(stem + ".raw.s1p", freqs, raw11, [f"raw S11, port 1, average {a.average}"] + stamp)
+    write_s1p(stem + ".s21.raw.s1p", freqs, raw21, [f"raw S21 (port 2 / port 1 reference), average {a.average}"] + stamp)
+    print(f"raw: {stem}.raw.s1p, {stem}.s21.raw.s1p")
+    if not a.cal:
+        return
+    name = os.path.basename(os.path.normpath(a.cal))
+    if has_s11_cal(a.cal):
+        terms = load_cal(a.cal, freqs)
+        s11 = [correct(r, t) for r, t in zip(raw11, terms)]
+        head = f"S11 calibrated with {name} (ideal OPEN, SHORT, LOAD), average {a.average}"
+        write_s1p(stem + ".s1p", freqs, s11, [head] + stamp)
+        print(f"calibrated: {stem}.s1p")
+    thru, iso = load_thru(a.cal, freqs)
+    s21 = normalize_s21(raw21, thru, iso)
+    how = "thru and isolation" if iso is not None else "thru"
+    head = f"S21 normalized with {name} ({how}; source and load match not corrected), average {a.average}"
+    write_s1p(stem + ".s21.s1p", freqs, s21, [head] + stamp)
+    print(f"normalized: {stem}.s21.s1p")
+
+
 def main(argv=None):
     """Command line; returns the exit code (0 ok, 1 a VNAError)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p_info = sub.add_parser("info", help="identify the device")
     p_cal = sub.add_parser("cal", help="sweep one standard on port 1 and store it")
-    p_cal.add_argument("standard", choices=["open", "short", "load"])
+    p_cal.add_argument("standard", choices=["open", "short", "load", "thru", "isolation"])
     p_sw = sub.add_parser("sweep", help="sweep port 1 into Touchstone files")
     p_sw.add_argument("--out", required=True)
     for p in (p_cal, p_sw):
@@ -383,6 +459,7 @@ def main(argv=None):
         p.add_argument("--average", type=int, default=1, help="values per frequency, averaged (1 to 255)")
     p_cal.add_argument("--cal", required=True, help="folder for the standards")
     p_sw.add_argument("--cal", help="folder of standards taken with the same sweep")
+    p_sw.add_argument("--s21", action="store_true", help="also write port 2's S21 (normalized by the folder's thru)")
     for p in (p_info, p_cal, p_sw):
         p.add_argument("--port", help="serial port (default: the first that answers)")
     a = ap.parse_args(argv)
@@ -394,6 +471,8 @@ def main(argv=None):
             elif a.cmd == "cal":
                 freqs = save_standard(dev, a.cal, a.standard, a.start, a.stop, a.points, a.average)
                 print(f"{a.standard}: {len(freqs)} points saved in {a.cal}")
+            elif a.s21:
+                sweep_s21(dev, info, a)
             else:
                 freqs, cal_s11, raw, _ = measure(dev, a.start, a.stop, a.points, a.average, a.cal)
                 stem = a.out[:-4] if a.out.endswith(".s1p") else a.out
