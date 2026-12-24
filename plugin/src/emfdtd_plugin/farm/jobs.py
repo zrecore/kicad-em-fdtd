@@ -29,9 +29,10 @@ CPU_DEVICE = "cpu"
 CPU_FIELDS = ("cpu", "dry_run", "mesh_edges")
 # The solver's --fixed-lines (an experiment option, docs/PLAN.md item 3): a job carries each box as numbers
 # and the worker writes it to a file it names in the project folder (never a path from the submitter). The
-# solver takes one box; a few are allowed here so the field need not change if that grows. 20000 lines is far
-# above a real box (the TI antenna region has about 140 x and 80 y lines) and keeps a job record small.
-MAX_FIXED_LINE_BOXES = 4
+# solver takes one box (a second --fixed-lines is refused at run time), so a job with more is refused here,
+# at submit; the field stays a list so it need not change if the solver grows. 20000 lines is far above a real
+# box (the TI antenna region has about 140 x and 80 y lines) and keeps a job record small.
+MAX_FIXED_LINE_BOXES = 1
 MAX_FIXED_LINES = 20000
 FIXED_LINES_FILE = "fixed_lines_{}.json"  # the worker's file name for box i, inside the project folder
 DRY_RUN_EDGES = "mesh.edges"  # the file name a dry-run job's --mesh-edges writes, chosen by the worker
