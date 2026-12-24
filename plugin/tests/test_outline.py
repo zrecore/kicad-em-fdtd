@@ -1,9 +1,10 @@
 import math
+import types
 
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
-from emfdtd_plugin import outline
+from emfdtd_plugin import kicad_reader, outline
 
 scenarios("features/outline.feature")
 
@@ -110,8 +111,13 @@ def _g_panel(context):
 
 @when("the panel frame is excluded around the board centre")
 def _w_panel(context):
+    """Runs the panel check around the scenario's board centre (default 30, 20 mm), with its holes, if any."""
     outer, cuts, _ = outline.board_and_cutouts(context["items"])
-    context["result"] = outline.board_proper(outer, cuts, (30 * MM, 20 * MM), mm=MM)
+    context["notes"] = []
+    centre = context.get("centre", (30 * MM, 20 * MM))
+    context["result"] = outline.board_proper(
+        outer, cuts, centre, mm=MM, holes=context.get("holes", ()), notes=context["notes"]
+    )
 
 
 @then(parsers.parse("the board is about {w:d} mm by {h:d} mm and holds {n:d} slots"))
@@ -131,3 +137,199 @@ def _t_panel_note(context):
 @then("no panel is found")
 def _t_nopanel(context):
     assert context["result"] is None
+
+
+BOARD = (10 * MM, 50 * MM, 10 * MM, 30 * MM)  # x0, x1, y0, y1 of the 40 x 20 mm board in the 60 x 40 mm panel
+
+
+def _frame(w=60, h=40):
+    """The panel's outer edge as one closed polygon item (mm sizes)."""
+    return [("poly", [(0, 0), (w * MM, 0), (w * MM, h * MM), (0, h * MM)])]
+
+
+def _l_slot_items(gap, s=1.6 * MM):
+    """Four L-shaped slots of width `s` wrapping the board's corners, leaving a tab `gap` wide at the middle
+    of each edge. Each slot is one closed six-point ring: along half of one edge, around the corner, along
+    half of the next edge."""
+    x0, x1, y0, y1 = BOARD
+    xm, ym, g = (x0 + x1) / 2, (y0 + y1) / 2, gap / 2
+    items = []
+    for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):  # corner signs: which corner of the board
+        cx, cy = (x0, x1)[sx > 0], (y0, y1)[sy > 0]
+        ex, ey = xm + sx * g, ym + sy * g  # slot ends near the mid-edge tabs
+        items.append(
+            (
+                "poly",
+                [
+                    (ex, cy + sy * s),
+                    (cx + sx * s, cy + sy * s),
+                    (cx + sx * s, ey),
+                    (cx, ey),
+                    (cx, cy),
+                    (ex, cy),
+                ],
+            )
+        )
+    return items
+
+
+def _tab_rows(pitch=1.0 * MM, n=7, inset=0.4 * MM):
+    """Centres of an n-hole perforation row across each mid-edge tab, `inset` inside the board edge."""
+    x0, x1, y0, y1 = BOARD
+    xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
+    off = [(k - (n - 1) / 2) * pitch for k in range(n)]
+    rows = [[(xm + o, y0 + inset) for o in off], [(xm + o, y1 - inset) for o in off]]
+    rows += [[(x0 + inset, ym + o) for o in off], [(x1 - inset, ym + o) for o in off]]
+    return [p for row in rows for p in row]
+
+
+@given(
+    "a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 2 mm wide between "
+    "L-shaped slots around its corners"
+)
+def _g_l_slots(context):
+    context["items"] = _frame() + _l_slot_items(2 * MM)
+
+
+@given(
+    "a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 8 mm wide between "
+    "L-shaped slots around its corners"
+)
+def _g_l_slots_wide(context):
+    context["items"] = _frame() + _l_slot_items(8 * MM)
+
+
+@given("a row of seven 0.5 mm holes at 1 mm pitch across each tab, just inside the board edge")
+def _g_rows(context):
+    context["holes"] = [(c, 0.25 * MM) for c in _tab_rows()]
+
+
+@given("a row of seven 0.5 mm circles at 1 mm pitch on Edge.Cuts across each tab, just inside the board edge")
+def _g_rows_cut(context):
+    context["items"] += [("circle", c, 0.25 * MM) for c in _tab_rows()]
+
+
+@given(
+    "a 60 mm by 40 mm panel with a round board of radius 15 mm held by four tabs 2 mm wide between arc slots "
+    "1.6 mm wide"
+)
+def _g_arcs(context):
+    cx, cy, r, s = 30 * MM, 20 * MM, 15 * MM, 1.6 * MM
+    half_tab = math.asin(1.0 / 15.0)  # a 2 mm chord at the board's radius
+    items = _frame()
+    for q in range(4):
+        a0, a1 = q * math.pi / 2 + half_tab, (q + 1) * math.pi / 2 - half_tab
+        am = (a0 + a1) / 2
+
+        def at(rad, ang):
+            """A point at radius `rad` and angle `ang` around the board centre."""
+            return (cx + rad * math.cos(ang), cy + rad * math.sin(ang))
+
+        items += [
+            ("arc", at(r, a0), at(r, am), at(r, a1)),
+            ("line", at(r, a1), at(r + s, a1)),
+            ("arc", at(r + s, a1), at(r + s, am), at(r + s, a0)),
+            ("line", at(r + s, a0), at(r, a0)),
+        ]
+    context["items"] = items
+
+
+@given(
+    "a 20 mm by 20 mm panel with a 12 mm by 12 mm board held by four corner tabs across slots 2 mm wide "
+    "and 7 mm long"
+)
+def _g_short_slots(context):
+    s, x0, x1, y0, y1 = 2 * MM, 4 * MM, 16 * MM, 4 * MM, 16 * MM
+    g = 2.5 * MM  # 12 mm edge - 7 mm slot, split between the two corner tabs
+    items = _frame(20, 20)
+    for a, b, c, d in (
+        (x0 + g, y0 - s, x1 - g, y0),
+        (x0 + g, y1, x1 - g, y1 + s),
+        (x0 - s, y0 + g, x0, y1 - g),
+        (x1, y0 + g, x1 + s, y1 - g),
+    ):
+        items.append(("poly", [(a, b), (c, b), (c, d), (a, d)]))
+    context["items"] = items
+    context["centre"] = (10 * MM, 10 * MM)
+
+
+@given(
+    "a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four corner tabs across 1.6 mm slots and "
+    "a 3 mm by 5 mm cutout inside the board"
+)
+def _g_grip(context):
+    context["items"] = _panel_items() + [("rect", (20 * MM, 15 * MM), (23 * MM, 20 * MM))]
+
+
+@given("a row of seven 0.5 mm holes at 1 mm pitch across the middle of the board")
+def _g_row_plain(context):
+    context["holes"] = [((k * MM + 7 * MM, 5 * MM), 0.25 * MM) for k in range(7)]
+    context["centre"] = (10 * MM, 5 * MM)
+
+
+@then(parsers.parse("the notes say {n:d} tabs were bridged"))
+def _t_tabs(context, n):
+    assert context["result"] is not None, context["notes"]
+    assert any(f"{n} tabs bridged" in note for note in context["result"][2]), context["result"][2]
+
+
+@then(parsers.parse("the board area is about {a:d} square mm within 1 percent"))
+def _t_area(context, a):
+    assert context["result"] is not None, context["notes"]
+    assert outline.area(context["result"][0]) / MM**2 == pytest.approx(a, rel=0.01)
+
+
+@then(parsers.parse("the miss note names {n:d} slot-like cutouts and the tabs that could not be bridged"))
+def _t_miss(context, n):
+    text = " ".join(context["notes"])
+    assert "panel frame not found" in text and f"{n} slot-like cutout" in text and "tab" in text, text
+
+
+@then(parsers.parse("the miss note names {n:d} perforation row"))
+def _t_miss_row(context, n):
+    text = " ".join(context["notes"])
+    assert "panel frame not found" in text and f"{n} perforation row" in text, text
+
+
+@then("there is no panel note")
+def _t_no_note(context):
+    assert context["notes"] == []
+
+
+def _pad(drill, kind=4):
+    """A stand-in kipy pad at (1, 2) mm with the given drill (None: an API without one); kind 4 is unplated
+    (PT_NPTH), 1 plated (PT_PTH)."""
+    return types.SimpleNamespace(
+        position=types.SimpleNamespace(x=1 * MM, y=2 * MM),
+        padstack=types.SimpleNamespace(drill=drill),
+        pad_type=kind,
+    )
+
+
+@given(
+    "unplated pads with a round 0.5 mm drill, a round 3 mm drill and an oval drill, a plated pad with a "
+    "round 0.65 mm drill, and a pad with no drill"
+)
+def _g_pads(context):
+    def drill(dx, dy):
+        """A stand-in drill of diameters dx by dy mm."""
+        return types.SimpleNamespace(diameter=types.SimpleNamespace(x=dx * MM, y=dy * MM))
+
+    context["pads"] = [
+        _pad(drill(0.5, 0.5)),
+        _pad(drill(3, 3)),
+        _pad(drill(1, 2)),
+        _pad(drill(0.65, 0.65), kind=1),
+        _pad(drill(0, 0)),
+        _pad(None),
+    ]
+
+
+@when("the perforation holes are read from the pads")
+def _w_holes(context):
+    context["holes"] = kicad_reader.drill_holes(context["pads"])
+
+
+@then("2 holes are found, of 0.5 mm and 3 mm")
+def _t_holes(context):
+    assert sorted(round(2 * r / MM, 3) for _, r in context["holes"]) == [0.5, 3.0]

@@ -34,3 +34,62 @@ Feature: The board outline and its cutouts are exported as drawn on Edge.Cuts
     Given Edge.Cuts with a 20 mm by 10 mm rectangle and a circle of radius 2 mm inside it
     When the panel frame is excluded around the board centre
     Then no panel is found
+
+  Scenario: A routed slot that bends around a board corner is still a slot
+    Given a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 2 mm wide between L-shaped slots around its corners
+    When the panel frame is excluded around the board centre
+    Then the board is about 40 mm by 20 mm and holds 0 slots
+    And the notes say 4 tabs were bridged
+
+  Scenario: Arc slots around a round board are slots
+    Given a 60 mm by 40 mm panel with a round board of radius 15 mm held by four tabs 2 mm wide between arc slots 1.6 mm wide
+    When the panel frame is excluded around the board centre
+    Then the board area is about 707 square mm within 1 percent
+    And the notes say 4 tabs were bridged
+
+  Scenario: A short slot only 3.5 times as long as it is wide is still a slot
+    Given a 20 mm by 20 mm panel with a 12 mm by 12 mm board held by four corner tabs across slots 2 mm wide and 7 mm long
+    When the panel frame is excluded around the board centre
+    Then the board is about 12 mm by 12 mm and holds 0 slots
+
+  Scenario: A grip cutout inside the board stays a cutout and is not taken for a slot
+    Given a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four corner tabs across 1.6 mm slots and a 3 mm by 5 mm cutout inside the board
+    When the panel frame is excluded around the board centre
+    Then the board is about 40 mm by 20 mm and holds 1 slots
+
+  Scenario: Tabs too wide to bridge from the slot ends alone are not guessed, and the miss is reported
+    Given a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 8 mm wide between L-shaped slots around its corners
+    When the panel frame is excluded around the board centre
+    Then no panel is found
+    And the miss note names 4 slot-like cutouts and the tabs that could not be bridged
+
+  Scenario: Rows of perforation holes across wide tabs mark the cut lines
+    Given a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 8 mm wide between L-shaped slots around its corners
+    And a row of seven 0.5 mm holes at 1 mm pitch across each tab, just inside the board edge
+    When the panel frame is excluded around the board centre
+    Then the board is about 40 mm by 20 mm and holds 0 slots
+    And the notes say 4 tabs were bridged
+
+  Scenario: Perforation holes drawn as small circles on Edge.Cuts count as a row too
+    Given a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 8 mm wide between L-shaped slots around its corners
+    And a row of seven 0.5 mm circles at 1 mm pitch on Edge.Cuts across each tab, just inside the board edge
+    When the panel frame is excluded around the board centre
+    Then the board is about 40 mm by 20 mm and holds 28 slots
+
+  Scenario: A plain board is left as drawn, with no panel note
+    Given Edge.Cuts with a 20 mm by 10 mm rectangle drawn as four lines
+    When the panel frame is excluded around the board centre
+    Then no panel is found
+    And there is no panel note
+
+  Scenario: A row of perforation holes with no frame around the board is reported
+    Given Edge.Cuts with a 20 mm by 10 mm rectangle drawn as four lines
+    And a row of seven 0.5 mm holes at 1 mm pitch across the middle of the board
+    When the panel frame is excluded around the board centre
+    Then no panel is found
+    And the miss note names 1 perforation row
+
+  Scenario: The unplated round holes of footprints are passed to the panel check
+    Given unplated pads with a round 0.5 mm drill, a round 3 mm drill and an oval drill, a plated pad with a round 0.65 mm drill, and a pad with no drill
+    When the perforation holes are read from the pads
+    Then 2 holes are found, of 0.5 mm and 3 mm
