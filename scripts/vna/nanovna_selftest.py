@@ -38,6 +38,16 @@ def box(f):
     return 0.05 * cmath.exp(1j * 2 * x), 0.08 * cmath.exp(-1j * 3 * x), 0.7 * cmath.exp(-1j * 9 * x)
 
 
+def track21(f):
+    """The fake's port-2 transmission tracking at f (Hz): the receiver's gain and the leads' delay (made up)."""
+    return 0.6 * cmath.exp(-1j * 11 * f / 3e9)
+
+
+def leak21(f):
+    """The fake's leakage from port 1 into port 2 at f (Hz), about -60 dB (made up)."""
+    return 1e-3 * cmath.exp(1j * 5 * f / 3e9)
+
+
 class FakeV2:
     """A NanoVNA V2 on the master side of a pseudo-terminal. `standard` is a function f -> the true
     reflection of
@@ -52,8 +62,11 @@ class FakeV2:
         stale=b"",
         usb_mode_variant=None,
         ignore_sweep=False,
+        through=None,
     ):
-        """Opens the pseudo-terminal and starts answering on a thread."""
+        """Opens the pseudo-terminal and starts answering on a thread. `through` is a function f -> the true S21
+        between port 1 and port 2 (None: nothing joins them, only the leakage arrives at port 2)."""
+        self.through = through
         # the slave side stays open for the fake's whole life: on Linux, reading the master while no process
         # holds the slave fails with EIO, which would end the fake before the reader opened the port
         self.master, self.slave = os.openpty()
@@ -98,7 +111,9 @@ class FakeV2:
         )  # deterministic "noise", zero mean over a few
         fwd = 1.2e6 * cmath.exp(1j * 0.4 * i)
         rev = (raw + n) * fwd
-        q = [round(v) for v in (fwd.real, fwd.imag, rev.real, rev.imag, 0, 0)]
+        t21 = self.through(f) if self.through else 0
+        rev1 = (track21(f) * t21 + leak21(f)) * fwd
+        q = [round(v) for v in (fwd.real, fwd.imag, rev.real, rev.imag, rev1.real, rev1.imag)]
         return struct.pack("<6iH6x", *q, i)
 
     # bytes per command, opcode included (UG1101 Appendix II)
@@ -352,6 +367,72 @@ def main():
             and len(back) == 101
             and max(abs(back[f] - v) for f, v in zip(f2, cal_s11)) < 1e-9,
             f"{len(back)} points",
+        )
+        # port 2: thru, isolation and a known transmission (an attenuator-like DUT: 0.25 at -70 deg)
+        s21dut = cmath.rect(0.25, math.radians(-70))
+        with_fake(lambda f: 0, lambda d, fk: nv.save_standard(d, cal, "thru", 2.0e9, 3.0e9, 101), through=lambda f: 1)
+        with_fake(lambda f: 0, lambda d, fk: nv.save_standard(d, cal, "isolation", 2.0e9, 3.0e9, 101))
+        fr21, _, raw21 = with_fake(lambda f: 0, lambda d, fk: d.sweep(2.0e9, 3.0e9, 101), through=lambda f: s21dut)
+        thru, iso = nv.load_thru(cal, fr21)
+        both = nv.normalize_s21(raw21, thru, iso)
+        only = nv.normalize_s21(raw21, thru)
+        e_both = max(abs(v - s21dut) for v in both)
+        e_only = max(abs(v - s21dut) for v in only)
+        e_raw = max(abs(v - s21dut) for v in raw21)
+        check(
+            "GIVEN a thru and an isolation taken through the fake's port-2 tracking and -60 dB leakage WHEN a DUT "
+            "of 0.25 at -70 deg is swept THEN S21 normalized by thru and isolation is the DUT within 1e-4, by the "
+            "thru alone within 5e-3 (the leakage left in), while the raw S21 is off by more than 0.1",
+            e_both < 1e-4 and e_only < 5e-3 and e_raw > 0.1,
+            f"thru+isolation {e_both:.2e}, thru only {e_only:.2e}, raw {e_raw:.3f}",
+        )
+        lk = max(abs(v) for v in iso)
+        check(
+            "GIVEN nothing joining the ports WHEN the isolation is stored THEN it reads the leakage, about -60 dB "
+            "of the -4.4 dB tracking (|raw| 1e-3 within 1e-5)",
+            abs(lk - 1e-3) < 1e-5,
+            f"max |isolation| {lk:.2e}",
+        )
+        try:
+            nv.normalize_s21(raw21, iso, iso)
+            check("GIVEN a thru equal to the isolation WHEN S21 is normalized THEN it is refused", False)
+        except nv.VNAError as e:
+            check(
+                "GIVEN a thru that reads the same as the isolation (taken with nothing joining the ports) WHEN S21 is "
+                "normalized THEN it is refused, saying to take the thru again, not a division by zero",
+                "cal thru" in str(e),
+                str(e),
+            )
+        os.remove(os.path.join(cal, "thru.s1p"))
+        try:
+            nv.load_thru(cal, fr21)
+            check("GIVEN no thru WHEN S21 is normalized THEN it is refused", False)
+        except nv.VNAError as e:
+            check(
+                "GIVEN a calibration folder with an isolation but no thru WHEN S21 is normalized THEN it is refused, "
+                "naming `cal thru`",
+                "cal thru" in str(e),
+                str(e),
+            )
+
+        # the command line: sweep --s21 into a folder that has only S21 standards (no open, short, load)
+        s21cal = os.path.join(out, "s21cal")
+        with_fake(lambda f: 0, lambda d, fk: nv.save_standard(d, s21cal, "thru", 2.0e9, 3.0e9, 51), through=lambda f: 1)
+        fake = FakeV2(lambda f: 0, through=lambda f: s21dut)
+        try:
+            stem = os.path.join(out, "fix")
+            rc = nv.main(["sweep", "--out", stem + ".s1p", "--start", "2e9", "--stop", "3e9", "--points", "51",
+                          "--cal", s21cal, "--s21", "--port", fake.port])  # fmt: skip
+        finally:
+            fake.close()
+        made = sorted(os.path.basename(x) for x in os.listdir(out) if x.startswith("fix"))
+        got = nv.read_s1p(stem + ".s21.s1p")
+        e_cli = max(abs(v - s21dut) for v in got.values())
+        check(
+            "GIVEN a folder with only a thru WHEN `sweep --s21` runs THEN it writes the raw S11, the raw S21 and the "
+            "normalized S21 (no calibrated S11: no open, short, load), and the normalized S21 is the DUT within 5e-3",
+            rc == 0 and made == ["fix.raw.s1p", "fix.s21.raw.s1p", "fix.s21.s1p"] and e_cli < 5e-3,
+            f"rc {rc}, files {made}, max |dS21| {e_cli:.2e}",
         )
         print("nanovna selftest: ok")
     finally:
