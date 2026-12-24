@@ -3,9 +3,11 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "core/bytes.hpp"
 #include "fdtd_vk/gpu_engine.hpp"
@@ -45,6 +47,27 @@ double relativeDifference(const fdtd::Solver<float>& cpu, const fdtd_vk::GpuSolv
   if (where)
     *where = worst + " (peak " + std::to_string(maxVal) + ")";
   return maxVal > 0 ? maxDiff / maxVal : maxDiff;
+}
+
+// Largest |a - b| over all six field arrays of two GPU runs, relative to the largest value in a.
+double gpuDifference(const fdtd_vk::GpuSolver& a, const fdtd_vk::GpuSolver& b) {
+  double maxDiff = 0, maxVal = 0;
+  for (auto kind : {fdtd::Kind::E, fdtd::Kind::H})
+    for (fdtd::Axis ax : {fdtd::X, fdtd::Y, fdtd::Z}) {
+      const auto x = a.field(kind, ax), y = b.field(kind, ax);
+      for (std::size_t i = 0; i < x.size(); ++i) {
+        maxDiff = std::max(maxDiff, std::abs(double(x[i]) - double(y[i])));
+        maxVal = std::max(maxVal, std::abs(double(x[i])));
+      }
+    }
+  return maxVal > 0 ? maxDiff / maxVal : maxDiff;
+}
+
+// A GPU run's whole state as bytes (the six fields, the CPML psi, the ports' state and histories).
+std::vector<std::uint8_t> stateBytes(const fdtd_vk::GpuSolver& g) {
+  core::ByteWriter w;
+  g.saveState(w);
+  return w.bytes();
 }
 
 void seedPulse(fdtd::Solver<float>& s, std::size_t i, std::size_t j, std::size_t k) {
@@ -170,6 +193,85 @@ SCENARIO("The GPU solver matches the CPU reference with CPML and a lumped port",
         }
       }
       AND_THEN("the validation layer reported no errors") {
+        REQUIRE(ctx.validationErrors() == 0);
+      }
+    }
+  }
+}
+
+SCENARIO("The CPML fold computes what the two CPML passes did", "[gpu][cpml_fold]") {
+  GIVEN("a graded 28-cell box with a CPML of 2 or 8 cells on every wall, a dielectric and a lossy block that "
+        "reach into the CPML, and a 50 ohm port driven by a pulse") {
+    vkcore::Context ctx({.validation = kValidation});
+    const int cells = GENERATE(2, 8); // the prototype's checks used 2 and 32; 8 keeps the box's interior
+    INFO("CPML cells " << cells);
+    std::array<std::vector<double>, 3> edges;
+    for (auto& e : edges) {
+      double x = 0;
+      e.push_back(x);
+      for (int i = 0; i < 28; ++i)
+        e.push_back(x += 1e-3 * std::pow(1.02, i));
+    }
+    fdtd::Solver<float> cpu(fdtd::Grid(edges), 0.95);
+    // Materials on every edge direction inside the layers, so the folded E terms read each component's own
+    // palette entry (the fold computes that index from the axis and term, not from the component).
+    std::vector<std::uint8_t> cellMat(28 * 28 * 28, 0);
+    auto at = [](int i, int j, int k) { return static_cast<std::size_t>(i + 28 * (j + 28 * k)); };
+    for (int k = 0; k < 28; ++k)
+      for (int j = 0; j < 28; ++j)
+        for (int i = 0; i < 28; ++i) {
+          if (i < 10 && j < 12 && k < 14)
+            cellMat[at(i, j, k)] = 1;
+          else if (i > 18 && j > 16 && k > 20)
+            cellMat[at(i, j, k)] = 2;
+        }
+    cpu.setMaterials({{1.0, 0.0, false}, {4.4, 0.0, false}, {2.0, 5.0, false}}, cellMat);
+    cpu.enableCpml({.cells = static_cast<std::size_t>(cells)});
+    cpu.addLumpedPort({14, 14, 13, fdtd::Z, 50.0, [](double t) {
+                         const double tau = 2e-11, u = (t - 4 * tau) / tau;
+                         return -u * std::exp(-u * u);
+                       }});
+    using fdtd_vk::StepKernel;
+    fdtd_vk::GpuSolver fold(ctx, cpu), twoPass(ctx, cpu, StepKernel::TwoPass);
+    fdtd_vk::GpuSolver preciseFold(ctx, cpu, StepKernel::PreciseFold);
+    fdtd_vk::GpuSolver preciseTwoPass(ctx, cpu, StepKernel::PreciseTwoPass);
+
+    WHEN("each advances 400 steps (the pulse reaches every wall and comes back)") {
+      for (auto* g : {&fold, &twoPass, &preciseFold, &preciseTwoPass})
+        g->step(400);
+      THEN("with every update `precise`, the folded and the two-pass step agree bit for bit: fields, psi, "
+           "port state and port voltages") {
+        REQUIRE(stateBytes(preciseFold) == stateBytes(preciseTwoPass));
+        REQUIRE(preciseFold.portVoltage(0) == preciseTwoPass.portVoltage(0));
+      }
+      AND_THEN(
+          "the production fold's port voltage, at every step, agrees with the two-pass step's within 1e-5 "
+          "of its peak (rounding: the compilers contract the two expressions into FMAs differently; "
+          "2e-8 in S11 on the sample boards). The end fields are not the measure: by step 400 the CPML "
+          "has absorbed most of the pulse, so the same rounding is a large share of what is left") {
+        const auto& vf = fold.portVoltage(0);
+        const auto& vt = twoPass.portVoltage(0);
+        REQUIRE(vf.size() == vt.size());
+        double peak = 0, diff = 0;
+        for (std::size_t s = 0; s < vt.size(); ++s) {
+          peak = std::max(peak, std::abs(vt[s]));
+          diff = std::max(diff, std::abs(vf[s] - vt[s]));
+        }
+        INFO("port voltage: max difference " << diff << " of peak " << peak << "; end fields "
+                                             << gpuDifference(twoPass, fold) << " of what is left");
+        REQUIRE(diff <= 1e-5 * peak);
+      }
+      AND_THEN("the CPML acted (the run without it differs by far more than rounding) and the validation "
+               "layer reported no errors") {
+        fdtd::Solver<float> bare(fdtd::Grid(edges), 0.95);
+        bare.setMaterials({{1.0, 0.0, false}, {4.4, 0.0, false}, {2.0, 5.0, false}}, cellMat);
+        bare.addLumpedPort({14, 14, 13, fdtd::Z, 50.0, [](double t) {
+                              const double tau = 2e-11, u = (t - 4 * tau) / tau;
+                              return -u * std::exp(-u * u);
+                            }});
+        fdtd_vk::GpuSolver noCpml(ctx, bare);
+        noCpml.step(400);
+        REQUIRE(gpuDifference(fold, noCpml) > 1e-2);
         REQUIRE(ctx.validationErrors() == 0);
       }
     }

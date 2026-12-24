@@ -35,16 +35,18 @@ std::array<fdtd::Axis, 2> otherAxes(fdtd::Axis d) {
 } // namespace
 
 // Leaves `init` untouched (tests compare against it).
-GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init) : GpuSolver(ctx, init, nullptr) {}
+GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, StepKernel kernel)
+    : GpuSolver(ctx, init, nullptr, kernel) {}
 
 // Frees `init`'s coefficients during the setup and the rest of its arrays after it.
 GpuSolver::GpuSolver(vkcore::Context& ctx, fdtd::Solver<float>& init, ReleaseHost)
-    : GpuSolver(ctx, init, &init) {
+    : GpuSolver(ctx, init, &init, StepKernel::Fold) {
   init.releaseHostState();
 }
 
 // The setup itself, in an order that never holds the CPU coefficients and the field buffers at once.
-GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd::Solver<float>* release)
+GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd::Solver<float>* release,
+                     StepKernel kernel)
     : ctx_(ctx), nodeCount_(init.grid().nodeCount()), ports_(init.ports()), dt_(init.dt()) {
   const fdtd::Grid& g = init.grid();
   const std::size_t fieldBytes = nodeCount_ * sizeof(float);
@@ -222,17 +224,19 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd
   portV_.resize(portCount);
   portVs_.resize(portCount);
 
-  // The dispatch order of one leapfrog step.
+  // The dispatch order of one leapfrog step. A folded kernel adds the CPML terms inside the H and E phases,
+  // so only the two-pass kernels dispatch the six CPML phases.
+  const bool fold = kernel == StepKernel::Fold || kernel == StepKernel::PreciseFold;
   auto add = [&](std::uint32_t phase) {
     sequence_.push_back(base);
     sequence_.back().phase = phase;
   };
   add(fdtd_gpu::kPhaseH);
-  if (pml)
+  if (pml && !fold)
     for (std::uint32_t d = 0; d < 3; ++d)
       add(fdtd_gpu::kPhaseCpmlH + d);
   add(fdtd_gpu::kPhaseE);
-  if (pml)
+  if (pml && !fold)
     for (std::uint32_t d = 0; d < 3; ++d)
       add(fdtd_gpu::kPhaseCpmlE + d);
   if (portCount) {
@@ -265,9 +269,13 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd
     b->releaseStaging(); // and every on-demand one gives its copy back
     bound_.push_back(b.get());
   }
-  pipeline_ = std::make_unique<vkcore::ComputePipeline>(
-      ctx, core::resourceDir("shaders", FDTD_SHADER_DIR) + "/fdtd_step.comp.spv", 11,
-      static_cast<std::uint32_t>(sizeof(fdtd_gpu::StepParams)));
+  const char* shader = kernel == StepKernel::Fold             ? "/fdtd_step.comp.spv"
+                       : kernel == StepKernel::TwoPass        ? "/fdtd_step_twopass.comp.spv"
+                       : kernel == StepKernel::PreciseTwoPass ? "/fdtd_step_precise.comp.spv"
+                                                              : "/fdtd_step_fold_precise.comp.spv";
+  pipeline_ =
+      std::make_unique<vkcore::ComputePipeline>(ctx, core::resourceDir("shaders", FDTD_SHADER_DIR) + shader,
+                                                11, static_cast<std::uint32_t>(sizeof(fdtd_gpu::StepParams)));
 }
 
 // See the header; takes effect from the next step().

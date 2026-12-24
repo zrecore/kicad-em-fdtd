@@ -3,6 +3,7 @@
 #pragma once
 #include <array>
 #include <complex>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -16,11 +17,19 @@ namespace fdtd_vk {
 
 using fdtd::PhasorChannel;
 
+// Which step kernel a GpuSolver runs (shaders/fdtd_step_body.glsl). Fold is production: the CPML terms
+// computed inside the H and E updates, 13-29 % faster on small boards than TwoPass, the separate CPML
+// dispatches it replaced (2026-12-24; out/cpml-fold-20261224), equal to it up to rounding (compilers contract
+// the two expressions into FMAs differently). PreciseTwoPass and PreciseFold mark every update `precise`;
+// they agree bit for bit, which is the fold's proof (tests/gpu/gpu_solver_test.cpp). Only tests choose a
+// kernel.
+enum class StepKernel : std::uint8_t { Fold, TwoPass, PreciseTwoPass, PreciseFold };
+
 class GpuSolver {
 public:
   // Copies the run from the CPU solver `init` (fields, coefficients, CPML tables, ports) into device buffers;
-  // `init` is left as it was.
-  GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init);
+  // `init` is left as it was. `kernel` is for tests (StepKernel).
+  GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, StepKernel kernel = StepKernel::Fold);
   // The same, but `init` gives its arrays back as the GPU takes them over (GpuEngine uses this): its
   // coefficients once the material indices are packed, before the field buffers exist, and everything else at
   // the end, so the host never holds the CPU copy and the GPU buffers at once (out/host-mem-20261213). `init`
@@ -68,7 +77,8 @@ public:
 
 private:
   // Both public constructors: `release`, if not null, is `init` itself, freed as the buffers take over.
-  GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd::Solver<float>* release);
+  GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd::Solver<float>* release,
+            StepKernel kernel);
   struct PhasorList {
     std::size_t channels = 0;
     std::vector<double> frequencies;

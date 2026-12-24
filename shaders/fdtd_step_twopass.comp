@@ -1,0 +1,5 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fdtd_params.h"
+// The step before the CPML fold (separate CPML dispatches), kept for the fold's checks (fdtd_step_body.glsl).
+#include "fdtd_step_body.glsl"

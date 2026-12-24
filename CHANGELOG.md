@@ -5,6 +5,16 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (GPU step: the absorbing boundary is computed inside the field updates, 2026-12-24)
+- The absorbing-boundary (CPML) terms are now added inside the H and E updates instead of in six separate GPU
+  passes after them. GPU runs are faster on the development Mac: 19 to 28 % on 3.7 to 8.0 M cell boards and 6 to
+  11 % at 46.5 M cells (KosmicKrisp and MoltenVK). The prototype measured 13 to 22 % on an RTX 4060 Ti and a
+  Radeon Pro 555X.
+- Results move at the rounding level only: S11 differs from the previous build by at most 4.3e-8 relative on the
+  sample boards, because the compiler contracts the changed expressions into fused multiply-adds differently.
+  With every update marked `precise`, the old and new steps agree bit for bit (a GPU test checks this). Runs made
+  before this change are not bit-identical to runs after it.
+
 ### Changed (GPU runs submit once per step chunk, 2026-12-21)
 - On a discrete GPU each 16-step chunk of a run was three GPU submissions waited for one after the other, plus two
   per recorded field list; the copies and field updates now go into the one step submission. Results are the same

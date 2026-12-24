@@ -1,0 +1,7 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fdtd_params.h"
+// Tests only: the folded step with every update `precise` (fdtd_step_body.glsl).
+#define STEP_PRECISE
+#define CPML_FOLD
+#include "fdtd_step_body.glsl"
