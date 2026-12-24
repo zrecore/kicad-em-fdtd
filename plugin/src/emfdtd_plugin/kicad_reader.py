@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 from kipy.proto.board import board_pb2
-from kipy.proto.board.board_types_pb2 import BoardLayer
+from kipy.proto.board.board_types_pb2 import BoardLayer, PadType
 
 from emfdtd_plugin import geometry, outline, snapshot
 from emfdtd_plugin.units import nm_to_m
@@ -101,10 +101,39 @@ def _edge_items(board):
     return items
 
 
-def read_outline(board, notes, seed=None):
+def drill_holes(pads, notes=None):
+    """[(center, radius)] in nm of the unplated round holes among `pads` (kipy pads): the perforation
+    candidates for the panel check (mouse bites are unplated drill holes in a footprint, not Edge.Cuts).
+    Plated holes are left out, so a fine-pitch through-hole header is never taken for a perforation row. A
+    pad whose type, drill or position cannot be read is skipped and counted in one note (added to `notes`, a
+    list): this path has run only on stand-in pads, so an API mismatch must show, not quietly find no row."""
+    out, unread = [], 0
+    for pad in pads:
+        try:
+            if pad.pad_type != PadType.PT_NPTH:
+                continue
+            d = pad.padstack.drill.diameter
+            dx, dy = d.x, d.y
+            center = (pad.position.x, pad.position.y)
+        except Exception:  # noqa: BLE001 - an API without drill data must not stop the export
+            unread += 1
+            continue
+        if dx > 0 and abs(dx - dy) <= 1000:  # round: the two diameters agree within 1 um (nm units)
+            out.append((center, dx / 2))
+    if unread and notes is not None:
+        notes.append(
+            f"the drill of {unread} unplated pad(s) could not be read; their holes were not used to look for "
+            "a panel frame's perforation rows"
+        )
+    return out
+
+
+def read_outline(board, notes, seed=None, holes=()):
     """(outline ring, cutout rings, board proper or None) in metres from Edge.Cuts: arcs, circles, slots and
     openings are kept as drawn. With `seed` (nm, a point on the board: the middle of the footprints) a panel
-    frame is found at its breakaway tabs and the board proper is returned as (ring, cutouts); notes say so."""
+    frame is found at its breakaway tabs and the board proper is returned as (ring, cutouts); notes say so,
+    and say why when slots or perforation rows (`holes`, [(center, radius)] nm, from drill_holes) exist but no
+    frame is found."""
     items = _edge_items(board)
     if not items:
         raise snapshot.SnapshotError("the board has no outline on Edge.Cuts")
@@ -121,7 +150,7 @@ def read_outline(board, notes, seed=None):
         more = []
     notes.extend(more)
     ring = lambda r: [[nm_to_m(x), nm_to_m(y)] for x, y in r]  # noqa: E731
-    proper = outline.board_proper(outer, cuts, seed) if seed is not None and cuts else None
+    proper = outline.board_proper(outer, cuts, seed, holes=holes, notes=notes) if seed is not None else None
     if proper:
         notes.extend(proper[2])
         proper = (ring(proper[0]), [ring(c) for c in proper[1]])
@@ -358,7 +387,7 @@ def read_board(kicad, ports=(), defaults=None, refill_zones=False):
             sorted(fp.position.x for fp in fps)[len(fps) // 2],
             sorted(fp.position.y for fp in fps)[len(fps) // 2],
         )
-    board_outline, cutouts, proper = read_outline(board, notes, seed)
+    board_outline, cutouts, proper = read_outline(board, notes, seed, drill_holes(board.get_pads(), notes))
     return snapshot.build_snapshot(
         board.name,
         str(kicad.get_version()),
