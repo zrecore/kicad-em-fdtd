@@ -273,7 +273,10 @@ def _board_side_ends(ring, width, seed):
     """The slot's two board-side corners (one per end), or None when its ends cannot be found.
 
     The ring is split at its two caps into two long sides; the board side is the one nearer the seed on
-    average (for a slot that wraps around a board corner that is the inner, shorter side)."""
+    average along its length (for a slot that wraps around a board corner that is the inner, shorter side).
+    Weighted by length, not per vertex: an outer edge drawn as many short pieces near one end (a hooked or
+    notched end, an imported router path) outvoted the inner side per vertex and gave the outer corners on a
+    real panel."""
     ring = ring if _signed_area(ring) > 0 else ring[::-1]
     caps = _caps(ring, width)
     if caps is None:
@@ -283,8 +286,13 @@ def _board_side_ends(ring, width, seed):
     sides = [_chain(n, f1, b2), _chain(n, f2, b1)]
 
     def mean_dist(side):
-        """Average distance from the side's vertices to the seed."""
-        return sum(math.dist(ring[i], seed) for i in side) / len(side)
+        """Length-weighted average distance from the side to the seed (segment midpoints)."""
+        segs = [(ring[side[k]], ring[side[k + 1]]) for k in range(len(side) - 1)]
+        length = sum(math.dist(a, b) for a, b in segs)
+        if length == 0:
+            return math.dist(ring[side[0]], seed)
+        mid = lambda a, b: ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)  # noqa: E731
+        return sum(math.dist(a, b) * math.dist(mid(a, b), seed) for a, b in segs) / length
 
     side = min(sides, key=mean_dist)
     return [ring[side[0]], ring[side[-1]]]
@@ -497,7 +505,11 @@ def board_proper(outer, cuts, seed, mm=1e6, holes=(), notes=None):
     if len(slots) < 2:
         reasons = [f"{wide} wider than {SLOT_MAX_WIDTH_MM:g} mm"] * bool(wide)
         reasons += [f"{capless} without two clear ends"] * bool(capless)
-        why = "fewer than two of them are slots" + (f" ({', '.join(reasons)})" if reasons else "")
+        why = (
+            "fewer than two of the cutouts are slots" + (f" ({', '.join(reasons)})" if reasons else "")
+            if likely
+            else "no slots were found"
+        )
         return _miss(notes, likely, rows, why, seed)
     bridges = _bridges(ends, rows, mm)
     if len(bridges) < 2:

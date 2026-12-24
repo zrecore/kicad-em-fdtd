@@ -63,6 +63,12 @@ Feature: The board outline and its cutouts are exported as drawn on Edge.Cuts
     Then no panel is found
     And the miss note names 4 slot-like cutouts and the tabs that could not be bridged
 
+  Scenario: A slot's board side is found by length, not by how many pieces each edge is drawn in
+    Given a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 2 mm wide between L-shaped slots whose outer edges are drawn as many short pieces near one end
+    When the panel frame is excluded around the board center
+    Then the board is about 40 mm by 20 mm and holds 0 slots
+    And the notes say 4 tabs were bridged
+
   Scenario: A frame whose slots are too wide to be taken for slots is reported, not dropped silently
     Given a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 2 mm wide between L-shaped slots 3.5 mm wide around its corners
     When the panel frame is excluded around the board center

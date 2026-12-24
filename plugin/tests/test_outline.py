@@ -344,6 +344,19 @@ def _t_unread(context, n):
 
 @given(
     "a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 2 mm wide between "
+    "L-shaped slots whose outer edges are drawn as many short pieces near one end"
+)
+def _g_l_slots_dense_outer(context):
+    items = []
+    for kind, ring in _l_slot_items(2 * MM):
+        a, b = ring[0], ring[1]  # the outer edge from the end near the tab toward the outer corner
+        dense = [(a[0] + (b[0] - a[0]) * t / 100, a[1] + (b[1] - a[1]) * t / 100) for t in range(1, 30)]
+        items.append((kind, [a, *dense, *ring[1:]]))
+    context["items"] = _frame() + items
+
+
+@given(
+    "a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 2 mm wide between "
     "L-shaped slots 3.5 mm wide around its corners"
 )
 def _g_l_slots_too_wide(context):
