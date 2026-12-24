@@ -327,12 +327,34 @@ def _g_pads(context):
 
 @when("the perforation holes are read from the pads")
 def _w_holes(context):
-    context["holes"] = kicad_reader.drill_holes(context["pads"])
+    context["notes"] = []
+    context["holes"] = kicad_reader.drill_holes(context["pads"], context["notes"])
 
 
 @then("2 holes are found, of 0.5 mm and 3 mm")
 def _t_holes(context):
     assert sorted(round(2 * r / MM, 3) for _, r in context["holes"]) == [0.5, 3.0]
+
+
+@then(parsers.parse("the notes say the drill of {n:d} unplated pad could not be read"))
+def _t_unread(context, n):
+    text = " ".join(context["notes"])
+    assert f"the drill of {n} unplated pad(s) could not be read" in text, text
+
+
+@given(
+    "a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 2 mm wide between "
+    "L-shaped slots 3.5 mm wide around its corners"
+)
+def _g_l_slots_too_wide(context):
+    context["items"] = _frame() + _l_slot_items(2 * MM, s=3.5 * MM)
+
+
+@then(parsers.parse("the miss note names {n:d} slot-like cutouts, {w:d} wider than 3 mm"))
+def _t_miss_wide(context, n, w):
+    text = " ".join(context["notes"])
+    assert "panel frame not found" in text and f"{n} slot-like cutout" in text, text
+    assert f"{w} wider than 3 mm" in text, text
 
 
 @given(

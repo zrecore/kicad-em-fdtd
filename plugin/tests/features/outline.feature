@@ -63,6 +63,12 @@ Feature: The board outline and its cutouts are exported as drawn on Edge.Cuts
     Then no panel is found
     And the miss note names 4 slot-like cutouts and the tabs that could not be bridged
 
+  Scenario: A frame whose slots are too wide to be taken for slots is reported, not dropped silently
+    Given a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 2 mm wide between L-shaped slots 3.5 mm wide around its corners
+    When the panel frame is excluded around the board center
+    Then no panel is found
+    And the miss note names 4 slot-like cutouts, 4 wider than 3 mm
+
   Scenario: Rows of perforation holes across wide tabs mark the cut lines
     Given a 60 mm by 40 mm panel with a 40 mm by 20 mm board held by four mid-edge tabs 8 mm wide between L-shaped slots around its corners
     And a row of seven 0.5 mm holes at 1 mm pitch across each tab, just inside the board edge
@@ -93,6 +99,7 @@ Feature: The board outline and its cutouts are exported as drawn on Edge.Cuts
     Given unplated pads with a round 0.5 mm drill, a round 3 mm drill and an oval drill, a plated pad with a round 0.65 mm drill, and a pad with no drill
     When the perforation holes are read from the pads
     Then 2 holes are found, of 0.5 mm and 3 mm
+    And the notes say the drill of 1 unplated pad could not be read
 
   Scenario: A board with two isolation slots near each other is left as drawn, with no panel note
     Given a 40 mm by 20 mm board with no frame and two thin slots 10 mm long whose ends are 3 mm apart, both above its middle

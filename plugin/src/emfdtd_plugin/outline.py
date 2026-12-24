@@ -441,13 +441,14 @@ def _surrounds(slots, seed):
 
 
 def _miss(notes, slots, rows, why, seed):
-    """Adds the note for a panel that looks likely but was not found: a perforation row, or slots that ring
-    the board's middle (slot-like cutouts to one side are a board's own isolation slots: no note)."""
+    """Adds the note for a panel that looks likely but was not found: a perforation row, or elongated cutouts
+    (`slots`, slots or not) that ring the board's middle (ones to one side are a board's own isolation slots:
+    no note). Returns None."""
     if notes is None or not (rows or _surrounds(slots, seed)):
         return None
     found = []
     if slots:
-        found.append(f"{len(slots)} slot-like cutout(s)")
+        found.append(f"{len(slots)} slot-like cutout(s)")  # elongated cutouts, slots or not
     if rows:
         found.append(f"{len(rows)} perforation row(s)")
     notes.append(
@@ -474,10 +475,17 @@ def board_proper(outer, cuts, seed, mm=1e6, holes=(), notes=None):
         if size is None and r <= PERF_MAX_RADIUS_MM * mm:  # a small round cutout: a perforation hole
             circles.append(((sum(p[0] for p in ring) / len(ring), sum(p[1] for p in ring) / len(ring)), r))
     rows = perforation_rows(list(holes) + circles, mm)
-    slots, ends, capless = [], [], 0
+    # `likely`: every elongated cutout, slot or not. A ring of them around the board's middle makes a missed
+    # frame worth a note even when they fail the slot test (too wide, no clear ends): the bug this fixed was a
+    # frame slot that failed the test and left no trace (docs/PLAN.md, "Excluding breakaway tabs").
+    slots, ends, likely, wide, capless = [], [], [], 0, 0
     for ring in cuts:
         size = slot_size(ring)
-        if size is None or size[1] > SLOT_MAX_WIDTH_MM * mm or size[0] < SLOT_MIN_ASPECT * size[1]:
+        if size is None or size[0] < SLOT_MIN_ASPECT * size[1]:
+            continue
+        likely.append(ring)
+        if size[1] > SLOT_MAX_WIDTH_MM * mm:
+            wide += 1
             continue
         corners = _board_side_ends(ring, size[1], seed)
         if corners is None:
@@ -487,22 +495,24 @@ def board_proper(outer, cuts, seed, mm=1e6, holes=(), notes=None):
             ends.append((len(slots), j, corner))
         slots.append(ring)
     if len(slots) < 2:
-        why = "fewer than two slots have two clear ends" if capless else "fewer than two slots were found"
-        return _miss(notes, slots + [None] * capless, rows, why, seed)
+        reasons = [f"{wide} wider than {SLOT_MAX_WIDTH_MM:g} mm"] * bool(wide)
+        reasons += [f"{capless} without two clear ends"] * bool(capless)
+        why = "fewer than two of them are slots" + (f" ({', '.join(reasons)})" if reasons else "")
+        return _miss(notes, likely, rows, why, seed)
     bridges = _bridges(ends, rows, mm)
     if len(bridges) < 2:
         why = (
             f"only {len(bridges)} tab(s) could be bridged (slot ends more than {TAB_MAX_MM:g} mm apart "
             "need a perforation row between them)"
         )
-        return _miss(notes, slots, rows, why, seed)
+        return _miss(notes, likely, rows, why, seed)
     ring = _seed_face(slots, [(ends[a][2], ends[b][2]) for a, b in bridges], seed)
     if ring is None or not inside(ring, seed):
-        return _miss(notes, slots, rows, "the slots and tabs do not close around the board's center", seed)
+        return _miss(notes, likely, rows, "the slots and tabs do not close around the board's center", seed)
     if area(ring) < BOARD_MIN_SHARE * area(outer):
         return _miss(
             notes,
-            slots,
+            likely,
             rows,
             f"the closed area around the board's center is under {BOARD_MIN_SHARE:.0%} of the outline",
             seed,

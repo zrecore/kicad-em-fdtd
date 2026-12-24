@@ -101,22 +101,30 @@ def _edge_items(board):
     return items
 
 
-def drill_holes(pads):
+def drill_holes(pads, notes=None):
     """[(center, radius)] in nm of the unplated round holes among `pads` (kipy pads): the perforation
     candidates for the panel check (mouse bites are unplated drill holes in a footprint, not Edge.Cuts).
-    Plated holes are left out, so a fine-pitch through-hole header is never taken for a perforation row; a pad
-    whose drill cannot be read is skipped."""
-    out = []
+    Plated holes are left out, so a fine-pitch through-hole header is never taken for a perforation row. A
+    pad whose type, drill or position cannot be read is skipped and counted in one note (added to `notes`, a
+    list): this path has run only on stand-in pads, so an API mismatch must show, not quietly find no row."""
+    out, unread = [], 0
     for pad in pads:
         try:
             if pad.pad_type != PadType.PT_NPTH:
                 continue
             d = pad.padstack.drill.diameter
             dx, dy = d.x, d.y
+            center = (pad.position.x, pad.position.y)
         except Exception:  # noqa: BLE001 - an API without drill data must not stop the export
+            unread += 1
             continue
         if dx > 0 and abs(dx - dy) <= 1000:  # round: the two diameters agree within 1 um (nm units)
-            out.append(((pad.position.x, pad.position.y), dx / 2))
+            out.append((center, dx / 2))
+    if unread and notes is not None:
+        notes.append(
+            f"the drill of {unread} unplated pad(s) could not be read; their holes were not used to look for "
+            "a panel frame's perforation rows"
+        )
     return out
 
 
@@ -379,7 +387,7 @@ def read_board(kicad, ports=(), defaults=None, refill_zones=False):
             sorted(fp.position.x for fp in fps)[len(fps) // 2],
             sorted(fp.position.y for fp in fps)[len(fps) // 2],
         )
-    board_outline, cutouts, proper = read_outline(board, notes, seed, drill_holes(board.get_pads()))
+    board_outline, cutouts, proper = read_outline(board, notes, seed, drill_holes(board.get_pads(), notes))
     return snapshot.build_snapshot(
         board.name,
         str(kicad.get_version()),
