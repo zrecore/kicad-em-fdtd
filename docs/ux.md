@@ -255,3 +255,35 @@ Rules that apply as everywhere: every widget through the helpers in `apps/emfdtd
 - Run screen, DRC lines, after a run, dry run and Farm tab: the texts of commit 0920782, unchanged, except that a full list of findings now reads "KiCad lists at most 199 findings of one kind, and reached that for: ... (there may be more)" (it was "only the first 199 of difference from the schematic").
 - Setting "Hard limit on cell size" (group Mesh, Expert, off by default): its help gives the measured cost (10 to 15 percent more cells, a time step up to 3 percent shorter on the TI board) and says that it changes the result.
 - Not built: a Cancel button for a run that waits for KiCad's check, a Stop button for a sweep (the user: later).
+
+## Memory pressure in the window (decided by the user 2026-12-22: "warn when it is becoming an issue, pause at critical", for the window and the farm; the staging below is the advisor's call at the user's request, "ask the advisor"; NOT BUILT)
+
+**Today:** the window does not watch memory yet. Its solver warns once before a run whose peak would not fit (the
+2026-12-13 rule, `app::hostMemoryWarning`), and nothing else. The farm's half is built (`docs/farm.md`, "Memory
+pressure").
+
+**Target.**
+- The level is the operating system's (macOS `kern.memorystatus_vm_pressure_level` and the libdispatch
+  memory-pressure events, with a read of the level every 2 s behind them as in the farm, because macOS does not
+  deliver the events to every process; Windows the low-memory notification), read in one platform file per concern
+  (`src/viz/` or `src/app/`, like `a11y_mac.mm`), never a threshold of ours.
+- **Warn:** a note in the run pane, through the `note` helper (so a screen reader hears it once per episode):
+  "Memory is getting short (the system reports warn). The run goes on; closing other programs helps." Nothing stops.
+- **Critical:** the solve saves a checkpoint, frees its solver buffers, and the run pane says "Paused: memory is
+  critically short (the system reports critical). Resume when it is normal again." with a Resume button (enabled
+  when the level is normal; it never resumes by itself, the user decides). Resume continues from the checkpoint with
+  the animation and the field results intact.
+- Settings: none. View and accessibility settings stay personal; this is behavior, not a preference.
+
+**Why it is not built yet: checkpoints do not carry the phasor lists.** A window run always keeps the animation's
+display-resolution DFT (the phasor lists: `fdtd::PhasorBank`, `viz::PhasorAccumulator`, the GPU solver's
+`PhasorList`), which the checkpoint leaves out on purpose (`docs/checkpoint.md`: 60 MB to 1 GB more state), and
+`--checkpoint-dir` is refused under `--ui`. A pause that frees memory must save them, or the resumed run would lose
+its animation and its field results. Stages, in order:
+1. Merge the event-driven window first (the worktree of 2026-12-22, `out/idle-20261222/wt`): the pause touches the
+   same files.
+2. Solver: checkpoints that carry the phasor lists, scenario first ("a run resumed with phasor lists is
+   bit-identical to an uninterrupted one", CPU, then both Apple drivers). It also lets a farm job with far-field or
+   kept fields pause at a checkpoint, which it cannot today.
+3. Window: the level watch, the warn note, pause and Resume, each through the `ui.cpp` helpers; `--ui-a11y-act` paths
+   for the Resume button.
