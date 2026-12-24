@@ -139,6 +139,37 @@ SCENARIO(
   }
 }
 
+SCENARIO("A run that the step limit ends says how many more steps it needed, from the decay it measured") {
+  // A high-Q ring (1/e in 8 ns, a loaded Q of about 120 at 2.45 GHz) stopped at 1e-3: three runs cut short
+  // where the farm's limit held them, and the warning only said "raise max_steps" (2026-12-22).
+  const auto signal = ringing(2.45e9, 8e-9);
+  auto whole = options();
+  whole.decay = 1e-3;
+  const auto ends = play(whole, signal).steps;
+  GIVEN("the same run cut at 60 % of the steps it takes") {
+    auto o = whole;
+    o.maxSteps = ends * 6 / 10;
+    const auto r = play(o, signal);
+    THEN("the steps it still needed are within 3 % of the true remainder, and the warning says what to set") {
+      REQUIRE(r.atLimit);
+      const double remaining = static_cast<double>(ends - r.steps);
+      REQUIRE(std::abs(r.stepsMore - remaining) <= std::max(0.03 * remaining, 32.0));
+      REQUIRE_THAT(app::limitWarning(r),
+                   Catch::Matchers::ContainsSubstring("more steps: set max_steps to about"));
+    }
+  }
+  GIVEN("the same run cut by a limit that far_field_max_mb set") {
+    auto o = whole;
+    o.maxSteps = ends * 6 / 10, o.maxStepsSetting = "far_field_max_mb";
+    const auto r = play(o, signal);
+    THEN("the warning gives the steps but tells to raise that setting, never a step count for it") {
+      REQUIRE(r.stepsMore > 0);
+      REQUIRE_THAT(app::limitWarning(r), Catch::Matchers::ContainsSubstring("raise far_field_max_mb"));
+      REQUIRE_THAT(app::limitWarning(r), !Catch::Matchers::ContainsSubstring("set far_field_max_mb to"));
+    }
+  }
+}
+
 SCENARIO("A run that the step limit ends says so, with the level its signal was at") {
   GIVEN("a resonator without loss") {
     auto o = options();
@@ -176,7 +207,7 @@ SCENARIO("A run that the step limit ends says so, with the level its signal was 
     o.maxSteps = 20000, o.maxStepsSetting = "far_field_max_mb";
     const auto r = play(o, [](double t) { return std::cos(2 * kPi * 2.45e9 * t); });
     THEN("the warning names that setting, and not the step limit's") {
-      REQUIRE_THAT(app::limitWarning(r), Catch::Matchers::ContainsSubstring("Raise far_field_max_mb"));
+      REQUIRE_THAT(app::limitWarning(r), Catch::Matchers::ContainsSubstring("far_field_max_mb"));
       REQUIRE_THAT(app::limitWarning(r), !Catch::Matchers::ContainsSubstring("max_steps"));
     }
   }

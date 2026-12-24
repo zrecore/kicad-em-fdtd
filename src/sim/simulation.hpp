@@ -94,6 +94,9 @@ struct RunResult {
   bool atLimit = false;            // ended by maxSteps and not by itself: S11 is cut short
   bool paused = false;             // ended at a pause request after a checkpoint: s is empty
   std::size_t resumedFromStep = 0; // 0: not a resumed run
+  // If atLimit: about how many more steps its stop rule needed, from how fast the signal was still falling
+  // (sim/ring_down.hpp, stepsMoreToLevel); 0 if that cannot be told, -1 if it was no longer falling.
+  double stepsMore = 0;
 };
 
 // Modulated-Gaussian pulse covering the band; its parameters are returned through the options' band.

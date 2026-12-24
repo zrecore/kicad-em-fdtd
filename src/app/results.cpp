@@ -5,6 +5,7 @@
 #include "app/mesh_report.hpp"
 #include "core/parallel.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -106,8 +107,29 @@ std::string limitWarning(const sim::RunResult& r) {
                            " of its peak, so S11 and the resonances are not complete.";
   if (r.stopped)
     return "WARNING: the run was cut short when it was stopped" + rest;
-  return "WARNING: the run was cut short by the step limit" + rest + " Raise " + r.limitedBy +
-         ", or, if the signal no longer falls, decay_threshold.";
+  const std::string head = "WARNING: the run was cut short by the step limit" + rest;
+  if (r.stepsMore > 0) { // from the decay the run measured (sim/ring_down.hpp, stepsMoreToLevel)
+    char more[200];
+    if (r.limitedBy == "max_steps") { // what to set: 10 % spare, rounded up to 10 000
+      const double total = std::ceil((static_cast<double>(r.steps) + r.stepsMore) * 1.1 / 1e4) * 1e4;
+      std::snprintf(
+          more, sizeof more,
+          " At the rate it was still falling it needed about %.0f more steps: set max_steps to about "
+          "%.0f (a farm job is also held to the farm's own step limit, docs/farm.md).",
+          std::round(r.stepsMore / 1e3) * 1e3, total);
+    } else { // another setting set the limit (far_field_max_mb: a recording's size): it is in its own units
+      std::snprintf(more, sizeof more,
+                    " At the rate it was still falling it needed about %.0f more steps: raise %s, which set "
+                    "this limit.",
+                    std::round(r.stepsMore / 1e3) * 1e3, r.limitedBy.c_str());
+    }
+    return head + more;
+  }
+  if (r.stepsMore < 0)
+    return head + " It was no longer falling, or too slowly to end within 1e9 steps, so raising " +
+           r.limitedBy +
+           " would not end it: raise decay_threshold, or look for a resonance with almost no loss.";
+  return head + " Raise " + r.limitedBy + ", or, if the signal no longer falls, decay_threshold.";
 }
 
 std::string endLine(const sim::RunResult& r) {

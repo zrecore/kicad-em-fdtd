@@ -289,8 +289,11 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
     }
   }
   r.atLimit = !ended && !r.stopped && opt.decay > 0 && r.steps >= opt.maxSteps;
-  if (r.atLimit)
+  if (r.atLimit) {
     r.limitedBy = opt.maxStepsSetting;
+    r.stepsMore = stepsMoreToLevel(chunkMax, windowChunks, pulseSteps / kChunk + 1,
+                                   static_cast<double>(kChunk), peak, opt.decay);
+  }
   if (opt.onFinish)
     opt.onFinish(*engine);
   r.s = fdtd::s11FromPort(r.portVoltage, r.portSource, r.dt, sweepFrequencies(opt), port.impedance);

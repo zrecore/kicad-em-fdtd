@@ -46,6 +46,44 @@ inline double recentMax(const std::vector<double>& chunkMax, std::size_t count) 
   return *std::max_element(from, chunkMax.end());
 }
 
+// How many more steps a run cut short by its step limit needed for its stop rule (the window maximum under
+// `wanted` of `peak`), judged from how fast that window maximum fell, extrapolated as an exponential. The
+// rate is taken over the last quarter of the history past the pulse (at least one window): long enough to
+// average a beat, recent enough that the slowest ringing mode sets it (two resonances,
+// `tests/cpu/ring_down_test.cpp`). The quarter before is the check that the fall is an exponential: a signal
+// settling onto a floor falls ever more slowly, and a straight line through its last stretch promised 1.6
+// million more steps to a run that never ends; when the newer rate is under half the older one nothing is
+// promised. `firstChunk` is the chunk where the pulse is over. Returns 0 when it cannot be told (less than
+// three windows past the pulse, no signal, a level that rose in the older quarter), and -1 when the level no
+// longer falls, falls ever more slowly, or would need over 1e9 steps: then more steps do not end the run.
+inline double stepsMoreToLevel(const std::vector<double>& chunkMax, std::size_t windowChunks,
+                               std::size_t firstChunk, double chunkSteps, double peak, double wanted) {
+  const std::size_t n = chunkMax.size(), w = std::max<std::size_t>(windowChunks, 1);
+  if (n < firstChunk + 3 * w || !(peak > 0) || !(wanted > 0) || !(chunkSteps > 0))
+    return 0;
+  const std::size_t base = std::max(w, (n - firstChunk - w) / 4);
+  if (n < firstChunk + w + 2 * base)
+    return 0;
+  const auto windowMax = [&](std::size_t end) { // the largest of the w chunks before `end`
+    return *std::max_element(chunkMax.begin() + static_cast<std::ptrdiff_t>(end - w),
+                             chunkMax.begin() + static_cast<std::ptrdiff_t>(end));
+  };
+  const double now = windowMax(n), mid = windowMax(n - base), old = windowMax(n - 2 * base);
+  if (!(now > 0))
+    return 0;
+  if (now < wanted * peak)
+    return 0; // already there: nothing more is needed
+  const double newer = std::log(mid / now), older = std::log(old / mid);
+  const double more = std::log(now / (wanted * peak)) / (newer / static_cast<double>(base)) * chunkSteps;
+  if (!(newer > 0) || more > 1e9)
+    return -1; // flat, rising, or so slow that no step limit would end it
+  if (!(older > 0))
+    return 0; // it rose before it fell (a beat longer than the stretch): no rate to trust
+  if (newer < 0.5 * older)
+    return -1; // falling ever more slowly: settling onto a floor, not dying away
+  return more;
+}
+
 // How long a run is expected to take, seconds of simulated time: half the pulse, the ring-down to `level`,
 // and the span it is judged over. The ring-down is an antenna's with a loaded Q of 18, between the two
 // measured under the earlier rule: the patch coupon 3.3 ns a decade (Q 12), TI's inverted F 7 to 11 ns (Q 24

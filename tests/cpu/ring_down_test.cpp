@@ -204,3 +204,98 @@ SCENARIO("The estimate of a run's length covers what runs take") {
     }
   }
 }
+
+namespace {
+// What play() found: the chunk maxima up to the cut, the peak, and the step the stop rule really ended at.
+struct Played {
+  std::vector<double> chunkMax;
+  double peak = 0;
+  std::size_t endStep = 0;
+};
+// Plays `signal` chunk by chunk as a run does; returns the chunk maxima up to `capSteps` (0: none kept, the
+// whole run), the peak, and the step at which the stop rule (window maximum under `level` of the peak) would
+// really have ended it, or 0 if it does not within `maxSteps`.
+Played play(const std::function<double(double)>& signal, double dt, double level, std::size_t window,
+            std::size_t capSteps, std::size_t maxSteps) {
+  Played p;
+  std::vector<double> all;
+  for (std::size_t n = 0; n < maxSteps;) {
+    double m = 0;
+    for (std::size_t k = 0; k < kChunk; ++k, ++n)
+      m = std::max(m, std::abs(signal(static_cast<double>(n) * dt)));
+    all.push_back(m);
+    p.peak = std::max(p.peak, m);
+    if (n <= capSteps)
+      p.chunkMax = all;
+    if (n > capSteps && sim::recentMax(all, window) < level * p.peak) {
+      p.endStep = n;
+      break;
+    }
+  }
+  return p;
+}
+} // namespace
+
+SCENARIO("A run cut short by its step limit says how many more steps its stop rule needs") {
+  constexpr double dt = 0.5e-12;
+  const std::size_t window = byPeriods(static_cast<double>(kChunk) * dt);
+  const std::size_t pulseChunks = 200; // the pulse is over long before the caps below
+  for (const double tau : {3e-9, 8e-9}) {
+    GIVEN("a 2.45 GHz swing that falls by 1/e every " + std::to_string(tau * 1e9) +
+          " ns, stopped at 1e-3 and cut at 60 % of where it ends") {
+      const auto signal = [=](double t) { return std::exp(-t / tau) * std::cos(2 * kPi * 2.45e9 * t); };
+      const Played whole = play(signal, dt, 1e-3, window, 0, 2'000'000);
+      REQUIRE(whole.endStep > 0);
+      const std::size_t cap = whole.endStep * 6 / 10 / kChunk * kChunk;
+      const Played cut = play(signal, dt, 1e-3, window, cap, 2'000'000);
+      WHEN("the steps still needed are projected at the cut") {
+        const double more = sim::stepsMoreToLevel(cut.chunkMax, window, pulseChunks, kChunk, cut.peak, 1e-3);
+        THEN("the cut plus the projection lands within 3 % of the remaining steps (or two chunks)") {
+          const double remaining = static_cast<double>(whole.endStep - cap);
+          REQUIRE(more > 0);
+          REQUIRE(std::abs(more - remaining) <= std::max(0.03 * remaining, 2.0 * kChunk));
+        }
+      }
+    }
+  }
+  GIVEN("two resonances, a fast one and a slow one (1/e in 1 ns and 6 ns), cut at 60 %") {
+    const auto signal = [](double t) {
+      return std::exp(-t / 1e-9) * std::cos(2 * kPi * 2.2e9 * t) +
+             0.3 * std::exp(-t / 6e-9) * std::cos(2 * kPi * 2.6e9 * t);
+    };
+    const Played whole = play(signal, dt, 1e-3, window, 0, 2'000'000);
+    const std::size_t cap = whole.endStep * 6 / 10 / kChunk * kChunk;
+    const Played cut = play(signal, dt, 1e-3, window, cap, 2'000'000);
+    THEN("the slow one sets the rate and the projection is within 10 %") {
+      const double more = sim::stepsMoreToLevel(cut.chunkMax, window, pulseChunks, kChunk, cut.peak, 1e-3);
+      const double remaining = static_cast<double>(whole.endStep - cap);
+      REQUIRE(std::abs(more - remaining) <= 0.1 * remaining);
+    }
+  }
+  GIVEN("a swing that stops falling at 1 % of its peak (a floor the stop level is under)") {
+    const auto signal = [](double t) {
+      return (std::exp(-t / 2e-9) + 0.01) * std::cos(2 * kPi * 2.45e9 * t);
+    };
+    const Played cut = play(signal, dt, 1e-3, window, 400'000, 400'000);
+    THEN("the projection says it no longer falls (-1): more steps would not end it") {
+      REQUIRE(sim::stepsMoreToLevel(cut.chunkMax, window, pulseChunks, kChunk, cut.peak, 1e-3) == -1);
+    }
+  }
+  GIVEN("a swing settling onto a floor of 3e-5, still falling a little toward it (1/e in 1.4 ns)") {
+    // the window maximum still falls by a few percent toward the floor: a straight exponential projected
+    // 1.6 million more steps for a run that never ends (run_end_test, the floor case)
+    const auto signal = [](double t) {
+      return std::exp(-t / 1.4e-9) * std::cos(2 * kPi * 2.45e9 * t) + 3e-5 * std::cos(2 * kPi * 9e9 * t);
+    };
+    const Played cut = play(signal, dt, 1e-5, window, 50'000, 50'000);
+    THEN("the slowing fall is seen and nothing is promised (-1)") {
+      REQUIRE(sim::stepsMoreToLevel(cut.chunkMax, window, pulseChunks, kChunk, cut.peak, 1e-5) == -1);
+    }
+  }
+  GIVEN("a run cut before its signal has fallen for three windows past the pulse") {
+    std::vector<double> chunkMax(pulseChunks + 2 * window, 1.0);
+    THEN("nothing is projected (0)") {
+      REQUIRE(sim::stepsMoreToLevel(chunkMax, window, pulseChunks, kChunk, 1.0, 1e-3) == 0);
+    }
+  }
+}
