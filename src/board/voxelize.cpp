@@ -182,6 +182,49 @@ ZStack buildZ(const Snapshot& s, const GridPlan& plan) {
   return z;
 }
 
+// The lines of `all` from lo to hi (metres), in order.
+std::vector<double> linesWithin(std::vector<double> all, double lo, double hi) {
+  std::erase_if(all, [&](double v) { return v < lo || v > hi; });
+  std::ranges::sort(all);
+  return all;
+}
+
+// How many of `targets` between lo and hi (metres) have no line of `edges` within 1 nm: the copper-edge
+// positions a fixed-lines box leaves off the grid (the run note says it, so a series can see what it costs).
+std::size_t offLine(const std::vector<double>& targets, double lo, double hi,
+                    const std::vector<double>& edges) {
+  std::vector<double> inside = linesWithin(targets, lo, hi);
+  const auto dup = std::ranges::unique(inside, [](double a, double b) { return b - a < 1e-12; });
+  inside.erase(dup.begin(), dup.end());
+  std::size_t n = 0;
+  for (double t : inside) {
+    const auto it = std::ranges::lower_bound(edges, t - 1e-9);
+    n += it == edges.end() || *it > t + 1e-9 ? 1 : 0;
+  }
+  return n;
+}
+
+// Puts one box's fixed lines into the x and y lines (board coordinates, metres; spliceFixedLines) and returns
+// the run note: how many lines were taken verbatim and how many snap targets (copper, outline, port and body
+// corners) inside the box now sit off a line. Throws std::invalid_argument (from spliceFixedLines) for a box
+// with fewer than two lines on an axis or lines outside the grid.
+std::string applyFixedLines(const FixedLines& f, std::vector<double>& ex, std::vector<double>& ey,
+                            const std::vector<double>& sx, const std::vector<double>& sy) {
+  const std::vector<double> xs = linesWithin(f.xs, f.x0, f.x1), ys = linesWithin(f.ys, f.y0, f.y1);
+  ex = spliceFixedLines(ex, xs);
+  ey = spliceFixedLines(ey, ys);
+  const std::size_t off = offLine(sx, f.x0, f.x1, ex) + offLine(sy, f.y0, f.y1, ey);
+  auto mm = [](double v) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.3f", v * 1e3);
+    return std::string(b);
+  };
+  return "NOTE: fixed lines (--fixed-lines, an experiment option): " + std::to_string(xs.size()) + " x and " +
+         std::to_string(ys.size()) + " y lines taken verbatim in x " + mm(f.x0) + " to " + mm(f.x1) +
+         " mm, y " + mm(f.y0) + " to " + mm(f.y1) + " mm (no snapping or merging there); " +
+         std::to_string(off) + " copper-edge positions inside sit off a line.";
+}
+
 } // namespace
 
 std::vector<RefineBox> refineAroundPorts(const Snapshot& s, double cell, double pad) {
@@ -204,6 +247,7 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     maxY = std::max(maxY, p.y);
   }
   std::array<std::vector<double>, 3> edges;
+  std::vector<double> sx, sy; // snap targets (copper, outline, port and body corners), board coordinates
   if (plan.refine.empty() && !plan.snapToGeometry) {
     appendUniform(edges[0], minX - plan.airMargin, maxX + plan.airMargin, plan.lateralCell);
     appendUniform(edges[1], minY - plan.airMargin, maxY + plan.airMargin, plan.lateralCell);
@@ -216,7 +260,6 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     // Positions that should be grid lines: the outline, simple (pad-like) copper shapes, and port ends.
     // Shapes with many vertices (round pads, arcs, zone fills) have no corners worth a line and would crowd
     // the gaps between the corners that matter: skipped.
-    std::vector<double> sx, sy;
     if (plan.snapToGeometry) {
       auto add = [&](double x, double y) {
         sx.push_back(x);
@@ -282,7 +325,11 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     edges[1] = gradedEdges(minY - plan.airMargin, maxY + plan.airMargin, plan.lateralCell, ry,
                            plan.lateralGrowth, sy, plan.hardCellLimit);
   }
+  std::vector<std::string> fixedNotes;
+  for (const FixedLines& f : plan.fixedLines)
+    fixedNotes.push_back(applyFixedLines(f, edges[0], edges[1], sx, sy));
   edges[2] = z.edges;
+  const std::vector<double> boardX = edges[0], boardY = edges[1]; // exact, for --grid-lines-out
   const double originX = edges[0].front(), originY = edges[1].front();
   // The solver works in grid coordinates starting at 0; board coordinates are shifted by the origin.
   for (int a = 0; a < 3; ++a) {
@@ -293,9 +340,12 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   const double zShift = -z.edges.front(); // board bottom (z = 0) sits at grid z = zShift
 
   Model m{fdtd::Grid(edges)};
+  m.notes.insert(m.notes.end(), fixedNotes.begin(), fixedNotes.end());
   m.copperPlaneNode.assign(s.stackup.size(), 0);
   m.originX = originX;
   m.originY = originY;
+  m.boardX = boardX;
+  m.boardY = boardY;
   const fdtd::Grid& g = m.grid;
   const auto toBoardX = [&](double gx) { return gx + originX; };
   const auto toBoardY = [&](double gy) { return gy + originY; };

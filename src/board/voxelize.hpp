@@ -31,6 +31,14 @@ struct RefineBox { // board coordinates, metres: cells of size `cell` inside the
   double x0, y0, x1, y1, cell;
 };
 
+// Grid lines taken verbatim inside a box (board coordinates, metres; an experiment option, --fixed-lines,
+// docs/PLAN.md item 3): the x lines between x0 and x1 and the y lines between y0 and y1 replace the graded,
+// snapped lines there (board::spliceFixedLines), exempt from snap-target merging and the drop rule.
+struct FixedLines {
+  double x0, y0, x1, y1;
+  std::vector<double> xs, ys;
+};
+
 struct Selection {
   bool all = true;
   std::set<std::string> owners; // used when all == false
@@ -44,6 +52,7 @@ struct Selection {
   std::vector<std::string> netNotes;          // why each part and net is in, for the run summary
   std::vector<RefineBox> refine;        // extra fine-cell boxes the user switched on (suggestions or typed)
   std::vector<std::string> refineNotes; // why each suggested box in `refine` is there, for the run summary
+  std::vector<FixedLines> fixedLines;   // typed --fixed-lines boxes (an experiment option; never saved)
   bool netIncluded(const std::string& net) const { return !netFilter || nets.count(net) > 0; }
   bool includes(const std::string& owner) const { return owner.empty() || all || owners.count(owner) > 0; }
   BodyTreatment bodyOf(const std::string& ref) const {
@@ -77,6 +86,7 @@ struct GridPlan {                     // metres
   double lateralGrowth = 1.3; // lateral cells grow by at most this ratio from a refinement box outward
   bool hardCellLimit = false; // a lateral cell never exceeds its box's or the coarse size (gradedEdges)
   ContinuityPlan checks = {}; // sanity checks of the copper, as notes; they never change the model
+  std::vector<FixedLines> fixedLines = {}; // lines taken verbatim inside a box (empty: the mesh as always)
 };
 
 // A refinement box around every port, `pad` larger on each side, with cells of size `cell`.
@@ -126,7 +136,9 @@ struct Model {
                                      // or a short): the ones whose tolerance the notes name
   std::vector<std::size_t> copperPlaneNode; // z node index of each stackup entry (copper only, else 0)
   double originX = 0, originY = 0;          // board coordinates of grid node (0, 0)
-  std::vector<MeshBridge> bridges;          // all of them, highest rank first (empty: checks off or none)
+  std::vector<double> boardX, boardY; // the x and y lines in board coordinates (metres) before the shift to
+                                      // grid coordinates, exactly (--grid-lines-out writes them)
+  std::vector<MeshBridge> bridges;    // all of them, highest rank first (empty: checks off or none)
   // The part-strips check: per lumped part (in-plane), its strips that reach both pads and all that the gap
   // spans; the plan keeps only the live ones and holds the part's value over them (docs/sanity-checks.md).
   std::map<std::string, std::pair<std::size_t, std::size_t>> partStrips;

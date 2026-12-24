@@ -195,4 +195,29 @@ std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::ve
   return limitCells(edges, keep, SizeField(lo, ds, size), hMax, fine);
 }
 
+std::vector<double> spliceFixedLines(const std::vector<double>& edges, const std::vector<double>& lines) {
+  if (lines.size() < 2 || edges.size() < 2)
+    throw std::invalid_argument("spliceFixedLines: need at least two fixed lines and a line to put them in");
+  for (std::size_t i = 1; i < lines.size(); ++i)
+    if (!(lines[i] > lines[i - 1]))
+      throw std::invalid_argument("spliceFixedLines: fixed lines must increase strictly");
+  if (!(lines.front() > edges.front() && lines.back() < edges.back()))
+    throw std::invalid_argument("spliceFixedLines: fixed lines must lie strictly inside the line");
+  // Half an end spacing on each side: a graded line closer than that to the fixed span would leave a sliver
+  // (the smallest cell sets the time step); one farther out stays where the grading put it.
+  const double lo = lines.front() - 0.5 * (lines[1] - lines[0]);
+  const double hi = lines.back() + 0.5 * (lines.back() - lines[lines.size() - 2]);
+  std::vector<double> out;
+  out.reserve(edges.size() + lines.size());
+  for (double e : edges)
+    if (e <= lo || e == edges.front())
+      out.push_back(e);
+  out.insert(out.end(), lines.begin(), lines.end());
+  for (double e : edges)
+    if (e >= hi || e == edges.back())
+      if (e > out.back())
+        out.push_back(e);
+  return out;
+}
+
 } // namespace board

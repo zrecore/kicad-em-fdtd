@@ -27,4 +27,16 @@ void writeMeshReport(const std::filesystem::path& runDir, const Prepared& prepar
 void writeMeshEdges(const std::filesystem::path& file, const board::Snapshot& snapshot,
                     const board::Selection& selection, const Prepared& prepared);
 
+// Reads a --fixed-lines file: JSON {"box_mm": [x0, y0, x1, y1], "x_mm": [...], "y_mm": [...]} in board
+// coordinates (mm), for example a saved run's mesh.json lines inside a box (scripts/series). Returns the box
+// in metres (board::FixedLines). Throws std::runtime_error if the file cannot be read or a field is missing
+// or malformed.
+board::FixedLines readFixedLines(const std::filesystem::path& file);
+
+// Writes the model's x and y grid lines (board coordinates, metres, before the shift to grid coordinates) at
+// full double precision as JSON {"x_m": [...], "y_m": [...]} (--grid-lines-out): the exact lines a
+// --fixed-lines file can take back, which mesh.json (0.1 um) and --mesh-edges cannot give. Throws
+// std::runtime_error if the file cannot be written.
+void writeGridLines(const std::filesystem::path& file, const board::Model& model);
+
 } // namespace app

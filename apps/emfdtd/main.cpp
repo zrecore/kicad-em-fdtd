@@ -106,6 +106,12 @@ void usage() {
       "  --body-label REF=TEXT    note printed with that body (for example how well it matches a datasheet)\n"
       "  --body REF=ignore|metal|dielectric:EPS[:TAND]  a part's body treatment (repeatable)\n"
       "  --refine X0 Y0 X1 Y1 MM  extra fine-cell box in board coordinates (mm); repeatable\n"
+      "  --fixed-lines FILE       an experiment option: JSON "
+      "{\"box_mm\":[x0,y0,x1,y1],\"x_mm\":[..],\"y_mm\":[..]};\n"
+      "                           those grid lines are used verbatim in the box (no snapping or merging); "
+      "one box\n"
+      "  --grid-lines-out FILE    write the x and y grid lines (mm, full precision) as a --fixed-lines "
+      "source\n"
       "  --refine-gaps CELLS      refine every narrow gap between two nets near a port to CELLS cells across "
       "it\n"
       "                           (a dry run lists the suggestions that are not applied)\n"
@@ -433,8 +439,9 @@ int main(int argc, char** argv) {
     std::string profileArg;
     std::vector<std::pair<std::string, std::string>> sets;
     std::vector<board::RefineBox> refine;
-    std::string meshEdges; // --mesh-edges FILE: the conductor edges for scripts/crosscheck_copper.py
-    double refineGaps = 0; // cells across each narrow gap near a port; 0: only list the suggestions
+    std::string meshEdges;    // --mesh-edges FILE: the conductor edges for scripts/crosscheck_copper.py
+    std::string gridLinesOut; // --grid-lines-out FILE: x and y lines at full precision (for --fixed-lines)
+    double refineGaps = 0;    // cells across each narrow gap near a port; 0: only list the suggestions
     board::Selection selection;
     std::set<std::string> pickedNets, extraGround;
     app::SweepSpec sweepSpec;
@@ -579,6 +586,12 @@ int main(int argc, char** argv) {
         refineGaps = std::atof(next());
         if (refineGaps < 2)
           throw std::runtime_error("--refine-gaps needs a number of cells across the gap, at least 2");
+      } else if (a ==
+                 "--fixed-lines") { // an experiment option (docs/PLAN.md item 3): lines verbatim in a box
+        // One box only: a second box's splice would replace the first's lines wherever their spans overlap.
+        if (!selection.fixedLines.empty())
+          throw std::runtime_error("--fixed-lines takes one box; give it once");
+        selection.fixedLines.push_back(app::readFixedLines(next()));
       } else if (a == "--refine") {
         double v[5];
         for (double& x : v)
@@ -598,6 +611,8 @@ int main(int argc, char** argv) {
         dryRun = true;
       else if (a == "--mesh-edges")
         meshEdges = next();
+      else if (a == "--grid-lines-out")
+        gridLinesOut = next();
       else if (a == "--keep-fields")
         keepFields = true;
       else if (a ==
@@ -1125,6 +1140,8 @@ int main(int argc, char** argv) {
     prepared.model.notes.insert(prepared.model.notes.end(), geomNotes.begin(), geomNotes.end());
     if (!meshEdges.empty())
       app::writeMeshEdges(meshEdges, snap, selection, prepared);
+    if (!gridLinesOut.empty())
+      app::writeGridLines(gridLinesOut, prepared.model);
     const auto& g = prepared.model.grid;
     const auto& plan = prepared.plan;
 

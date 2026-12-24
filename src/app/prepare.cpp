@@ -200,7 +200,8 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
       .checks = {.minExtent = settings.number("check_piece_wavelengths") * shortest,
                  .floatExtent = settings.number("check_float_wavelengths") * shortest,
                  .floatReach = settings.number("check_float_reach_wavelengths") * shortest,
-                 .shown = static_cast<std::size_t>(settings.number("check_lines_per_kind"))}};
+                 .shown = static_cast<std::size_t>(settings.number("check_lines_per_kind"))},
+      .fixedLines = selection.fixedLines};
   board::Selection withBodies = selection;
   if (withBodies.defaultBody.kind == board::BodyKind::Ignore) { // the settings give the default treatment
     const std::string mode = settings.text("component_bodies");

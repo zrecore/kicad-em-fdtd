@@ -23,4 +23,12 @@ std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::ve
                                 double ratio = 1.3, const std::vector<double>& snap = {},
                                 bool hardLimit = false);
 
+// Fixed lines (an experiment option, docs/PLAN.md item 3, 2026-12-23): `edges` with every line between the
+// first and last of `lines` replaced by `lines` verbatim, so one region's lines can be held identical across
+// a mesh series whatever the coarse cell. Graded lines within half an end spacing outside the fixed span are
+// dropped too, so the cell where the two meet is at least half the fixed end spacing; lines farther out are
+// kept unchanged. Metres. Throws std::invalid_argument unless `lines` has at least two strictly increasing
+// positions strictly inside (edges.front(), edges.back()).
+std::vector<double> spliceFixedLines(const std::vector<double>& edges, const std::vector<double>& lines);
+
 } // namespace board

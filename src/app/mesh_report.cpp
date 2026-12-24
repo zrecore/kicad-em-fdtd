@@ -138,4 +138,55 @@ void writeMeshEdges(const std::filesystem::path& file, const board::Snapshot& sn
     throw std::runtime_error("cannot write " + file.string());
 }
 
+void writeGridLines(const std::filesystem::path& file, const board::Model& model) {
+  std::FILE* f = std::fopen(file.string().c_str(), "w");
+  if (!f)
+    throw std::runtime_error("cannot write " + file.string());
+  const auto axis = [&](const std::vector<double>& lines, const char* key) {
+    std::fprintf(f, "\"%s\": [", key);
+    for (std::size_t i = 0; i < lines.size(); ++i) // %.17g: every double reads back to the same bits
+      std::fprintf(f, "%s%.17g", i ? ", " : "", lines[i]);
+    std::fprintf(f, "]");
+  };
+  std::fprintf(f, "{");
+  axis(model.boardX, "x_m"); // metres, not mm: a mm round trip (x 1e3 then 1e-3) would change the last bits
+  std::fprintf(f, ", ");
+  axis(model.boardY, "y_m");
+  std::fprintf(f, "}\n");
+  if (std::fclose(f) != 0)
+    throw std::runtime_error("cannot write " + file.string());
+}
+
+board::FixedLines readFixedLines(const std::filesystem::path& file) {
+  std::ifstream in(file);
+  if (!in)
+    throw std::runtime_error("--fixed-lines: cannot read " + file.string());
+  board::FixedLines f{};
+  try {
+    const nlohmann::json j = nlohmann::json::parse(in);
+    const auto box = j.at("box_mm").get<std::vector<double>>();
+    if (box.size() != 4 || !(box[2] > box[0]) || !(box[3] > box[1]))
+      throw std::runtime_error("box_mm must be [x0, y0, x1, y1] with x1 > x0 and y1 > y0");
+    f.x0 = box[0] * 1e-3;
+    f.y0 = box[1] * 1e-3;
+    f.x1 = box[2] * 1e-3;
+    f.y1 = box[3] * 1e-3;
+    if (j.contains("x_m")) // exact metres (a --grid-lines-out dump): taken as they are
+      f.xs = j.at("x_m").get<std::vector<double>>();
+    else
+      for (double v : j.at("x_mm").get<std::vector<double>>())
+        f.xs.push_back(v * 1e-3);
+    if (j.contains("y_m"))
+      f.ys = j.at("y_m").get<std::vector<double>>();
+    else
+      for (double v : j.at("y_mm").get<std::vector<double>>())
+        f.ys.push_back(v * 1e-3);
+  } catch (const nlohmann::json::exception& e) {
+    throw std::runtime_error("--fixed-lines " + file.string() + ": " + e.what());
+  } catch (const std::runtime_error& e) {
+    throw std::runtime_error("--fixed-lines " + file.string() + ": " + e.what());
+  }
+  return f;
+}
+
 } // namespace app
