@@ -857,9 +857,13 @@ with `git log` and `git merge-base --is-ancestor`). It is checked in these place
 | `emfdtd-farm submit` | a job pinned (`--device`) to a device whose solver is stale, dirty or does not report is refused with the reason, unless `--allow-old-solver` (for reproducing an old result on purpose). An unpinned job warns once per excluded device (`win-egpu's solver abc123 is stale: this job will not run there`), is refused when no online device is current, and otherwise carries the job field `solver_revs` (the revisions of the online devices whose solver is current and clean, at most 16): the scheduler offers it only to a device reporting one of them, and the queue reason then reads `waiting for a device whose solver is one of: ...`. A device whose solver was updated after the submit needs the job submitted again. `--allow-old-solver` sends no `solver_revs`. Skipped (no check, no hint) when the submitting machine has no checkout or git, or the status call fails. A coordinator or job without `solver_revs` behaves as before |
 | the agent bundle | `scripts/package_farm_agent.sh` writes `BUNDLE_INFO` (`rev=<12 hex> dirty=<0|1>`, dirty: tracked changes under `plugin/` or the farm docs) into the bundle root and its own check fails when it is missing or malformed. The worker reports it as `agent_rev` and `agent_dirty` in its hello (`source` when run from a checkout, no bundle; an older worker sends nothing); `queue` prints `agent REV`, `agent source` or `agent unknown`; `submit` warns (never refuses) for each online worker whose bundle is older than the last commit that touched `plugin/src/emfdtd_plugin/farm`, or that does not report one (`agent bundle unknown (older than build reporting): update it`) |
 
-To update a solver after a solver commit: build it from a clean tree (`cmake --build --preset release`), copy it to
-a **new** path (a name with its revision, e.g. `emfdtd_3ec994233657`) and point the agent at it with `agent
-configure --solver NEW_PATH`. An idle worker reads `agent.json` at each heartbeat, sees another file, checks that it
+To update a solver after a solver commit: build it from a clean tree (`cmake --build --preset release`), **install** it
+to a **new** prefix named by its revision (`cmake --install build/release --prefix out/antennas/rel/emfdtd_<rev>`)
+and point the agent at `<prefix>/bin/emfdtd` with `agent configure --solver NEW_PATH`. A bare copy of the binary is
+not enough: it reads data and shaders from the build tree it was configured in (`core::resourceDir` prefers
+`<bin>/../share/emfdtd`, else that baked-in path), so deleting that tree breaks it and rebuilding it changes its
+shaders under it (lesson 55). `out/antennas/share/emfdtd/` holds deliberately empty folders so the old flat copies in
+`out/antennas/bin/` refuse to start instead. An idle worker reads `agent.json` at each heartbeat, sees another file, checks that it
 reports a build, and reconnects; `queue` then shows the new revision, with no restart (it keeps the old binary while
 it holds a paused job's checkpoint). **Do not copy over the pinned path:** the worker compares paths, so it does not
 switch, and keeps advertising the old build while a new job would run the new file, until it reconnects

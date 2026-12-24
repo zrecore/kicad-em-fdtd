@@ -430,3 +430,17 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     arms none while `EMFDTD_MEMORY_PRESSURE` is set (which the tests set for every process they start); the
     scenarios "A stopped watch passes nothing on..." and "On macOS a level change whose event never arrives...";
     the measurements are in `docs/farm.md` ("Memory pressure").
+
+55. **Deleting finished worktrees broke the pinned farm solver, and every older pinned copy had been reading main's
+    live shaders (2026-12-24).** The re-pin procedure copied a built binary to `out/antennas/bin/emfdtd_<rev>`. A copy
+    is not self-contained: `core::resourceDir` falls back to the data and shader folders baked in at configure time
+    when `<bin>/../share/emfdtd` does not exist. The Mac's pinned solver had been built in `out/wt/cpml-fold`; removing
+    that worktree (clean, merged, "no longer needed") made it fail at start ("cannot open .../radio_profiles.json"), with
+    three other copies. Worse and silent: the other 30 copies read main's `build/release/shaders`, so each ran whatever
+    main was last built with. After main was built with the CPML fold, an old binary would have paired pre-fold host
+    code with the fold shader. Three background agents caught it within minutes; no old copy was running when it was checked, and the lanes used a matching binary (not proven for the minutes before the check).
+    *Rule:* a pinned or reference binary is an installed prefix from a clean build at its commit
+    (`cmake --install ... --prefix out/antennas/rel/emfdtd_<rev>`), never a bare copy. Before deleting a worktree, check
+    whether any binary's baked-in paths point into it (`strings BIN | grep /shaders`). *Enforced:* `docs/farm.md` and
+    `CLAUDE.md` give the install step; `out/antennas/share/emfdtd/{data,shaders}` exist and are empty, so every flat copy
+    in `out/antennas/bin/` refuses to start instead of loading foreign shaders (README there).
