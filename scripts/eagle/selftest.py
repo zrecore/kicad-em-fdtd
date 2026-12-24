@@ -92,12 +92,25 @@ def wire_xml(p, q, w, layer):
     return f'<wire x1="{p[0]}" y1="{p[1]}" x2="{q[0]}" y2="{q[1]}" width="{w}" layer="{layer}"/>'
 
 
-def eagle_board():
-    """The synthetic Eagle XML text."""
+def eagle_doc(plain, lib="<libraries/>", el="<elements/>"):
+    """A whole Eagle 7 board file around the given <plain>, <libraries> and <elements> contents (what kicad-cli needs
+    to import it)."""
     lay = "".join(
         f'<layer number="{n}" name="{nm}" color="1" fill="1" visible="yes" active="yes"/>'
         for n, nm in LAYERS.items()
     )
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE eagle SYSTEM "eagle.dtd">\n<eagle version="7.6.0"><drawing>'
+        '<settings><setting alwaysvectorfont="no"/></settings><grid distance="0.1" unitdist="inch" unit="inch" '
+        'style="lines" multiple="1" display="no" altdistance="0.01" altunitdist="inch" altunit="inch"/>'
+        f"<layers>{lay}</layers><board><plain>{plain}</plain>{lib}<attributes/><variantdefs/>"
+        '<classes><class number="0" name="default" width="0" drill="0"/></classes><designrules name="default"/>'
+        f"{el}<signals/></board></drawing></eagle>\n"
+    )
+
+
+def eagle_board():
+    """The synthetic Eagle XML text."""
     corners = [(0, 0), (W, 0), (W, H), (0, H)]
     plain = [wire_xml(corners[k], corners[(k + 1) % 4], 0, 20) for k in range(4)]
     for pts, w in (SLOT_A, SLOT_B, SLOT_C, LOOP_D):
@@ -115,14 +128,7 @@ def eagle_board():
     pkg = wire_xml(a, b, w, 46) + wire_xml((-1, -1), (1, -1), 0.1, 23) + wire_xml((-1, 1), (1, 1), 0.1, 21)
     lib = f'<libraries><library name="t"><packages><package name="SLOTPART">{pkg}</package></packages></library></libraries>'
     el = f'<elements><element name="J" library="t" package="SLOTPART" value="" x="{PART[0]}" y="{PART[1]}" rot="{PART[2]}"/></elements>'
-    return (
-        '<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE eagle SYSTEM "eagle.dtd">\n<eagle version="7.6.0"><drawing>'
-        '<settings><setting alwaysvectorfont="no"/></settings><grid distance="0.1" unitdist="inch" unit="inch" '
-        'style="lines" multiple="1" display="no" altdistance="0.01" altunitdist="inch" altunit="inch"/>'
-        f"<layers>{lay}</layers><board><plain>{''.join(plain)}</plain>{lib}<attributes/><variantdefs/>"
-        '<classes><class number="0" name="default" width="0" drill="0"/></classes><designrules name="default"/>'
-        f"{el}<signals/></board></drawing></eagle>\n"
-    )
+    return eagle_doc("".join(plain), lib, el)
 
 
 # ---------------------------------------------------------------- a stand-in for KiCad's import of it
@@ -175,7 +181,11 @@ def kicad_import(flip=True):
         )
         + "\t)\n"
     )
-    return f'(kicad_pcb\n\t(version 20260206)\n\t(generator "pcbnew")\n{layers}{body}{fp})\n'
+    copper = (
+        '\t(net 0 "")\n\t(segment (start 20 -2) (end 30 -2) (width 0.25) (layer "F.Cu") (net 0) (uuid "s"))\n'
+        '\t(via (at 25 -3) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 0) (uuid "v"))\n'
+    )
+    return f'(kicad_pcb\n\t(version 20260206)\n\t(generator "pcbnew")\n{layers}{copper}{body}{fp})\n'
 
 
 def board_area(text):
@@ -225,6 +235,27 @@ check(
     f"{got:.3f} vs {want:.3f} mm2",
 )
 check("no UNDEFINED layer is left (KiCad refuses to open a board with one)", '"UNDEFINED"' not in text)
+check(
+    "the rest of the board (tracks, vias, nets, parts) is identical to KiCad's import",
+    any(
+        line.startswith("rest of the board identical") and "1 segment" in line and "1 via" in line
+        for line in report
+    ),
+    rep,
+)
+tampered = text.replace("(via (at 25 -3)", "(via (at 25.1 -3)")
+try:
+    E.rest_check(kicad_import(), tampered, {"User.1", "User.2", "User.3"})
+    check("a changed via outside the outline is caught by the rest-of-board check", False)
+except E.RefusedError as e:
+    check(
+        "a changed via outside the outline is caught by the rest-of-board check", "differs" in str(e), str(e)
+    )
+check(
+    "a board with no new crossings or open ends ends its report fab-ready",
+    report[-1].startswith("fab-ready"),
+    report[-1],
+)
 tree_c = E.sexpr_tree(text)
 region_c, _ = E.region_of(
     [
@@ -288,9 +319,8 @@ def nested_pair():
     """(Eagle XML, KiCad stand-in) of a 40 x 20 panel holding a 20 x 10 board outline, and a router path along
     y = 4.5 whose 2 mm channel (y 3.5 to 5.5) eats the board's bottom edge (y = 5)."""
     edges = rect_edges(0, 0, 40, 20) + rect_edges(10, 5, 30, 15)
-    lay = "".join(f'<layer number="{n}" name="{nm}"/>' for n, nm in LAYERS.items())
     plain = "".join(wire_xml(a, b, 0, 20) for a, b in edges) + wire_xml((5, 4.5), (35, 4.5), 2.0, 46)
-    xml = f'<eagle version="7.6.0"><drawing><layers>{lay}</layers><board><plain>{plain}</plain></board></drawing></eagle>'
+    xml = eagle_doc(plain)
     k = lambda p: (p[0], -p[1])  # noqa: E731
     body = "".join(gr_line(k(a), k(b), "Edge.Cuts") for a, b in edges)
     body += gr_line(k((5, 4.5)), k((35, 4.5)), "UNDEFINED", 2.0)
@@ -298,7 +328,13 @@ def nested_pair():
     return xml, f"(kicad_pcb\n\t(version 20260206)\n{layers}{body})\n"
 
 
-nested, _ = E.convert(*nested_pair())
+nested, nested_report = E.convert(*nested_pair())
+check(
+    "a router channel meeting a nested board outline's sides ends the report NOT FAB-READY",
+    nested_report[-1].startswith("NOT FAB-READY: review Edge.Cuts (")
+    and "new crossings" in nested_report[-1],
+    nested_report[-1],
+)
 check(
     "a nested board outline keeps the edges the cut does not reach (its top edge stays as drawn)",
     "(start 30 -15) (end 10 -15)" in nested,
@@ -306,6 +342,31 @@ check(
 check(
     "the board's bottom edge inside the channel is gone and the channel's edge (y = 5.5 + CUT_GROW) takes its place",
     "(start 10 -5) (end 30 -5)" not in nested and f"{-(5.5 + E.CUT_GROW):.6f}" in nested,
+)
+
+
+# ---- one slot alone inside a board: the cut gives a single outline line (shapely returns no collection then)
+def single_slot_pair():
+    """(Eagle XML, KiCad stand-in) of a 30 x 20 board with one 10 mm slot, 1 mm bit, inside it."""
+    edges = rect_edges(0, 0, 30, 20)
+    plain = "".join(wire_xml(a, b, 0, 20) for a, b in edges) + wire_xml((10, 10), (20, 10), 1.0, 46)
+    k = lambda p: (p[0], -p[1])  # noqa: E731
+    body = "".join(gr_line(k(a), k(b), "Edge.Cuts") for a, b in edges)
+    body += gr_line(k((10, 10)), k((20, 10)), "UNDEFINED", 1.0)
+    layers = '\t(layers\n\t\t(0 "F.Cu" signal)\n\t\t(25 "Edge.Cuts" user)\n\t)\n'
+    return eagle_doc(plain), f"(kicad_pcb\n\t(version 20260206)\n{layers}{body})\n"
+
+
+single, single_report = E.convert(*single_slot_pair())
+check(
+    "one slot alone becomes one closed cutout and the board stays fab-ready",
+    len(re.findall(r"\(gr_poly", single)) == 1 and single_report[-1].startswith("fab-ready"),
+    single_report[-1],
+)
+check(
+    "its area is the board minus one swept slot",
+    abs(board_area(single) - (600 - area_straight(10, cw(1.0)))) < 0.05,
+    f"{board_area(single):.3f} mm2",
 )
 
 # ---- refusals
@@ -357,6 +418,17 @@ else:
         "end to end: the same board area as the closed forms",
         abs(board_area(e2e) - want) < 0.2,
         f"{board_area(e2e):.3f} vs {want:.3f} mm2",
+    )
+    nsrc = os.path.join(OUT, "nested.brd")
+    with open(nsrc, "w") as f:
+        f.write(nested_pair()[0])
+    rc = E.main([nsrc, os.path.join(OUT, "nested.kicad_pcb"), "--report", os.path.join(OUT, "nested.txt")])
+    with open(os.path.join(OUT, "nested.txt")) as f:
+        last = f.read().strip().splitlines()[-1]
+    check(
+        "end to end: a board whose outline gains crossings exits 3, NOT FAB-READY last",
+        rc == 3 and "NOT FAB-READY" in last,
+        last,
     )
 shutil.rmtree(OUT, ignore_errors=True)
 print("eagle converter: ok")

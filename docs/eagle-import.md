@@ -11,8 +11,14 @@ uv pip install --python .venv shapely        # once: the polygon library (BSD-3-
 .venv/bin/python scripts/eagle/selftest.py   # synthetic boards; the end-to-end part needs kicad-cli
 ```
 
-The input is only read, and an existing output is refused. Exit 0 when done, 1 when KiCad's load check failed, 2 when
-the tool refused (the reason on stderr).
+The input is only read, and an existing output is refused. Exit codes: 0 done; 1 KiCad cannot load the result; 2
+refused (the reason on stderr, nothing written); 3 written but **NOT FAB-READY**. The report's last line gives the
+verdict: NOT FAB-READY when the outline gained points where three or more lines meet ("crossings"), has open ends, or
+KiCad's DRC reports any malformed outline on the result, including ones already in KiCad's own import of the board
+(compared on that import with its UNDEFINED items deleted), for example `NOT FAB-READY: review Edge.Cuts (56 new
+crossings, 0 open ends, 112 malformed-outline report(s) from KiCad's DRC (0 in KiCad's own import))`. A board with
+exit 3 needs a person to decide in KiCad which Edge.Cuts lines it keeps before it is ordered; the tool never decides.
+Every report starts with the settings it ran with (`CUT_GROW`, `SAGITTA`, `TOL`).
 
 ## Why it is needed
 
@@ -25,8 +31,8 @@ Milling, 47 Measures and every user layer) is UNDEFINED. Part outlines drawn on 
 real board hits it.
 
 Milling is the other gap. Eagle draws a routed slot as the router's center line with the bit's width, open or closed;
-KiCad's Edge.Cuts is a set of zero-width lines a fab cuts along, and KiCad builds the board shape from closed loops
-of them. A center line is neither.
+KiCad's Edge.Cuts is a set of zero-width outline lines, and KiCad builds the board shape from closed loops of them. A
+center line is neither.
 
 ## What it does
 
@@ -49,12 +55,17 @@ of them. A center line is neither.
    becomes an unfilled polygon (a zone cannot sit on a user layer), and a part field KiCad gave no layer goes to the
    part's fabrication layer. One it cannot match goes to "Eagle unmapped". Nothing is dropped silently, and the tool
    refuses rather than write a file that still has an UNDEFINED item.
-6. Writes the board and checks that KiCad loads it (an Edge.Cuts SVG export), and reports what it did, including the
-   points where three or more cut lines meet and the open ends, before and after.
+6. Checks that everything else is untouched: with the layers table and every item on Edge.Cuts, UNDEFINED or the new
+   user layers set aside (in footprints too), the rest of the board (parts, pads, tracks, vias, zones, nets, other
+   drawings) must equal KiCad's own import item for item, or it refuses and writes nothing.
+7. Writes the board, checks that KiCad loads it (an Edge.Cuts SVG export), and reports what it did, including the
+   settings, the points where three or more outline lines meet and the open ends, before and after, and as its last
+   line whether the outline is fab-ready.
 
 **Why no area rule.** The tool never decides which side of a line is board. An Eagle panel draws each board's own
 outline inside the panel's, so reading nested loops as holes (even-odd) turned real boards into holes and lost their
-edges where a router channel overlapped them, on a real panel. Working on the lines keeps every cut the fab would make.
+edges where a router channel overlapped them, on a real panel. Working on the lines keeps every outline line the board
+had, so nothing is decided silently; where the result cannot form closed loops, the tool says so (exit 3).
 
 **Why `CUT_GROW`.** Panelizers draw router paths that exactly graze an outline: a round end one radius from the panel
 edge, an arc one radius around a round board. Touching at a point or along a curve is a malformed outline to KiCad;
@@ -72,19 +83,22 @@ typical routing tolerance (+-0.1 mm).
   drawn, a board outline nested in a panel outline keeps its edges, refusals (a frame that is not (x, -y), an existing
   output, a schematic). Where kicad-cli is installed it also shows that KiCad refuses its own raw import of the board
   and loads the converted one, with the same area.
-- 14 real Eagle panels (private, read-only): every converted board loads in KiCad. KiCad's DRC
-  finds the same number of malformed-outline reports as on the same import with its UNDEFINED items simply deleted
-  on 12 of them; on the other two, exactly two reports per new crossing, where the board's own outlines and its
-  router paths cross (a router path running between two routed board outlines). The tool reports those crossings;
-  KiCad cannot draw them as separate loops, but a fab cuts every line.
+- 14 real Eagle panels (private, read-only): every converted board loads in KiCad, and on every one the rest of
+  the board is identical to KiCad's import (497 to 40 810 items compared). Malformed-outline reports from KiCad's
+  DRC, KiCad's import with its UNDEFINED items deleted -> converted: 0 -> 0 on 8 panels (exit 0, fab-ready); 6 -> 6,
+  6 -> 6, 10 -> 10 and 1 -> 1 on 4 panels whose own outlines are already malformed in KiCad's import (exit 3); 0 ->
+  112 and 0 -> 80 on the 2 panels where the board's own outlines and its router paths cross (56 and 40 new crossings,
+  a router path running between two board outlines drawn closed; exit 3). KiCad cannot form closed loops at such a
+  crossing, and which lines the board keeps is the user's decision.
 - Against Eagle's own DXF export of two of the panels (Eagle writes each milling wire as the outline of its swept
-  area): the milling areas agree within 0.007 mm2 and 0.1 um on one, and within 0.07 mm2 and 9 um on the one with
+  area), on the swept area before `CUT_GROW`: the milling areas agree within 0.007 mm2 and 0.1 um on one, and within 0.07 mm2 and 9 um on the one with
   curved router paths, which also confirms the direction of Eagle's arcs.
 
 ## Not covered
 
 - Schematics (the window's importer only).
 - Milling drawn as anything but lines and arcs (Eagle circles or polygons on Milling stay drawings on a user layer).
+- A board using more than 45 Eagle layers that KiCad has no counterpart for (one per KiCad user layer): refused.
 - A part's own Edge.Cuts drawing is not cut by board milling (the report counts such parts).
 - The panel detection of the plugin (`docs/PLAN.md`, "Excluding breakaway tabs") does not yet handle multi-up panels,
   so a converted panel's frame is not removed automatically.

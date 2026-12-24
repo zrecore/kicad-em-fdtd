@@ -2,6 +2,8 @@
 """An Eagle board (.brd, Eagle 6 to 9 XML) as a KiCad board that KiCad opens, with routed slots as real cuts.
 
 Usage: .venv/bin/python scripts/eagle/eagle_to_kicad.py IN.brd OUT.kicad_pcb [--report FILE] [--no-load-check]
+Exit 0 done, 1 KiCad cannot load the result, 2 refused (nothing written), 3 written but NOT FAB-READY (Edge.Cuts has
+new crossings or open ends: review it in KiCad).
 
 KiCad's own importer (`kicad-cli pcb import --format eagle`) does the conversion: parts, pads, tracks, vias, zones,
 nets. It leaves every Eagle layer it has no counterpart for on a layer named UNDEFINED, and KiCad then refuses to
@@ -19,6 +21,7 @@ Needs shapely (polygon booleans): `uv pip install --python .venv shapely` (or `p
 """
 
 import argparse
+import json
 import math
 import os
 import re
@@ -519,7 +522,10 @@ def convert(xml_text, kicad_text):
         )
     eagle = read_eagle(xml_text)
     tree = sexpr_tree(kicad_text)
-    report = [check_frame(kicad_text, tree, eagle)]
+    report = [
+        f"settings: CUT_GROW {CUT_GROW:g} mm each side, SAGITTA {SAGITTA:g} mm, TOL {TOL:g} mm",
+        check_frame(kicad_text, tree, eagle),
+    ]
     unmapped = set(eagle["layers"]) - kicad_mapped(eagle["layers"])
     deletes, moves = _board_undefined(kicad_text, tree, eagle, unmapped)
     fp_deletes, fp_moves, fields = _footprint_undefined(kicad_text, tree, eagle, unmapped)
@@ -552,18 +558,35 @@ def convert(xml_text, kicad_text):
         f"outline: {after[0]} point(s) where three or more cut lines meet ({before[0]} before), {after[1]} open "
         f"end(s) ({before[1]} before)"
     )
-    if after[0] > before[0]:
+    new_crossings = max(0, after[0] - before[0])
+    if new_crossings:
         report.append(
-            f"{after[0] - before[0]} new crossing(s) of the board's own outlines with its router paths: every line is "
-            "kept as a fab would cut it, but KiCad's DRC reports a malformed outline at each; decide in KiCad which "
-            "lines the board should keep"
+            f"{new_crossings} new crossing(s) where the board's own outlines and its router paths cross: KiCad cannot "
+            "form closed loops there and reports a malformed outline; decide in KiCad which lines the board keeps"
         )
     left = _undefined_left(out)
     if left:
         raise RefusedError(
             f"items still on UNDEFINED after the conversion ({left}); KiCad would refuse the board"
         )
-    return _declare_layers(out, user_names), report
+    out = _declare_layers(out, user_names)
+    report.append(rest_check(kicad_text, out, set(user_names)))
+    report.append(verdict_line(new_crossings, after[1]))
+    return out, report
+
+
+def verdict_line(new_crossings, open_ends, drc_out=None, drc_raw=None):
+    """The report's last line. NOT FAB-READY when the outline gained crossings, has open ends, or (when KiCad's DRC
+    was run) KiCad reports any malformed outline, the ones already in KiCad's own import included: a board KiCad
+    cannot form outline loops for is not ready to order, whoever caused it."""
+    drc = (
+        ""
+        if drc_out is None
+        else f", {drc_out} malformed-outline report(s) from KiCad's DRC ({drc_raw} in KiCad's own import)"
+    )
+    if new_crossings or open_ends or drc_out:
+        return f"NOT FAB-READY: review Edge.Cuts ({new_crossings} new crossings, {open_ends} open ends{drc})"
+    return f"fab-ready outline: no new crossings, no open ends{drc}"
 
 
 def _board_undefined(kicad_text, tree, eagle, unmapped):
@@ -655,7 +678,7 @@ def _milling(eagle):
 def _cut_outline(kicad_text, tree, cut, contours):
     """(deletes, new Edge.Cuts item texts, report lines, the outline's lines before) for the milling cut.
 
-    Edge.Cuts is where the fab cuts; which side is board is not in the file, and Eagle panels nest board outlines
+    Edge.Cuts lines are cut lines; which side is board is not in the file, and Eagle panels nest board outlines
     inside the panel's, so no area rule is applied: items the cut does not reach stay as drawn, the others keep only
     their parts outside the cut, and the cut's own edge is added where it lies inside the outline (a slot that runs
     off the panel edge leaves a notch, not a line in the air). One overlay on KiCad's 1 nm grid splits every line
@@ -703,7 +726,7 @@ def _cut_outline(kicad_text, tree, cut, contours):
         else:
             kept.append(g)
     net = shapely.unary_union(kept, grid_size=1e-6) if kept else LineString()
-    merged = linemerge(net) if not net.is_empty else net
+    merged = linemerge(list(getattr(net, "geoms", [net]))) if not net.is_empty else net  # one line: no Multi
     new_items = [
         chain_text(g) for g in getattr(merged, "geoms", [merged]) if not g.is_empty and g.length >= TOL
     ]
@@ -746,6 +769,59 @@ def _splice(kicad_text, edits, new_items):
     return out[:end] + "".join(new_items) + out[end:]
 
 
+def rest_of_board(text, drop_layers, raw=False):
+    """The board without what the converter may change, as a list of whitespace-normalized item texts in file order:
+    the layers table, every graphic item or zone on a layer in `drop_layers` (Edge.Cuts, UNDEFINED and the user
+    layers the converter fills), and the same inside footprints. With raw=True (KiCad's own import) a footprint field
+    on UNDEFINED is read as the converter places it, on the part's fabrication layer (F.Fab, B.Fab on the back)."""
+    close, kids, heads = sexpr_tree(text)
+    root = kids[None][0]
+    norm = lambda t: re.sub(r"\s+", " ", t).strip()  # noqa: E731
+    out = []
+    for i in kids[root]:
+        h, item = heads[i], text[i : close[i] + 1]
+        if h == "layers" or ((h.startswith("gr_") or h == "zone") and item_layer(item) in drop_layers):
+            continue
+        if h != "footprint":
+            out.append(norm(item))
+            continue
+        fab = "B.Fab" if item_layer(item) == "B.Cu" else "F.Fab"
+        cuts = []
+        for j in kids[i]:
+            sub = text[j : close[j] + 1]
+            if (heads[j].startswith("fp_") or heads[j] == "zone") and item_layer(sub) in drop_layers:
+                cuts.append((j - i, close[j] - i + 1, ""))
+            elif raw and heads[j] == "property" and item_layer(sub) == "UNDEFINED":
+                cuts.append(
+                    (j - i, close[j] - i + 1, sub.replace('(layer "UNDEFINED")', f'(layer "{fab}")', 1))
+                )
+        for a, b, rep in reversed(cuts):
+            item = item[:a] + rep + item[b:]
+        out.append(norm(item))
+    return out
+
+
+def rest_check(raw_text, out_text, user_layers):
+    """The report line saying the rest of the board (parts, pads, tracks, vias, zones, nets, other drawings) is
+    identical to KiCad's own import; raises RefusedError at the first difference (a converter bug, nothing written)."""
+    drop = {"Edge.Cuts", "UNDEFINED"} | set(user_layers)
+    a, b = rest_of_board(raw_text, drop, raw=True), rest_of_board(out_text, drop)
+    if a != b:
+        k = next((n for n, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+        what = (a[k] if k < len(a) else b[k])[:60]
+        raise RefusedError(
+            f"internal check failed: item {k} differs from KiCad's import ({what!r}); nothing written"
+        )
+    counts = {}
+    for t in a:
+        h = t[1:].split(" ", 1)[0]
+        counts[h] = counts.get(h, 0) + 1
+    shown = ", ".join(
+        f"{counts.get(h, 0)} {h}" for h in ("footprint", "segment", "arc", "via", "zone", "net")
+    )
+    return f"rest of the board identical to KiCad's import ({shown}; {len(a)} items compared)"
+
+
 def _edge_lines(text):
     """Shapely lines of every board-level Edge.Cuts item in a KiCad board text."""
     tree = sexpr_tree(text)
@@ -762,7 +838,7 @@ def _edge_lines(text):
 def outline_junctions(lines):
     """(points where three or more outline lines meet, open ends) of a set of Edge.Cuts lines, on KiCad's 1 nm grid
     after splitting every line where it meets another. KiCad's DRC calls an outline malformed at either: it needs
-    separate simple closed loops, while a fab simply cuts along every line."""
+    separate simple closed loops."""
     if not lines:
         return 0, 0
     net = shapely.unary_union(lines, grid_size=1e-6)  # splits every line where it meets another (shapely 2.0)
@@ -800,10 +876,13 @@ def _assign_user_layers(kicad_text, layer_moves, names):
     for _, _, lay, _, _ in layer_moves:
         key = lay if lay is not None else -1
         want[key] = want.get(key, 0) + 1
+    if len(want) > len(free):
+        raise RefusedError(
+            f"{len(want)} Eagle layers with no KiCad counterpart carry items, but only {len(free)} of KiCad's 45 user "
+            "layers are free; nothing written (move or delete drawings on the extra Eagle layers first)"
+        )
     chosen = {}
     for key in sorted(want, key=lambda k: (k < 0, k)):
-        if not free:
-            raise RefusedError("more unmapped Eagle layers than free KiCad user layers (45)")
         chosen[key] = free.pop(0)
     user_names = {}
     for key, ul in chosen.items():
@@ -850,6 +929,40 @@ def _declare_layers(text, user_names):
     return text
 
 
+def without_undefined(text):
+    """The board text with every item whose own layer is UNDEFINED removed (outermost items only): KiCad's import as
+    KiCad can load it, the reference the converted board's DRC is compared with."""
+    close, kids, heads = sexpr_tree(text)
+    spans = sorted(
+        (i, close[i])
+        for i, h in heads.items()
+        if any(
+            text[k : close[k] + 1].startswith('(layer "UNDEFINED"') for k in kids[i] if heads[k] == "layer"
+        )
+    )
+    keep, end = [], -1
+    for a, b in spans:
+        if a > end:
+            keep.append((a, b))
+            end = b
+    for a, b in reversed(keep):
+        text = text[:a] + text[b + 1 :]
+    return text
+
+
+def drc_outline(kicad_cli, path):
+    """How many malformed-outline reports KiCad's DRC gives for a board, or None when the DRC could not run."""
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(path))) as d:
+        js = os.path.join(d, "drc.json")
+        subprocess.run(
+            [kicad_cli, "pcb", "drc", "--format", "json", "-o", js, path], capture_output=True, check=False
+        )
+        if not os.path.exists(js):
+            return None
+        with open(js, encoding="utf-8") as f:
+            return sum(1 for v in json.load(f).get("violations", []) if v.get("type") == "invalid_outline")
+
+
 def load_check(kicad_cli, path):
     """None when KiCad loads the board (an Edge.Cuts SVG export succeeds), else KiCad's message."""
     with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(path))) as d:
@@ -878,8 +991,9 @@ def load_check(kicad_cli, path):
 
 
 def main(argv=None):
-    """Command line: import with kicad-cli, convert, write OUT, check KiCad loads it. Exit 0 on success, 2 when
-    refused (the reason on stderr)."""
+    """Command line: import with kicad-cli, convert, write OUT, check KiCad loads it. Exit 0 when done, 1 when KiCad's
+    load check failed, 2 when refused (the reason on stderr, nothing written), 3 when written but NOT FAB-READY (the
+    outline gained crossings or has open ends: review Edge.Cuts in KiCad)."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("brd", help="Eagle board file (.brd, XML; only read)")
     ap.add_argument("out", help="KiCad board to write (.kicad_pcb; must not exist)")
@@ -915,18 +1029,32 @@ def main(argv=None):
             if r.returncode != 0 or not os.path.exists(raw):
                 raise RefusedError("kicad-cli could not import the board: " + (r.stdout + r.stderr).strip())
             with open(raw, encoding="utf-8") as f:
-                text, report = convert(xml_text, f.read())
+                raw_text = f.read()
+            text, report = convert(xml_text, raw_text)
+            drc_raw = None
+            if not a.no_load_check:
+                base = os.path.join(d, "import-without-undefined.kicad_pcb")
+                with open(base, "w", encoding="utf-8") as f:
+                    f.write(without_undefined(raw_text))
+                drc_raw = drc_outline(kicad_cli, base)
         with open(a.out, "x", encoding="utf-8") as f:  # "x": never replaces a file that appeared meanwhile
             f.write(text)
+        verdict = report.pop()  # the fab-ready line stays the report's last line
         if not a.no_load_check:
             err = load_check(kicad_cli, a.out)
             report.append("KiCad load check: ok" if err is None else f"KiCad load check: FAILED: {err}")
+            m = re.search(r"\((\d+) new crossings, (\d+) open ends", verdict)
+            crossings, open_ends = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+            verdict = verdict_line(crossings, open_ends, drc_outline(kicad_cli, a.out), drc_raw)
+        report.append(verdict)
         msg = "\n".join(report)
         print(msg)
         if a.report:
             with open(a.report, "w", encoding="utf-8") as f:
                 f.write(msg + "\n")
-        return 0 if not any("FAILED" in line for line in report) else 1
+        if any("FAILED" in line for line in report):
+            return 1
+        return 3 if verdict.startswith("NOT FAB-READY") else 0
     except RefusedError as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
