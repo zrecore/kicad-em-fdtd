@@ -10,7 +10,7 @@ idea do not. The photos are re-encoded from their pixels only (no location or de
 ![The kit: a blue semi-flexible test cable, a thin black cable, a stylus and a bag of SMA parts](images/nanovna-v2/kit.jpg)
 
 Two male-male SMA cables (the blue semi-flexible one is the test cable: stiffer, so it moves less between
-readings), a stylus for the touch screen, and a bag with the calibration standards and an adapter:
+readings; what the cable does to a reading and how to keep it out: `docs/vna-measurement.md`, section 7), a stylus for the touch screen, and a bag with the calibration standards and an adapter:
 
 ![The four SMA parts, labelled: LOAD, SHORT, OPEN, barrel](images/nanovna-v2/parts-labelled.jpg)
 
