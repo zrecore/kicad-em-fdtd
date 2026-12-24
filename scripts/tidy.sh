@@ -56,7 +56,10 @@ WANT=$(printf '%s\n' "$FILES" | grep -c . || true)
 mkdir -p out/checks
 LOG=$(mktemp out/checks/tidy.XXXXXX)
 trap 'rm -f "$LOG"' EXIT
-JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
+# As many clang-tidy runs at once as fit the memory available now, 0.75 GiB each (0.42 to 0.73 GiB on five large
+# files measured one at a time, 2026-12-22: out/memguard-20261222/peaks.txt; not every file), at most the CPUs
+# (the farm's memory guard, scripts/guard.py); EMFDTD_TIDY_JOBS overrides it.
+JOBS=${EMFDTD_TIDY_JOBS:-$(python3 -I scripts/guard.py jobs --per-job-gib 0.75 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || nproc)}
 # One clang-tidy per file; each prints its output and a marker line with its exit status.
 printf '%s\n' "$FILES" | xargs -P "$JOBS" -I{} sh -c '
   out=$("$1" -p build/ci --quiet --header-filter="$3" "$2" 2>&1); rc=$?

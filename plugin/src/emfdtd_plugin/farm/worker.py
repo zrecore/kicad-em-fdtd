@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import hostmem, jobs, pki, policy, preflight, procs, protocol, solver_rev, store, tasks
+from . import hostmem, jobs, memguard, pki, policy, preflight, procs, protocol, solver_rev, store, tasks
 
 DEVICE_LINE = re.compile(
     r"^(?P<index>\d+|-)\s{2}(?P<name>.+?)\s{2}uuid (?P<uuid>[0-9a-f]*)\s{2}(?P<kind>\S+)\s{2}"
@@ -254,6 +254,13 @@ class Worker:
         self.fingerprint_check = bool(fingerprint_check)
         self._ckpt_dirs = {}  # job id -> the checkpoint folder of a running job (where its stop file goes)
         self._ctl_writer = None  # the control connection of the current session
+        # Memory pressure (docs/farm.md "Memory pressure", the user's rule of 2026-12-22): the level the
+        # watch last reported; the jobs stopped at critical, by how (a checkpoint and a pause, or a kill and a
+        # retry)
+        self._pressure = None
+        self._memory_paused = set()
+        self._memory_killed = set()
+        self._memory_watch = None
         # A function returning the solver path the agent configuration names now (`worker --from-agent`);
         # None: the path never changes. Read between jobs, so a new build is picked up without a restart
         # (before 2026-12-02 the agent read agent.json once; every solver commit needed the user's restart).
@@ -569,6 +576,7 @@ class Worker:
 
     async def run_forever(self, data_hash="", solver_version=""):
         self.work_root.mkdir(parents=True, exist_ok=True)
+        self.watch_memory(asyncio.get_running_loop())
         self._load_speed()
         self._jobs.clear()
         self._job_devices.clear()
@@ -597,7 +605,12 @@ class Worker:
             delay = min(30.0, delay * 2)
 
     def stop(self):
+        """Stops the worker: every running solver is killed, and the memory watch is stopped so it cannot call
+        into an event loop that has closed."""
         self._stop = True
+        if self._memory_watch is not None:
+            self._memory_watch.stop()
+            self._memory_watch.on_change = lambda _lvl: None
         for r in list(self.running.values()):
             r.kill_tree()
 
@@ -798,14 +811,97 @@ class Worker:
         the pre-job check last found, speeds are what finished jobs measured."""
         while True:
             await asyncio.sleep(self.heartbeat)
-            known = set(self._speed) | self.bad_devices
-            payload = [
-                {"uuid": u, "ok": u not in self.bad_devices, "mcells_per_s": self._speed.get(u, 0.0)}
-                for u in known
-            ]
-            await self._send(writer, {"type": "heartbeat", "devices": payload, "host": hostmem.available()})
+            msg = self._heartbeat_message()
+            await self._send(writer, msg)
+            self._heartbeat_level(msg)
             self._status()  # the file's "updated" time is the agent's proof of life
             await self._maybe_switch_solver(writer)
+
+    def _heartbeat_message(self):
+        """A heartbeat: each known device's health and speed, and this machine's RAM and memory pressure."""
+        known = set(self._speed) | self.bad_devices
+        payload = [
+            {"uuid": u, "ok": u not in self.bad_devices, "mcells_per_s": self._speed.get(u, 0.0)}
+            for u in known
+        ]
+        return {"type": "heartbeat", "devices": payload, "host": hostmem.available()}
+
+    def watch_memory(self, loop):
+        """Starts the memory watch once (memguard.Watch: events where the system has them); each level change
+        is handled by _on_pressure on `loop`."""
+        if self._memory_watch is None:
+            self._memory_watch = memguard.Watch(lambda lvl: loop.call_soon_threadsafe(self._on_pressure, lvl))
+            self._memory_watch.start()
+
+    def _heartbeat_level(self, msg):
+        """Hands the level a heartbeat read to _on_pressure when it differs from the one the worker last acted
+        on. Why (2026-12-24 test): macOS delivers memory-pressure events to selected processes only, so a
+        missed "normal" would leave the worker at critical, stopping every solver it starts, and a missed
+        "critical" would go unanswered; the heartbeat reads the level anyway, so this needs no timer."""
+        level = msg.get("host", {}).get("pressure")
+        if level is not None and level != self._pressure:
+            self._on_pressure(level)
+
+    def _on_pressure(self, level):
+        """A new memory level: the coordinator hears it at once (an extra heartbeat; at warn and critical it
+        offers this worker nothing new). At critical every running solver that writes checkpoints gets its
+        stop file (it saves one, exits, and the job is reported paused "memory", held here until the level is
+        normal); any other running solver is killed and its job sent back to the queue."""
+        previous, self._pressure = self._pressure, level
+        if level == previous:
+            return
+        if self._ctl_writer is not None:
+            asyncio.ensure_future(self._send(self._ctl_writer, self._heartbeat_message()))
+        if level != "critical":
+            return
+        loop = asyncio.get_running_loop()
+        for job, running in list(self.running.items()):
+            folder = self._ckpt_dirs.get(job)
+            if folder is not None:
+                self._memory_paused.add(job)
+                with contextlib.suppress(OSError):
+                    (folder / "stop").write_text("stop\n")
+                # as graceful_stop: a solver that does not checkpoint and leave in time is killed
+                loop.call_later(self.checkpoint_wait_s + 15.0, self._kill_if_running, job, running)
+            else:
+                self._memory_killed.add(job)
+                running.kill_tree()
+
+    def _killed_message(self, job, lease):
+        """What the coordinator hears about a solver this worker killed: a retry for one stopped at critical
+        memory pressure (it writes no checkpoint, so it starts again from step 0, wherever there is room);
+        otherwise "stopped" (a cancel: the solver is dead and the GPU turn can go)."""
+        if job in self._memory_killed:
+            self._memory_killed.discard(job)
+            return {
+                "type": "fail", "job": job, "lease": lease, "retry": True, "memory": True,
+                "reason": "stopped at critical memory pressure on this worker (no checkpoint to pause at); "
+                "queued again",
+            }  # fmt: skip
+        return {"type": "stopped", "job": job, "lease": lease}
+
+    @staticmethod
+    def _pause_why(memory, timed_out):
+        """Why a solver left at a checkpoint: "memory" (critical pressure), "ceiling" or "stopped"."""
+        if memory:
+            return "memory"
+        return "ceiling" if timed_out else "stopped"
+
+    def _kill_if_running(self, job, running):
+        """Kills `running` if it is still job `job`'s solver (a memory stop that did not end in time); the job
+        is then reported as a memory retry, not as a cancel (_killed_message)."""
+        if self.running.get(job) is running:
+            self._memory_paused.discard(job)
+            self._memory_killed.add(job)
+            running.kill_tree()
+
+    def _track(self, job, running):
+        """Registers a solver that has just started. If the machine is already at critical memory pressure (it
+        changed while the job was being set up) the solver is stopped at once and the job queued again."""
+        self.running[job] = running
+        if hostmem.pressure() == "critical":  # read now: a missed "normal" event must not kill every new job
+            self._memory_killed.add(job)
+            running.kill_tree()
 
     async def _maybe_switch_solver(self, writer):
         """Between jobs only: if the agent configuration now names another solver, and it reports a build,
@@ -1045,7 +1141,7 @@ class Worker:
             if marker else "starting the solver (preparing the model, then solving)",
         )  # fmt: skip
         running = await procs.start(cmd, cwd=str(work / "run"))
-        self.running[job] = running
+        self._track(job, running)
         self._status(solver_pids=sorted({*self._pids(), running.proc.pid}))
         loop = asyncio.get_running_loop()
         state = {"last": 0.0, "speed": None, "seconds": None, "ckpt_step": None, "differs": None}
@@ -1092,6 +1188,8 @@ class Worker:
             return
         if await self._model_verdict(check, state, log, ctl, job, lease):
             return
+        memory_paused = job in self._memory_paused
+        self._memory_paused.discard(job)
         if ckpt and code == EXIT_PAUSED:
             paused = next((PAUSED_LINE.match(x) for x in reversed(last) if PAUSED_LINE.match(x)), None)
             step = int(paused.group(1)) if paused else state["ckpt_step"] or 0
@@ -1100,14 +1198,15 @@ class Worker:
                 ctl,
                 {
                     "type": "paused", "job": job, "lease": lease, "step": step,
-                    "why": "ceiling" if timed_out else "stopped",
+                    "why": self._pause_why(memory_paused, timed_out),
                 },
             )  # fmt: skip
             return "paused"
         if running.killed and not timed_out:
-            # cancelled by the coordinator: say the solver is dead, so the GPU turn can be given back
+            # cancelled by the coordinator (say the solver is dead, so the GPU turn can be given back), or
+            # stopped at critical memory pressure (_killed_message)
             with contextlib.suppress(Exception):
-                await self._send(ctl, {"type": "stopped", "job": job, "lease": lease})
+                await self._send(ctl, self._killed_message(job, lease))
             return
         fail = {"type": "fail", "job": job, "lease": lease, "retry": False}
         if timed_out:
@@ -1194,7 +1293,7 @@ class Worker:
             ctl, job, lease, "waiting for this machine's CPU queue, then the dry run" if marker else "dry run"
         )
         running = await procs.start(cmd, cwd=str(work / "run"), stdout_path=str(out))
-        self.running[job] = running
+        self._track(job, running)
         self._status(solver_pids=sorted({*self._pids(), running.proc.pid}))
         limit = limits["max_result_bytes"]
         code, timed_out, last = await procs.pump(
@@ -1203,9 +1302,9 @@ class Worker:
         )  # fmt: skip
         if await self._turn_never_came(running, ctl, job, lease, marker, code, last):
             return
-        if running.killed and not timed_out:
+        if running.killed and not timed_out:  # a cancel, or a stop at critical memory pressure
             with contextlib.suppress(Exception):
-                await self._send(ctl, {"type": "stopped", "job": job, "lease": lease})
+                await self._send(ctl, self._killed_message(job, lease))
             return
         fail = {"type": "fail", "job": job, "lease": lease, "retry": False}
         if timed_out:
@@ -1426,7 +1525,7 @@ class Worker:
             if self.cpu_lock_command else "running the commands",
         )  # fmt: skip
         running = await procs.start(cmd, cwd=str(tree), env=self._task_env())
-        self.running[job] = running
+        self._track(job, running)
         self._status(solver_pids=sorted({*self._pids(), running.proc.pid}))
         state = {"started": None, "last": 0.0}
 
@@ -1452,9 +1551,9 @@ class Worker:
         what = None if self.cpu_lock_command else "the task runner"
         if await self._turn_never_came(running, ctl, job, lease, CPU_TURN_MARKER, code, last, what):
             return
-        if running.killed and not timed_out:
+        if running.killed and not timed_out:  # a cancel, or a stop at critical memory pressure
             with contextlib.suppress(Exception):
-                await self._send(ctl, {"type": "stopped", "job": job, "lease": lease})
+                await self._send(ctl, self._killed_message(job, lease))
             return
         if timed_out:
             reason = f"over the time limit of {limits['max_minutes']} minutes: " + " | ".join(last[-2:])

@@ -516,7 +516,7 @@ class Coordinator:
             self._confirm_dead(
                 msg["job"], msg["lease"]
             )  # the solver has exited to be paused: the turn can go
-            why = "ceiling" if msg.get("why") == "ceiling" else "stopped"
+            why = msg.get("why") if msg.get("why") in ("ceiling", "memory") else "stopped"
             if self.sched.pause(msg["job"], msg["lease"], msg["step"], why, now):
                 audit.record(ident, "job_paused", True, msg["job"], f"step {msg['step']} ({why})")
             self._dispatch()
@@ -526,7 +526,12 @@ class Coordinator:
         elif kind == "fail":
             self._confirm_dead(msg["job"], msg["lease"])  # a failure is reported after the solver is gone
             if self.sched.fail(
-                msg["job"], msg["lease"], str(msg["reason"])[:300], now, bool(msg.get("retry"))
+                msg["job"],
+                msg["lease"],
+                str(msg["reason"])[:300],
+                now,
+                bool(msg.get("retry")),
+                memory=bool(msg.get("memory")),
             ):
                 audit.record(ident, "job_failed", True, msg["job"], str(msg["reason"])[:200])
             self._dispatch()

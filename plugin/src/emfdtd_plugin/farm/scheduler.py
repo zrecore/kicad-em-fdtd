@@ -12,6 +12,7 @@ import itertools
 import re
 import uuid
 
+from .hostmem import PRESSURE_LEVELS
 from .jobs import CPU_DEVICE, can_pause, is_task, task_needs, wants_cpu, why_no_pause
 
 GIB = 1 << 30  # bytes
@@ -26,8 +27,11 @@ STALE_BUSY_S = 120.0  # a device still marked busy for a job that ended this lon
 JOB_FIELDS = (
     "id", "owner", "spec", "input_sha256", "input_bytes", "label", "group",
     "state", "attempts", "created", "finished", "reason", "files",
-    "ckpt", "hold_worker", "hold_until", "resume", "run_limit",
+    "ckpt", "hold_worker", "hold_until", "resume", "run_limit", "memory_stops",
 )  # fmt: skip
+# A job stopped this many times at critical memory pressure fails with the reason instead of going round for
+# ever: its own peak may be what presses the machine (the advisor's review, 2026-12-22)
+MAX_MEMORY_STOPS = 3
 # the solver's own progress line: "progress: 41200 steps, about 37%, 312 s"
 SOLVER_PROGRESS = re.compile(r"^progress: (\d+) steps, about (\d{1,3})%")
 CHECKPOINT_REFUSED = "checkpoint refused:"  # a worker's fail reason when it cannot continue from a checkpoint
@@ -62,6 +66,7 @@ class Job:
         self.group = group
         self.state = "receiving"
         self.attempts = 0
+        self.memory_stops = 0  # times a worker stopped it at critical memory pressure (MAX_MEMORY_STOPS)
         self.lease = None
         self.worker = None
         self.device = None
@@ -205,9 +210,13 @@ class Scheduler:
     @staticmethod
     def _take_host(w, host, now):
         """Keeps a worker's report of its RAM ({"available_bytes", "total_bytes"}) and when it came; a report
-        that is missing or malformed leaves the last one (an older worker never sends one)."""
+        that is missing or malformed leaves the last one (an older worker never sends one). Its memory
+        pressure ("normal", "warn", "critical"; hostmem.pressure) is kept from every report, None when the
+        report has none (a system without a level, or an older worker)."""
         if not isinstance(host, dict):
             return
+        level = host.get("pressure")
+        w["pressure"] = level if level in PRESSURE_LEVELS else None
         avail = host.get("available_bytes")
         if isinstance(avail, (int, float)) and not isinstance(avail, bool) and avail > 0:
             w["host"] = {"available_bytes": float(avail), "total_bytes": float(host.get("total_bytes") or 0)}
@@ -335,6 +344,17 @@ class Scheduler:
             return False
         worker = job.worker
         job.ckpt = {"worker": worker, "device": job.device, "step": int(step)}
+        if why == "memory":
+            if self._memory_limit(job, now):
+                return True
+            job.attempts = max(0, job.attempts - 1)  # the machine's memory, not the job, stopped it
+            self._hold(
+                job,
+                now,
+                f"paused at step {step} (memory pressure on {worker}); it resumes there when the level is "
+                f"normal again, or from step 0 elsewhere after {self.hold_s / 3600:g} h",
+            )
+            return True
         if why == "ceiling":
             self._release_device(job)
             job.state, job.lease, job.device, job.progress = "paused", None, None, ""
@@ -443,6 +463,8 @@ class Scheduler:
                 job.state, job.reason, job.finished = "failed", "the input never arrived", now
         for job in self.jobs.values():
             if job.state == "queued" and job.hold_until is not None and now > job.hold_until:
+                if self._held_by_pressed(job):
+                    continue  # its worker is there with the checkpoint, only short of memory: keep waiting
                 worker = job.hold_worker
                 self._clear_hold(
                     job,
@@ -529,15 +551,7 @@ class Scheduler:
         """Why a queued job with an estimate or a pin is not running, in words for the person who sent it."""
         pin_worker, pin_device = self._pin_parts(job)
         if job.hold_worker:
-            step = (job.ckpt or {}).get("step")
-            w = self.workers.get(pin_worker)
-            if not w or not w["online"]:
-                text = f"waiting for {pin_worker} to come back (it holds the checkpoint at step {step})"
-            else:
-                text = f"waiting for {pin_worker} (busy); it holds the checkpoint at step {step}"
-            if job.hold_until is not None:
-                text += f"; starts again from step 0 on any worker after {self.hold_s / 60:g} min"
-            return text
+            return self._held_reason(job, pin_worker)
         if pin_worker:
             return self._pinned_reason(job, pin_worker, pin_device)
         online = {n: w for n, w in self.workers.items() if w["online"]}
@@ -558,6 +572,9 @@ class Scheduler:
         fitting = [n for n, ds in cands.items() if any(self._fits(job, online[n], d) for d in ds)]
         if fitting:
             return "waiting for " + " or ".join(fitting) + " (busy)"
+        why = self._pressure_reason({n: online[n] for n in cands})
+        if why:
+            return why
         every = [d for ds in cands.values() for d in ds]
         if not any(self._fits_memory(job, d) for d in every):
             return self._memory_reason(job, every, "the largest online GPU")
@@ -580,6 +597,23 @@ class Scheduler:
             )
         return ""
 
+    def _held_reason(self, job, worker):
+        """Why a job held on `worker` (the one with its checkpoint) is not running there yet."""
+        step = (job.ckpt or {}).get("step")
+        w = self.workers.get(worker)
+        if not w or not w["online"]:
+            text = f"waiting for {worker} to come back (it holds the checkpoint at step {step})"
+        elif self._pressed(w):
+            text = (
+                f"memory pressure {self._pressed(w)} on {worker}: it resumes there from step {step} when the "
+                "level is normal again"
+            )
+        else:
+            text = f"waiting for {worker} (busy); it holds the checkpoint at step {step}"
+        if job.hold_until is not None and not self._held_by_pressed(job):  # a pressed worker's hold waits
+            text += f"; starts again from step 0 on any worker after {self.hold_s / 60:g} min"
+        return text
+
     def _pinned_reason(self, job, pin_worker, pin_device):
         w = self.workers.get(pin_worker)
         if not w or not w["online"]:
@@ -600,6 +634,9 @@ class Scheduler:
             return self._solver_reason(job)
         ok = [d for d in devs if self._fits(job, w, d)]
         if not ok:
+            why = self._pressure_reason({pin_worker: w})
+            if why:
+                return why
             if not any(self._fits_memory(job, d) for d in devs):
                 return self._memory_reason(job, devs, f"'{pin_device or pin_worker}'")
             if not any(self._fits_host(job, w, d) for d in devs):
@@ -815,8 +852,48 @@ class Scheduler:
         return (
             self._fits_memory(job, dev)
             and self._fits_host(job, w, dev)
+            and not self._pressed(w)
             and (not over or self._can_pause(job, w))
         )
+
+    @staticmethod
+    def _pressed(w):
+        """The worker's memory pressure when it is warn or critical (it then takes no new job: the user's
+        rule, 2026-12-22, docs/farm.md "Memory pressure"), else None."""
+        level = w.get("pressure")
+        return level if level in ("warn", "critical") else None
+
+    def _memory_limit(self, job, now):
+        """Counts one more memory stop of the job; at MAX_MEMORY_STOPS it fails with the reason (its
+        checkpoint dropped) and True is returned, else False and the caller queues or holds it again."""
+        job.memory_stops += 1
+        if job.memory_stops < MAX_MEMORY_STOPS:
+            return False
+        worker = job.worker
+        self._release_device(job)
+        self._drop_checkpoint(job)
+        job.state, job.finished, job.lease, job.resume = "failed", now, None, False
+        job.reason = (
+            f"stopped {job.memory_stops} times at critical memory pressure on {worker}: it may need more "
+            "memory than that machine has free; send it to another worker (--device), use a coarser mesh, or "
+            "submit it again when the machine is less busy"
+        )
+        return True
+
+    def _held_by_pressed(self, job):
+        """True when the worker that holds the job's checkpoint is online and under memory pressure: its hold
+        does not run out then (it resumes there once the level is normal)."""
+        w = self.workers.get(job.hold_worker) if job.hold_worker else None
+        return bool(w and w["online"] and self._pressed(w))
+
+    def _pressure_reason(self, names):
+        """Why a job waits when every candidate worker in `names` (name -> worker) is under memory pressure,
+        or "" when one of them is not."""
+        pressed = {n: self._pressed(w) for n, w in names.items()}
+        if not pressed or not all(pressed.values()):
+            return ""
+        what = ", ".join(f"{lvl} on {n}" for n, lvl in sorted(pressed.items()))
+        return f"memory pressure {what}: a worker takes no new job until its level is normal again"
 
     @staticmethod
     def _pin_parts(job):
@@ -838,12 +915,15 @@ class Scheduler:
     def _allowed(self, job):
         """[(worker name, uuid, device)] the job may run on, busy or not: online and healthy, its backend, its
         pin or checkpoint, its sweep's device class, its memory and ceiling (not judged for a resume) and its
-        solver revisions (not for a checkpoint, which resumes only where it was written)."""
+        solver revisions (not for a checkpoint, which resumes only where it was written). A worker under
+        memory pressure is never allowed, a resume included (_pressed)."""
         out = []
         pinned = self._groups.get(job.group) if job.group else None
         pin_worker, pin_device = self._pin_parts(job)
         for name, w in self.workers.items():
             if not w["online"] or (pin_worker and name != pin_worker) or not self._task_ok(job, w):
+                continue
+            if self._pressed(w):
                 continue
             for uuid_, d in w["devices"].items():
                 if not d.get("ok", True) or not self._backend_ok(job, d):  # also for a resume: never crosses
@@ -1046,10 +1126,17 @@ class Scheduler:
             job.reason = ""  # where and why it was placed is no news once it is done
         return True
 
-    def fail(self, job_id, lease, reason, now, retry=False):
+    def fail(self, job_id, lease, reason, now, retry=False, memory=False):
+        """The worker reports a failed run. `retry` queues the job again (until MAX_ATTEMPTS); `memory` says
+        the worker stopped it at critical memory pressure (docs/farm.md "Memory pressure"): the machine, not
+        the job, failed, so the attempt is given back (two such episodes could otherwise fail it for good)."""
         job = self._live(job_id, lease)
         if not job:
             return False
+        if memory and retry:
+            if self._memory_limit(job, now):
+                return True
+            job.attempts = max(0, job.attempts - 1)
         if job.resume and reason.startswith(CHECKPOINT_REFUSED):
             # the worker could not continue from the checkpoint (damaged, or the setup changed): start again
             self._release_device(job)
@@ -1108,6 +1195,7 @@ class Scheduler:
                 job.created = row.get("created", now)
                 job.state = row["state"]
                 job.attempts = int(row.get("attempts", 0))
+                job.memory_stops = int(row.get("memory_stops", 0) or 0)
                 job.finished = row.get("finished")
                 job.reason = row.get("reason", "")
                 job.files = row.get("files", {})

@@ -397,3 +397,36 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     *Rule:* before a timing is credited to a feature, show that the feature ran in that run (here: field files in
     the run folder, or the run summary's fields line), and read how the knob being swept reaches the code. *Enforced:*
     not by a tool; `out/submit-20261221/NOTES.md` keeps the withdrawn claim and the correction side by side.
+53. **WindowServer was killed by its watchdog, the login session went with it, and a farm job was lost; the first
+    diagnosis cleared our own code on evidence that could not clear it (2026-12-22).** Another project's GPU test sent
+    about 270,000 solver steps in one Metal command buffer; WindowServer got no GPU time for 40 s and its watchdog
+    killed it, which logged the Mac out. The farm coordinator, started from a terminal, ended with the session; every
+    worker's session ended, and the PC killed the solve it was running (a worker never leaves an orphan), so a job
+    that had run one minute started again from step 0 after the restart. Memory was tight at the time (a swap file
+    created 31 s before) but nothing showed it was the cause. The first diagnosis said our window could not be
+    involved because no `emfdtd` process was in the stackshot: a stackshot lists only what is alive at that moment,
+    and our windows had exited four minutes before, minutes after the first runs of new native window code. The
+    cause was found from the process that held the GPU lock (its owner said so; the stackshot then showed its
+    thread blocked for 43 s). *Rule:* after a WindowServer or GPU hang, name who held the GPU lock and what each
+    candidate did in the minutes before; absence from a stackshot clears nothing. Start long-lived services (the
+    coordinator) detached from the login session. Heavy jobs take the memory guard as well as a lock: the locks
+    decide when a job starts and how many cores it gets, never how much memory it takes. *Enforced:* the memory
+    guard is code (`plugin/src/emfdtd_plugin/farm/memguard.py`: the worker, the scheduler, `emfdtd-farm lock` and
+    `guard`, `scripts/check.sh` and `scripts/tidy.sh`; `plugin/tests/features/farm_memory_pressure.feature`); our own
+    GPU submits stay short by design (CLAUDE.md, Performance); starting the coordinator detached is in `docs/farm.md`
+    ("Restarting the coordinator"), not enforced by a tool.
+54. **The memory guard's own tests crashed the plugin suite on the first real memory event, and the guard missed
+    events it was built on (2026-12-24).** `memguard.Watch` armed a real libdispatch memory-pressure source through
+    ctypes and kept its handler only as long as the Watch lived. The farm tests start workers in the pytest process,
+    and each one armed a source that outlived its handler. The first time the machine's level changed (a simulated
+    warn), libdispatch called freed memory and pytest died with SIGSEGV inside `scripts/check.sh` (crash report:
+    libffi `ffi_closure_SYSV_inner` from `_dispatch_source_invoke`). Every scenario had passed, because they all fed
+    the levels in. The same held tests showed that macOS delivers these events to selected processes only: a small
+    listener got none in two of three 30 s holds, although the sysctl level changed. *Rule:* a callback handed to
+    the operating system through ctypes lives for the whole process (one trampoline, never freed, finding its object
+    by a token), and stopping cancels the source. Tests never arm a real OS source. An OS event that is not
+    promised to every listener gets a read of the state behind it. Before a guard is called working, show a real
+    event reaching it. *Enforced:* `plugin/tests/conftest.py` fails any test that arms a real source; `Watch.start()`
+    arms none while `EMFDTD_MEMORY_PRESSURE` is set (which the tests set for every process they start); the
+    scenarios "A stopped watch passes nothing on..." and "On macOS a level change whose event never arrives...";
+    the measurements are in `docs/farm.md` ("Memory pressure").

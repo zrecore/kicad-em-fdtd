@@ -21,6 +21,7 @@ from . import (
     estimate,
     jobs,
     local_worker,
+    memguard,
     pki,
     policy,
     preflight,
@@ -117,6 +118,12 @@ def _parser():
     p = argparse.ArgumentParser(prog="emfdtd-farm", description="GPU job farm (off by default).")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("gui", help="open the agent window (tkinter): status, start/stop, settings, set-up")
+    # listed for --help only: main() hands `guard ...` to memguard.main before this parser runs
+    sub.add_parser(
+        "guard",
+        help="run a command under the memory rule (refused at warn or critical, stopped at critical); "
+        "`guard jobs --per-job-gib G` prints how many such jobs fit; see `guard --help`",
+    )
     for name in ("enable", "disable"):
         s = sub.add_parser(name, help=name + " a role on this machine")
         s.add_argument("role", choices=config.ROLES)
@@ -372,6 +379,12 @@ def _parser():
         "current clean build",
     )
     s.add_argument(
+        "--far-field",
+        metavar="MODE[:GHZ,...]",
+        help="where the far field is recorded, as the solver's --far-field: shorthand for the settings "
+        "far_field_mode and far_field_ghz (channels, list, even, resonance, record); needs --keep-fields",
+    )
+    s.add_argument(
         "--keep-fields",
         action="store_true",
         help="also bring back the field data (3D view, slice, current, power, far field) so "
@@ -459,6 +472,12 @@ def _spec(args):
         spec["ground_nets"] = args.ground_nets.split(",")
     if getattr(args, "device", None):
         spec["pin"] = args.device
+    # MODE[:GHZ,...], split as the solver splits it (apps/emfdtd/main.cpp)
+    if getattr(args, "far_field", None):
+        mode, colon, ghz = args.far_field.partition(":")
+        spec["sets"]["far_field_mode"] = mode
+        if colon:
+            spec["sets"]["far_field_ghz"] = ghz
     if getattr(args, "keep_fields", False):
         spec["keep_fields"] = True
     # CPU fields only when asked: a GPU job's record stays exactly what it was (an older worker refuses them)
@@ -581,6 +600,20 @@ def _cpu_flags_problem(args):
     return ""
 
 
+def _far_field_problem(args):
+    """Why submit's --far-field cannot be sent as given, or "": the solver's own rule (a far field is field
+    data, so a headless run needs --keep-fields; a dry run records nothing) and one answer per setting."""
+    if not getattr(args, "far_field", None):
+        return ""
+    if any(item.partition("=")[0] in ("far_field_mode", "far_field_ghz") for item in args.set):
+        return (
+            "--far-field and --set far_field_mode/far_field_ghz both say where the far field goes: give one"
+        )
+    if not args.keep_fields and not args.dry_run:
+        return "--far-field needs --keep-fields (a far field is field data, as the solver says)"
+    return ""
+
+
 def _run(coro):
     try:
         return asyncio.run(coro)
@@ -607,9 +640,19 @@ def _parse_args(argv):
 
 
 def main(argv=None, stdin=None, out=None):
+    """The farm tool's entry: `guard ...` goes to the memory guard (its own arguments, `--` and all, and no
+    farm state), everything else to the farm commands. Returns the exit status."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["guard"]:
+        return memguard.main(argv[1:])
+    return _main(argv, stdin, out)
+
+
+def _main(argv, stdin=None, out=None):
+    """The farm commands (everything but `guard`); returns the exit status."""
     out = out or sys.stdout
     stdin = stdin or sys.stdin
-    args = _parse_args(list(sys.argv[1:] if argv is None else argv))
+    args = _parse_args(argv)
     if args.cmd == "gui":  # the window runs this tool as child processes; it needs no TLS itself
         from .gui import main as gui_main
 
@@ -1104,11 +1147,17 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
         if bool(command) == bool(args.hold):
             raise SystemExit("give a command after --, or --hold")
         try:
+            label = args.label or (command[0] if command else "hold")
+            # the memory guard (memguard.py; docs/farm.md "Memory pressure"): refused at warn or critical
+            # before the turn is asked for (a turn is never held waiting for memory), stopped at critical
+            # inside it
+            why = memguard.short_reason(memguard.Readings(), 0.0) if command else ""
+            if why:
+                print(f"error: not asking for {args.name}: {why}", file=sys.stderr)
+                return memguard.EXIT_REFUSED
+            guarded = memguard.guarded_argv(command, label, stop_only=True) if command else None
             return _run(
-                client.lock(
-                    bundle, host, port, args.name, args.label or (command[0] if command else "hold"),
-                    args.max_minutes, command or None, say,
-                )
+                client.lock(bundle, host, port, args.name, label, args.max_minutes, guarded, say)
             )  # fmt: skip
         except client.ClientError as e:
             print(f"error: {e}", file=sys.stderr)
@@ -1147,7 +1196,7 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
     if cmd == "task":
         return _task(args, say, bundle, host, port)
     # submit
-    why = _cpu_flags_problem(args)
+    why = _cpu_flags_problem(args) or _far_field_problem(args)
     if why:
         print(f"error: {why}", file=sys.stderr)
         return 1

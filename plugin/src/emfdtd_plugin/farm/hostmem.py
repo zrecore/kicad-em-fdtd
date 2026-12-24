@@ -7,23 +7,106 @@ memory; the solver has its own in src/app/host_memory.cpp, with the same rules:
   it
   (free pages alone are near zero on a healthy Mac);
 - Linux: MemAvailable.
+
+The memory pressure level (pressure(); "normal", "warn", "critical", or None where the system gives none) is
+the system's own judgment, not a threshold of ours: macOS kern.memorystatus_vm_pressure_level (1, 2, 4: the
+levels the libdispatch memory-pressure source reports, memguard.py), Windows the low-memory resource
+notification (low is "critical"; Windows has no warn), Linux none yet (PSI is the candidate). The farm's rule
+on it is in docs/farm.md "Memory pressure" (the user's decision, 2026-12-22).
 """
 
+import os
 import re
 import subprocess
 import sys
 
+PRESSURE_LEVELS = ("normal", "warn", "critical")
+DARWIN_LEVELS = {
+    1: "normal",
+    2: "warn",
+    4: "critical",
+}  # kern.memorystatus_vm_pressure_level, dispatch's data
+_win_low = []  # the Windows low-memory notification handle, made once
+
 
 def available():
-    """{"total_bytes": int, "available_bytes": int}, or {} when this system did not say."""
+    """{"total_bytes": int, "available_bytes": int, "pressure": str} (pressure only where the system has a
+    level), or {} when this system did not say."""
     try:
         if sys.platform == "win32":
-            return _windows()
-        if sys.platform == "darwin":
-            return _macos()
-        return _linux()
+            out = _windows()
+        elif sys.platform == "darwin":
+            out = _macos()
+        else:
+            out = _linux()
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
+    level = pressure()
+    if out and level:
+        out["pressure"] = level
+    return out
+
+
+def pressure():
+    """The system's memory pressure now: "normal", "warn" or "critical", or None where it gives no level.
+    EMFDTD_MEMORY_PRESSURE set to one of the three replaces the system's reading (the tests pin it to normal,
+    so a busy machine does not change their outcome; it also tries the farm's rule by hand)."""
+    forced = os.environ.get("EMFDTD_MEMORY_PRESSURE")
+    if forced in PRESSURE_LEVELS:
+        return forced
+    try:
+        if sys.platform == "darwin":
+            return _darwin_pressure()
+        if sys.platform == "win32":
+            return _windows_pressure()
+    except (OSError, AttributeError, ValueError):
+        return None
+    return None
+
+
+def _darwin_pressure():
+    """kern.memorystatus_vm_pressure_level through sysctlbyname (no subprocess: memguard reads it on each
+    event)."""
+    import ctypes
+
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    value, size = ctypes.c_int(0), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+    rc = libc.sysctlbyname(
+        b"kern.memorystatus_vm_pressure_level",
+        ctypes.byref(value),
+        ctypes.byref(size),
+        None,
+        ctypes.c_size_t(0),
+    )
+    return DARWIN_LEVELS.get(value.value) if rc == 0 else None
+
+
+def windows_low_memory_handle():
+    """The handle of Windows' low-memory resource notification (CreateMemoryResourceNotification), made once;
+    signaled while the system is low on memory. Raises OSError when it cannot be made."""
+    import ctypes
+
+    if not _win_low:
+        k32 = ctypes.windll.kernel32
+        k32.CreateMemoryResourceNotification.restype = ctypes.c_void_p
+        handle = k32.CreateMemoryResourceNotification(0)  # 0: LowMemoryResourceNotification
+        if not handle:
+            raise OSError("CreateMemoryResourceNotification failed")
+        _win_low.append(handle)
+    return _win_low[0]
+
+
+def _windows_pressure():
+    """ "critical" while Windows signals low memory, else "normal" (QueryMemoryResourceNotification)."""
+    import ctypes
+    from ctypes import wintypes
+
+    low = wintypes.BOOL(False)
+    k32 = ctypes.windll.kernel32
+    k32.QueryMemoryResourceNotification.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL)]
+    if not k32.QueryMemoryResourceNotification(windows_low_memory_handle(), ctypes.byref(low)):
+        return None
+    return "critical" if low.value else "normal"
 
 
 def _windows():

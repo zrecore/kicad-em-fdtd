@@ -5,7 +5,7 @@ import time
 
 from pytest_bdd import given, parsers, scenarios, then, when
 
-from emfdtd_plugin.farm import cli, client, config, gpulock
+from emfdtd_plugin.farm import cli, client, config, gpulock, memguard
 from emfdtd_plugin.farm.worker import Worker, parse_devices
 from farm_stub.paths import STUB
 
@@ -278,7 +278,10 @@ def _parser_given():
 
 
 @then(
-    parsers.parse('"{line}" parses as lock {name}, {mins:d} minutes, label {label} and the command {command}')
+    parsers.parse(
+        '"{line}" parses as lock {name}, {mins:d} minutes, label {label} and the command {command} '
+        "under the memory guard"
+    )
 )
 def _parse_lock(monkeypatch, line, name, mins, label, command):
     seen = {}
@@ -293,7 +296,11 @@ def _parse_lock(monkeypatch, line, name, mins, label, command):
     monkeypatch.setattr(cli, "_connection", lambda: ("127.0.0.1", 1))
     monkeypatch.setattr(cli.config, "enabled", lambda role: True)
     assert cli.main(line.split()) == 0
-    assert seen == {"name": name, "label": label, "mins": mins, "cmd": command.split()}
+    cmd = seen.pop("cmd")
+    assert seen == {"name": name, "label": label, "mins": mins}
+    # the command runs under the memory guard (docs/farm.md "Memory pressure"): unchanged after its --
+    assert cmd == memguard.guarded_argv(command.split(), label, stop_only=True)
+    assert cmd[cmd.index("--") + 1 :] == command.split()
 
 
 # --- two GPUs of one machine ------------------------------------------------------------------------------

@@ -36,6 +36,11 @@ Feature: A job is validated data and the worker builds the command line
       | a non-finite number                          |
       | a boolean where a number is wanted           |
 
+  Scenario: A max_steps over the farm's limit says whose limit it is and how to raise it
+    When the job is a max_steps above the limit
+    Then validation fails
+    And the reason names the limit 1000000, the coordinator's policy.json, the device's "limits" and the solver's own range
+
   Scenario Outline: A bad device selector never reaches the command line
     When a normal job is prepared
     And the argv is built for device "<device>" in "/jobs/j1"

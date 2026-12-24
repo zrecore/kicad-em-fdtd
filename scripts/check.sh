@@ -21,12 +21,27 @@ export FAST
 cd "$(dirname "$0")/.."
 FMT=${CLANG_FORMAT:-/opt/homebrew/opt/llvm/bin/clang-format}
 LOCK=/Volumes/CrucialX9/Projects/mongo/poc/gpu/tools/with_gpu_lock.sh
+# The memory guard (the farm's, plugin/src/emfdtd_plugin/farm/memguard.py; docs/farm.md "Memory pressure"): each
+# heavy phase waits, before it queues for a lock, until the system's memory pressure is normal (`-- true`), and
+# once it holds the lock runs under the guard's stop at critical (exit 76; --stop-only, so a long wait in the
+# queue neither leaves a stale check nor gets a queued job stopped). The locks decide when a job starts and how
+# many cores it gets, never how much memory it takes; this Mac's WindowServer was killed on 2026-12-22 while heavy
+# jobs ran (docs/lessons.md 53).
+GUARD="python3 -I scripts/guard.py"
 
 scripts/version.sh check
 sh scripts/with_cpu_lock_selftest.sh >/dev/null # the CPU queue itself
 # The heavy CPU phases take a slot of the CPU queue (scripts/with_cpu_lock.sh), held for the whole phase and
 # released before the GPU tests wait for their own lock.
-scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" sh -ec '
+$GUARD --wait --label "check.sh: builds and CPU tests" -- true
+scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" $GUARD --stop-only --label "check.sh: builds and CPU tests" -- sh -ec '
+  # compiles at once: as many as fit the memory available now, 1.0 GiB each (of five large ci compiles
+  # measured one at a time, ASan and UBSan on, the largest peaked at 0.85 GiB, 2026-12-22:
+  # out/memguard-20261222/peaks-compile.txt; not every file was measured), at most the CPUs; Ninja would
+  # otherwise start CPUs + 2 whatever the memory
+  CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$(python3 -I scripts/guard.py jobs --per-job-gib 1.0)}
+  export CMAKE_BUILD_PARALLEL_LEVEL
+  echo "check.sh: $CMAKE_BUILD_PARALLEL_LEVEL compiles at once (memory guard)"
   cmake --preset ci >/dev/null
   cmake --build --preset ci
   ctest --preset ci -L "^cpu$" # anchored: -L is a regex and would also match cpu_slow (minutes under ASan)
@@ -37,7 +52,10 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" sh -ec '
   scripts/ui_drc_check.sh # the dialog on the DRC result: what it stops, waits for and writes down (no apostrophe here: this block is quoted)
   scripts/ui_font_check.sh # the same tabs with the system font at 100 % and 150 % text size
 '
-if [ "$GPU" = 1 ]; then "$LOCK" nice -n 10 ctest --preset ci -L gpu; fi
+if [ "$GPU" = 1 ]; then
+  $GUARD --wait --label "check.sh: GPU tests" -- true
+  "$LOCK" nice -n 10 $GUARD --stop-only --label "check.sh: GPU tests" -- ctest --preset ci -L gpu
+fi
 
 # A binary built from older sources than the last solver change must not pass for a healthy tree (a stale pinned
 # farm solver once ran jobs for a day). The local binaries may be dirty (uncommitted edits are being tested); the
@@ -57,7 +75,8 @@ if [ "$FAST" = 1 ]; then
   if [ -z "$CPP_CHANGED" ]; then TIDY=0; echo "check.sh --fast: clang-tidy is skipped (no C++ under src/ or apps/ changed)"; fi
 fi
 if [ "$TIDY" = 1 ]; then
-  scripts/with_cpu_lock.sh -l "check.sh: clang-tidy" scripts/tidy.sh # needs build/ci from the build above
+  $GUARD --wait --label "check.sh: clang-tidy" -- true
+  scripts/with_cpu_lock.sh -l "check.sh: clang-tidy" $GUARD --stop-only --label "check.sh: clang-tidy" -- scripts/tidy.sh # needs build/ci
 fi
 
 find src apps tests -name '*.cpp' -o -name '*.hpp' | xargs "$FMT" --dry-run --Werror

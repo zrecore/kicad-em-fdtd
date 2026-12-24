@@ -67,7 +67,7 @@ Feature: The farm hands out GPU turns itself
 
   Scenario: The command line takes options before the command and everything after -- as the command
     Given a clean command line parser
-    Then "lock cpu:mac --max-minutes 5 --label x -- prog --flag 1" parses as lock cpu:mac, 5 minutes, label x and the command prog --flag 1
+    Then "lock cpu:mac --max-minutes 5 --label x -- prog --flag 1" parses as lock cpu:mac, 5 minutes, label x and the command prog --flag 1 under the memory guard
 
   Scenario: Two GPUs of one machine with their own locks run two jobs at the same time
     Given a farm with a coordinator

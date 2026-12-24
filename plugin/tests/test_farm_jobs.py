@@ -117,6 +117,17 @@ def _fails(ctx):
     assert ctx.get("error")
 
 
+@then(
+    "the reason names the limit 1000000, the coordinator's policy.json, the device's \"limits\" and the "
+    "solver's own range"
+)
+def _step_limit_reason(ctx):
+    why = ctx["error"]
+    # the farm's own policy refused it, not the solver: a submitter must know whom to ask and what to change
+    for part in ("1000000", "policy.json", '"limits"', "max_steps", "1e8"):
+        assert part in why, (part, why)
+
+
 @then("building fails")
 def _build_fails(ctx):
     assert ctx.get("error")

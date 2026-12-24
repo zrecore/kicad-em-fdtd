@@ -31,6 +31,29 @@ def _never_the_real_farm(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "isolated-home"))
 
 
+@pytest.fixture(autouse=True)
+def _memory_pressure_normal(monkeypatch):
+    """Every test sees memory pressure "normal" (hostmem.pressure's override, inherited by the workers and
+    coordinators the tests start): a real worker refuses jobs at warn, so the machine's own level would
+    otherwise decide farm scenarios (2026-12-22). A scenario about pressure sets its own level."""
+    monkeypatch.setenv("EMFDTD_MEMORY_PRESSURE", "normal")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_memory_source(monkeypatch):
+    """No test arms a real macOS memory-pressure source: arming one fails the test loudly. A real source
+    in the pytest process gets real events from the machine, which once crashed the whole run (2026-12-24).
+    Watch.start() arms nothing while EMFDTD_MEMORY_PRESSURE is set (above), so this only catches a test
+    that clears it and starts a real watch."""
+    from emfdtd_plugin.farm import memguard
+
+    def refuse(_on_mask):
+        """Stands in for memguard._darwin_arm."""
+        raise AssertionError("a test armed a real memory-pressure source (memguard._darwin_arm)")
+
+    monkeypatch.setattr(memguard, "_darwin_arm", refuse)
+
+
 def real_farm_home():
     """The farm folder the real user would have on this platform (config.home() with no override and the
     real HOME): what no test may stop an agent in."""

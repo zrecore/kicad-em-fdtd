@@ -153,14 +153,14 @@ your jobs:
 
 **3. Fetch results.** `emfdtd-farm results JOB --dest DIR` copies `s11.s1p`, `summary.txt`, `settings.json` and `run.log` into `DIR`.
 
-**3a. Field data, only when you ask.** A job returns no field data unless it was submitted with `--keep-fields` (job field `keep_fields: true`; the default, and every earlier job, is without). The worker then runs the solver with `--keep-fields` and returns `run.json`, `board.json` and the field files too (on the wire `fields.slice_e.f16` and so on, since a blob name is a plain file name); `results JOB --dest DIR` puts them into `DIR/fields/`, and `emfdtd BOARD.json --open-run DIR` (or Open run, in the window, after copying the folder under a project's `em-fdtd/results/run-*`) shows the 3D view, the slice, the current and the far field without solving. It costs result bytes (see the measurements in `docs/PLAN.md`, Next steps 16b) and the solver's accumulation time. Limits are never raised silently: `submit` sends the solver's own estimate of the field data (`estimate.field_bytes`, from the dry run) and the coordinator refuses the job at once when it is over the submitter's `max_result_bytes` (`the field data of this job would be about 286 MB, over the result limit of 256 MB: submit without --keep-fields, or ask for a higher limit for your device (policy)`); with `--no-estimate` the size is not known at submission. If the real result (the S11 and the field files together) is over the worker's or coordinator's limit anyway, the worker still delivers the S11, the summary and the settings, drops the field files, and writes `note: fields requested but not kept: N MB over the result limit of M MB` into `summary.txt` (with N the whole result with fields). A job submitted with `--keep-fields` runs without checkpoints (field accumulators are not part of one, `docs/checkpoint.md`): it cannot pause or resume, so one that outruns the worker's time ceiling fails. The solver on the worker must know `--keep-fields`; an older worker refuses the job as an unknown field.
+**3a. Field data, only when you ask.** A job returns no field data unless it was submitted with `--keep-fields` (job field `keep_fields: true`; the default, and every earlier job, is without). The worker then runs the solver with `--keep-fields` and returns `run.json`, `board.json` and the field files too (on the wire `fields.slice_e.f16` and so on, since a blob name is a plain file name); `results JOB --dest DIR` puts them into `DIR/fields/`, and `emfdtd BOARD.json --open-run DIR` (or Open run, in the window, after copying the folder under a project's `em-fdtd/results/run-*`) shows the 3D view, the slice, the current and the far field without solving. It costs result bytes (see the measurements in `docs/PLAN.md`, Next steps 16b) and the solver's accumulation time. Limits are never raised silently: `submit` sends the solver's own estimate of the field data (`estimate.field_bytes`, from the dry run) and the coordinator refuses the job at once when it is over the submitter's `max_result_bytes` (`the field data of this job would be about 286 MB, over the result limit of 256 MB: submit without --keep-fields, or ask for a higher limit for your device (policy)`); with `--no-estimate` the size is not known at submission. If the real result (the S11 and the field files together) is over the worker's or coordinator's limit anyway, the worker still delivers the S11, the summary and the settings, drops the field files, and writes `note: fields requested but not kept: N MB over the result limit of M MB` into `summary.txt` (with N the whole result with fields). A job submitted with `--keep-fields` runs without checkpoints (field accumulators are not part of one, `docs/checkpoint.md`): it cannot pause or resume, so one that outruns the worker's time ceiling fails. The solver on the worker must know `--keep-fields`; an older worker refuses the job as an unknown field. The far field goes with it as in the solver: `submit --far-field MODE[:GHZ,...] --keep-fields` sets `far_field_mode` (and `far_field_ghz`), and `submit` refuses `--far-field` without `--keep-fields` (a far field is field data) or beside a `--set far_field_mode`/`far_field_ghz` (2026-12-22: a script written with the solver's spelling failed at submit before).
 `emfdtd-farm cancel JOB` stops a job (a running one is killed, a paused one drops its checkpoint).
 
 **3b. A job too big for a GPU's memory.** The submitting machine's dry run also reports the device memory the job needs (the solver's own estimate: six field arrays, the material word and the CPML slabs per node). The scheduler keeps the job off any GPU whose memory it would exceed: 1.5 times the estimate against 80 percent of the GPU's memory (the solver's own budget rule, plus a margin because the estimate leaves out the animation accumulators and the logs). A job that fits no online GPU waits with the reason (`needs about 5.0 GiB of GPU memory (the farm adds 50%); the largest online GPU has 3.8 GiB, of which a job may use 80%`); a pinned job gets the same reason for its GPU. A GPU that did not report its memory, and a job without the estimate (`--no-estimate`), are not refused. The worker's own solver still refuses a run that does not fit.
 
 **3c. A job too big for a worker's RAM (2026-12-13).** The dry run also says how much host memory the job needs at its peak, per backend (`estimate.host_bytes`: CPU, a GPU sharing the computer's memory, a separate GPU). Each worker says how much RAM is available in its hello and every heartbeat (`hostmem.py`: on Windows the smaller of the available RAM and the available commit). A job that can pause at a checkpoint on a worker that writes them also counts what resuming one adds (`checkpoint_cpu` or `checkpoint_gpu`: the state, held once until the engine has it). A job fits when its need plus 0.5 GiB for the process is at most 90 percent of that, less what the worker's running jobs will take until a report comes after their first step line (the peak is the setup, before stepping; it took 2 to 4 minutes on the PC). A job that fits no worker waits with the reason (`needs about 30.5 GiB of host memory; box has about 20.0 GiB available, of which a job may use 90%`). A worker that did not report its RAM, and a job without the figure, are not refused. Why: the PC once ran out of RAM on a job its GPU had room for (`docs/trust.md`, the memory row).
 
-**3c. A run that cannot end by itself (2026-12-06).** The solver ends a run once it is past the pulse and the port voltage has stayed under the decay level for three periods of the slowest signal (`src/sim/simulation.cpp`, `src/sim/ring_down.hpp`), so no run ends before max(pulse, that span), however fast it decays. `submit` computes that floor from its own dry run and does not send a job whose floor is over `max_steps` (1 000 000, the solver's default and the policy's limit): `error: not sent: this run cannot end by itself: its stop rule judges the last 60 ns (3 periods of 0.05 GHz, the slowest signal), so it needs at least 1500000 steps of 0.04 ps, over max_steps 1000000; it would be cut short with S11 incomplete (docs/lessons.md 36). Raise band_min_ghz ..., or set max_steps yourself to send a run that stops there`. It is not judged on the step estimate: that adds a guessed ring-down and ran 2.6 to 2.7 times high on the coupon runs (M60: estimate 927 254, floor 302 351, ended at 340 432), so an estimate at the cap does not mean a run cannot end. A job that sets `max_steps` itself goes as sent; a job with `--no-estimate` makes no dry run and is not checked.
+**3c. A run that cannot end by itself (2026-12-06).** The solver ends a run once it is past the pulse and the port voltage has stayed under the decay level for three periods of the slowest signal (`src/sim/simulation.cpp`, `src/sim/ring_down.hpp`), so no run ends before max(pulse, that span), however fast it decays. `submit` computes that floor from its own dry run and does not send a job whose floor is over `max_steps` (1 000 000, the solver's default and the policy's limit): `error: not sent: this run cannot end by itself: its stop rule judges the last 60 ns (3 periods of 0.05 GHz, the slowest signal), so it needs at least 1500000 steps of 0.04 ps, over max_steps 1000000; it would be cut short with S11 incomplete (docs/lessons.md 36). Raise band_min_ghz ..., or set max_steps yourself to send a run that stops there`. It is not judged on the step estimate: that adds a guessed ring-down and ran 2.6 to 2.7 times high on the coupon runs (M60: estimate 927 254, floor 302 351, ended at 340 432), so an estimate at the cap does not mean a run cannot end. A job that sets `max_steps` itself goes as sent; a job with `--no-estimate` makes no dry run and is not checked. A job that sets `max_steps` above the coordinator's limit for its device is refused with the reason, whose limit it is and where it is raised (2026-12-22): `max_steps 2000000 is over this farm's limit of 1000000 for this device (the solver itself allows up to 1e8): the limit is set in the coordinator's policy.json, under the device's "limits" (default 1000000); ask the farm's owner to raise it there, or shorten the run (a higher decay_threshold or a narrower band)`. A run the limit cuts short says in `summary.txt` how many more steps the decay it measured needs, and what `max_steps` to set (`src/sim/ring_down.hpp`, `stepsMoreToLevel`).
 
 **4. A job that outruns a worker's ceiling.** Every worker has a time ceiling per run (the worker's own setting; the coordinator can only
 lower it; the `queue` device listing shows it as `ceiling_minutes` in `--json`). The scheduler keeps a job off a worker whose ceiling it
@@ -667,6 +667,62 @@ paused at step 91200 on mac-m1 (ceiling reached); resume with: emfdtd-farm resum
 
 Not covered: moving a checkpoint to another machine or device, jobs with animation views (those are not farmed), sweeps (each point is its own job and pauses on its own).
 
+## Memory pressure
+
+The user's rule (2026-12-22, after this Mac's WindowServer was killed by its watchdog while heavy jobs of
+several projects ran, `docs/lessons.md` 53): heavy work steps aside when the machine's memory is pressed. The
+level is the operating system's own, read in `hostmem.py` (`pressure()`): macOS `kern.memorystatus_vm_pressure_level`
+(normal, warn, critical), Windows the low-memory resource notification (low counts as critical; Windows has no
+warn), Linux none yet. `memguard.py` watches it: on macOS through the public libdispatch memory-pressure events, with a read of
+the level every 2 s behind them (macOS does not deliver these events to every listener: see below; the user chose
+the read, 2026-12-24), on Windows a thread waiting on the low-memory notification, elsewhere a sample every 5 s of
+the available memory (critical under 0.5 GiB). A worker also acts on the level each heartbeat reads when it differs
+from the last one it acted on, so a missed event costs at most one heartbeat there.
+
+- **Warn.** The worker tells the coordinator at once (an extra heartbeat; every heartbeat carries `host.pressure`)
+  and is offered no new job; its running jobs go on. `queue` says why: `memory pressure warn on mac-m1: a worker
+  takes no new job until its level is normal again`.
+- **Critical.** Every running solver that writes checkpoints gets its `ckpt/stop` file, saves one, exits, and the job
+  is reported paused with the reason `memory` (killed if it has not left within the checkpoint wait plus 15 s). It is
+  held on that worker, does not count as a failed attempt, and resumes there by itself once the worker reports
+  normal again: `paused at step 5000 (memory pressure on mac-m1); it resumes there when the level is normal again,
+  or from step 0 elsewhere after 1 h` (`serve --hold-minutes`; the hold does not run out while that worker is
+  online and still under pressure). A solver with no checkpoint to pause at, one that does not leave in time, and
+  one that starts while the worker is already at critical are killed and their jobs queued again
+  (`stopped at critical memory pressure on this worker (no checkpoint to pause at); queued again`); none of these
+  counts as a failed attempt. A worker under pressure is never offered a job, a resume included.
+- **`emfdtd-farm guard [--wait] [--min-available-gib G] [--grace S] -- COMMAND...`** runs any local command under the
+  same rule: refused at warn or critical (exit 3; `--wait` waits for normal instead), its whole process group asked
+  to stop at critical (SIGTERM: a solver checkpoints and exits 75; CTRL_BREAK on Windows) and killed after
+  `--grace` seconds (default 60); the guard then exits 76. `emfdtd-farm guard jobs --per-job-gib G` prints how many
+  jobs of that peak fit the available memory, at most the CPUs. `emfdtd-farm lock ... -- COMMAND` refuses at warn
+  or critical before it asks for the turn (exit 3), and inside the turn its command runs under the guard's stop at
+  critical only (`--stop-only`), so a turn is never held waiting for memory. `scripts/check.sh` waits for normal
+  before each heavy phase queues, runs it under the guard, and sizes the compiles (1.0 GiB each) and clang-tidy
+  (0.75 GiB each, `scripts/tidy.sh`) from the memory available (`scripts/guard.py`: the same guard on the system
+  Python; peaks measured 2026-12-22 under ASan and UBSan: 0.85 GiB for the heaviest compile, 0.73 GiB for
+  clang-tidy).
+
+`EMFDTD_MEMORY_PRESSURE=normal|warn|critical` replaces the system's level for that process and its children (the
+plugin tests pin it to normal; it also tries the rule by hand, for example a worker started with `warn`).
+
+**Tested on this Mac with simulated pressure (2026-12-23/24, five simulations run by the user: a 1 s critical
+and a 1 s warn, then three 30 s warns held with `sudo memory_pressure -S -l warn -s 30`; without `-s` the tool resets
+after 1 s; the simulated critical also stopped another session's GPU run, so tell the other sessions first).** Not
+tested under real pressure, and no critical has been held. In the two held warns that had a 300 MB listener, it got
+the dispatch event within 0.15 s both times; a small listener got none in two of the three held warns, although the
+sysctl level changed. No broadcast signal for memory exists: Darwin notify names and the kernel event socket
+stayed silent, although both demonstrably received other posts. So the 2 s read is what makes the guard's
+reaction certain; the event only makes it faster. The first build also had a crash: a source armed in a test
+process outlived its ctypes handler, and the next real event segfaulted pytest (`docs/lessons.md` 54). Now every
+source shares one handler that is never freed and finds its watch by a token, `stop()` cancels the source, no
+source is armed while `EMFDTD_MEMORY_PRESSURE` fixes the level, and the plugin tests fail if one is. A process with
+five stopped and collected watches then survived a real event. The scenarios
+(`plugin/tests/features/farm_memory_pressure.feature`) feed the levels in. Not covered yet: task jobs (builds on another machine) are not stopped at critical; Linux has no
+level (PSI is the candidate); the Windows paths (the notification, CTRL_BREAK) are written but not yet run on the
+PC. The window's
+own rule (warn, then pause at a checkpoint) is in `docs/ux.md`.
+
 ## Before a job runs: the submitter's dry run and the worker's model check
 
 **The submitter (its own CPU).** `submit` already asks the local solver for a dry run (`--cpu --dry-run --json`,
@@ -720,6 +776,12 @@ Every worker has a longest-job ceiling (its agent's `--max-minutes`, lowered fur
 The estimate and the pin are hints for the scheduler: the coordinator removes them from the job it hands to the worker, and the worker enforces its own ceilings whatever a submitter says.
 
 ## Restarting the coordinator
+
+**Start it so that it outlives your login session** (`nohup emfdtd-farm serve ... > LOG 2>&1 < /dev/null &`, or as a
+managed agent): one started from a terminal ends with the session. On 2026-12-22 WindowServer's watchdog logged the
+Mac out, the coordinator went with it, every worker's session ended, and the PC killed the solve it was running (a
+worker never leaves an orphan solver); after the restart the coordinator requeued it, from step 0 because it had not
+reached a checkpoint (`docs/lessons.md` 53).
 
 Stop it with Ctrl-C or SIGTERM (`kill PID`): it gives back any GPU turn it is holding and closes its ports before it
 exits, so a stop never leaves a lock held. Do not kill it with SIGKILL while a turn is held: the lock's hold command

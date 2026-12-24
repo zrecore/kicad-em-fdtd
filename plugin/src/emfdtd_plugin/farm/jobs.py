@@ -206,7 +206,15 @@ def validate(spec, tiers, limits):  # noqa: C901  (complexity ratchet: split whe
         and not isinstance(sets["max_steps"], str)
         and sets["max_steps"] > limits["max_steps"]
     ):
-        raise JobError(f"max_steps exceeds the limit of {limits['max_steps']}")
+        # Whose limit it is: the farm's policy for the submitting device, not the solver (whose setting allows
+        # up to 1e8). Three high-Q runs were refused here and taken for a solver limit (docs/PLAN.md,
+        # "Reliability findings", 2026-12-22).
+        raise JobError(
+            f"max_steps {int(sets['max_steps'])} is over this farm's limit of {int(limits['max_steps'])} for "
+            "this device (the solver itself allows up to 1e8): the limit is set in the coordinator's "
+            "policy.json, under the device's \"limits\" (default 1000000); ask the farm's owner to raise it "
+            "there, or shorten the run (a higher decay_threshold or a narrower band)"
+        )
     out["sets"] = sets
     out["geoms"] = {}
     for k, v in (spec.get("geoms") or {}).items():
