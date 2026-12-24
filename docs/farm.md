@@ -708,8 +708,17 @@ plugin tests pin it to normal; it also tries the rule by hand, for example a wor
 
 **Tested on this Mac with simulated pressure (2026-12-23/24, five simulations run by the user: a 1 s critical
 and a 1 s warn, then three 30 s warns held with `sudo memory_pressure -S -l warn -s 30`; without `-s` the tool resets
-after 1 s; the simulated critical also stopped another session's GPU run, so tell the other sessions first).** Not
-tested under real pressure, and no critical has been held. In the two held warns that had a 300 MB listener, it got
+after 1 s; the simulated critical also stopped another session's GPU run, so tell the other sessions first).**
+**Then tested end to end, PASS "real warn; simulated critical" (2026-12-24, a frozen rule with a throwaway farm: one
+coordinator, one worker, three solver jobs (one of them the uninterrupted reference) and a solve under `guard`).**
+Real pressure (macOS's own allocator, `memory_pressure -l warn` without `-S`) reached warn four times over two runs; job2 stayed queued with the memory reason
+and started only at normal. Real allocation never reached critical on this 16 GiB M1 in 600 s (the kernel compresses
+and swaps instead), so the critical was simulated for 60 s, as the user chose: the worker and the guard had it within
+0.1 s (by the simulated event; a real critical should be expected within about 2 s, see below), the running job checkpointed and went back to queued (`memory pressure critical on WORKER: it resumes there
+from step N ...`, no attempt counted), the guarded solve checkpointed and the guard exited 76; at normal both resumed
+by themselves and finished, and both S11 files (and the mesh) are byte-identical to the same solves run without a
+stop. Every real level change arrived through the 2 s read, none through the dispatch event (worst 1.6 s), which is
+why the read is there. In the two held warns that had a 300 MB listener, it got
 the dispatch event within 0.15 s both times; a small listener got none in two of the three held warns, although the
 sysctl level changed. No broadcast signal for memory exists: Darwin notify names and the kernel event socket
 stayed silent, although both demonstrably received other posts. So the 2 s read is what makes the guard's
