@@ -132,7 +132,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.9" # KiCAD's bundled interpreter
-      - run: pip install pytest pytest-bdd pytest-cov ruff "kicad-python==0.8.0" "numpy==2.0.2" # the tests import kipy through kicad_reader; numpy for the Gerber tools (2.0.2: the last release for Python 3.9)
+      - run: pip install pytest pytest-bdd pytest-cov ruff "kicad-python==0.8.0" "numpy==2.0.2" "shapely==2.0.7" # the tests import kipy through kicad_reader; numpy for the Gerber tools (2.0.2: the last release for Python 3.9); shapely for the Eagle converter (2.0.7: Python 3.9 wheels)
       - working-directory: plugin
         run: |
           ruff check .
@@ -140,4 +140,5 @@ jobs:
           pytest -q --cov=emfdtd_plugin --cov-fail-under=72 # measured 74 percent on 2026-11-27: a floor, not a goal
       - run: python3 scripts/bdd_check.py # BDD conformance: every scenario has a Then, no new bare tests
       - run: python3 scripts/gerber/selftest.py && python3 scripts/gerber/fab_check_selftest.py # Gerber tools and the fab check (numpy)
+      - run: python3 scripts/eagle/selftest.py # the Eagle board converter on synthetic boards (shapely; no kicad-cli here, so its end-to-end part is skipped)
       - run: python3 scripts/vna/nanovna_selftest.py # the NanoVNA V2 reader against a fake device on a pseudo-terminal
