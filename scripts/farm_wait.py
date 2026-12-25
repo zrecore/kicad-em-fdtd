@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Waits, on the coordinator's machine, until a farm job ends or stops: done, paused at a ceiling, failed,
-cancelled or its lease expired. Prints that audit line and exits (status 0 for done, 3 for paused, 1
-otherwise), so a background wait wakes its caller. A `tail -F | grep | grep -m1` pipeline never exits: the
-first grep only notices the closed pipe when it next writes a matching line, and a paused job sat unnoticed
-for 17 hours (docs/lessons.md 56).
+"""Waits, on the coordinator's machine, until farm jobs end or stop: done, paused at a ceiling, failed,
+cancelled or lease expired. Prints each ending audit line and exits at the first pause (status 3) or failure
+(1), or when every job is done (0), so a background wait wakes its caller. A `tail -F | grep | grep -m1`
+pipeline never exits: the first grep only notices the closed pipe when it next writes a matching line, and a
+paused job sat unnoticed for 17 hours (docs/lessons.md 56).
 
-  farm_wait.py JOB [--log AUDIT_LOG]
+  farm_wait.py JOB [JOB...] [--log AUDIT_LOG]
   farm_wait.py --selftest
 
 It follows the audit log from its end (lines written after it starts), the way `tail -F` follows a file, and
@@ -39,10 +39,12 @@ def default_log():
     return os.path.join(home, "audit.log")
 
 
-def wait(job, log, poll=1.0, out=sys.stdout):
-    """Follows `log` from its current end until a line ends `job`; prints it and returns its exit status. A
-    line that is not JSON is skipped. `poll` (s) is how long it sleeps at the end of the file before reading
-    again."""
+def wait(jobs, log, poll=1.0, out=sys.stdout):
+    """Follows `log` from its current end until the jobs need attention: returns 3 at the first pause and 1 at
+    the first failure, cancel or expired lease (so the caller can resume or look at once), else 0 when every
+    job is done. Each ending line is printed. `jobs` is one id or a list. A line that is not JSON is skipped;
+    `poll` (s) is how long it sleeps at the end of the file before reading again."""
+    waiting = {jobs} if isinstance(jobs, str) else set(jobs)
     with open(log) as f:
         f.seek(0, 2)
         partial = ""
@@ -59,9 +61,13 @@ def wait(job, log, poll=1.0, out=sys.stdout):
                 d = json.loads(line)
             except ValueError:
                 continue
-            if d.get("job") == job and d.get("action") in END:
+            if d.get("job") in waiting and d.get("action") in END:
                 print(line.strip(), file=out, flush=True)
-                return END[d["action"]]
+                if END[d["action"]]:
+                    return END[d["action"]]
+                waiting.discard(d["job"])
+                if not waiting:
+                    return 0
 
 
 def selftest():
@@ -94,6 +100,24 @@ def selftest():
             buf.getvalue(),
         )
         print("ok: %s ends the wait with status %d" % (action, want))
+    # GIVEN two jobs WHEN the first is done THEN the wait goes on; WHEN the second is done THEN it returns 0
+    buf = io.StringIO()
+    result = {}
+    t = threading.Thread(target=lambda: result.setdefault("rc", wait(["a", "b"], log, poll=0.01, out=buf)))
+    t.start()
+    time.sleep(0.1)
+    with open(log, "a") as f:
+        f.write(json.dumps({"job": "a", "action": "job_done"}) + "\n")
+    time.sleep(0.1)
+    assert t.is_alive(), "returned before the second job ended"
+    with open(log, "a") as f:
+        f.write(json.dumps({"job": "b", "action": "job_done"}) + "\n")
+    t.join(5)
+    assert not t.is_alive() and result["rc"] == 0 and buf.getvalue().count("job_done") == 2, (
+        result,
+        buf.getvalue(),
+    )
+    print("ok: several jobs: the wait ends when the last is done")
     os.remove(log)
     os.rmdir(d)
     return 0
@@ -107,7 +131,8 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     log = argv[argv.index("--log") + 1] if "--log" in argv else default_log()
-    return wait(argv[0], log)
+    jobs = [a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] != "--log")]
+    return wait(jobs, log)
 
 
 if __name__ == "__main__":
