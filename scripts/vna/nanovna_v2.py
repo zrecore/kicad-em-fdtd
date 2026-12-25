@@ -384,7 +384,9 @@ def normalize_s21(raw, thru, isolation=None):
     iso = isolation if isolation is not None else [0j] * len(thru)
     if any(abs(t - i) < 1e-9 for t, i in zip(thru, iso)):
         # a thru no larger than the leakage: it was taken with nothing joining the ports (or a broken lead)
-        raise VNAError("the thru reads no more than the isolation: take `cal thru` again with the ports joined")
+        raise VNAError(
+            "the thru reads no more than the isolation: take `cal thru` again with the ports joined"
+        )
     return [(r - i) / (t - i) for r, t, i in zip(raw, thru, iso)]
 
 
@@ -426,7 +428,12 @@ def sweep_s21(dev, info, a):
     stem = a.out[:-4] if a.out.endswith(".s1p") else a.out
     stamp = _stamp(info)
     write_s1p(stem + ".raw.s1p", freqs, raw11, [f"raw S11, port 1, average {a.average}"] + stamp)
-    write_s1p(stem + ".s21.raw.s1p", freqs, raw21, [f"raw S21 (port 2 / port 1 reference), average {a.average}"] + stamp)
+    write_s1p(
+        stem + ".s21.raw.s1p",
+        freqs,
+        raw21,
+        [f"raw S21 (port 2 / port 1 reference), average {a.average}"] + stamp,
+    )
     print(f"raw: {stem}.raw.s1p, {stem}.s21.raw.s1p")
     if not a.cal:
         return
@@ -461,7 +468,9 @@ def main(argv=None):
         p.add_argument("--average", type=int, default=1, help="values per frequency, averaged (1 to 255)")
     p_cal.add_argument("--cal", required=True, help="folder for the standards")
     p_sw.add_argument("--cal", help="folder of standards taken with the same sweep")
-    p_sw.add_argument("--s21", action="store_true", help="also write port 2's S21 (normalized by the folder's thru)")
+    p_sw.add_argument(
+        "--s21", action="store_true", help="also write port 2's S21 (normalized by the folder's thru)"
+    )
     for p in (p_info, p_cal, p_sw):
         p.add_argument("--port", help="serial port (default: the first that answers)")
     a = ap.parse_args(argv)

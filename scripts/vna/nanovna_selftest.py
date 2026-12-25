@@ -370,9 +370,15 @@ def main():
         )
         # port 2: thru, isolation and a known transmission (an attenuator-like DUT: 0.25 at -70 deg)
         s21dut = cmath.rect(0.25, math.radians(-70))
-        with_fake(lambda f: 0, lambda d, fk: nv.save_standard(d, cal, "thru", 2.0e9, 3.0e9, 101), through=lambda f: 1)
+        with_fake(
+            lambda f: 0,
+            lambda d, fk: nv.save_standard(d, cal, "thru", 2.0e9, 3.0e9, 101),
+            through=lambda f: 1,
+        )
         with_fake(lambda f: 0, lambda d, fk: nv.save_standard(d, cal, "isolation", 2.0e9, 3.0e9, 101))
-        fr21, _, raw21 = with_fake(lambda f: 0, lambda d, fk: d.sweep(2.0e9, 3.0e9, 101), through=lambda f: s21dut)
+        fr21, _, raw21 = with_fake(
+            lambda f: 0, lambda d, fk: d.sweep(2.0e9, 3.0e9, 101), through=lambda f: s21dut
+        )
         thru, iso = nv.load_thru(cal, fr21)
         both = nv.normalize_s21(raw21, thru, iso)
         only = nv.normalize_s21(raw21, thru)
@@ -417,7 +423,11 @@ def main():
 
         # the command line: sweep --s21 into a folder that has only S21 standards (no open, short, load)
         s21cal = os.path.join(out, "s21cal")
-        with_fake(lambda f: 0, lambda d, fk: nv.save_standard(d, s21cal, "thru", 2.0e9, 3.0e9, 51), through=lambda f: 1)
+        with_fake(
+            lambda f: 0,
+            lambda d, fk: nv.save_standard(d, s21cal, "thru", 2.0e9, 3.0e9, 51),
+            through=lambda f: 1,
+        )
         fake = FakeV2(lambda f: 0, through=lambda f: s21dut)
         try:
             stem = os.path.join(out, "fix")
