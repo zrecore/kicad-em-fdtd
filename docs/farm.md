@@ -133,7 +133,7 @@ value) work as in `emfdtd`. Before sending, the tool asks the local solver for a
 the job will need (a big model can take a minute or more here). Add `--device WORKER[:GPU]` to pin the job to one worker (for
 example `--device mac-m1`), and `--wait DEST` to wait for the result and save it there.
 
-**2. Watch it.** `emfdtd-farm queue` lists the farm's devices and your jobs (`queue --json` is the same for scripts):
+**2. Watch it.** To be woken when a job ends or pauses at a worker's time ceiling, run `python3 scripts/farm_wait.py JOB` in the background on the coordinator's machine right after `submit` or `resume` (it exits itself: 0 done, 3 paused, 1 failed; never a `tail -F | grep | grep -m1` chain, which does not exit: `docs/lessons.md` 56). `emfdtd-farm queue` lists the farm's devices and your jobs (`queue --json` is the same for scripts):
 
 ```
 devices:

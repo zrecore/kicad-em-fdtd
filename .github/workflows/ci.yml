@@ -142,3 +142,5 @@ jobs:
       - run: python3 scripts/gerber/selftest.py && python3 scripts/gerber/fab_check_selftest.py # Gerber tools and the fab check (numpy)
       - run: python3 scripts/eagle/selftest.py # the Eagle board converter on synthetic boards (shapely; no kicad-cli here, so its end-to-end part is skipped)
       - run: python3 scripts/vna/nanovna_selftest.py # the NanoVNA V2 reader against a fake device on a pseudo-terminal
+      - run: python3 scripts/farm_wait.py --selftest # the farm job waiter: a pause and a done line end it, others do not (docs/lessons.md 56)
+      - run: python3 scripts/mesh_sensitivity.py --selftest # the mesh sensitivity map: snap offsets, findings, a planted feature found, noise not, recipe grouping (numpy)

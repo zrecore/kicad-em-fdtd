@@ -444,3 +444,14 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     whether any binary's baked-in paths point into it (`strings BIN | grep /shaders`). *Enforced:* `docs/farm.md` and
     `CLAUDE.md` give the install step; `out/antennas/share/emfdtd/{data,shaders}` exist and are empty, so every flat copy
     in `out/antennas/bin/` refuses to start instead of loading foreign shaders (README there).
+
+56. **A farm job paused at its time ceiling and sat for 17 hours, because my watcher could never fire
+    (2026-12-24).** The end-to-end speed benchmark went to the RTX with a 45-minute worker ceiling, and the wait was
+    `tail -F audit.log | grep JOB | grep -m1 'job_done|job_paused|...'` in the background. The job paused at 18:57;
+    the last grep matched and exited, but the first grep only learns its reader is gone when it next writes, and no
+    later line for that job ever came, so the pipeline (and the notification) never ended. It was found the next
+    day by the advisor asking why a 2-hour job had not reported. *Rule:* wait for a farm job with
+    `python3 scripts/farm_wait.py JOB` (it follows the audit log and exits itself: 0 done, 3 paused, 1 failed), run
+    in the background right after `submit` or `resume`; never a `tail -F | grep | grep -m1` chain. A job longer than
+    the worker's ceiling (`win-egpu`: 45 minutes) will pause: plan the resumes. *Enforced:* `scripts/farm_wait.py`
+    and its selftest in CI; `docs/farm.md` (Daily use) names it.
