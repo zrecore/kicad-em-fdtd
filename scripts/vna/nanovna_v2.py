@@ -288,7 +288,9 @@ def correct(raw, terms):
 
 
 def write_s1p(path, freqs, s11, comments=()):
-    """A one-port Touchstone file (RI, 50 ohm) with comment lines first."""
+    """A one-port Touchstone file (RI, 50 ohm) with comment lines first; its folder is made when missing (`sweep
+    --out runs/x.s1p` into a new folder crashed before; `cal` already made its own)."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w") as f:
         for c in comments:
             f.write(f"! {c}\n")

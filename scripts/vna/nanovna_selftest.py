@@ -434,6 +434,19 @@ def main():
             rc == 0 and made == ["fix.raw.s1p", "fix.s21.raw.s1p", "fix.s21.s1p"] and e_cli < 5e-3,
             f"rc {rc}, files {made}, max |dS21| {e_cli:.2e}",
         )
+        # the output folder need not exist (it crashed with a traceback before 2026-12-24)
+        fake = FakeV2(lambda f: 0.2)
+        try:
+            deep = os.path.join(out, "new", "runs", "x.s1p")
+            rc = nv.main(["sweep", "--out", deep, "--start", "2e9", "--stop", "3e9", "--points", "11",
+                          "--port", fake.port])  # fmt: skip
+        finally:
+            fake.close()
+        check(
+            "GIVEN an output folder that does not exist WHEN `sweep --out` runs THEN it makes the folder and writes the file",
+            rc == 0 and os.path.isfile(os.path.join(out, "new", "runs", "x.raw.s1p")),
+            f"rc {rc}",
+        )
         print("nanovna selftest: ok")
     finally:
         shutil.rmtree(out, ignore_errors=True)
