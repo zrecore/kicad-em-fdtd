@@ -441,7 +441,8 @@ def selftest():
 def selftest_in(d):
     """In folder `d`: round trip of the format; check passes on a matching s11.s1p and fails on one off by
     1e-3; one decaying mode gives its Q and no null; two equal modes 20 MHz apart give their spacing from the
-    nulls; a record that ends inside the pulse is refused."""
+    nulls, and 5 MHz apart in a short record they show none and the report says it could not; a record that
+    ends inside the pulse is refused."""
     lo, hi, dt = 2.2e9, 2.7e9, 4e-12
     h, cols = synthetic([(2.45e9, 50.0, 1.0)], dt, 12000, lo, hi)
     write_record(os.path.join(d, FILE_NAME), h, cols)
@@ -473,6 +474,12 @@ def selftest_in(d):
     assert len(r["nulls"]) >= 3, r["nulls"]
     assert abs(r["loaded_q"] / 500.0 - 1) < 0.1, r["loaded_q"]
     assert r["smallest_spacing_shown_hz"] < 20e6
+    # two equal modes 5 MHz apart in a 50 ns record: their beat (200 ns) cannot show, and the report says the
+    # record could not have shown it, so "no beat" here is not "one mode" (docs/lessons.md 27)
+    h, cols = synthetic([(2.4475e9, 500.0, 1.0), (2.4525e9, 500.0, 1.0)], dt, 12500, lo, hi)
+    r = scan(h, cols)
+    assert r["beat"] is None and not r["nulls"], (r["beat"], r["nulls"])
+    assert r["smallest_spacing_shown_hz"] > 5e6, r["smallest_spacing_shown_hz"]
     h, cols = synthetic([(2.45e9, 50.0, 1.0)], dt, 3000, lo, hi)
     try:
         scan(h, cols)

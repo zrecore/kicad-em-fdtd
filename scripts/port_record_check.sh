@@ -68,11 +68,13 @@ for f in $files; do
   fi
 done
 [ "$(grep '^steps:' "$OFF/summary.txt")" = "$(grep '^steps:' "$ON/summary.txt")" ] || fail "the step count differs"
-# summary.txt: the same apart from the setting's own lines and the host memory peak (it varies run to run)
-grep -v -e '^host memory:' "$OFF/summary.txt" > "$T/sum_off.txt"
-grep -v -e '^host memory:' -e '^changed from default: port_record$' -e '^port record: ' "$ON/summary.txt" > "$T/sum_on.txt"
+# summary.txt: the same apart from the setting's own lines and the host memory peak (it varies run to run);
+# carriage returns stripped first, so the anchored patterns also hold for the CRLF a Windows solver writes
+# (docs/lessons.md 46)
+tr -d '\r' < "$OFF/summary.txt" | grep -v -e '^host memory:' > "$T/sum_off.txt"
+tr -d '\r' < "$ON/summary.txt" | grep -v -e '^host memory:' -e '^changed from default: port_record$' -e '^port record: ' > "$T/sum_on.txt"
 cmp -s "$T/sum_off.txt" "$T/sum_on.txt" || fail "summary.txt differs beyond the setting's lines: $(diff "$T/sum_off.txt" "$T/sum_on.txt" | head -5)"
-grep -q "^changed from default: port_record$" "$ON/summary.txt" || fail "summary.txt does not list the setting as changed"
+tr -d '\r' < "$ON/summary.txt" | grep -q "^changed from default: port_record$" || fail "summary.txt does not list the setting as changed"
 grep -q "^port record: port_record.f64, [0-9]* bytes (800 steps" "$ON/summary.txt" || fail "summary.txt has no port record line"
 grep -q "^port record: port_record.f64" "$T/on.err" || fail "the log does not print the port record line"
 "$PY" -I - "$OFF/settings.json" "$ON/settings.json" <<'PY' || fail "settings.json differs beyond the setting"
