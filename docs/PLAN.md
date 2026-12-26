@@ -1623,6 +1623,8 @@ columns of one color; the GPU pacing options; the multi-kernel options of E that
    - `setup` compiles the cubins once, cached by source hash and arch; a run never compiles.
    - Phase 6's gate adds: a job runs under the worker's scrubbed environment with Docker stopped.
 
+**Spike result (2026-12-25, out/tinygpu-spike/RESULT.md): all 13 checks pass.** Chained queue (4 kernels x 64 steps, one submit) bit-identical to per-call launches; per-step port log in host memory read without DMA; params in a device buffer and one module per kernel work; `is_bar_small()` True (kernargs local). **NVRTC fuses a*b+c by default** (tinygrad passes only `--gpu-architecture`; fused and unfused differ in 23 % of samples), so the kernels are compiled at setup with `--fmad=false` (tinygrad's `NVCCCompiler(arch, ptx=False, extra_options=["--fmad=false"])`), making a plain-C build with `-ffp-contract=off` a bit-exact hardware-free reference. Launch cost chained about 26 us (4 launches = 104 us per step, half of per-call); compute dominates at 160^3; merging PORTS and COUNTER (3 launches) is phase 7.
+
 **Also:**
 - **Cross-backend checks.** Vulkan on this Mac is the M1, so TinyGPU against Vulkan here is cross-vendor: the
   tolerance stays at rounding level, written per step count. For the same card, the benchmark case's S11 is compared
