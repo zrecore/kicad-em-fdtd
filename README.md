@@ -1,6 +1,6 @@
 # kicad-em-fdtd
 
-[![ci](https://github.com/zrecore/kicad-em-fdtd/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zrecore/kicad-em-fdtd/actions/workflows/ci.yml)
+[![ci](https://github.com/zrecore/kicad-em-fdtd/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zrecore/kicad-em-fdtd/actions/workflows/ci.yml) [![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-support%20the%20plugin-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/zrecore)
 
 Real-time 3D electromagnetic wave simulator for KiCAD boards: an FDTD solver of Maxwell's equations (Vulkan GPU, on macOS through a Vulkan-on-Metal driver: KosmicKrisp, with MoltenVK as the fallback; plus a CPU reference) with an animated field viewer, packaged as a cross-platform (macOS, Windows, Linux) KiCAD IPC plugin.
 
@@ -51,5 +51,7 @@ The window respects the system's Reduce Motion, Increase Contrast, Reduce Transp
 Tab to the field slice, then arrows pan, + and - zoom, Home resets; Tab to the 3D view, then arrows rotate 15°, Shift+arrows pan, + and - zoom, Home refits, 1 to 6 and 0 snap to standard views. On the S11, Smith and impedance plots the arrows move a readout cursor that is read aloud. With a pointer: drag rotates the 3D view, right-drag or Shift+drag pans it, the wheel zooms, double-click refits; in the field slice drag pans and the wheel zooms.
 
 **Checking it.** `emfdtd SNAPSHOT.json --ui-screenshot out.png --ui-a11y-dump tree.txt` writes what a screen reader is told and exits 1 if any control has no name. Not yet tried with VoiceOver itself (Cmd+F5 on macOS).
+
+**Support the plugin's development:** donations on [Ko-fi (ko-fi.com/zrecore)](https://ko-fi.com/zrecore) help cover the cost of equipment (GPUs for the solver, test boards, measurement gear), software development tools, and testing.
 
 License: MIT (see LICENSE). Credits, dependency licenses and data sources are in [CREDITS.md](CREDITS.md); the reasoning is in docs/PLAN.md.
