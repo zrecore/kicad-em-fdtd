@@ -16,6 +16,30 @@ option(FDTD_SANITIZE "ASan + UBSan" OFF)
 option(FDTD_VALIDATION "Run GPU tests with the Vulkan validation layer" ON)
 option(FDTD_WARNINGS_AS_ERRORS "-Werror" OFF)
 option(FDTD_TSAN "ThreadSanitizer (not with FDTD_SANITIZE: the two cannot be combined)" OFF)
+option(FDTD_CCACHE "Compile through ccache when it is installed (scripts/check.sh turns it on)" OFF)
+
+# ccache, opt in: one cache shared by every worktree on a machine (its cache_dir and base_dir live in the user's
+# ccache.conf, not here). Set before the FetchContent dependencies so GLFW (C and Objective-C), Dear ImGui and Catch2
+# are cached too. Plain variables, not cache entries: turning the option OFF gives exactly the build without it.
+# The trial behind it (hit rate across worktrees, object identity, Ninja dependencies, .mm and sanitizers):
+# out/ccache-trial-20261226/ and docs/PLAN.md, "Licensing" (ccache is a build-time tool, GPL-3.0-or-later, never
+# linked or shipped).
+if(FDTD_CCACHE)
+  find_program(FDTD_CCACHE_PROGRAM ccache)
+  if(FDTD_CCACHE_PROGRAM)
+    foreach(lang C CXX OBJC OBJCXX)
+      set(CMAKE_${lang}_COMPILER_LAUNCHER ${FDTD_CCACHE_PROGRAM})
+    endforeach()
+    # Debug info names the compile directory; "." makes -g objects (the debug and ci presets) the same in every
+    # worktree, so ccache can share them (its manual, "Compiling in different directories"). Compile only.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-fdebug-compilation-dir=.>")
+    endif()
+    message(STATUS "ccache: on (${FDTD_CCACHE_PROGRAM})")
+  else()
+    message(WARNING "FDTD_CCACHE is ON but ccache was not found: building without it")
+  endif()
+endif()
 
 # One place for compile flags: every target links fdtd_options.
 add_library(fdtd_options INTERFACE)

@@ -31,6 +31,17 @@ GUARD="python3 -I scripts/guard.py"
 
 scripts/version.sh check
 sh scripts/with_cpu_lock_selftest.sh >/dev/null # the CPU queue itself
+# ccache (a compiler cache shared by every worktree on this machine; CMakeLists.txt, FDTD_CCACHE): on when it is
+# installed, off with EMFDTD_NO_CCACHE=1. Always passed explicitly, ON or OFF: a value left in an existing build
+# folder would otherwise stick. The trial that checked it is in out/ccache-trial-20261226/.
+if [ -z "${EMFDTD_NO_CCACHE:-}" ] && command -v ccache >/dev/null 2>&1; then
+  FDTD_CCACHE=ON
+  echo "check.sh: ccache is on ($(command -v ccache); EMFDTD_NO_CCACHE=1 turns it off)"
+else
+  FDTD_CCACHE=OFF
+  echo "check.sh: ccache is off (not installed, or EMFDTD_NO_CCACHE is set)"
+fi
+export FDTD_CCACHE
 # The heavy CPU phases take a slot of the CPU queue (scripts/with_cpu_lock.sh), held for the whole phase and
 # released before the GPU tests wait for their own lock.
 $GUARD --wait --label "check.sh: builds and CPU tests" -- true
@@ -42,11 +53,13 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" $GUARD --stop-only 
   CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$(python3 -I scripts/guard.py jobs --per-job-gib 1.0)}
   export CMAKE_BUILD_PARALLEL_LEVEL
   echo "check.sh: $CMAKE_BUILD_PARALLEL_LEVEL compiles at once (memory guard)"
-  cmake --preset ci >/dev/null
+  cmake --preset ci -DFDTD_CCACHE=$FDTD_CCACHE >/dev/null
   cmake --build --preset ci
   ctest --preset ci -L "^(cpu|tg_ref)$" # anchored: -L is a regex and would also match cpu_slow (minutes under ASan); tg_ref: the TinyGPU engine on its reference device (macOS only, no GPU)
-  cmake --preset release >/dev/null
+  cmake --preset release -DFDTD_CCACHE=$FDTD_CCACHE >/dev/null
   cmake --build --preset release
+  # hit counts since the last ccache -z, all worktrees on this machine together (the cache is shared)
+  if [ "$FDTD_CCACHE" = ON ]; then ccache -s; fi
   if [ "$FAST" = 1 ]; then echo "check.sh --fast: the [slow] suite is skipped"; else ctest --preset release -L cpu_slow; fi
   scripts/ui_farm_check.sh # the Farm tab renders against a stand-in tool, every control named
   scripts/ui_drc_check.sh # the dialog on the DRC result: what it stops, waits for and writes down (no apostrophe here: this block is quoted)
