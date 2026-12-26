@@ -6,14 +6,18 @@ and nothing else. This project's optional **TinyGPU back end** runs the same FDT
 kernels launched through tinygrad, from a helper process the solver starts. The plan, the measurements behind it and
 the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 
-**Status (2026-12-25): being built.** What works today is marked *built*; the rest is *planned*.
+**Status (2026-12-25): being built; usable from the command line.** What works today is marked *built*; the rest is *planned*.
 
 | Piece | Status |
 |---|---|
 | TinyGPU driver, tinygrad 0.14.0, the card answering on this Mac | built: verified on an RTX 4060 Ti in a Sonnet Breakaway Box 650 OC over Thunderbolt 4 |
 | Hand-written FDTD kernels through tinygrad's runtime | built as a prototype: 3365 to 3417 Mcells/s, bit-identical to a NumPy reference (`out/tinygpu-20261225/PROTOTYPE.md`, private) |
-| The back end in `emfdtd` (`--device` on the eGPU, the window, checkpoints) | planned |
-| The eGPU as a farm device | planned |
+| The helper (`src/fdtd_tg/py/tinygpu_helper`) and the kernels (`src/fdtd_tg/kernels/fdtd_step.cu`, compiled with `--fmad=false`) | built: bit-identical to their C++ build on the eGPU over 3 x 64 steps with CPML, ports and phasor samples |
+| The back end in `emfdtd` on the command line: `--list-devices`, `--device <uuid>`, S11, kept fields, far field, checkpoints | built (macOS only): the patch test board gives the Vulkan back end's S11 within 4e-9, and a paused and resumed run the same S11 file |
+| Hardware differential tests against the CPU and Vulkan | planned (phase 4) |
+| The window's device picker | planned: `--ui` with a TinyGPU card is refused for now |
+| A setup script (`scripts/tinygpu/setup.sh`) | planned |
+| The eGPU as a farm device | planned: the farm does not see TinyGPU rows yet (its parser skips lines without a Vulkan version) |
 
 ## What you need
 
@@ -48,7 +52,38 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 4. **Plug the eGPU in and switch it on.** System Information > Thunderbolt/USB should list the enclosure, and
    System Information > PCI the card with "Driver Installed: Yes".
 
-A setup script (`scripts/tinygpu/setup.sh`) that does steps 2 and 3 and pre-seeds tinygrad's caches is *planned*.
+5. **Tell `emfdtd` where the Python is, and compile the kernels.** Write `tinygpu.json` in the user configuration
+   folder (`~/Library/Application Support/kicad-em-fdtd/` on macOS) or set the variables instead:
+   ```
+   {"python": "/Users/you/emfdtd-tinygpu-venv/bin/python", "cache": "/Users/you/Library/Caches/emfdtd/tinygpu"}
+   ```
+   (`EMFDTD_TINYGPU_PYTHON` and `EMFDTD_TINYGPU_CACHE` override the file; the cache defaults to the path shown.)
+   Then compile the kernels for the card, once (this is the only step that runs `nvcc`):
+   ```
+   PATH=$HOME/.local/bin:$PATH PYTHONPATH=<emfdtd>/share/emfdtd/tinygpu \
+     ~/emfdtd-tinygpu-venv/bin/python -m tinygpu_helper --setup --cache ~/Library/Caches/emfdtd/tinygpu
+   ```
+   (from a source tree, `PYTHONPATH=src/fdtd_tg/py`). A run never compiles: without the cubins it stops and says to
+   run the setup.
+
+A setup script (`scripts/tinygpu/setup.sh`) that does steps 2, 3 and 5 and pre-seeds tinygrad's caches is *planned*.
+
+## Running (built: command line, macOS)
+
+- `emfdtd --list-devices` adds one row per card the helper finds, without opening it (an IOKit scan), for example
+  `-  NVIDIA AD106 (TinyGPU)  uuid 746710de28030000  discrete  16.0 GiB  backend tinygpu  driver tinygrad TinyGPU`.
+  The uuid is `7467` (ASCII "tg"), the PCI vendor and device ids, and `0000`; `--list-devices --json` gives the same
+  row with `"backend": "tinygpu"` (docs/cli-json.md).
+- `emfdtd BOARD.json --gpu --device 7467` runs on the card. Checked on the patch test board
+  (`tests/data/bit_identical/`): S11 within 4e-9 of the Vulkan back end's with `--keep-fields --far-field record`,
+  and a run paused by `DIR/stop` and resumed with `--checkpoint-dir DIR --resume` writes the same S11 file, byte for
+  byte, as an uninterrupted one (a resume only on the same card). `--sweep` should work the same way but is
+  untested. The summary says `backend: TinyGPU (<card>, <arch>)`.
+- The first submission of a run takes several seconds: tinygrad boots the card's GSP firmware when the helper opens
+  it. A run's speed line includes that time.
+- One run at a time uses the card. A second `emfdtd` waits for the first (a machine-wide lock in the per-user
+  temporary folder) and prints who holds it.
+- The window (`--ui`) does not offer the card yet.
 
 ## Things that bite
 
@@ -56,7 +91,17 @@ A setup script (`scripts/tinygpu/setup.sh`) that does steps 2 and 3 and pre-seed
   the installed package and `from tinygrad import Tensor` fails.
 - **tinygrad reinstalls TinyGPU.app if its own download cache lacks the zip** (`~/Library/Caches/tinygrad/downloads/`),
   and on the way it stops a running TinyGPU server. Keep the zip there.
-- **One process at a time owns the card.** A second process fails at once instead of waiting.
+- **One process at a time owns the card.** A second process fails at once instead of waiting (`emfdtd` waits on
+  its own lock first, but a hand-run tinygrad script does not take it).
+- **tinygrad 0.14.0 starts a Docker container whenever a program is loaded on macOS**, even one compiled
+  beforehand: loading reads the device's renderer, and building the CUDA renderer starts NVRTC's compile server
+  in Docker. The helper gives the device a renderer without a compiler, so a run needs no Docker (only setup does);
+  a scenario checks that the helper has no child process.
+- **Never kill a process that has the card open while it exits.** tinygrad gives the card back in its exit
+  handlers; a helper stopped by SIGTERM in the middle (an early `emfdtd` build did that after every run) left the
+  card failing to boot ("Booter failed to execute, mailbox is ffffffff") until the TinyGPU driver extension
+  restarted and reset it (on its own, within a few minutes, the one time it happened). `emfdtd` now waits for the helper to exit, and the helper turns a
+  SIGTERM into an ordinary exit.
 - **In hand-written CUDA kernels, `blockDim` and `gridDim` read 0** under tinygrad's runtime: the block size is
   written into the kernels.
 - **The first run downloads NVIDIA's GSP firmware** (once); an offline first run fails.

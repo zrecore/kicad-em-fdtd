@@ -30,6 +30,7 @@ struct DeviceRow {
   std::uint64_t memoryBytes = 0;
   unsigned vulkanMajor = 0, vulkanMinor = 0;
   bool discrete = false, usable = false;
+  std::string backend = "vulkan"; // "vulkan", or "tinygpu" for an eGPU through TinyGPU (docs/tinygpu.md)
 };
 std::string devicesList(const std::string& version, const std::vector<DeviceRow>& devices);
 

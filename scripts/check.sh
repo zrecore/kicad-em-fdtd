@@ -44,7 +44,7 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" $GUARD --stop-only 
   echo "check.sh: $CMAKE_BUILD_PARALLEL_LEVEL compiles at once (memory guard)"
   cmake --preset ci >/dev/null
   cmake --build --preset ci
-  ctest --preset ci -L "^cpu$" # anchored: -L is a regex and would also match cpu_slow (minutes under ASan)
+  ctest --preset ci -L "^(cpu|tinygpu_ref)$" # anchored: -L is a regex and would also match cpu_slow (minutes under ASan); tinygpu_ref: the TinyGPU engine on its reference device (macOS only, no GPU)
   cmake --preset release >/dev/null
   cmake --build --preset release
   if [ "$FAST" = 1 ]; then echo "check.sh --fast: the [slow] suite is skipped"; else ctest --preset release -L cpu_slow; fi
@@ -90,6 +90,8 @@ if [ -x plugin/.venv/bin/pytest ]; then
   # machine it runs on (the farm enabled here, not on CI) passed locally and failed on CI once
   CLEAN_HOME="$PWD/out/cleanhome"; mkdir -p "$CLEAN_HOME"
   (cd plugin && .venv/bin/ruff check . && .venv/bin/ruff format --check . && HOME="$CLEAN_HOME" env -u EMFDTD_FARM_HOME .venv/bin/pytest -q --cov=emfdtd_plugin --cov-fail-under=72)
+  # the TinyGPU helper lints as the plugin (Python 3.9); its scenarios need numpy and run on CI (docs/tinygpu.md)
+  plugin/.venv/bin/ruff check --config plugin/pyproject.toml src/fdtd_tg/py && plugin/.venv/bin/ruff format --config plugin/pyproject.toml --check src/fdtd_tg/py
 fi
 # Every function has a comment (ratchet). After the build: it needs build/ci/compile_commands.json. Parsing every
 # file takes about 75 s of CPU time, so it is in --fast too.

@@ -1,0 +1,454 @@
+#include "fdtd_tg/helper_process.hpp"
+
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <poll.h>
+#include <spawn.h>
+#include <string_view>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "app/paths.hpp"
+#include "core/resources.hpp"
+#include "fdtd_tg/protocol.hpp"
+
+extern char** environ;
+
+namespace fdtd_tg {
+namespace {
+
+// Whether this process has an eGPU helper (see the constructor).
+std::atomic<bool> gEgpuHelperInProcess{false};
+
+// This user's temporary folder as macOS gives it (confstr), whatever TMPDIR the caller has: every helper then
+// shares tinygrad's lock file and TinyGPU socket (both live in TMPDIR) and our own lock.
+std::string userTempDir() {
+  char buf[1024];
+  if (const std::size_t n = confstr(_CS_DARWIN_USER_TEMP_DIR, buf, sizeof buf); n > 0 && n <= sizeof buf)
+    return {buf};
+  const char* t = std::getenv("TMPDIR");
+  return t && *t ? std::string(t) : std::string("/tmp/");
+}
+
+// The environment the helper runs in: only what it needs, pinned so a farm worker's scrubbed environment and
+// a shell's give the same tinygrad caches, lock and socket (docs/PLAN.md, "TinyGPU back end", advisor change
+// 6).
+std::vector<std::string> helperEnvironment(const HelperConfig& c) {
+  std::vector<std::string> env;
+  auto keep = [&](const char* name) {
+    if (const char* v = std::getenv(name))
+      env.push_back(std::string(name) + "=" + v);
+  };
+  keep("HOME");
+  keep("PATH");
+  keep("XDG_CACHE_HOME");
+  keep("EMFDTD_TINYGPU_CACHE");
+  env.push_back("TMPDIR=" + userTempDir());
+  env.push_back("PYTHONPATH=" + c.package.string());
+  env.emplace_back("PYTHONUNBUFFERED=1");
+  env.emplace_back("PYTHONNOUSERSITE=1");
+  return env;
+}
+
+// A NUL-terminated pointer array over `v` (for posix_spawn).
+std::vector<char*> cArray(std::vector<std::string>& v) {
+  std::vector<char*> out;
+  for (auto& s : v)
+    out.push_back(s.data());
+  out.push_back(nullptr);
+  return out;
+}
+
+// Starts `argv` with the protocol pipes at fds 3 (requests) and 4 (replies) when given, stdin from /dev/null,
+// stdout (where tinygrad and Docker print) onto our stderr or onto `stdoutFd`, and no other descriptor
+// (POSIX_SPAWN_CLOEXEC_DEFAULT). Returns the pid; throws HelperError.
+int spawnHelper(std::vector<std::string> argv, std::vector<std::string> env, int requestFd, int replyFd,
+                int stdoutFd) {
+  posix_spawn_file_actions_t fa;
+  posix_spawnattr_t attr;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawnattr_init(&attr);
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+  posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_adddup2(&fa, stdoutFd >= 0 ? stdoutFd : 2, 1);
+  posix_spawn_file_actions_addinherit_np(&fa, 2);
+  if (requestFd >= 0) {
+    posix_spawn_file_actions_adddup2(&fa, requestFd, 3);
+    posix_spawn_file_actions_adddup2(&fa, replyFd, 4);
+  }
+  auto av = cArray(argv), ev = cArray(env);
+  pid_t pid = -1;
+  const int rc = posix_spawn(&pid, av[0], &fa, &attr, av.data(), ev.data());
+  posix_spawn_file_actions_destroy(&fa);
+  posix_spawnattr_destroy(&attr);
+  if (rc != 0)
+    throw HelperError("cannot start the TinyGPU helper (" + argv[0] + "): " + std::strerror(rc));
+  return pid;
+}
+
+// Little-endian u32 at `p`.
+std::uint32_t getU32(const std::uint8_t* p) {
+  std::uint32_t v;
+  std::memcpy(&v, p, 4);
+  return v;
+}
+
+} // namespace
+
+// See the header.
+std::optional<HelperConfig> loadHelperConfig() {
+  HelperConfig c;
+  nlohmann::json file;
+  const auto path = app::userConfigDir() / "tinygpu.json";
+  if (std::ifstream in(path); in) {
+    try {
+      in >> file;
+    } catch (const std::exception& e) {
+      throw HelperError("cannot read " + path.string() + ": " + e.what());
+    }
+  }
+  if (const char* py = std::getenv("EMFDTD_TINYGPU_PYTHON"); py && *py)
+    c.python = py;
+  else if (file.contains("python"))
+    c.python = file["python"].get<std::string>();
+  if (c.python.empty())
+    return std::nullopt;
+  if (const char* cache = std::getenv("EMFDTD_TINYGPU_CACHE"); cache && *cache)
+    c.cache = cache;
+  else if (file.contains("cache"))
+    c.cache = file["cache"].get<std::string>();
+  else if (const char* home = std::getenv("HOME"))
+    c.cache = std::filesystem::path(home) / "Library" / "Caches" / "emfdtd" / "tinygpu";
+  c.package = core::resourceDir("tinygpu", FDTD_TINYGPU_DIR);
+  return c;
+}
+
+// See the header.
+std::string probeDevices(const HelperConfig& config, double timeoutSeconds) {
+  int out[2];
+  if (pipe(out) != 0)
+    return "[]";
+  std::vector<std::string> argv{config.python, "-m",      "tinygpu_helper",
+                                "--probe",     "--cache", config.cache.string()};
+  int pid = -1;
+  try {
+    pid = spawnHelper(argv, helperEnvironment(config), -1, -1, out[1]);
+  } catch (const HelperError&) {
+    close(out[0]);
+    close(out[1]);
+    return "[]";
+  }
+  close(out[1]);
+  std::string text;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeoutSeconds);
+  char buf[4096];
+  for (;;) {
+    const auto left =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    if (left.count() <= 0) {
+      kill(pid, SIGKILL);
+      break;
+    }
+    pollfd p{out[0], POLLIN, 0};
+    if (poll(&p, 1, static_cast<int>(left.count())) <= 0)
+      continue;
+    const ssize_t n = read(out[0], buf, sizeof buf);
+    if (n <= 0)
+      break;
+    text.append(buf, static_cast<std::size_t>(n));
+  }
+  close(out[0]);
+  int status = 0;
+  waitpid(pid, &status, 0);
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    return "[]";
+  const auto start = text.rfind('\n', text.size() > 1 ? text.size() - 2 : 0); // the JSON is the last line
+  return start == std::string::npos ? text : text.substr(start + 1);
+}
+
+// See the header.
+std::vector<Card> listCards(const HelperConfig& config) {
+  std::vector<Card> cards;
+  nlohmann::json list;
+  try {
+    list = nlohmann::json::parse(probeDevices(config));
+  } catch (const std::exception&) {
+    return cards;
+  }
+  if (!list.is_array())
+    return cards;
+  // a string member, "" when missing or null (the probe leaves arch and size null before setup)
+  auto text = [](const nlohmann::json& j, const char* key) {
+    return j.is_object() && j.contains(key) && j[key].is_string() ? j[key].get<std::string>() : std::string();
+  };
+  for (const auto& c : list) {
+    const std::string vendor = text(c, "vendor"), device = text(c, "device");
+    if (vendor.size() != 4 || device.size() != 4)
+      continue;
+    Card card;
+    card.uuid = kCardUuidPrefix;
+    card.uuid += vendor;
+    card.uuid += device;
+    card.uuid += "0000";
+    card.name = text(c, "name").empty() ? "NVIDIA " + device + " (TinyGPU)" : text(c, "name");
+    card.arch = text(c, "arch");
+    card.vramBytes =
+        c.contains("vram_bytes") && c["vram_bytes"].is_number() ? c["vram_bytes"].get<double>() : 0.0;
+    cards.push_back(card);
+  }
+  return cards;
+}
+
+// See the header.
+bool isCardSelector(const std::string& selector) {
+  return selector.size() >= 4 && selector.starts_with(kCardUuidPrefix) &&
+         selector.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos;
+}
+
+// See the header.
+HelperProcess::HelperProcess(const HelperConfig& config, void (*onWait)(const std::string&))
+    : timeoutSeconds_(config.requestTimeoutSeconds) {
+  if (config.backend == "tinygpu") {
+    // One eGPU helper per process: a second would wait on the lock this process holds and never get it
+    // (flock locks belong to the open file, so the same process blocks itself). Found 2026-12-25, when a
+    // test held two engines at once and hung for hours.
+    if (gEgpuHelperInProcess.exchange(true))
+      throw HelperError("this process already has the eGPU open: one TinyGPU engine at a time per process");
+    ownsEgpuFlag_ = true;
+    const std::string lockPath = userTempDir() + "emfdtd_tinygpu.lock";
+    lockFd_ = open(lockPath.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    if (lockFd_ < 0) {
+      releaseLock();
+      throw HelperError("cannot open the TinyGPU lock " + lockPath + ": " + std::strerror(errno));
+    }
+    if (flock(lockFd_, LOCK_EX | LOCK_NB) != 0) {
+      char holder[256] = {};
+      const ssize_t n = pread(lockFd_, holder, sizeof holder - 1, 0);
+      if (onWait)
+        onWait(n > 0 ? std::string(holder, static_cast<std::size_t>(n)) : std::string("another run"));
+      if (flock(lockFd_, LOCK_EX) != 0) {
+        const std::string why = std::strerror(errno);
+        releaseLock();
+        throw HelperError("cannot take the TinyGPU lock: " + why);
+      }
+    }
+    const std::string me = "emfdtd pid " + std::to_string(getpid());
+    if (ftruncate(lockFd_, 0) == 0)
+      (void)pwrite(lockFd_, me.data(), me.size(), 0);
+  }
+  int req[2], rep[2];
+  if (pipe(req) != 0 || pipe(rep) != 0) {
+    const std::string why = std::strerror(errno);
+    releaseLock();
+    throw HelperError("cannot make the TinyGPU helper's pipes: " + why);
+  }
+  std::vector<std::string> argv{
+      config.python, "-m", "tinygpu_helper", "--serve",      "--fd-in", "3",
+      "--fd-out",    "4",  "--backend",      config.backend, "--cache", config.cache.string()};
+  try {
+    pid_ = spawnHelper(argv, helperEnvironment(config), req[0], rep[1], -1);
+  } catch (...) {
+    for (int fd : {req[0], req[1], rep[0], rep[1]})
+      close(fd);
+    releaseLock();
+    throw;
+  }
+  close(req[0]);
+  close(rep[1]);
+  toHelper_ = req[1];
+  fromHelper_ = rep[0];
+  fcntl(toHelper_, F_SETNOSIGPIPE, 1); // a dead helper is an error, not a SIGPIPE that kills emfdtd
+  // non-blocking, so writeAll can bound a write to a helper that stopped reading (a full pipe)
+  fcntl(toHelper_, F_SETFL, fcntl(toHelper_, F_GETFL) | O_NONBLOCK);
+  fcntl(toHelper_, F_SETFD, FD_CLOEXEC);
+  fcntl(fromHelper_, F_SETFD, FD_CLOEXEC);
+}
+
+// See the header.
+HelperProcess::~HelperProcess() {
+  if (pid_ > 0) {
+    try {
+      timeoutSeconds_ = 30;
+      call(protocol::kQuit);
+      // The helper exits after its reply, and tinygrad gives the card back (GSP unload) during that exit: a
+      // SIGTERM in the middle left the card unbootable ("Booter failed", mailbox ffffffff) until it was reset
+      // (2026-12-25, docs/tinygpu.md). So wait for the exit itself (its reply pipe closing) before abandon().
+      waitForExit(60);
+    } catch (const std::exception& e) { // a helper that cannot quit cleanly is killed below
+      std::fprintf(stderr, "TinyGPU: the helper did not quit cleanly (%s); stopping it\n", e.what());
+    }
+    abandon();
+  }
+  releaseLock();
+}
+
+// See the header.
+void HelperProcess::releaseLock() {
+  if (lockFd_ >= 0) {
+    flock(lockFd_, LOCK_UN);
+    close(lockFd_);
+    lockFd_ = -1;
+  }
+  if (ownsEgpuFlag_) {
+    gEgpuHelperInProcess = false;
+    ownsEgpuFlag_ = false;
+  }
+}
+
+// See the header.
+void HelperProcess::waitForExit(double seconds) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+  std::uint8_t sink[256];
+  for (;;) { // the helper holds the only write end of the reply pipe: end of file means it has exited
+    const auto left =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    if (left.count() <= 0)
+      throw HelperError("the TinyGPU helper did not exit within " +
+                        std::to_string(static_cast<int>(seconds)) + " s of QUIT");
+    pollfd p{fromHelper_, POLLIN, 0};
+    const int r = poll(&p, 1, static_cast<int>(left.count()));
+    if (r < 0 && errno != EINTR)
+      throw HelperError("poll on the TinyGPU helper failed: " + std::string(std::strerror(errno)));
+    if (r <= 0)
+      continue;
+    const ssize_t n = read(fromHelper_, sink, sizeof sink);
+    if (n == 0)
+      break;
+    if (n < 0 && errno != EINTR)
+      break;
+  }
+  int status = 0;
+  waitpid(pid_, &status, 0); // already exiting: returns at once
+  pid_ = -1;
+}
+
+// See the header.
+void HelperProcess::abandon() {
+  if (toHelper_ >= 0)
+    close(toHelper_);
+  if (fromHelper_ >= 0)
+    close(fromHelper_);
+  toHelper_ = fromHelper_ = -1;
+  if (pid_ > 0) {
+    int status = 0;
+    if (waitpid(pid_, &status, WNOHANG) == 0) {
+      kill(pid_, SIGTERM);
+      for (int i = 0; i < 50 && waitpid(pid_, &status, WNOHANG) == 0; ++i)
+        usleep(100'000);
+      if (waitpid(pid_, &status, WNOHANG) == 0) {
+        kill(pid_, SIGKILL);
+        waitpid(pid_, &status, 0);
+      }
+    }
+    pid_ = -1;
+  }
+}
+
+// See the header.
+void HelperProcess::writeAll(const std::uint8_t* data, std::size_t size) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeoutSeconds_);
+  while (size > 0) {
+    const ssize_t n = write(toHelper_, data, size);
+    if (n > 0) {
+      data += n;
+      size -= static_cast<std::size_t>(n);
+      continue;
+    }
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n < 0 && errno != EAGAIN)
+      throw HelperError("the TinyGPU helper stopped reading (" + std::string(std::strerror(errno)) + ")");
+    const auto left =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    if (left.count() <= 0)
+      throw HelperError("the TinyGPU helper did not take a request within " +
+                        std::to_string(static_cast<int>(timeoutSeconds_)) + " s (a hung eGPU or helper?)");
+    pollfd p{toHelper_, POLLOUT, 0};
+    (void)poll(&p, 1,
+               static_cast<int>(left.count())); // wakes when the pipe has room, the helper died, or late
+  }
+}
+
+// See the header.
+void HelperProcess::readExact(std::uint8_t* data, std::size_t size) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeoutSeconds_);
+  while (size > 0) {
+    const auto left =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    if (left.count() <= 0)
+      throw HelperError("the TinyGPU helper did not answer within " +
+                        std::to_string(static_cast<int>(timeoutSeconds_)) +
+                        " s (a hung eGPU or TinyGPU server?)");
+    pollfd p{fromHelper_, POLLIN, 0};
+    const int r = poll(&p, 1, static_cast<int>(left.count()));
+    if (r < 0 && errno == EINTR)
+      continue;
+    if (r <= 0)
+      continue;
+    const ssize_t n = read(fromHelper_, data, size);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0)
+      throw HelperError("the TinyGPU helper exited (see its messages above)");
+    data += n;
+    size -= static_cast<std::size_t>(n);
+  }
+}
+
+// See the header.
+std::vector<std::uint8_t> HelperProcess::call(std::uint32_t opcode,
+                                              std::span<const std::span<const std::uint8_t>> parts) {
+  if (pid_ <= 0)
+    throw HelperError("the TinyGPU helper is not running (it failed earlier)");
+  try {
+    std::size_t size = 4;
+    for (const auto& p : parts)
+      size += p.size();
+    if (size > 0xFFFFFFFFu)
+      throw HelperError("a TinyGPU request of more than 4 GB");
+    std::uint8_t header[8];
+    const auto len = static_cast<std::uint32_t>(size);
+    std::memcpy(header, &len, 4);
+    std::memcpy(header + 4, &opcode, 4);
+    writeAll(header, 8);
+    for (const auto& p : parts)
+      writeAll(p.data(), p.size());
+    std::uint8_t reply[8];
+    readExact(reply, 8);
+    const std::uint32_t rlen = getU32(reply), status = getU32(reply + 4);
+    std::vector<std::uint8_t> payload(rlen >= 4 ? rlen - 4 : 0);
+    readExact(payload.data(), payload.size());
+    if (status != protocol::kOk) {
+      const std::string message(payload.begin(), payload.end());
+      if (message.starts_with("device error")) { // the helper gives up after a device error
+        abandon();
+        throw HelperError("TinyGPU: " + message);
+      }
+      throw HelperError("TinyGPU helper: " + message);
+    }
+    return payload;
+  } catch (const HelperError& e) {
+    if (!std::string_view(e.what()).starts_with(
+            "TinyGPU helper: ")) // not a plain refusal: the helper is gone
+      abandon();
+    throw;
+  }
+}
+
+// See the header.
+std::vector<std::uint8_t> HelperProcess::call(std::uint32_t opcode, std::span<const std::uint8_t> part) {
+  const std::span<const std::uint8_t> one[1] = {part};
+  return call(opcode, part.empty() ? std::span<const std::span<const std::uint8_t>>{}
+                                   : std::span<const std::span<const std::uint8_t>>(one));
+}
+
+} // namespace fdtd_tg

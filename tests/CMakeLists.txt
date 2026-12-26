@@ -61,6 +61,24 @@ target_compile_definitions(tests_cpu PRIVATE FDTD_TEST_TMP="${CMAKE_BINARY_DIR}/
                            FDTD_FARM_STUB="${CMAKE_SOURCE_DIR}/tests/farm_stub/farm_ui_stub.sh")
 target_compile_definitions(tests_gpu PRIVATE FDTD_TEST_TMP="${CMAKE_BINARY_DIR}/test-tmp")
 
+# The TinyGPU back end (docs/tinygpu.md; Apple only). Label tinygpu_ref: its engine on the reference device (the
+# kernels' C++ build through the helper; needs a Python with numpy and a C++ compiler, no GPU), run by check.sh.
+# Label tinygpu: the same scenarios on an eGPU (EMFDTD_TINYGPU_BACKEND=tinygpu), run by hand like the gpu label.
+if(APPLE)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  set(FDTD_TINYGPU_TEST_PYTHON "${Python3_EXECUTABLE}" CACHE STRING
+      "Python with numpy that runs the TinyGPU helper's reference device in the tests (EMFDTD_TINYGPU_TEST_PYTHON overrides)")
+  add_executable(tests_tinygpu tinygpu/tinygpu_engine_test.cpp)
+  target_link_libraries(tests_tinygpu PRIVATE fdtd_tg sim appcore fdtd_options Catch2::Catch2WithMain)
+  target_compile_definitions(tests_tinygpu PRIVATE FDTD_TEST_TMP="${CMAKE_BINARY_DIR}/test-tmp"
+                             FDTD_TINYGPU_TEST_PYTHON="${FDTD_TINYGPU_TEST_PYTHON}"
+                             FDTD_TINYGPU_PACKAGE="${CMAKE_SOURCE_DIR}/src/fdtd_tg/py")
+  add_test(NAME tinygpu_ref COMMAND tests_tinygpu)
+  set_tests_properties(tinygpu_ref PROPERTIES LABELS tinygpu_ref ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=reference")
+  add_test(NAME tinygpu COMMAND tests_tinygpu)
+  set_tests_properties(tinygpu PROPERTIES LABELS tinygpu ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=tinygpu")
+endif()
+
 # ThreadSanitizer's canary: a deliberate race the sanitizer must report (tests/tsan_canary.cpp). Built in every
 # configuration (so the comment check sees it) but run only by the ThreadSanitizer job.
 add_executable(tsan_canary tsan_canary.cpp)
