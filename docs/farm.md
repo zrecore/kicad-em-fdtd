@@ -28,7 +28,7 @@ machines are workers).
   work today) and a Vulkan 1.2 GPU. A worker offers only Vulkan devices: an NVIDIA eGPU on a Mac that runs through the
   TinyGPU back end (docs/tinygpu.md) is listed by `emfdtd --list-devices` but ignored by the farm until farm support lands
   (planned: docs/PLAN.md "TinyGPU back end", phase 6). On macOS, a background (launchd) agent needs the Local Network
-  permission for its Python (System Settings > Privacy & Security > Local Network).
+  permission for its Python ("macOS: the Local Network permission" below).
 - No other packages: the farm uses only the Python standard library.
 
 Run the tool as `python3 plugin/tools/emfdtd_farm.py ...` (in a packaged build:
