@@ -4,6 +4,7 @@
 // Time convention: after n steps time() = n*dt is the time of E; H is at (n - 1/2)*dt. energy() mixes the
 // two, which gives a small bounded wobble but is exact enough to tell stable from unstable.
 #pragma once
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <span>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "core/bytes.hpp"
+#include "core/dispersion.hpp"
 #include "fdtd/grid.hpp"
 
 namespace fdtd {
@@ -53,7 +55,32 @@ struct Material {
   double epsR = 1.0;
   double sigma = 0.0; // S/m
   bool pec = false;   // perfect conductor: tangential E on any edge touching this cell is zero
+  // The wideband dielectric model's Debye weights, one per pole of the run (Solver::setPoles): eps(f) = epsR
+  // + sigma / (j w eps0) + sum_p deltaEps_p / (1 + j f / f_p). All zero (the default): a plain dielectric.
+  std::array<double, core::kMaxPoles> deltaEps{};
 };
+
+// A box of grid nodes: lo is its first node on each axis, size its node count per axis (0: empty).
+struct NodeBox {
+  std::array<std::size_t, 3> lo{}, size{};
+  // Nodes in the box.
+  std::size_t nodes() const { return size[0] * size[1] * size[2]; }
+  // True if node (i, j, k) is inside.
+  bool contains(std::size_t i, std::size_t j, std::size_t k) const {
+    return i - lo[0] < size[0] && j - lo[1] < size[1] && k - lo[2] < size[2]; // unsigned: below lo wraps
+  }
+  // The index of node (i, j, k) inside the box, x fastest; only for a node it contains.
+  std::size_t local(std::size_t i, std::size_t j, std::size_t k) const {
+    return (i - lo[0]) + size[0] * ((j - lo[1]) + size[1] * (k - lo[2]));
+  }
+  bool operator==(const NodeBox&) const = default;
+};
+
+// The smallest node box holding every E edge that touches a cell of a dispersive material (one with a
+// deltaEps above 0 that is not PEC): its cells [lo, hi] on each axis as nodes [lo, hi + 1]. Empty if there is
+// none.
+NodeBox dispersiveBox(const Grid& grid, std::span<const Material> table,
+                      std::span<const std::uint8_t> cellMaterial);
 
 enum class Kind { E, H };
 
@@ -67,7 +94,21 @@ public:
   // the first reader (ca(), cb(), step(), materialize()). Built after each call, a solver set up the usual
   // way (vacuum, materials, PEC edges) made them three times: 65 of the 67 s setup of an 89 M-cell run on the
   // PC (out/prof-20261213/NOTES.md).
+  // Throws std::invalid_argument if a material has a negative or non-finite deltaEps, or a weight beyond the
+  // run's pole count (setPoles).
   void setMaterials(std::vector<Material> table, std::vector<std::uint8_t> cellMaterial);
+  // The run's Debye pole frequencies (Hz, at most core::kMaxPoles), shared by every material (the wideband
+  // dielectric model; empty, the default: no poles, today's update everywhere). Marks the coefficients out of
+  // date like setMaterials. Throws std::invalid_argument past core::kMaxPoles values, on a non-positive or
+  // non-finite one, or when a material has a weight beyond the new count.
+  void setPoles(std::vector<double> poleHz);
+  // True when the run has poles and at least one cell of a material with pole weights: step() then runs the
+  // dispersive E update (the S-form auxiliary equation, docs/PLAN.md "Defaults and editable attributes");
+  // false: the E update every earlier build ran, unchanged.
+  bool dispersive() const { return dispersive_; }
+  const std::vector<double>& dispersionPoles() const { return poles_; }
+  // The node box holding every dispersive edge (empty when not dispersive); the pole state lives on it.
+  const NodeBox& dispersionBox() const { return box_; }
   void addSource(SoftSource s);
   void forcePecEdges(std::vector<PecEdge> edges); // survive setMaterials
   void addLumpedPort(LumpedPort p);               // port indices follow the order of addition
@@ -93,6 +134,7 @@ public:
     requireStorage();
     ensureFields();
     ensurePsi();
+    ensureDispersionState();
     if (!coefficientsReleased_)
       ensureCoefficients();
   }
@@ -104,6 +146,8 @@ public:
   double dt() const { return dt_; }
   double time() const { return time_; }
   const Grid& grid() const { return grid_; }
+  // Field energy (J) with vacuum permittivity weights; the energy stored in a dispersive run's polarization
+  // is left out (only tests use this, to tell stable from unstable).
   double energy() const;
   // Last step's port quantities: source voltage and current through the resistor (positive = out of the
   // source).
@@ -127,6 +171,21 @@ public:
     ensureCoefficients();
     return cb_[a];
   }
+  // On a dispersive edge ca is the dispersive update's ca' (it folds the b E part of the polarization) and
+  // the full update is E = ca' E + cb (curl H + sum_p c_p S_p): see dispersionD and dispersiveEdges. The
+  // dispersive edges of one component over dispersionBox() (x fastest): 1 where the edge has pole weight.
+  std::span<const std::uint8_t> dispersiveEdges(Axis a) const {
+    requireCoefficients();
+    ensureCoefficients();
+    return dispFlag_[a];
+  }
+  // d_p = b_p (2 - g_p) of every edge of one component over dispersionBox() (F/m; 0 off the dispersive
+  // edges), the S update's weight of the old E: S_p += d_p E - g_p S_p.
+  std::span<const T> dispersionD(Axis a, std::size_t pole) const {
+    requireCoefficients();
+    ensureCoefficients();
+    return dispD_[a][pole];
+  }
   std::span<const T> invCell(Axis a) const { return invCell_[a]; }
   std::span<const T> invDual(Axis a) const { return invDual_[a]; }
   // CPML state shared with the GPU backend: layer count (0 = off) and recursive-convolution coefficients.
@@ -136,9 +195,10 @@ public:
   std::span<const T> cpmlBE(Axis a) const { return bE_[a]; }
   std::span<const T> cpmlAE(Axis a) const { return aE_[a]; }
   const std::vector<LumpedPort>& ports() const { return ports_; }
-  // The run state a checkpoint needs: time, the six field arrays, the CPML psi arrays and the lumped-port
-  // states. Everything else is rebuilt from the same model and options. restoreState throws if the bytes were
-  // written by a solver of another size or shape (it checks node count, port count and CPML presence).
+  // The run state a checkpoint needs: time, the six field arrays, the CPML psi arrays, the pole state S of a
+  // dispersive run and the lumped-port states. Everything else is rebuilt from the same model and options.
+  // restoreState throws std::runtime_error if the bytes were written by another format version or a solver of
+  // another size or shape (node count, port count, CPML presence, pole count and dispersion box).
   void saveState(core::ByteWriter& w) const;
   void restoreState(core::ByteReader& r);
   // Transverse dual area dA and edge length dl of a port, for the GPU port kernel.
@@ -166,6 +226,14 @@ private:
   // yet. const because a read of a never-written field is a read of zeros: the arrays are mutable for this.
   void ensureFields() const;
   void ensurePsi() const; // the same for the CPML psi arrays
+  // The same for the pole state S of a dispersive run (3 components x N poles, box-sized); nothing otherwise.
+  void ensureDispersionState() const;
+  // Throws std::invalid_argument if a material of `table` has a negative or non-finite deltaEps, or a weight
+  // at or beyond `poleCount`.
+  static void checkPoleWeights(const std::vector<Material>& table, std::size_t poleCount);
+  // Recomputes the dispersion box and dispersive_ after setMaterials or setPoles (no cell scan without poles)
+  // and drops the pole state, which belongs to the old box.
+  void refreshDispersion();
   // Builds the update coefficients if a change since the last build left them out of date (const like
   // ensureFields: the coefficient arrays are mutable for this).
   void ensureCoefficients() const {
@@ -188,9 +256,29 @@ private:
   // coefficient.
   void setEdgeCoefficients(Axis a, std::size_t i, std::size_t j, std::size_t k) const;
   // The arithmetic of one edge (node index n) from its materials and, if `withPorts`, its lumped parts; the
-  // PEC override is the caller's. One function for both callers, so both round the same way.
+  // PEC override is the caller's. One function for both callers, so both round the same way. Dispersive =
+  // false (every run without poles) is the build every earlier version ran, expression for expression; with
+  // true an edge whose averaged pole weights are all 0 still takes those two lines, and an edge with weight
+  // takes the dispersive update's coefficients (dispersiveCoefficients).
+  template <bool Dispersive>
   void edgeCoefficients(Axis a, std::size_t i, std::size_t j, std::size_t k, std::size_t n,
                         bool withPorts) const;
+  // ca', cb and d_p of a dispersive edge from its averaged eps (F/m, ports included), sigma (S/m, ports
+  // included) and pole weights (the plan's section 3): b_p = eps0 deltaEps_p h_p / (1 + h_p), B = sum b_p,
+  // D = eps + B + sigma dt / 2, cb = dt / D, ca' = (eps - B - sigma dt / 2 + sum g_p b_p) / D, d_p = b_p (2 -
+  // g_p).
+  void dispersiveCoefficients(Axis a, std::size_t n, std::size_t local, double eps, double sigma,
+                              const std::array<double, core::kMaxPoles>& deltaEps) const;
+  // Marks edge (axis, node i, j, k) not dispersive (flag and d to 0) if it lies in the box: a PEC override or
+  // a rebuild of an edge that lost its weight.
+  void clearDispersiveEdge(Axis a, std::size_t i, std::size_t j, std::size_t k) const;
+  // The E update of every earlier build: three plane-parallel loops, E = ca E + cb curl H. step() runs it
+  // when the run is not dispersive.
+  void updateE();
+  // The same loops with the S-form pole terms on the dispersive edges (E = ca' E + cb (curl H + sum_p c_p
+  // S_p), then S_p += d_p E_old - g_p S_p); every other edge as in updateE. Each plane writes only its own E
+  // and S.
+  void updateEDispersive();
   // True if (axis, node) is a forced PEC edge (binary search in the sorted keys).
   bool forcedPec(std::uint64_t key) const;
   static std::uint64_t edgeKey(Axis a, std::size_t node) { return static_cast<std::uint64_t>(node) * 3 + a; }
@@ -223,6 +311,16 @@ private:
   // 1/cell size and 1/dual size per axis and node, computed once (the GPU kernels use the same tables).
   std::array<std::vector<T>, 3> invCell_, invDual_;
   std::vector<SoftSource> sources_;
+  // The wideband dielectric (setPoles): the poles, each pole's step constants (double) and, as T, g_p and
+  // c_p = g_p / dt; the box of dispersive edges; per component the edge flags and d_p over the box
+  // (coefficients, freed with them) and the pole state S_p over the box (allocated like psi).
+  std::vector<double> poles_;
+  std::vector<core::PoleStep> poleSteps_;
+  std::array<T, core::kMaxPoles> dispG_{}, dispC_{};
+  NodeBox box_;
+  bool dispersive_ = false;
+  mutable std::array<std::vector<std::uint8_t>, 3> dispFlag_;
+  mutable std::array<std::array<std::vector<T>, core::kMaxPoles>, 3> dispD_, dispS_;
 };
 
 } // namespace fdtd

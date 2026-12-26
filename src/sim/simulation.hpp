@@ -3,6 +3,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "board/voxelize.hpp"
@@ -72,6 +73,13 @@ fdtd::Solver<float> buildSolver(const board::Model& model, const RunOptions& opt
 // Backend factory: given the configured solver, make an engine (CPU or GPU).
 using EngineFactory = std::function<std::unique_ptr<Engine>(fdtd::Solver<float>&)>;
 std::unique_ptr<Engine> makeCpuEngine(fdtd::Solver<float>& solver);
+
+// Why a model cannot run on a backend, or "" if it can: a model with dielectric poles (dielectric_model =
+// wideband on a lossy board) runs only on the CPU reference so far. The text names the GPU, says its path is
+// not built yet and how to run on the CPU (--cpu). The command line refuses with it before a run, the window
+// shows it as the reason the run cannot start, and runOnePort throws it for an engine without
+// Engine::runsDispersion.
+std::string_view engineRefusal(const board::Model& model, bool cpuEngine);
 
 struct RunResult {
   fdtd::SParam1 s;

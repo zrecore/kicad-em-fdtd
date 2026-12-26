@@ -316,6 +316,14 @@ std::string hashRun(const board::Model& m, const sim::RunOptions& o) {
     h.value(mat.sigma);
     h.value(mat.pec);
   }
+  if (!m.poleHz
+           .empty()) { // the wideband dielectric; a constant run's hash is the one every earlier build made
+    for (const double f : m.poleHz)
+      h.value(f);
+    for (const fdtd::Material& mat : m.materials)
+      for (const double d : mat.deltaEps)
+        h.value(d);
+  }
   h.value<std::uint64_t>(m.cellMaterial.size());
   h.add(m.cellMaterial.data(), m.cellMaterial.size());
   for (const fdtd::PecEdge& e : m.pecEdges) {

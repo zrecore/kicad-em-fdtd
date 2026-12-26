@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string>
+#include <type_traits>
 
 #include "core/parallel.hpp"
 #include "core/units.hpp"
@@ -51,6 +53,42 @@ template <class F> void forPlanes(std::size_t k0, std::size_t k1, F&& fn) {
 
 } // namespace
 
+NodeBox dispersiveBox(const Grid& grid, std::span<const Material> table,
+                      std::span<const std::uint8_t> cellMaterial) {
+  std::vector<bool> dispersive(table.size(), false);
+  bool any = false;
+  for (std::size_t id = 0; id < table.size(); ++id) {
+    const Material& m = table[id];
+    dispersive[id] = !m.pec && std::ranges::any_of(m.deltaEps, [](double d) { return d > 0; });
+    any = any || dispersive[id];
+  }
+  NodeBox box;
+  if (!any)
+    return box;
+  std::array<std::size_t, 3> lo{grid.cells(X), grid.cells(Y), grid.cells(Z)}, hi{0, 0, 0};
+  bool found = false;
+  for (std::size_t k = 0; k < grid.cells(Z); ++k)
+    for (std::size_t j = 0; j < grid.cells(Y); ++j)
+      for (std::size_t i = 0; i < grid.cells(X); ++i) {
+        const std::uint8_t id = cellMaterial[grid.cellIndex(i, j, k)];
+        if (id >= dispersive.size() || !dispersive[id])
+          continue;
+        const std::array<std::size_t, 3> c{i, j, k};
+        for (int a = 0; a < 3; ++a) {
+          lo[a] = std::min(lo[a], c[a]);
+          hi[a] = std::max(hi[a], c[a]);
+        }
+        found = true;
+      }
+  if (!found)
+    return box;
+  for (int a = 0; a < 3; ++a) { // cells [lo, hi] touch the edges of nodes [lo, hi + 1]
+    box.lo[a] = lo[a];
+    box.size[a] = hi[a] - lo[a] + 2;
+  }
+  return box;
+}
+
 template <class T>
 Solver<T>::Solver(const Grid& grid, double courant, double dtOverride)
     : grid_(grid), dt_(dtOverride > 0 ? dtOverride : courant * maxStableDt(grid)) {
@@ -74,9 +112,52 @@ void Solver<T>::setMaterials(std::vector<Material> table, std::vector<std::uint8
   for (auto id : cellMaterial)
     if (id >= table.size())
       throw std::invalid_argument("material id out of range");
+  checkPoleWeights(table, poles_.size());
   table_ = std::move(table);
   cellMaterial_ = std::move(cellMaterial);
   coefficientsStale_ = true;
+  refreshDispersion();
+}
+
+template <class T>
+void Solver<T>::checkPoleWeights(const std::vector<Material>& table, std::size_t poleCount) {
+  for (const Material& m : table)
+    for (std::size_t p = 0; p < m.deltaEps.size(); ++p) {
+      if (!std::isfinite(m.deltaEps[p]) || m.deltaEps[p] < 0)
+        throw std::invalid_argument("a material's pole weight is negative or not finite");
+      if (m.deltaEps[p] != 0 && p >= poleCount)
+        throw std::invalid_argument("a material has a pole weight beyond the run's " +
+                                    std::to_string(poleCount) + " pole(s)");
+    }
+}
+
+template <class T> void Solver<T>::setPoles(std::vector<double> poleHz) {
+  requireCoefficients();
+  if (poleHz.size() > core::kMaxPoles)
+    throw std::invalid_argument("at most " + std::to_string(core::kMaxPoles) + " dielectric poles");
+  for (const double f : poleHz)
+    if (!(f > 0) || !std::isfinite(f))
+      throw std::invalid_argument("a dielectric pole frequency must be positive and finite");
+  checkPoleWeights(table_, poleHz.size());
+  poles_ = std::move(poleHz);
+  poleSteps_.clear();
+  dispG_.fill(T(0));
+  dispC_.fill(T(0));
+  for (std::size_t p = 0; p < poles_.size(); ++p) { // computed in double, then cast (the plan, section 3)
+    poleSteps_.push_back(core::poleStep(poles_[p], dt_));
+    dispG_[p] = static_cast<T>(poleSteps_[p].g);
+    dispC_[p] = static_cast<T>(poleSteps_[p].g / dt_);
+  }
+  coefficientsStale_ = true;
+  refreshDispersion();
+}
+
+template <class T> void Solver<T>::refreshDispersion() {
+  box_ = poles_.empty() ? NodeBox{} : dispersiveBox(grid_, table_, cellMaterial_);
+  dispersive_ = box_.nodes() > 0;
+  for (auto& component : dispS_)
+    for (auto& v : component)
+      std::vector<T>().swap(v);
 }
 
 template <class T> void Solver<T>::forcePecEdges(std::vector<PecEdge> edges) {
@@ -124,19 +205,39 @@ template <class T> void Solver<T>::addLumpedPort(LumpedPort p) {
 }
 
 template <class T> void Solver<T>::buildCoefficients() const {
+  // one branch per build: a run without poles builds exactly as every earlier version did
   for (Axis a : {X, Y, Z}) {
     ca_[a].assign(grid_.nodeCount(), T(0));
     cb_[a].assign(grid_.nodeCount(), T(0));
-    for (std::size_t k = 0; k < grid_.nodes(Z); ++k)
-      for (std::size_t j = 0; j < grid_.nodes(Y); ++j)
-        for (std::size_t i = 0; i < grid_.nodes(X); ++i)
-          edgeCoefficients(a, i, j, k, grid_.nodeIndex(i, j, k), false);
+    if (dispersive_) {
+      dispFlag_[a].assign(box_.nodes(), 0);
+      for (std::size_t p = 0; p < core::kMaxPoles; ++p)
+        dispD_[a][p].assign(p < poles_.size() ? box_.nodes() : 0, T(0));
+    } else {
+      std::vector<std::uint8_t>().swap(dispFlag_[a]);
+      for (auto& v : dispD_[a])
+        std::vector<T>().swap(v);
+    }
+    const auto edges = [&](auto dispersive) {
+      for (std::size_t k = 0; k < grid_.nodes(Z); ++k)
+        for (std::size_t j = 0; j < grid_.nodes(Y); ++j)
+          for (std::size_t i = 0; i < grid_.nodes(X); ++i)
+            edgeCoefficients<decltype(dispersive)::value>(a, i, j, k, grid_.nodeIndex(i, j, k), false);
+    };
+    if (dispersive_)
+      edges(std::true_type{});
+    else
+      edges(std::false_type{});
   }
   for (const LumpedPort& p : ports_) // a port's edge again, with every part on it (and the PEC override)
     setEdgeCoefficients(p.component, p.i, p.j, p.k);
   for (const PecEdge& e : pecEdges_) {
     ca_[e.axis][e.node] = T(0);
     cb_[e.axis][e.node] = T(0);
+    if (dispersive_) { // the node index back to (i, j, k): x fastest (grid.hpp)
+      const std::size_t nx = grid_.nodes(X), ny = grid_.nodes(Y);
+      clearDispersiveEdge(e.axis, e.node % nx, (e.node / nx) % ny, e.node / (nx * ny));
+    }
   }
 }
 
@@ -146,12 +247,47 @@ void Solver<T>::setEdgeCoefficients(Axis a, std::size_t i, std::size_t j, std::s
   if (forcedPec(edgeKey(a, n))) {
     ca_[a][n] = T(0);
     cb_[a][n] = T(0);
+    if (dispersive_)
+      clearDispersiveEdge(a, i, j, k);
     return;
   }
-  edgeCoefficients(a, i, j, k, n, true);
+  if (dispersive_)
+    edgeCoefficients<true>(a, i, j, k, n, true);
+  else
+    edgeCoefficients<false>(a, i, j, k, n, true);
 }
 
 template <class T>
+void Solver<T>::clearDispersiveEdge(Axis a, std::size_t i, std::size_t j, std::size_t k) const {
+  if (!box_.contains(i, j, k))
+    return;
+  const std::size_t l = box_.local(i, j, k);
+  dispFlag_[a][l] = 0;
+  for (std::size_t p = 0; p < poles_.size(); ++p)
+    dispD_[a][p][l] = T(0);
+}
+
+template <class T>
+void Solver<T>::dispersiveCoefficients(Axis a, std::size_t n, std::size_t local, double eps, double sigma,
+                                       const std::array<double, core::kMaxPoles>& deltaEps) const {
+  std::array<double, core::kMaxPoles> b{};
+  double sumB = 0, sumGB = 0;
+  for (std::size_t p = 0; p < poles_.size(); ++p) {
+    b[p] = poleSteps_[p].bPerDeltaEps * deltaEps[p];
+    sumB += b[p];
+    sumGB += poleSteps_[p].g * b[p];
+  }
+  const double half = sigma * dt_ / 2;
+  const double d = eps + sumB + half;
+  ca_[a][n] = static_cast<T>((eps - sumB - half + sumGB) / d);
+  cb_[a][n] = static_cast<T>(dt_ / d);
+  dispFlag_[a][local] = 1;
+  for (std::size_t p = 0; p < poles_.size(); ++p)
+    dispD_[a][p][local] = static_cast<T>(b[p] * (2 - poleSteps_[p].g));
+}
+
+template <class T>
+template <bool Dispersive>
 void Solver<T>::edgeCoefficients(Axis a, std::size_t i, std::size_t j, std::size_t k, std::size_t n,
                                  bool withPorts) const {
   ca_[a][n] = T(0);
@@ -159,13 +295,19 @@ void Solver<T>::edgeCoefficients(Axis a, std::size_t i, std::size_t j, std::size
   double eps = 0, sigma = 0;
   int count = 0;
   bool pec = false;
+  [[maybe_unused]] std::array<double, core::kMaxPoles> deltaEps{};
   forEdgeCells(grid_, a, i, j, k, [&](std::size_t cell) {
     const Material& m = table_[cellMaterial_[cell]];
     eps += m.epsR;
     sigma += m.sigma;
     pec = pec || m.pec;
     ++count;
+    if constexpr (Dispersive)
+      for (std::size_t p = 0; p < core::kMaxPoles; ++p)
+        deltaEps[p] += m.deltaEps[p];
   });
+  if constexpr (Dispersive)
+    clearDispersiveEdge(a, i, j, k);
   if (count == 0 || pec)
     return;
   eps = eps / count * kEps0;
@@ -182,6 +324,17 @@ void Solver<T>::edgeCoefficients(Axis a, std::size_t i, std::size_t j, std::size
         if (p.inductance > 0)
           sigma += dt_ * dl / (2 * p.inductance * portArea(p));
       }
+  if constexpr (Dispersive) { // an edge with pole weight: the dispersive coefficients; any other: as always
+    bool weighted = false;
+    for (std::size_t p = 0; p < poles_.size(); ++p) {
+      deltaEps[p] /= count;
+      weighted = weighted || deltaEps[p] > 0;
+    }
+    if (weighted && box_.contains(i, j, k)) {
+      dispersiveCoefficients(a, n, box_.local(i, j, k), eps, sigma, deltaEps);
+      return;
+    }
+  }
   const double loss = sigma * dt_ / (2 * eps);
   ca_[a][n] = static_cast<T>((1 - loss) / (1 + loss));
   cb_[a][n] = static_cast<T>(dt_ / eps / (1 + loss));
@@ -252,10 +405,23 @@ template <class T> void Solver<T>::ensurePsi() const {
     p.assign(grid_.nodeCount(), T(0));
 }
 
+template <class T> void Solver<T>::ensureDispersionState() const {
+  if (!dispersive_ || !dispS_[0][0].empty())
+    return;
+  for (auto& component : dispS_)
+    for (std::size_t p = 0; p < poles_.size(); ++p)
+      component[p].assign(box_.nodes(), T(0));
+}
+
 template <class T> void Solver<T>::releaseCoefficients() {
   for (auto* group : {&ca_, &cb_})
     for (auto& v : *group)
       std::vector<T>().swap(v);
+  for (int a = 0; a < 3; ++a) {
+    std::vector<std::uint8_t>().swap(dispFlag_[a]);
+    for (auto& v : dispD_[a])
+      std::vector<T>().swap(v);
+  }
   std::vector<std::uint8_t>().swap(cellMaterial_);
   std::vector<PecEdge>().swap(pecEdges_);
   std::vector<std::uint64_t>().swap(pecKeys_);
@@ -269,6 +435,12 @@ template <class T> void Solver<T>::releaseHostState() {
       std::vector<T>().swap(v);
   for (auto& v : psi_)
     std::vector<T>().swap(v);
+  for (int a = 0; a < 3; ++a) {
+    std::vector<std::uint8_t>().swap(dispFlag_[a]);
+    for (auto* group : {&dispD_[a], &dispS_[a]})
+      for (auto& v : *group)
+        std::vector<T>().swap(v);
+  }
   std::vector<std::uint8_t>().swap(cellMaterial_);
   std::vector<PecEdge>().swap(pecEdges_);
   std::vector<std::uint64_t>().swap(pecKeys_);
@@ -286,6 +458,14 @@ template <class T> std::size_t Solver<T>::hostBytes() const {
       add(v);
   for (const auto& v : psi_)
     add(v);
+  for (int a = 0; a < 3; ++a) {
+    add(dispFlag_[a]);
+    for (const auto* group : {&dispD_[a], &dispS_[a]})
+      for (const auto& v : *group)
+        add(v);
+  }
+  add(poles_);
+  add(poleSteps_);
   add(cellMaterial_);
   add(pecEdges_);
   add(portEOld_);
@@ -298,6 +478,7 @@ template <class T> void Solver<T>::step() {
   ensureCoefficients();
   ensureFields();
   ensurePsi();
+  ensureDispersionState();
   const Grid& g = grid_;
   const std::size_t nx = g.cells(X), ny = g.cells(Y), nz = g.cells(Z);
   const T mu = static_cast<T>(dt_ / kMu0);
@@ -337,6 +518,46 @@ template <class T> void Solver<T>::step() {
   for (std::size_t p = 0; p < ports_.size(); ++p)
     portEOld_[p] = e_[ports_[p].component][portNode(ports_[p])];
 
+  // one branch per step: a run without poles updates E exactly as every earlier build did
+  if (dispersive_)
+    updateEDispersive();
+  else
+    updateE();
+
+  if (cpml_)
+    applyCpmlE();
+
+  const double tNew = time_ + dt_;
+  for (std::size_t p = 0; p < ports_.size(); ++p) {
+    // Lumped port: the source half of the edge current; the resistor half sits in ca/cb (buildCoefficients).
+    const LumpedPort& port = ports_[p];
+    const std::size_t n = g.nodeIndex(port.i, port.j, port.k);
+    const double vs = port.voltage(time_ + 0.5 * dt_);
+    const double dl =
+        g.cellSize(port.component, std::array<std::size_t, 3>{port.i, port.j, port.k}[port.component]);
+    T& e = e_[port.component][n];
+    e += cb_[port.component][n] * static_cast<T>(vs / (port.resistance * portArea(port)));
+    if (port.inductance > 0) { // the inductor current drawn from the edge, then advanced with the new E
+      e -= cb_[port.component][n] * static_cast<T>(portState_[p].inductorCurrent / portArea(port));
+      portState_[p].inductorCurrent +=
+          dt_ * dl / (2 * port.inductance) * (static_cast<double>(portEOld_[p]) + static_cast<double>(e));
+    }
+    portState_[p].vs = vs;
+    // E now holds the new value; the old one is recovered from the update, so average the two.
+    portState_[p].current = (vs - dl * 0.5 * (double(e) + double(portEOld_[p]))) / port.resistance;
+  }
+  for (const SoftSource& s : sources_) {
+    const std::size_t n = g.nodeIndex(s.i, s.j, s.k);
+    e_[s.component][n] += static_cast<T>(s.waveform(tNew));
+  }
+  time_ = tNew;
+}
+
+template <class T> void Solver<T>::updateE() {
+  const Grid& g = grid_;
+  const std::size_t nx = g.cells(X), ny = g.cells(Y), nz = g.cells(Z);
+  auto& [ex, ey, ez] = e_;
+  auto& [hx, hy, hz] = h_;
   // E on interior samples only: samples on a wall stay zero (PEC), as do samples inside a conductor (ca = cb
   // = 0).
   forPlanes(1, nz, [&](std::size_t k) {
@@ -366,34 +587,101 @@ template <class T> void Solver<T>::step() {
                                                  (hx[n] - hx[g.nodeIndex(i, j - 1, k)]) * dy);
       }
   });
+}
 
-  if (cpml_)
-    applyCpmlE();
-
-  const double tNew = time_ + dt_;
-  for (std::size_t p = 0; p < ports_.size(); ++p) {
-    // Lumped port: the source half of the edge current; the resistor half sits in ca/cb (buildCoefficients).
-    const LumpedPort& port = ports_[p];
-    const std::size_t n = g.nodeIndex(port.i, port.j, port.k);
-    const double vs = port.voltage(time_ + 0.5 * dt_);
-    const double dl =
-        g.cellSize(port.component, std::array<std::size_t, 3>{port.i, port.j, port.k}[port.component]);
-    T& e = e_[port.component][n];
-    e += cb_[port.component][n] * static_cast<T>(vs / (port.resistance * portArea(port)));
-    if (port.inductance > 0) { // the inductor current drawn from the edge, then advanced with the new E
-      e -= cb_[port.component][n] * static_cast<T>(portState_[p].inductorCurrent / portArea(port));
-      portState_[p].inductorCurrent +=
-          dt_ * dl / (2 * port.inductance) * (static_cast<double>(portEOld_[p]) + static_cast<double>(e));
+template <class T> void Solver<T>::updateEDispersive() {
+  const Grid& g = grid_;
+  const std::size_t nx = g.cells(X), ny = g.cells(Y), nz = g.cells(Z), np = poles_.size();
+  const auto& [hx, hy, hz] = h_;
+  // One edge from its curl of H: S^{n+1} needs only E^n and S^n, both in hand here, so whatever is added to E
+  // after this (CPML, ports, sources) lands in P^{n+1} = S^{n+1} + b E^{n+1} by itself (the plan, section 3).
+  // an edge inside the box: the pole terms if it is dispersive, else the plain update
+  const auto inBox = [&](Axis a, std::size_t i, std::size_t j, std::size_t k, std::size_t n, T curl) {
+    T& e = e_[a][n];
+    const std::size_t l = box_.local(i, j, k);
+    if (!dispFlag_[a][l]) {
+      e = ca_[a][n] * e + cb_[a][n] * curl;
+      return;
     }
-    portState_[p].vs = vs;
-    // E now holds the new value; the old one is recovered from the update, so average the two.
-    portState_[p].current = (vs - dl * 0.5 * (double(e) + double(portEOld_[p]))) / port.resistance;
-  }
-  for (const SoftSource& s : sources_) {
-    const std::size_t n = g.nodeIndex(s.i, s.j, s.k);
-    e_[s.component][n] += static_cast<T>(s.waveform(tNew));
-  }
-  time_ = tNew;
+    const T eOld = e;
+    T sum = 0;
+    for (std::size_t p = 0; p < np; ++p)
+      sum += dispC_[p] * dispS_[a][p][l];
+    e = ca_[a][n] * eOld + cb_[a][n] * (curl + sum);
+    for (std::size_t p = 0; p < np; ++p)
+      dispS_[a][p][l] = core::advancePole(dispS_[a][p][l], eOld, dispD_[a][p][l], dispG_[p]);
+  };
+  // The part [b0, b1) of a row's i range [from, to) that lies in the box (empty: b0 = b1 = to). Only that
+  // part takes the branch per edge, so the rest of the row stays the plain loop the compiler vectorizes.
+  // Measured 2026-12-25 on the patch sample (box 2 to 3 % of the grid, 6 threads, 3008 steps, medians of 3):
+  // with the branch on every edge 1.1 to 1.3 times slower than the constant model (a busy machine), with it
+  // only here 1.6 to 3.4 % slower.
+  const auto span = [&](std::size_t j, std::size_t k, std::size_t from,
+                        std::size_t to) -> std::pair<std::size_t, std::size_t> {
+    if (j - box_.lo[1] >= box_.size[1] || k - box_.lo[2] >= box_.size[2]) // unsigned: below lo wraps
+      return {to, to};
+    return {std::clamp(box_.lo[0], from, to), std::clamp(box_.lo[0] + box_.size[0], from, to)};
+  };
+  // the same edges and curls as updateE
+  forPlanes(1, nz, [&](std::size_t k) {
+    for (std::size_t j = 1; j < ny; ++j) { // Ex
+      const T dy = invDual_[Y][j], dz = invDual_[Z][k];
+      const auto curl = [&](std::size_t i, std::size_t n) {
+        return (hz[n] - hz[g.nodeIndex(i, j - 1, k)]) * dy - (hy[n] - hy[g.nodeIndex(i, j, k - 1)]) * dz;
+      };
+      const auto plain = [&](std::size_t from, std::size_t to) {
+        for (std::size_t i = from; i < to; ++i) {
+          const std::size_t n = g.nodeIndex(i, j, k);
+          e_[X][n] = ca_[X][n] * e_[X][n] + cb_[X][n] * curl(i, n);
+        }
+      };
+      const auto [b0, b1] = span(j, k, 0, nx);
+      plain(0, b0);
+      for (std::size_t i = b0; i < b1; ++i)
+        inBox(X, i, j, k, g.nodeIndex(i, j, k), curl(i, g.nodeIndex(i, j, k)));
+      plain(b1, nx);
+    }
+  });
+  forPlanes(1, nz, [&](std::size_t k) {
+    for (std::size_t j = 0; j < ny; ++j) { // Ey
+      const T dz = invDual_[Z][k];
+      const auto curl = [&](std::size_t i, std::size_t n) {
+        return (hx[n] - hx[g.nodeIndex(i, j, k - 1)]) * dz -
+               (hz[n] - hz[g.nodeIndex(i - 1, j, k)]) * invDual_[X][i];
+      };
+      const auto plain = [&](std::size_t from, std::size_t to) {
+        for (std::size_t i = from; i < to; ++i) {
+          const std::size_t n = g.nodeIndex(i, j, k);
+          e_[Y][n] = ca_[Y][n] * e_[Y][n] + cb_[Y][n] * curl(i, n);
+        }
+      };
+      const auto [b0, b1] = span(j, k, 1, nx);
+      plain(1, b0);
+      for (std::size_t i = b0; i < b1; ++i)
+        inBox(Y, i, j, k, g.nodeIndex(i, j, k), curl(i, g.nodeIndex(i, j, k)));
+      plain(b1, nx);
+    }
+  });
+  forPlanes(0, nz, [&](std::size_t k) {
+    for (std::size_t j = 1; j < ny; ++j) { // Ez
+      const T dy = invDual_[Y][j];
+      const auto curl = [&](std::size_t i, std::size_t n) {
+        return (hy[n] - hy[g.nodeIndex(i - 1, j, k)]) * invDual_[X][i] -
+               (hx[n] - hx[g.nodeIndex(i, j - 1, k)]) * dy;
+      };
+      const auto plain = [&](std::size_t from, std::size_t to) {
+        for (std::size_t i = from; i < to; ++i) {
+          const std::size_t n = g.nodeIndex(i, j, k);
+          e_[Z][n] = ca_[Z][n] * e_[Z][n] + cb_[Z][n] * curl(i, n);
+        }
+      };
+      const auto [b0, b1] = span(j, k, 1, nx);
+      plain(1, b0);
+      for (std::size_t i = b0; i < b1; ++i)
+        inBox(Z, i, j, k, g.nodeIndex(i, j, k), curl(i, g.nodeIndex(i, j, k)));
+      plain(b1, nx);
+    }
+  });
 }
 
 // One recursive-convolution term: psi = b*psi + a*d (kappa = 1, so the corrected derivative is d + psi).
@@ -535,19 +823,36 @@ template <class T> std::span<const T> Solver<T>::field(Kind kind, Axis component
 
 namespace {
 constexpr std::uint32_t kStateTag = 0x56'4C'4F'53; // "SOLV"
-constexpr std::uint32_t kStateVersion = 1;
+// 2 (2026-12-25): the pole count, the dispersion box and the pole state S of the wideband dielectric model
+constexpr std::uint32_t kStateVersion = 2;
+
+// "N poles, box of M nodes at (i, j, k)" or "no poles", for the dispersion mismatch message.
+std::string describeDispersion(std::uint64_t poles, const NodeBox& box) {
+  if (poles == 0)
+    return "no dielectric poles";
+  return std::to_string(poles) + " dielectric pole(s) on a box of " + std::to_string(box.nodes()) +
+         " nodes at (" + std::to_string(box.lo[0]) + ", " + std::to_string(box.lo[1]) + ", " +
+         std::to_string(box.lo[2]) + ")";
+}
 } // namespace
 
 template <class T> void Solver<T>::saveState(core::ByteWriter& w) const {
   requireStorage();
   ensureFields(); // zeros if never stepped: the format always holds them full size
   ensurePsi();
+  ensureDispersionState();
   w.put(kStateTag);
   w.put(kStateVersion);
   w.put<std::uint32_t>(sizeof(T));
   w.put<std::uint64_t>(grid_.nodeCount());
   w.put<std::uint64_t>(ports_.size());
   w.put<std::uint64_t>(cpml_ ? cpmlCells_ : 0);
+  const std::uint64_t poles = dispersive_ ? poles_.size() : 0;
+  w.put(poles);
+  for (const std::size_t v : box_.lo)
+    w.put<std::uint64_t>(v);
+  for (const std::size_t v : box_.size)
+    w.put<std::uint64_t>(v);
   w.put(time_);
   for (const auto& a : e_)
     w.putArray(a);
@@ -555,6 +860,9 @@ template <class T> void Solver<T>::saveState(core::ByteWriter& w) const {
     w.putArray(a);
   for (const auto& a : psi_)
     w.putArray(a);
+  for (const auto& component : dispS_)
+    for (std::size_t p = 0; p < poles; ++p)
+      w.putArray(component[p]);
   for (const PortState& p : portState_) {
     w.put(p.vs);
     w.put(p.current);
@@ -566,8 +874,13 @@ template <class T> void Solver<T>::restoreState(core::ByteReader& r) {
   requireStorage();
   ensureFields(); // the checkpoint holds them full size
   ensurePsi();
-  if (r.get<std::uint32_t>() != kStateTag || r.get<std::uint32_t>() != kStateVersion)
+  ensureDispersionState();
+  if (r.get<std::uint32_t>() != kStateTag)
     throw std::runtime_error("the checkpoint's solver state has another format");
+  if (const auto version = r.get<std::uint32_t>(); version != kStateVersion)
+    throw std::runtime_error("the checkpoint's solver state has format version " + std::to_string(version) +
+                             " and this build reads version " + std::to_string(kStateVersion) +
+                             " (a checkpoint is resumed only by the build that wrote it)");
   if (r.get<std::uint32_t>() != sizeof(T))
     throw std::runtime_error("the checkpoint was written with another field precision");
   if (r.get<std::uint64_t>() != grid_.nodeCount())
@@ -576,6 +889,17 @@ template <class T> void Solver<T>::restoreState(core::ByteReader& r) {
     throw std::runtime_error("the checkpoint was written for another number of ports");
   if (r.get<std::uint64_t>() != (cpml_ ? cpmlCells_ : 0))
     throw std::runtime_error("the checkpoint was written with another number of CPML layers");
+  const auto poles = r.get<std::uint64_t>();
+  NodeBox box;
+  for (std::size_t& v : box.lo)
+    v = static_cast<std::size_t>(r.get<std::uint64_t>());
+  for (std::size_t& v : box.size)
+    v = static_cast<std::size_t>(r.get<std::uint64_t>());
+  const std::uint64_t ours = dispersive_ ? poles_.size() : 0;
+  if (poles != ours || box != box_)
+    throw std::runtime_error("the checkpoint was written with another dielectric model (" +
+                             describeDispersion(poles, box) + ") than this run (" +
+                             describeDispersion(ours, box_) + ")");
   time_ = r.get<double>();
   for (auto& a : e_)
     r.getArray(a, a.size());
@@ -583,6 +907,9 @@ template <class T> void Solver<T>::restoreState(core::ByteReader& r) {
     r.getArray(a, a.size());
   for (auto& a : psi_)
     r.getArray(a, a.size());
+  for (auto& component : dispS_)
+    for (std::size_t p = 0; p < poles; ++p)
+      r.getArray(component[p], component[p].size());
   for (PortState& p : portState_) {
     p.vs = r.get<double>();
     p.current = r.get<double>();

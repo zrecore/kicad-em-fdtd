@@ -5,6 +5,23 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (a wideband dielectric model, opt-in, CPU only, 2026-12-25)
+- The setting `dielectric_model` (group PCB): `constant` (the default, unchanged: each layer's loss tangent is one
+  conductivity at the band centre, exact only there) or `wideband`, a causal Djordjevic-Sarkar permittivity
+  through each layer's permittivity and loss tangent at the band centre. The solver runs it as 1 to 4 Debye poles
+  shared by the whole run, fitted over the sweep, plus a small conductivity, through an auxiliary-equation update
+  on the edges where the board is. The loss tangent then stays within a few percent of flat over the sweep, where
+  the constant model's is f0/f times too large or small (5.5 times at the bottom of a 0.5-5 GHz run); the
+  permittivity falls by about 1.5 x er x tan d per decade, as causality requires. At the band centre both models
+  are the same.
+- The CPU solver only for now: a wideband run on a GPU is refused with a message saying to run it with `--cpu`.
+  The run notes list the poles, the fit's worst error over the sweep and the memory the dispersive region adds;
+  a sweep of about three decades gets a WARNING (the fit is then more than 5 % off). The corner frequencies of the
+  Djordjevic-Sarkar curve (1 kHz, 1 THz, assumed) are in `data/fab_profiles.json`.
+- With `constant` every result is bit-identical to the build before (`scripts/bit_identical.sh`). The CPU
+  checkpoint format is now version 2 (it carries the pole state); a checkpoint of version 1 is refused with both
+  version numbers.
+
 ### Added (troubleshooting tools, 2026-12-25)
 - `scripts/mesh_sensitivity.py`: which mesh features move with a run's resonance, over many meshes of one board.
   `manifest DIR...` lists run folders grouped by recipe; `map MANIFEST.csv SNAPSHOT.json OUT_DIR --band F0 F1`

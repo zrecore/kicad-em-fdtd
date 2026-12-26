@@ -44,6 +44,7 @@
 #include "app/results.hpp"
 #include "app/settings.hpp"
 #include "app/sweep.hpp"
+#include "board/dielectric.hpp"
 #include "board/geometry_override.hpp"
 #include "board/netwalk.hpp"
 #include "board/parts.hpp"
@@ -1158,6 +1159,11 @@ int main(int argc, char** argv) {
       }
     }
     auto est = app::estimate(prepared, gpu, ctx ? static_cast<double>(ctx->deviceLocalBytes()) : 0.0);
+    // a model the chosen backend cannot run (wideband dielectric on a GPU): a dry run shows it, a run is
+    // refused below; judged on the backend actually chosen, so auto that lands on a GPU counts
+    const std::string backendRefusal(sim::engineRefusal(prepared.model, !gpu));
+    if (!backendRefusal.empty())
+      prepared.model.notes.push_back("WARNING: " + backendRefusal);
     if (keepFields && plan.farField.mode == "resonance") { // two solves
       est.seconds *= 2;
       prepared.model.notes.emplace_back(
@@ -1225,6 +1231,8 @@ int main(int argc, char** argv) {
         emitJson(app::clijson::dryRun(FDTD_VERSION, facts));
       return 0;
     }
+    if (!backendRefusal.empty())
+      return fail(2, backendRefusal);
     if (est.exceedsMemory)
       throw std::runtime_error(
           "the model would not fit in device memory; choose a coarser mesh preset or a smaller region");
@@ -1643,6 +1651,8 @@ int main(int argc, char** argv) {
       emitJson(app::clijson::run(FDTD_VERSION, facts, outcome));
     }
     return 0;
+  } catch (const board::DielectricRefusal& e) { // a model the wideband dielectric cannot represent: a refusal
+    return fail(2, e.what());
   } catch (const std::exception& e) {
     std::fprintf(stderr, "emfdtd: %s\n", e.what());
     return fail(1, e.what());

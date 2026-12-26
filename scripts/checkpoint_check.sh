@@ -96,4 +96,27 @@ assert d['mode']=='run' and d['resumed_from_step']>0 and d['exit_status']==0, d
 # A stop file left by an earlier run does not pause a fresh run: it is cleared.
 touch "$T/js/ck/stop"
 "$BIN" "$T/js/snap.json" $FLAGS --checkpoint-dir "$T/js/ck" > "$T/fresh.out" 2>&1 || fail "a fresh run with an old stop file did not finish: $(tail -2 "$T/fresh.out")"
-echo "checkpoint_check: ok (paused at step $STEP, resumed, identical S11)"
+
+# A wideband dielectric run (the same board with a lossy core, so the model has poles and the checkpoint carries
+# their state) pauses and resumes to the uninterrupted run's S11 too.
+mkdir -p "$T/wref" "$T/wpr/ck"
+for d in wref wpr; do
+  write_board "$T/$d"
+  sed 's/"loss_tangent":0.0/"loss_tangent":0.02/' "$T/$d/snap.json" > "$T/$d/lossy.json"
+  mv "$T/$d/lossy.json" "$T/$d/snap.json"
+done
+WFLAGS="$FLAGS --set dielectric_model=wideband"
+"$BIN" "$T/wref/snap.json" $WFLAGS > "$T/wref.out" 2>&1 || fail "the wideband reference run failed: $(tail -3 "$T/wref.out")"
+grep -q "^note: dielectric model wideband: .*Debye pole" "$T/wref.out" || fail "the wideband run has no poles: $(grep 'dielectric model' "$T/wref.out")"
+WREF=$(ls -d "$T"/wref/em-fdtd/results/run-*)/s11.s1p
+( sleep 1; touch "$T/wpr/ck/stop" ) &
+set +e
+"$BIN" "$T/wpr/snap.json" $WFLAGS --checkpoint-dir "$T/wpr/ck" --checkpoint-every 0.05 > "$T/wpause.out" 2>&1
+code=$?
+set -e
+wait
+[ "$code" = 75 ] || fail "the paused wideband run exited $code, not 75: $(tail -3 "$T/wpause.out")"
+"$BIN" "$T/wpr/snap.json" $WFLAGS --checkpoint-dir "$T/wpr/ck" --resume > "$T/wresume.out" 2>&1 || fail "the wideband resume failed: $(tail -3 "$T/wresume.out")"
+WGOT=$(ls -d "$T"/wpr/em-fdtd/results/run-*)/s11.s1p
+cmp "$WREF" "$WGOT" || fail "the resumed wideband S11 differs from the uninterrupted run's"
+echo "checkpoint_check: ok (paused at step $STEP, resumed, identical S11; the wideband dielectric case too)"

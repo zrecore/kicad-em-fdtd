@@ -36,7 +36,9 @@ META: run hash, backend, device uuid and name, driver, emfdtd version, grid node
 HOST: the driver state    ENGN: the backend state (fields, CPML, ports, histories)
 ```
 
-Values are in the machine's own byte order. The **run hash** (128 bits, a change detector, not a security hash) covers the post-voxelizer model (grid edges, cell materials, material table, PEC edges, every port edge) and the resolved run options (frequency range, CPML cells, Courant factor, step limit, decay threshold, sample interval).
+Values are in the machine's own byte order. The **run hash** (128 bits, a change detector, not a security hash) covers the post-voxelizer model (grid edges, cell materials, material table, PEC edges, every port edge; with `dielectric_model = wideband` on a lossy board also the dielectric poles and each material's pole weights) and the resolved run options (frequency range, CPML cells, Courant factor, step limit, decay threshold, sample interval).
+
+The CPU backend's state inside ENGN has its own format version: 2 since 2026-12-25, when it gained the dielectric pole count, the box of dispersive edges and the pole state of a wideband run (empty for the constant model). A state of another version is refused with both version numbers, and a state of another dielectric model (pole count or box) with both described.
 
 ## Refusals
 
