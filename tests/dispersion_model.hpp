@@ -13,7 +13,9 @@
 
 #include "app/prepare.hpp"
 #include "app/settings.hpp"
+#include "board/dielectric.hpp"
 #include "board/snapshot.hpp"
+#include "board/voxelize.hpp"
 #include "core/dispersion.hpp"
 #include "fdtd/grid.hpp"
 #include "fdtd/solver.hpp"
@@ -111,6 +113,43 @@ inline const app::Prepared& prepareWith(double tanD, const std::string& model, d
   s.set("mesh_preset", std::string("coarse"));
   s.set("dielectric_model", model);
   return cache.emplace(key, app::prepare(twoLayerBoard(tanD), s, board::Selection{})).first->second;
+}
+
+// A small lossy board for whole-run checks that must stay fast under the CI sanitizers (docs/lessons.md 17):
+// the checkpoint scenarios' two pads with a 50 ohm port and a 100 ohm load, on a 0.8 mm core of er 4.4 and
+// tan d 0.02, 1 mm lateral cells and 8 mm of air (about 14 000 cells), voxelized for f0 = 2.75 GHz.
+// `wideband`: the core fitted over 0.5-5 GHz (N = 3, board::applyWidebandDielectric), else the constant
+// model.
+inline board::Model smallLossyModel(bool wideband) {
+  const board::Snapshot snap = board::parseSnapshot(R"({"format":"kicad-em-fdtd.snapshot","version":1,
+    "board":{"name":"load"},
+    "outline":[[0,0],[0.01,0],[0.01,0.01],[0,0.01]],
+    "stackup":[{"name":"F.Cu","kind":"copper"},
+               {"name":"core","kind":"dielectric","thickness":0.0008,"epsilon_r":4.4,"loss_tangent":0.02}],
+    "copper":[{"layer":"F.Cu","owner":"","net":"A","polygon":[[0.0012,0.0012],[0.0029,0.0012],[0.0029,0.0088],[0.0012,0.0088]]},
+              {"layer":"F.Cu","owner":"","net":"B","polygon":[[0.0051,0.0012],[0.0088,0.0012],[0.0088,0.0088],[0.0051,0.0088]]}],
+    "vias":[],"components":[],
+    "ports":[{"name":"P1","layer":"F.Cu","a":[0.003,0.004],"b":[0.005,0.004],"width":0.0022,"impedance":50},
+             {"name":"load","layer":"F.Cu","a":[0.003,0.007],"b":[0.005,0.007],"width":0.0022,"impedance":100}]})");
+  const board::GridPlan plan{
+      .lateralCell = 1e-3, .maxDielectricCell = 0.4e-3, .airMargin = 8e-3, .airCell = 1e-3};
+  board::Model m = board::voxelize(snap, board::Selection{}, plan, 2.75e9);
+  if (wideband)
+    board::applyWidebandDielectric(m, 0.5e9, 5e9, 2.75e9, kLowHz, kHighHz);
+  return m;
+}
+
+// Run options for smallLossyModel: S11 over 0.5-5 GHz at 11 points, a 6-cell CPML, the stop rule off so a run
+// lasts exactly `steps` steps on every engine.
+inline sim::RunOptions smallLossyOptions(std::size_t steps) {
+  sim::RunOptions opt;
+  opt.fMinHz = 0.5e9;
+  opt.fMaxHz = 5e9;
+  opt.points = 11;
+  opt.cpmlCells = 6;
+  opt.decay = 0;
+  opt.maxSteps = steps;
+  return opt;
 }
 
 } // namespace dispersion_test

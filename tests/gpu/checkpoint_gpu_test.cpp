@@ -79,7 +79,7 @@ SCENARIO("A GPU run that is checkpointed and resumed equals one left alone, bit 
 // ("GPUS" version 4), so a resume is bit-identical; a version-3 state is refused with both numbers.
 SCENARIO("A wideband GPU run that is checkpointed and resumed equals one left alone, bit for bit",
          "[gpu][checkpoint][dispersion]") {
-  GIVEN("a lossy two-layer board prepared wideband over 0.5-5 GHz, a fixed 640 steps, a checkpoint at 320") {
+  GIVEN("a small lossy board fitted wideband over 0.5-5 GHz, a fixed 640 steps, a checkpoint at 320") {
     vkcore::Context ctx;
     fdtd_vk::StepKernel ran = fdtd_vk::StepKernel::Fold;
     const sim::EngineFactory factory = [&](fdtd::Solver<float>& s) {
@@ -87,22 +87,17 @@ SCENARIO("A wideband GPU run that is checkpointed and resumed equals one left al
       ran = e->solver().kernel();
       return e;
     };
-    const app::Prepared& w = dispersion_test::prepareWith(0.02, "wideband", 0.5, 5.0);
-    REQUIRE_FALSE(w.model.poleHz.empty());
+    const board::Model model = dispersion_test::smallLossyModel(true);
+    REQUIRE_FALSE(model.poleHz.empty());
     // The run with the stop rule off: exactly 640 steps.
-    const auto fixed = [&] {
-      sim::RunOptions o = w.options;
-      o.decay = 0;
-      o.maxSteps = 640;
-      return o;
-    };
+    const auto fixed = [] { return dispersion_test::smallLossyOptions(640); };
     sim::RunOptions opt = fixed();
     sim::Checkpoint saved;
     Fields whole;
     opt.onFinish = [&](sim::Engine& e) { whole = grabFields(e); };
     opt.checkpointDue = [](std::size_t steps) { return steps == 320; };
     opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
-    const auto base = sim::runOnePort(w.model, opt, factory);
+    const auto base = sim::runOnePort(model, opt, factory);
     REQUIRE(ran == fdtd_vk::StepKernel::FoldDispersive);
     REQUIRE(base.steps == 640);
     REQUIRE(saved.steps == 320);
@@ -112,7 +107,7 @@ SCENARIO("A wideband GPU run that is checkpointed and resumed equals one left al
       Fields resumedFields;
       again.onFinish = [&](sim::Engine& e) { resumedFields = grabFields(e); };
       again.resume = &saved;
-      const auto resumed = sim::runOnePort(w.model, again, factory);
+      const auto resumed = sim::runOnePort(model, again, factory);
       THEN("the port voltage, source and S11 are identical, and so are all six field arrays") {
         REQUIRE(resumed.resumedFromStep == 320);
         REQUIRE(same(resumed.portVoltage, base.portVoltage));
@@ -129,7 +124,7 @@ SCENARIO("A wideband GPU run that is checkpointed and resumed equals one left al
       std::vector<std::uint8_t> old = saved.engine;
       const std::uint32_t three = 3;
       std::memcpy(old.data() + 4, &three, sizeof three); // the version follows the "GPUS" tag
-      fdtd::Solver<float> s = sim::buildSolver(w.model, fixed(), sim::excitationPulse(fixed()));
+      fdtd::Solver<float> s = sim::buildSolver(model, fixed(), sim::excitationPulse(fixed()));
       fdtd_vk::GpuEngine engine(ctx, s);
       THEN("restoring it is refused with both version numbers") {
         core::ByteReader r(old);

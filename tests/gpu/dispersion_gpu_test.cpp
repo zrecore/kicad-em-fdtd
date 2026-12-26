@@ -202,31 +202,26 @@ SCENARIO("The GPU dispersive kernel matches the CPU reference with CPML, a port 
   }
 }
 
-// S11 (the task's tolerances): S11 through the whole run driver, on a prepared lossy board
+// S11 (the task's tolerances): S11 through the whole run driver, on a small lossy board (fast under the CI
+// sanitizers: about 14 000 cells)
 SCENARIO("A wideband run's S11 on the GPU matches the CPU reference", "[gpu][dispersion]") {
-  GIVEN("a 30 mm two-layer board of loss tangent 0.02 prepared wideband over 0.5-5 GHz, a fixed 3000 steps") {
+  GIVEN("two pads on a 0.8 mm core of tan d 0.02, fitted over 0.5-5 GHz, a fixed 3000 steps") {
     vkcore::Context ctx({.validation = kValidation});
-    const app::Prepared& w = prepareWith(0.02, "wideband", 0.5, 5.0);
-    const app::Prepared& c = prepareWith(0.02, "constant", 0.5, 5.0);
-    REQUIRE_FALSE(w.model.poleHz.empty());
+    const board::Model wide = smallLossyModel(true), constant = smallLossyModel(false);
+    REQUIRE(wide.poleHz.size() == 3);
     StepKernel ran = StepKernel::Fold;
     const sim::EngineFactory gpuFactory = [&](fdtd::Solver<float>& s) {
       auto e = std::make_unique<fdtd_vk::GpuEngine>(ctx, s);
       ran = e->solver().kernel();
       return e;
     };
-    // The run with the stop rule off, so both engines take exactly the same steps.
-    const auto fixed = [](sim::RunOptions o) {
-      o.decay = 0;
-      o.maxSteps = 3000;
-      return o;
-    };
+    const sim::RunOptions opt = smallLossyOptions(3000);
     WHEN("it runs on the CPU and on the GPU, and so does its constant twin") {
-      const auto cpuW = sim::runOnePort(w.model, fixed(w.options), sim::makeCpuEngine);
-      const auto gpuW = sim::runOnePort(w.model, fixed(w.options), gpuFactory);
+      const auto cpuW = sim::runOnePort(wide, opt, sim::makeCpuEngine);
+      const auto gpuW = sim::runOnePort(wide, opt, gpuFactory);
       const StepKernel wideKernel = ran;
-      const auto cpuC = sim::runOnePort(c.model, fixed(c.options), sim::makeCpuEngine);
-      const auto gpuC = sim::runOnePort(c.model, fixed(c.options), gpuFactory);
+      const auto cpuC = sim::runOnePort(constant, opt, sim::makeCpuEngine);
+      const auto gpuC = sim::runOnePort(constant, opt, gpuFactory);
       const S11Gap gw = s11Gap(cpuW.s, gpuW.s), gc = s11Gap(cpuC.s, gpuC.s);
       THEN("FoldDispersive ran, both took 3000 steps, and S11 agrees within 1e-6 relative where |S11| > 0.3 "
            "and 1e-6 absolute elsewhere (the constant twin's floor alongside)") {
