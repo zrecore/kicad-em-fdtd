@@ -39,7 +39,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   the constant model's is f0/f times too large or small (5.5 times at the bottom of a 0.5-5 GHz run); the
   permittivity falls by about 1.5 x er x tan d per decade, as causality requires. At the band center both models
   are the same.
-- The CPU solver only for now: a wideband run on a GPU (Vulkan or TinyGPU) is refused with a message saying to run it with `--cpu`.
+- The CPU solver only for now: a wideband run on a GPU (Vulkan or TinyGPU) is refused with a message saying to
+  run it with `--cpu`; in the window "Run on: the farm" is refused the same way and "the farm, on a CPU" runs it.
   The run notes list the poles, the fit's worst error over the sweep and the memory the dispersive region adds;
   a sweep of about three decades gets a WARNING (the fit is then more than 5 % off). The corner frequencies of the
   Djordjevic-Sarkar curve (1 kHz, 1 THz, assumed) are in `data/fab_profiles.json`.
@@ -64,9 +65,10 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   pour read 16.73 ohm; it now reads 49.94 ohm at 0.5 GHz (50.00 fitted to f = 0). Those cells now go back to
   copper, the part is spread over each strip's open length, and a `CHECK part strips` note says how much of the
   gap lay over copper (a `WARNING:` when the copper belongs to neither pad, or when copper joins the two pads:
-  the part is shorted in the model; `emfdtd-farm submit --strict` does not refuse these warnings yet). Driven ports, single-strip ones included, get the same: their source and impedance are spread
-  over the open length (`CHECK port strips`). Models of boards with such a part or port change; every other run
+  the part is shorted in the model; `emfdtd-farm submit --strict` refuses both). Driven ports, single-strip
+  ones included, get the same: their source and impedance are spread over the open length (`CHECK port strips`). Models of boards with such a part or port change; every other run
   is bit-identical (`scripts/bit_identical.sh`, and the dry runs of every tracked snapshot).
+  Of 228 saved models here, 38 gain a note and 25 change (out/ only; the frozen coupon C and D models do not).
 
 ### Fixed (build against LunarG's macOS SDK, 2026-12-26)
 - Binaries built against the SDK's `vulkan.framework` had no rpath to it and aborted at launch ("Library not loaded");

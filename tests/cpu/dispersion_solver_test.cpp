@@ -425,7 +425,9 @@ SCENARIO("A dispersive capacitor's admittance reads the D-S loss tangent across 
       THEN("wideband: (Re Y / Im Y)(f) / (Re Y / Im Y)(f0) is within 5 % of tan d_DS(f) / tan d_DS(f0) at "
            "0.5, 1 "
            "and 2 GHz, and so is that ratio over the structure's own departure s(f) at 0.5, 1, 2 and 5 GHz; "
-           "constant: the same ratio at 0.5 GHz is over 3 (f0/f = 5.5); at f0 the two Y agree within 1 %") {
+           "constant: within 8 % of its exact f0/f at all four, and over 3 at 0.5 GHz (f0/f = 5.5); at f0 "
+           "the two Y "
+           "agree within 1 %") {
         for (const double f : {0.5e9, 1e9, 2e9, 5e9}) {
           const double got = ratio(rw, f) / ratio(rw, f0);
           const double want = dsTanD(4.5, 0.02, f0, f) / dsTanD(4.5, 0.02, f0, f0);
@@ -434,6 +436,9 @@ SCENARIO("A dispersive capacitor's admittance reads the D-S loss tangent across 
           if (f <= 2e9)
             CHECK(std::abs(got / want - 1) <= 0.05);
           CHECK(std::abs(got / structure / want - 1) <= 0.05);
+          // The departure divided out is itself bounded against the constant model's exact f0/f, so an error
+          // both paths share cannot hide in it (measured at most +6.4 %, at 5 GHz; 8 % is that plus margin)
+          CHECK(std::abs(structure - 1) <= 0.08);
         }
         const double constantLow = ratio(rc, 0.5e9) / ratio(rc, f0);
         CAPTURE(constantLow, at(rw, f0), at(rc, f0));
