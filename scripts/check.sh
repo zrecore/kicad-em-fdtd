@@ -106,6 +106,7 @@ python3 scripts/gerber/fab_check_selftest.py >/dev/null # the fab files against 
 # the Eagle board converter (skipped without shapely; it lives in the root .venv when installed there)
 if [ -x .venv/bin/python ]; then .venv/bin/python scripts/eagle/selftest.py >/dev/null; else python3 scripts/eagle/selftest.py >/dev/null; fi
 python3 scripts/vna/nanovna_selftest.py >/dev/null # the NanoVNA V2 reader against a fake device (POSIX)
+python3 scripts/port_record.py --selftest >/dev/null # the port voltage record reader (scan skipped without numpy)
 if [ "$AGENT_STALE" = 1 ]; then
   echo "check: FAILED: the farm agent's pinned solver is stale (the STALE line above says how to fix it); every other step passed"
   exit 1

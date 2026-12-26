@@ -146,4 +146,5 @@ jobs:
       - run: python3 scripts/vna/nanovna_selftest.py # the NanoVNA V2 reader against a fake device on a pseudo-terminal
       - run: python3 scripts/farm_wait.py --selftest # the farm job waiter: a pause and a done line end it, others do not (docs/lessons.md 56)
       - run: python3 scripts/mesh_sensitivity.py --selftest # the mesh sensitivity map: snap offsets, findings, a planted feature found, noise not, recipe grouping (numpy)
+      - run: python3 scripts/port_record.py --selftest # the port voltage record reader: format round trip, S11 check fails on a planted error, one mode's Q, two close modes' beat (numpy)
       - run: cd src/fdtd_tg/py && ruff check --config ../../../plugin/pyproject.toml . && ruff format --config ../../../plugin/pyproject.toml --check . && python3 -m pytest -q -p no:cacheprovider # the TinyGPU helper (lint as the plugin: Python 3.9) on its reference device (the kernels' C++ build with g++; no GPU, no tinygrad; docs/tinygpu.md)
