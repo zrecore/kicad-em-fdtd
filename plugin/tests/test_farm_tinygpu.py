@@ -365,6 +365,15 @@ def _t_cancelled(farm, n):
     assert info["state"] == "cancelled", info
 
 
+@then("no kill timer of that cancel is left on the worker")
+def _t_no_timer(farm):
+    """The attempt has ended, so its SIGKILL timer was cancelled (it must not stop a later attempt)."""
+    end = time.time() + 5
+    while farm.workers["mac"]._gentle_timers and time.time() < end:
+        time.sleep(0.1)
+    assert farm.workers["mac"]._gentle_timers == {}
+
+
 @then("the solver stopped by itself at its stop file, not by a kill")
 def _t_stopped_itself(farm):
     """The stub wrote its marker (it reached its stop-file branch) and its process is gone."""
@@ -715,3 +724,71 @@ def _t_helper_commit(tg):
     from emfdtd_plugin.farm import solver_rev
 
     assert solver_rev.latest_solver_commit(tg["repo"]) == tg["head"]
+
+
+@pytest.fixture
+def _agent_cleanup():
+    """Stops an agent a scenario started (never the real one: the farm home is this test's own)."""
+    from conftest import real_farm_home
+    from emfdtd_plugin.farm import config
+
+    yield
+    assert config.home().resolve() != real_farm_home(), "a test was about to stop the real farm agent"
+    with contextlib.suppress(Exception):
+        agent.stop(15)
+
+
+@given(
+    parsers.parse(
+        'this machine is enrolled as the worker "{name}", configured for the stub GPU A and the eGPU with '
+        "--device-lock 7467=none and a GPU lock held by someone else"
+    )
+)
+def _g_agent_enrolled(farm, tg, name, _agent_cleanup):
+    """What `setup` leaves: identity, coordinator address, recorded devices (the eGPU too) and agent.json with
+    a lock command for the worker and device_locks {"7467": []}; the lock's file is held by this test."""
+    from emfdtd_plugin.farm import config
+
+    policy.add_device("worker", name)
+    pki.save_identity("worker", pki.issue("worker", name))
+    config.set_enabled("worker", True)
+    (config.home() / "coordinator.json").write_text(
+        json.dumps({"host": "127.0.0.1", "port": farm.coord.port})
+    )
+    cmd, lockfile, tg["gpu_log"] = _lock(farm.tmp, "apple")
+    tg["held"].append(_hold(lockfile))
+    work = agent.work_dir({})
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "stub-tinygpu").write_text("ready")
+    _record(work, ["stub gpu a", "7467"])
+    agent.save(
+        agent.validate(
+            {"solver": STUB, "devices": ["stub gpu a", "7467"], "turn": {"mode": "lock", "lock_command": cmd},
+             "watchdog": 5, "device_locks": agent.parse_device_locks(["7467=none"])}
+        )
+    )  # fmt: skip
+    tg["agent_worker"] = name
+
+
+@when("the agent is started")
+def _w_agent_start(farm, tg):
+    """`agent start` (the doctor, then `worker --from-agent` detached), until the worker is online."""
+    agent.start()
+    end = time.time() + 30
+    while time.time() < end and not farm.coord.sched.workers.get(tg["agent_worker"], {}).get("online"):
+        time.sleep(0.1)
+    assert farm.coord.sched.workers.get(tg["agent_worker"], {}).get("online"), (
+        "the agent's worker never connected"
+    )
+
+
+@when(parsers.parse('"alice" submits a job pinned to "{pin}"'))
+def _w_pin_any(farm, pin):
+    """A job pinned to `pin`."""
+    _submit(farm, pin)
+
+
+@then(parsers.parse("that job finishes within {n:d} seconds on the eGPU"))
+def _t_that_done(farm, n):
+    """The job is done on the eGPU."""
+    _finished_on(farm, farm.jobs[-1], EGPU, n)

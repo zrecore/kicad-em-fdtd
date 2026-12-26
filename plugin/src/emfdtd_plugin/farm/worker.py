@@ -375,6 +375,7 @@ class Worker:
         self.caps = {**policy.DEFAULT_LIMITS, **(caps or {})}
         self.bad_devices = set()  # devices the last pre-job check did not find
         self._wedged = {}  # eGPU uuid -> loop time when it is offered again (WEDGE_MARKERS)
+        self._gentle_timers = {}  # job id -> the SIGKILL timer of a cancel that asked an eGPU solve to stop
         self.wedge_retry_s = WEDGE_RETRY_S
         self.bundle, self.host, self.port = bundle, host, port
         self.solver = str(solver)
@@ -1277,6 +1278,9 @@ class Worker:
                 keep = (work / "checkpoint.json").exists()
                 raise
         finally:
+            timer = self._gentle_timers.pop(job, None)
+            if timer is not None:  # this attempt has ended: its cancel's kill timer must not hit a later one
+                timer.cancel()
             await self._reap(job)  # no solver process of this job may outlive this point
             if job in self.cancelled:
                 self.cancelled.discard(job)
@@ -1345,7 +1349,10 @@ class Worker:
             (folder / "stop").write_text("stop\n")
         except OSError:
             return False
-        asyncio.get_running_loop().call_later(self.checkpoint_wait_s, self._cancel_now, job)
+        # bound to this run: _run_offer's end cancels it, so a later attempt of the same job is never stopped
+        self._gentle_timers[job] = asyncio.get_running_loop().call_later(
+            self.checkpoint_wait_s, self._cancel_now, job
+        )
         return True
 
     def _cancel_now(self, job):
@@ -1466,6 +1473,10 @@ class Worker:
             return
         memory_paused = job in self._memory_paused
         self._memory_paused.discard(job)
+        # an eGPU solve answered a memory kill gracefully, with a checkpoint: a memory pause
+        if code == EXIT_PAUSED and job in self._memory_killed:
+            self._memory_killed.discard(job)
+            memory_paused = True
         if ckpt and code == EXIT_PAUSED:
             paused = next((PAUSED_LINE.match(x) for x in reversed(last) if PAUSED_LINE.match(x)), None)
             step = int(paused.group(1)) if paused else state["ckpt_step"] or 0

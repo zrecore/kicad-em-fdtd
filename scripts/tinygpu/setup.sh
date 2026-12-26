@@ -74,7 +74,10 @@ trap 'rmdir "$RUN" 2>/dev/null || true' EXIT
 helper() { (cd "$RUN" && PYTHONPATH="$PACKAGE" PYTHONNOUSERSITE=1 "$VENV/bin/python" -m tinygpu_helper "$@"); }
 
 # 3. tinygrad's TinyGPU.app zip, through tinygrad's own fetch (its name and the pinned SHA-256)
-say "seeding tinygrad's download cache: $(helper --prefetch)"
+# (assigned first: a failed command substitution inside an argument would not stop the script under set -e, and the
+# compile below would then open the card without the zip, which is the pkill and reinstall this step prevents)
+SEEDED=$(helper --prefetch) || { echo "setup.sh: seeding tinygrad's TinyGPU.app zip failed (see above)" >&2; exit 1; }
+say "seeding tinygrad's download cache: $SEEDED"
 
 # 4. the kernels, once (nvcc in Docker through tinygrad's shim), and the card's record
 mkdir -p "$CACHE"

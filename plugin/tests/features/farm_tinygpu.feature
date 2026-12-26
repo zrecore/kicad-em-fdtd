@@ -93,6 +93,7 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     And "alice" cancels it
     Then the job is cancelled within 5 seconds
     And the solver stopped by itself at its stop file, not by a kill
+    And no kill timer of that cancel is left on the worker
 
   Scenario: An eGPU that will not open goes offline for a while and the job waits for it, then runs
     Given a farm with a coordinator
@@ -167,3 +168,12 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
   Scenario: A change to the TinyGPU helper or its kernels is a solver change for the farm's build check
     Given a checkout whose last commit changes only the TinyGPU helper's Python
     Then the last solver change of that checkout is that commit
+
+  Scenario: An agent started from agent.json runs an eGPU job on the eGPU's own turn while its GPU lock is held
+    Given a farm with a coordinator
+    And a client "alice"
+    And this machine is enrolled as the worker "mac-agent", configured for the stub GPU A and the eGPU with --device-lock 7467=none and a GPU lock held by someone else
+    When the agent is started
+    And "alice" submits a job pinned to "mac-agent:7467"
+    Then that job finishes within 20 seconds on the eGPU
+    And the Apple GPU's lock command was never used
