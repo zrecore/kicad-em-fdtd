@@ -1,9 +1,13 @@
-// BDD scenarios for the part strips: a fitted part's strips span its pads' bounding boxes, and a strip whose
-// end does not reach the pad's copper (a rounded or cut corner the grid leaves off) carries no current. It
-// used to count in the per-edge share anyway, so the model held R n / n_live (docs/trust.md, Established
-// 2026-12-05); the voxelizer now leaves such strips out and spreads the part over the live ones, and says so.
+// BDD scenarios for the part and port strips: a fitted part's strips span its pads' bounding boxes, and a
+// driven port's span its width (the plugin's two-pad port: the pads' overlap), so a strip whose end does not
+// reach the pad's copper (a rounded or cut corner the grid leaves off) carries no current. It used to count
+// in the per-edge share anyway, so the model held R n / n_live (docs/trust.md, Established 2026-12-05) and a
+// port read Z n / n_live; the voxelizer now leaves such strips out and spreads the part or port over the live
+// ones, and says so.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -16,30 +20,73 @@
 
 namespace {
 
-// A 10 mm box with a fitted 100 ohm part R1 across the gap x 2.9-5.1 mm: pad 2 (x 5.1-5.5, y 6.6-7.4 mm) sits
-// on net B's solid copper; pad 1 (x 2.5-2.9, same y) is fed by a track that covers only its lower-left part,
-// so its right corners are its own. `cut` true gives pad 1 corners cut by 0.17 mm (an octagon, like a rounded
-// pad); false a plain rectangle.
-board::Snapshot partOnPad(bool cut) {
-  const std::string pad1 = cut ? "[[0.00267,0.0066],[0.00273,0.0066],[0.0029,0.00677],[0.0029,0.00723],"
-                                 "[0.00273,0.0074],[0.00267,0.0074],[0.0025,0.00723],[0.0025,0.00677]]"
-                               : "[[0.0025,0.0066],[0.0029,0.0066],[0.0029,0.0074],[0.0025,0.0074]]";
+// A snapshot of a 10 mm box on one 0.8 mm FR-4 core (F.Cu on top, no ground) named `name`, with the items of
+// its copper, components and ports arrays as given (JSON text, metres).
+board::Snapshot boxSnapshot(const std::string& name, const std::string& copper, const std::string& components,
+                            const std::string& ports) {
   const std::string json = R"({"format":"kicad-em-fdtd.snapshot","version":1,
-      "board":{"name":"strips"},
+      "board":{"name":")" + name +
+                           R"("},
       "outline":[[0,0],[0.01,0],[0.01,0.01],[0,0.01]],
       "stackup":[{"name":"F.Cu","kind":"copper"},
                  {"name":"core","kind":"dielectric","thickness":0.0008,"epsilon_r":4.4,"loss_tangent":0.0}],
-      "copper":[{"layer":"F.Cu","owner":"","net":"A","polygon":[[0.0012,0.0012],[0.0029,0.0012],[0.0029,0.006],[0.0012,0.006]]},
-                {"layer":"F.Cu","owner":"","net":"A","polygon":[[0.002,0.0059],[0.0027,0.0059],[0.0027,0.007],[0.002,0.007]]},
-                {"layer":"F.Cu","owner":"","net":"B","polygon":[[0.0051,0.0012],[0.0088,0.0012],[0.0088,0.0088],[0.0051,0.0088]]},
-                {"layer":"F.Cu","owner":"R1","net":"A","polygon":)" +
-                           pad1 + R"(},
-                {"layer":"F.Cu","owner":"R1","net":"B","polygon":[[0.0051,0.0066],[0.0055,0.0066],[0.0055,0.0074],[0.0051,0.0074]]}],
+      "copper":[)" + copper +
+                           R"(],
       "vias":[],
-      "components":[{"ref":"R1","value":"100","layer":"F.Cu","x":0.004,"y":0.007,
-                     "pads":[{"number":"1","net":"A","x":0.0027,"y":0.007},{"number":"2","net":"B","x":0.0053,"y":0.007}]}],
-      "ports":[{"name":"P1","layer":"F.Cu","a":[0.003,0.004],"b":[0.005,0.004],"width":0.0022,"impedance":50}]})";
+      "components":[)" + components +
+                           R"(],
+      "ports":[)" + ports + R"(]})";
   return board::parseSnapshot(json);
+}
+
+// The small pads of partOnPad and portOnPads: pad 1 x 2.5-2.9 mm, y 6.6-7.4 mm, its corners cut by 0.17 mm
+// (an octagon, like a rounded pad) when `cut`; pad 2 x 5.1-5.5 mm, the same y. Box pad i is {x0, y0, x1, y1}.
+const std::array<double, 4> kSmallPad1{0.0025, 0.0066, 0.0029, 0.0074},
+    kSmallPad2{0.0051, 0.0066, 0.0055, 0.0074};
+std::string smallPad1(bool cut) {
+  return cut ? "[[0.00267,0.0066],[0.00273,0.0066],[0.0029,0.00677],[0.0029,0.00723],"
+               "[0.00273,0.0074],[0.00267,0.0074],[0.0025,0.00723],[0.0025,0.00677]]"
+             : "[[0.0025,0.0066],[0.0029,0.0066],[0.0029,0.0074],[0.0025,0.0074]]";
+}
+// The copper of the small-pad box: net A (x 1.2-2.9 mm, y 1.2-6.0 mm) with a track that covers only pad 1's
+// lower-left part, so pad 1's right corners are its own, and net B's solid copper (x 5.1-8.8 mm) under pad 2.
+const std::string kSmallPadNets =
+    R"({"layer":"F.Cu","owner":"","net":"A","polygon":[[0.0012,0.0012],[0.0029,0.0012],[0.0029,0.006],[0.0012,0.006]]},
+       {"layer":"F.Cu","owner":"","net":"A","polygon":[[0.002,0.0059],[0.0027,0.0059],[0.0027,0.007],[0.002,0.007]]},
+       {"layer":"F.Cu","owner":"","net":"B","polygon":[[0.0051,0.0012],[0.0088,0.0012],[0.0088,0.0088],[0.0051,0.0088]]})";
+
+// The big pads of bigPads and bigPortOnPads: pad 1 x 2.1-2.9 mm, y 6.2-7.8 mm, its corners cut by 0.34 mm
+// when `cut`; pad 2 x 5.1-5.9 mm, the same y.
+const std::array<double, 4> kBigPad1{0.0021, 0.0062, 0.0029, 0.0078},
+    kBigPad2{0.0051, 0.0062, 0.0059, 0.0078};
+std::string bigPad1(bool cut) {
+  return cut ? "[[0.00244,0.0062],[0.00256,0.0062],[0.0029,0.00654],[0.0029,0.00746],"
+               "[0.00256,0.0078],[0.00244,0.0078],[0.0021,0.00746],[0.0021,0.00654]]"
+             : "[[0.0021,0.0062],[0.0029,0.0062],[0.0029,0.0078],[0.0021,0.0078]]";
+}
+// The copper of the big-pad box: net A (x 1.2-2.9 mm, y 1.2-5.6 mm) with a track over pad 1's lower-left
+// part, and net B's solid copper (x 5.1-8.8 mm) under pad 2.
+const std::string kBigPadNets =
+    R"({"layer":"F.Cu","owner":"","net":"A","polygon":[[0.0012,0.0012],[0.0029,0.0012],[0.0029,0.0056],[0.0012,0.0056]]},
+       {"layer":"F.Cu","owner":"","net":"A","polygon":[[0.0016,0.0055],[0.0025,0.0055],[0.0025,0.007],[0.0016,0.007]]},
+       {"layer":"F.Cu","owner":"","net":"B","polygon":[[0.0051,0.0012],[0.0088,0.0012],[0.0088,0.0088],[0.0051,0.0088]]})";
+
+// The 50 ohm port of the part boxes: across the 2.2 mm gap at y 4 mm, 0.1 mm short of the copper at each end
+// (the strip check finds it touches neither side and leaves it as it was).
+const std::string kGapPort =
+    R"({"name":"P1","layer":"F.Cu","a":[0.003,0.004],"b":[0.005,0.004],"width":0.0022,"impedance":50})";
+
+// A 10 mm box with a fitted 100 ohm part R1 across the gap x 2.9-5.1 mm between the small pads (owned by R1):
+// pad 2 sits on net B's solid copper, pad 1 is fed by a track that covers only its lower-left part. `cut`
+// true cuts pad 1's corners; false leaves it a plain rectangle.
+board::Snapshot partOnPad(bool cut) {
+  return boxSnapshot(
+      "strips",
+      kSmallPadNets + R"(,{"layer":"F.Cu","owner":"R1","net":"A","polygon":)" + smallPad1(cut) +
+          R"(},{"layer":"F.Cu","owner":"R1","net":"B","polygon":[[0.0051,0.0066],[0.0055,0.0066],[0.0055,0.0074],[0.0051,0.0074]]})",
+      R"({"ref":"R1","value":"100","layer":"F.Cu","x":0.004,"y":0.007,
+          "pads":[{"number":"1","net":"A","x":0.0027,"y":0.007},{"number":"2","net":"B","x":0.0053,"y":0.007}]})",
+      kGapPort);
 }
 
 // The model's plan of part `ref` (throws std::out_of_range when there is none).
@@ -69,28 +116,69 @@ double planOhms(const board::PortPlan& p) {
   return 1.0 / g;
 }
 
-// The bigger-pad box of the regression below, coarser so a solve is cheap: pad 1 x 2.1-2.9, pad 2 x 5.1-5.9,
-// both y 6.2-7.8 mm; pad 1's corners cut by 0.34 mm when `cut`; its track covers only its lower-left part.
+// The bigger-pad box of the regression below, coarser so a solve is cheap: the big pads (owned by R1), pad
+// 1's corners cut when `cut`; its track covers only its lower-left part.
 board::Snapshot bigPads(bool cut) {
-  const std::string pad1 = cut ? "[[0.00244,0.0062],[0.00256,0.0062],[0.0029,0.00654],[0.0029,0.00746],"
-                                 "[0.00256,0.0078],[0.00244,0.0078],[0.0021,0.00746],[0.0021,0.00654]]"
-                               : "[[0.0021,0.0062],[0.0029,0.0062],[0.0029,0.0078],[0.0021,0.0078]]";
-  const std::string json = R"({"format":"kicad-em-fdtd.snapshot","version":1,
-      "board":{"name":"bigpads"},
-      "outline":[[0,0],[0.01,0],[0.01,0.01],[0,0.01]],
-      "stackup":[{"name":"F.Cu","kind":"copper"},
-                 {"name":"core","kind":"dielectric","thickness":0.0008,"epsilon_r":4.4,"loss_tangent":0.0}],
-      "copper":[{"layer":"F.Cu","owner":"","net":"A","polygon":[[0.0012,0.0012],[0.0029,0.0012],[0.0029,0.0056],[0.0012,0.0056]]},
-                {"layer":"F.Cu","owner":"","net":"A","polygon":[[0.0016,0.0055],[0.0025,0.0055],[0.0025,0.007],[0.0016,0.007]]},
-                {"layer":"F.Cu","owner":"","net":"B","polygon":[[0.0051,0.0012],[0.0088,0.0012],[0.0088,0.0088],[0.0051,0.0088]]},
-                {"layer":"F.Cu","owner":"R1","net":"A","polygon":)" +
-                           pad1 + R"(},
-                {"layer":"F.Cu","owner":"R1","net":"B","polygon":[[0.0051,0.0062],[0.0059,0.0062],[0.0059,0.0078],[0.0051,0.0078]]}],
-      "vias":[],
-      "components":[{"ref":"R1","value":"100","layer":"F.Cu","x":0.004,"y":0.007,
-                     "pads":[{"number":"1","net":"A","x":0.0025,"y":0.007},{"number":"2","net":"B","x":0.0055,"y":0.007}]}],
-      "ports":[{"name":"P1","layer":"F.Cu","a":[0.003,0.004],"b":[0.005,0.004],"width":0.0022,"impedance":50}]})";
-  return board::parseSnapshot(json);
+  return boxSnapshot(
+      "bigpads",
+      kBigPadNets + R"(,{"layer":"F.Cu","owner":"R1","net":"A","polygon":)" + bigPad1(cut) +
+          R"(},{"layer":"F.Cu","owner":"R1","net":"B","polygon":[[0.0051,0.0062],[0.0059,0.0062],[0.0059,0.0078],[0.0051,0.0078]]})",
+      R"({"ref":"R1","value":"100","layer":"F.Cu","x":0.004,"y":0.007,
+          "pads":[{"number":"1","net":"A","x":0.0025,"y":0.007},{"number":"2","net":"B","x":0.0055,"y":0.007}]})",
+      kGapPort);
+}
+
+// The port the plugin's two-pad flow makes between pad boxes `a` and `b` ({x0, y0, x1, y1}, metres), as JSON:
+// port_between in plugin/src/emfdtd_plugin/geometry.py for pads that face each other (along the axis of the
+// larger centre distance, from a's facing edge to b's, as wide as the pads overlap across the gap).
+std::string portBetween(const std::array<double, 4>& a, const std::array<double, 4>& b) {
+  const bool alongX = std::abs(b[0] + b[2] - a[0] - a[2]) >= std::abs(b[1] + b[3] - a[1] - a[3]);
+  const int i0 = alongX ? 0 : 1, i1 = alongX ? 2 : 3, t0 = alongX ? 1 : 0, t1 = alongX ? 3 : 2;
+  const bool aFirst = a[i0] <= b[i0];
+  const double start = aFirst ? a[i1] : a[i0], end = aFirst ? b[i0] : b[i1];
+  const double lo = std::max(a[t0], b[t0]), hi = std::min(a[t1], b[t1]), centre = 0.5 * (lo + hi);
+  char buf[240];
+  std::snprintf(
+      buf, sizeof buf,
+      R"({"name":"P1","layer":"F.Cu","a":[%.17g,%.17g],"b":[%.17g,%.17g],"width":%.17g,"impedance":50})",
+      alongX ? start : centre, alongX ? centre : start, alongX ? end : centre, alongX ? centre : end,
+      hi - lo);
+  return buf;
+}
+
+// The small-pad box with no part: the pads are plain copper (no owner) and the driven 50 ohm port P1 spans
+// them as the plugin's two-pad flow makes it (portBetween); pad 1's corners cut when `cut`.
+board::Snapshot portOnPads(bool cut) {
+  return boxSnapshot(
+      "portstrips",
+      kSmallPadNets + R"(,{"layer":"F.Cu","owner":"","net":"A","polygon":)" + smallPad1(cut) +
+          R"(},{"layer":"F.Cu","owner":"","net":"B","polygon":[[0.0051,0.0066],[0.0055,0.0066],[0.0055,0.0074],[0.0051,0.0074]]})",
+      "", portBetween(kSmallPad1, kSmallPad2));
+}
+
+// The big-pad box with the driven 50 ohm port P1 across the big pads (portBetween; pad 1's corners cut when
+// `cut`) and a known load: a fitted 100 ohm R2 on square pads inside the solid copper of nets A and B
+// (x 2.5-2.9 and 5.1-5.5 mm, y 3.0-3.8 mm), so every strip of R2 is live and only the port differs between
+// the two.
+board::Snapshot bigPortOnPads(bool cut) {
+  return boxSnapshot(
+      "bigportstrips",
+      kBigPadNets + R"(,{"layer":"F.Cu","owner":"","net":"A","polygon":)" + bigPad1(cut) +
+          R"(},{"layer":"F.Cu","owner":"","net":"B","polygon":[[0.0051,0.0062],[0.0059,0.0062],[0.0059,0.0078],[0.0051,0.0078]]},
+          {"layer":"F.Cu","owner":"R2","net":"A","polygon":[[0.0025,0.003],[0.0029,0.003],[0.0029,0.0038],[0.0025,0.0038]]},
+          {"layer":"F.Cu","owner":"R2","net":"B","polygon":[[0.0051,0.003],[0.0055,0.003],[0.0055,0.0038],[0.0051,0.0038]]})",
+      R"({"ref":"R2","value":"100","layer":"F.Cu","x":0.004,"y":0.0034,
+          "pads":[{"number":"1","net":"A","x":0.0027,"y":0.0034},{"number":"2","net":"B","x":0.0053,"y":0.0034}]})",
+      portBetween(kBigPad1, kBigPad2));
+}
+
+// Sum of the source shares of each strip of plan `p` (sim::buildSolver drives edge e with e.sign * e.share
+// * Vs, so every strip should total 1).
+std::vector<double> stripShares(const board::PortPlan& p) {
+  std::vector<double> sum(p.parallel, 0.0);
+  for (const auto& e : p.edges)
+    sum.at(e.strip) += e.share;
+  return sum;
 }
 
 } // namespace
@@ -174,6 +262,92 @@ SCENARIO("A part on cut-corner pads reads what the same part on square pads read
         for (std::size_t k = 0; k < a.size(); ++k) {
           INFO("k " << k << ": cut " << a[k] << ", square " << b[k]);
           REQUIRE(std::abs(a[k] - b[k]) < 0.02);
+        }
+      }
+    }
+  }
+}
+
+SCENARIO("A driven port's dead strips are left out and its source and impedance spread over the live ones") {
+  const board::GridPlan plan{
+      .lateralCell = 0.1e-3, .maxDielectricCell = 0.4e-3, .airMargin = 2e-3, .airCell = 1e-3};
+  GIVEN("a 50 ohm port across two pads as the plugin makes it, pad 1's corners cut, on 0.1 mm cells") {
+    const auto m = board::voxelize(portOnPads(true), board::Selection{}, plan, 1e9);
+    const auto& p = planOf(m, "P1");
+    REQUIRE(m.portStrips.count("P1") == 1);
+    const auto [live, all] = m.portStrips.at("P1");
+    THEN("some strips were dead, and the plan keeps exactly the live ones, numbered from 0") {
+      INFO("live " << live << " of " << all << ", plan " << p.parallel << " x " << p.series);
+      REQUIRE(live > 0);
+      REQUIRE(live < all);
+      REQUIRE(p.parallel == live);
+      REQUIRE(p.edges.size() == p.series * live);
+    }
+    THEN("the plan presents the port's 50 ohm, to 1e-9, and every kept strip carries the whole source") {
+      REQUIRE(std::abs(planOhms(p) - 50.0) < 1e-9);
+      for (double s : stripShares(p))
+        REQUIRE(std::abs(s - 1.0) < 1e-12);
+    }
+    THEN("a note (not a warning) says how many strips were left out") {
+      const std::string note = noteFor(m, "CHECK port strips: P1: ");
+      INFO(note);
+      REQUIRE(note.rfind("CHECK port strips: P1: " + std::to_string(all - live) + " of its " +
+                             std::to_string(all) + " strips",
+                         0) == 0);
+    }
+  }
+  GIVEN("the same port across a rectangular pad 1") {
+    const auto m = board::voxelize(portOnPads(false), board::Selection{}, plan, 1e9);
+    const auto& p = planOf(m, "P1");
+    THEN("every strip is kept, each edge holds Z n share as before, and there is no port-strips note") {
+      REQUIRE(m.portStrips.at("P1").first == m.portStrips.at("P1").second);
+      REQUIRE(p.parallel == m.portStrips.at("P1").second);
+      REQUIRE(p.parallel > 1);
+      for (const auto& e : p.edges)
+        REQUIRE(std::abs(e.edge.resistance - 50.0 * static_cast<double>(p.parallel) * e.share) < 1e-9);
+      REQUIRE(noteFor(m, "CHECK port strips: P1: ").empty());
+    }
+  }
+  GIVEN("a port whose ends are a cell short of the copper on both sides, so no strip reaches it") {
+    // the part boxes' P1: x 3.0-5.0 mm while the copper ends at 2.9 and starts at 5.1 mm
+    const auto m = board::voxelize(partOnPad(false), board::Selection{}, plan, 1e9);
+    const auto& p = planOf(m, "P1");
+    THEN("a WARNING says the port drives only its own gap, and the plan is left as it was") {
+      const std::string note = noteFor(m, "CHECK port strips: P1: ");
+      INFO(note);
+      REQUIRE(note.rfind("WARNING: CHECK port strips: P1: none of its ", 0) == 0);
+      REQUIRE(m.portStrips.at("P1").first == 0);
+      REQUIRE(p.parallel == m.portStrips.at("P1").second);
+      for (const auto& e : p.edges)
+        REQUIRE(std::abs(e.edge.resistance - 50.0 * static_cast<double>(p.parallel) * e.share) < 1e-9);
+    }
+  }
+}
+
+SCENARIO("A port on cut-corner pads reads what the same port on square pads reads", "[slow]") {
+  GIVEN("a 50 ohm port across the big pads into a fitted 100 ohm part on 0.2 mm cells, 1-3 GHz, pad 1 cut or "
+        "square") {
+    const board::GridPlan plan{
+        .lateralCell = 0.2e-3, .maxDielectricCell = 0.4e-3, .airMargin = 8e-3, .airCell = 1e-3};
+    sim::RunOptions opt;
+    opt.fMinHz = 1e9;
+    opt.fMaxHz = 3e9;
+    opt.points = 5;
+    opt.cpmlCells = 6;
+    const auto cut = board::voxelize(bigPortOnPads(true), board::Selection{}, plan, 2e9);
+    const auto square = board::voxelize(bigPortOnPads(false), board::Selection{}, plan, 2e9);
+    INFO("cut: " << cut.portStrips.at("P1").first << " of " << cut.portStrips.at("P1").second << " live");
+    REQUIRE(cut.portStrips.at("P1").first < cut.portStrips.at("P1").second); // the cut pad has dead strips
+    REQUIRE(square.portStrips.at("P1").first == square.portStrips.at("P1").second);
+    REQUIRE(cut.partStrips.at("R2").first == cut.partStrips.at("R2").second); // the load is whole in both
+    WHEN("both are solved") {
+      const auto a = sim::runOnePort(cut, opt, sim::makeCpuEngine).s.s11;
+      const auto b = sim::runOnePort(square, opt, sim::makeCpuEngine).s.s11;
+      THEN("S11 agrees within 0.02 at every frequency (before the fix the cut pad's port read 50 n / n_live "
+           "ohm)") {
+        for (std::size_t k = 0; k < a.size(); ++k) {
+          INFO("k " << k << ": cut " << a[k] << ", square " << b[k] << ", |diff| " << std::abs(a[k] - b[k]));
+          CHECK(std::abs(a[k] - b[k]) < 0.02);
         }
       }
     }
