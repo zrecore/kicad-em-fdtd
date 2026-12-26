@@ -1591,6 +1591,54 @@ columns of one color; the GPU pacing options; the multi-kernel options of E that
    - It also pre-fetches the GSP firmware, which tinygrad otherwise downloads on first use, so an offline first run would fail.
    - TinyGPU.app installation and approving the driver stay manual steps for the user (docs/tinygpu.md, from SETUP.md).
 
+### Changes from the advisor's review (2026-12-25, applied before any code)
+
+1. **Spike first.** In `out/tinygpu-spike/`, with the eGPU on the Mac, prove the mechanisms the research marked derived
+   or untested, before any refactor:
+   - a hand-built chained queue: 4 kernels × 64 steps, one sync;
+   - the per-step log written by the kernel into a `host=True` buffer and read through `cpu_view`;
+   - parameters in a device buffer, and one module per kernel;
+   - the chained launch cost on a small grid;
+   - `is_bar_small()`;
+   - whether NVRTC contracts FMAs in the fold kernel.
+   If chaining fails, design item 5 changes.
+2. **No NumPy re-implementation.**
+   - The hardware-free reference mode compiles **the same CUDA kernel body as plain C** (clang with
+     `-ffp-contract=off` and a loop wrapper, loaded through ctypes).
+   - It must not import tinygrad, so it runs on any Python 3.9+ (and in the plugin CI job).
+   - Whether the GPU kernels match it bit for bit depends on the spike's FMA finding. If NVRTC contracts, either turn
+     contraction off (`--fmad=false`, if it costs little) or make that gate a tolerance.
+3. **The protocol runs on its own fd pair** passed through `posix_spawn` file actions. stdin/stdout/stderr carry only
+   the helper's logs, because tinygrad and Docker print there.
+4. **`src/fdtd_tg` builds on Apple only** (CMake `if(APPLE)`). `posix_spawn` and `flock` must not reach MSVC's `/WX`
+   job.
+5. **`--list-devices` never opens the device.** The farm calls it before every job, and opening would:
+   - boot the GSP;
+   - fail on tinygrad's non-waiting lock while a job runs;
+   - or run `ensure_app()`, whose `pkill` kills the running server.
+   Listing comes from an IOKit scan (vendor and device id), with the name, VRAM and arch cached by `setup`.
+6. **The helper's environment is pinned, and Docker stays out of the job path.**
+   - `emfdtd` sets `HOME`/`XDG_CACHE_HOME` (whether `ensure_app` reinstalls) and `TMPDIR` (tinygrad's lock and
+     socket) for the helper, independent of the farm worker's scrubbed environment.
+   - `setup` compiles the cubins once, cached by source hash and arch; a run never compiles.
+   - Phase 6's gate adds: a job runs under the worker's scrubbed environment with Docker stopped.
+
+**Also:**
+- **Cross-backend checks.** Vulkan on this Mac is the M1, so TinyGPU against Vulkan here is cross-vendor: the
+  tolerance stays at rounding level, written per step count. For the same card, the benchmark case's S11 is compared
+  with the saved RTX run (out/perf-e2e-20261224/result/, same case and steps).
+- **Phase 0** records the **CUDA exception** to CLAUDE.md's "no CUDA" toolchain rule, there and in Decisions. The
+  CUDA source is compiled only by tinygrad's NVRTC at setup. The NVRTC image, the GSP firmware and TinyGPU.app are
+  fetched by the user; none is shipped.
+- **Phase 5:** if SPIR-V identity cannot be held, keep two sources pinned together by a test. Production SPIR-V is
+  never changed for DRY.
+- **Phase 6:** the stub-solver scenario with a TinyGPU line comes first. The worker regex requires `vulkan M.m` and
+  drops non-matching lines silently, so the worker moves to `--list-devices --json`.
+- **When the RTX 5070 Ti arrives:** Blackwell uses a different constant bank (224 words) and QMD version. Its gate is
+  the prototype check plus the phase 4 suite on the new card.
+- **Status while the eGPU is on the Mac:** the PC is off and has no RTX, so solver commits cannot go to it. The Mac
+  agent is re-pinned after phase 1 (docs/farm.md says so).
+
 ### Phases (each ends green before the next; commits per phase; advisor review at each merge)
 
 | Phase | Work | Gate |
