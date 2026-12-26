@@ -58,7 +58,7 @@ public:
   // Running DFT (Kahan-compensated) of a list of channels at N frequencies, accumulated on the GPU. One
   // kernel serves every list: display voxels, copper-face cells and the far-field box differ only in their
   // channels (docs/PLAN.md, Next steps 11). Returns the list's handle.
-  std::size_t addPhasorList(std::vector<PhasorChannel> channels, std::vector<double> frequenciesHz);
+  std::size_t addPhasorList(const std::vector<PhasorChannel>& channels, std::vector<double> frequenciesHz);
   // Adds the current fields as one sample: X_k += value * weight * exp(-j 2 pi f_k t). E is at time
   // stepsDone*dt and H half a step earlier. weight is the time the sample stands for (every*dt when sampling
   // every `every` steps), so X_k approximates the Fourier integral. The dispatch is queued and recorded at

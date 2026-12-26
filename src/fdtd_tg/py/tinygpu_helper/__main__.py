@@ -1,0 +1,107 @@
+"""The TinyGPU helper's command line (docs/tinygpu.md):
+
+  python -m tinygpu_helper --serve --fd-in N --fd-out M [--backend tinygpu|reference] [--cache DIR]
+  python -m tinygpu_helper --setup [--arch sm_89] [--cache DIR]   # compile the kernels once (Docker), record
+  the card
+  python -m tinygpu_helper --probe [--cache DIR]                  # list the cards without opening them (JSON)
+
+--serve is what emfdtd starts: frames on fds N and M (protocol.py), logs on stderr. --probe never opens a
+card: the farm lists devices before every job (docs/PLAN.md, "TinyGPU back end", advisor change 5). Exit
+status 0, or 2 on bad arguments, 1 on a failed setup.
+"""
+
+import argparse
+import json
+import pathlib
+import signal
+import sys
+
+from . import devices as D
+from . import kernels as K
+from . import protocol as P
+from .server import EngineServer
+
+
+def _exit_on_sigterm(signum, frame):
+    """SIGTERM handler: raises SystemExit (status 143, as a shell reports SIGTERM) so atexit handlers run."""
+    sys.exit(128 + signum)
+
+
+def setup(cache, arch):
+    """Compiles every kernel for the card (its architecture read from the card unless `arch` is given) and
+    records the card's name, architecture and memory next to the cubins; returns the record."""
+    record = {}
+    if arch is None:  # open the card itself (no cubins are needed for that) to read its architecture
+        from tinygrad.device import Device as TgDevice
+
+        d = TgDevice["NV"]
+        impl = d.iface.dev_impl
+        arch = d.arch
+        record = {
+            "name": "NVIDIA {} (TinyGPU)".format(getattr(impl, "chip_name", "GPU")),
+            "vram_bytes": int(getattr(impl, "vram_size", 0)),
+        }
+    K.compile_cubins(cache, arch)
+    record["arch"] = arch
+    path = pathlib.Path(cache) / K.DEVICE_RECORD
+    path.write_text(json.dumps(record, indent=1))
+    return record
+
+
+def probe(cache):
+    """The cards an IOKit scan finds, with what setup recorded about them (their name, architecture and
+    memory)."""
+    rec = K.read_record(cache)
+    return [dict(card, **rec) for card in D.probe()]
+
+
+def main(argv):
+    """Command line; returns the exit status."""
+    ap = argparse.ArgumentParser(prog="tinygpu_helper", description=__doc__.splitlines()[0])
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--serve", action="store_true")
+    mode.add_argument("--setup", action="store_true")
+    mode.add_argument("--probe", action="store_true")
+    ap.add_argument("--fd-in", type=int)
+    ap.add_argument("--fd-out", type=int)
+    ap.add_argument("--backend", default="tinygpu", choices=["tinygpu", "reference"])
+    ap.add_argument("--cache", default=str(K.default_cache_dir()))
+    ap.add_argument("--arch")
+    a = ap.parse_args(argv)
+    if a.probe:
+        print(json.dumps(probe(a.cache)))
+        return 0
+    if a.setup:
+        try:
+            print(json.dumps(setup(a.cache, a.arch)))
+        except Exception as e:  # noqa: BLE001 (report and fail)
+            print(f"setup failed: {type(e).__name__}: {e}", file=sys.stderr)
+            return 1
+        return 0
+    if a.fd_in is None or a.fd_out is None:
+        ap.error("--serve needs --fd-in and --fd-out")
+    # A SIGTERM becomes an ordinary exit, so tinygrad's exit handlers still give the card back: a helper
+    # killed in the middle of that left the card unbootable until it was reset (2026-12-25, docs/tinygpu.md).
+    signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    try:
+        device = D.open_device(a.backend, a.cache)
+    except Exception as e:  # noqa: BLE001 (no setup, no card, a card that will not boot: say why, then stop)
+        refuse_first_request(a.fd_in, a.fd_out, f"{type(e).__name__}: {e}")
+        return 1
+    EngineServer(device).serve(a.fd_in, a.fd_out)
+    return 0
+
+
+def refuse_first_request(fd_in, fd_out, message):
+    """When the device cannot be opened: answers the first request (emfdtd's HELLO) with an ERROR carrying
+    `message`, so the run stops at once with the reason instead of on a closed pipe; also prints it."""
+    print(f"tinygpu_helper: {message}", file=sys.stderr)
+    try:
+        P.read_frame(fd_in)
+    except EOFError:
+        return
+    P.write_frame(fd_out, P.ERROR, message.encode())
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

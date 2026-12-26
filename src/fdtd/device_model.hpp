@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "core/bytes.hpp"
+#include "fdtd/phasor_bank.hpp"
 #include "fdtd/solver.hpp"
 #include "shared/fdtd_params.h"
 
@@ -35,15 +36,13 @@ constexpr std::size_t kPortStride = 8;
 // Words of one port's entry: node and component (as u32 bits), coupling 1/(R dA), unused, the inductor gain
 // dt dl / (2L), 1/dA, then the state the kernel keeps: inductor current at n - 1/2 and E at the previous
 // step.
-enum PortWord : std::size_t {
-  kPortNode = 0,
-  kPortComponent = 1,
-  kPortCoupling = 2,
-  kPortGain = 4,
-  kPortInvArea = 5,
-  kPortCurrent = 6,
-  kPortPrevE = 7
-};
+constexpr std::size_t kPortNode = 0;
+constexpr std::size_t kPortComponent = 1;
+constexpr std::size_t kPortCoupling = 2;
+constexpr std::size_t kPortGain = 4;
+constexpr std::size_t kPortInvArea = 5;
+constexpr std::size_t kPortCurrent = 6;
+constexpr std::size_t kPortPrevE = 7;
 
 // Sizes of every device buffer of one run (floats or words, not bytes).
 struct Layout {
@@ -113,6 +112,16 @@ void readPortLog(const std::vector<fdtd::LumpedPort>& ports, std::uint32_t chunk
                  std::span<const float> words, std::span<const double> portDl,
                  std::vector<std::vector<double>>& portV);
 
+// A phasor list's channel words for the accumulator: (field id 0..5 = ex ey ez hx hy hz, node) per channel.
+// Throws std::out_of_range for a node outside a grid of `nodes` nodes.
+std::vector<std::uint32_t> phasorListWords(const std::vector<fdtd::PhasorChannel>& channels,
+                                           std::size_t nodes);
+
+// One sample's trig table: trig[2 (kind N + k)] = (cos, sin)(2 pi f_k t) * weight, kind 0 for E at
+// t = stepsDone dt and 1 for H at t - dt/2 (computed in double, stored as float; `trig` holds 4 N floats).
+void phasorTrig(std::span<const double> frequencies, std::uint64_t stepsDone, double dt, double weight,
+                std::span<float> trig);
+
 // The "GPUS" checkpoint format (version 3): a header, then the six fields and psi (each back end writes those
 // from its own buffers), then the port state and the histories below.
 void writeStateHeader(core::ByteWriter& w, const Layout& layout, std::uint64_t stepsDone);
@@ -121,11 +130,15 @@ void writeStateHeader(core::ByteWriter& w, const Layout& layout, std::uint64_t s
 std::uint64_t readStateHeader(core::ByteReader& r, const Layout& layout);
 // Each port's inductor current and previous E, from the ports buffer `words`.
 void writePortState(core::ByteWriter& w, std::size_t portCount, std::span<const float> words);
+// Reads what writePortState wrote back into the port entries of `words` (the rest is left alone); the reader
+// throws if the bytes run out.
 void readPortState(core::ByteReader& r, std::size_t portCount, std::span<float> words);
 // The recorded ports' voltage and source histories.
 void writeHistories(core::ByteWriter& w, const std::vector<fdtd::LumpedPort>& ports,
                     const std::vector<std::vector<double>>& portV,
                     const std::vector<std::vector<double>>& portVs);
+// Reads what writeHistories wrote into the recorded ports' entries of `portV` and `portVs`; each must hold
+// `steps` values, else the reader throws (core::ByteReader::getArray).
 void readHistories(core::ByteReader& r, const std::vector<fdtd::LumpedPort>& ports, std::uint64_t steps,
                    std::vector<std::vector<double>>& portV, std::vector<std::vector<double>>& portVs);
 

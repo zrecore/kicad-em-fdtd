@@ -1,7 +1,9 @@
 #include "fdtd/device_model.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <numbers>
 #include <stdexcept>
 
 #include "core/units.hpp"
@@ -27,7 +29,7 @@ std::uint64_t cpmlSlabElements(std::size_t d, const Layout& l) {
 
 // Copies `src` into `dst` from float `offset` on.
 void copyAt(std::span<float> dst, std::size_t offset, std::span<const float> src) {
-  std::copy(src.begin(), src.end(), dst.begin() + static_cast<std::ptrdiff_t>(offset));
+  std::ranges::copy(src, dst.begin() + static_cast<std::ptrdiff_t>(offset));
 }
 } // namespace
 
@@ -44,11 +46,11 @@ Layout layoutOf(const fdtd::Solver<float>& s) {
     l.psiFloats = 0;
     for (std::size_t d = 0; d < 3; ++d) {
       const auto [u, v] = otherAxes(d);
-      l.psiFloats += 4 * 2 * l.pml * l.nn[u] * l.nn[v]; // (H + E) * 2 terms * 2*pml layers
+      l.psiFloats += std::size_t{4} * 2 * l.pml * l.nn[u] * l.nn[v]; // (H + E) * 2 terms * 2*pml layers
     }
   }
   l.portCount = s.ports().size();
-  l.portWords = kPortHeader + kPortStride * l.portCount + 2 * kMaxStepsPerSubmit * l.portCount;
+  l.portWords = kPortHeader + kPortStride * l.portCount + std::size_t{2} * kMaxStepsPerSubmit * l.portCount;
   l.stepsPerSubmit = static_cast<std::uint32_t>(
       std::clamp<std::size_t>(50'000'000 / std::max<std::size_t>(l.nodes, 1), 1, kMaxStepsPerSubmit));
   return l;
@@ -141,13 +143,13 @@ StepParams writeTables(const fdtd::Solver<float>& s, const Layout& layout, std::
 // See the header.
 std::vector<double> writePortTable(const fdtd::Solver<float>& s, std::span<float> words) {
   const fdtd::Grid& g = s.grid();
-  std::fill(words.begin(), words.end(), 0.0f);
+  std::ranges::fill(words, 0.0f);
   std::vector<double> dl;
   for (std::size_t p = 0; p < s.ports().size(); ++p) {
     const fdtd::LumpedPort& port = s.ports()[p];
     const std::array<std::size_t, 3> idx{port.i, port.j, port.k};
-    const std::uint32_t node = static_cast<std::uint32_t>(g.nodeIndex(port.i, port.j, port.k));
-    const std::uint32_t comp = static_cast<std::uint32_t>(port.component);
+    const auto node = static_cast<std::uint32_t>(g.nodeIndex(port.i, port.j, port.k));
+    const auto comp = static_cast<std::uint32_t>(port.component);
     float* entry = &words[kPortHeader + kPortStride * p];
     std::memcpy(&entry[kPortNode], &node, 4);
     std::memcpy(&entry[kPortComponent], &comp, 4);
@@ -224,6 +226,33 @@ void readPortLog(const std::vector<fdtd::LumpedPort>& ports, std::uint32_t chunk
     for (std::size_t p = 0; p < portCount; ++p)
       if (ports[p].record)
         portV[p].push_back(static_cast<double>(log[s * portCount + p]) * portDl[p]);
+}
+
+// See the header.
+std::vector<std::uint32_t> phasorListWords(const std::vector<fdtd::PhasorChannel>& channels,
+                                           std::size_t nodes) {
+  std::vector<std::uint32_t> words(2 * channels.size());
+  for (std::size_t c = 0; c < channels.size(); ++c) {
+    if (channels[c].node >= nodes)
+      throw std::out_of_range("phasor channel outside the grid");
+    words[2 * c] =
+        static_cast<std::uint32_t>((channels[c].kind == fdtd::Kind::E ? 0 : 3) + channels[c].component);
+    words[2 * c + 1] = channels[c].node;
+  }
+  return words;
+}
+
+// See the header.
+void phasorTrig(std::span<const double> frequencies, std::uint64_t stepsDone, double dt, double weight,
+                std::span<float> trig) {
+  const std::size_t n = frequencies.size();
+  const double tE = static_cast<double>(stepsDone) * dt;
+  for (std::size_t k = 0; k < n; ++k)
+    for (int kind = 0; kind < 2; ++kind) {
+      const double w = 2 * std::numbers::pi * frequencies[k] * (kind == 0 ? tE : tE - 0.5 * dt);
+      trig[2 * (kind * n + k)] = static_cast<float>(std::cos(w) * weight);
+      trig[2 * (kind * n + k) + 1] = static_cast<float>(std::sin(w) * weight);
+    }
 }
 
 // See the header.
