@@ -1756,7 +1756,7 @@ in the worktree's `out/`):
   helper hung mid-kernel in its 20th STEP; helper and watcher gone in 0.008 s, the TinyGPU lock free at 0.018 s
   (THENs < 5 s); **the immediate second run failed after 2.4 s, same error**. A new TinyGPU driver-extension
   process started at 12:22:20 (and one at 11:04:03 after the first failure), and the TinyGPU server process was no
-  longer running. Recovery bracket: out/tinygpu-watchdog-20261226/recovery.log.
+  longer running. Recovery: unopenable at +6 s after the kill, open again at the next probe, 12:33:08 (+656 s; it asked for the GPU lock at +3 min and waited for it, so the card came back somewhere in between; out/tinygpu-watchdog-20261226/recovery.log). Two kills, two outages: at most about 40 and at most about 11 minutes.
 - *Finding:* a helper that dies abruptly while it has the card open (SIGKILL, or the deadline's `_exit`) leaves
   the card unopenable for minutes, until the TinyGPU driver extension has reset it, as the SIGTERM-mid-exit case of
   2026-12-25 did. The watchdog does what it was built to do (the orphan and its lock are gone at once), and so it

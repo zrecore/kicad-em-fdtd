@@ -19,7 +19,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   `EMFDTD_TINYGPU_TESTING=1`) hangs a STEP mid-kernel holding the GIL, or kills the helper; the watchdog's
   scenarios (`tg_ref_watchdog`, `tg_card_watchdog`, the helper's `watchdog.feature`) use it.
 - Known problem, found by the card gate: a helper killed while it has the card open (by the watcher or by its
-  deadline) leaves the card unopenable until the TinyGPU driver extension resets it (up to about 40 minutes once),
+  deadline) leaves the card unopenable until the TinyGPU driver extension resets it (at most about 40 and 11 minutes the two times measured),
   while the lock reads free, so the next run fails at once. The watcher also kills a healthy helper when emfdtd
   dies, where the helper used to exit cleanly. How to change that is open (docs/PLAN.md, "Helper watchdog").
 

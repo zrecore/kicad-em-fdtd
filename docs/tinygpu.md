@@ -103,7 +103,7 @@ helper can get stuck inside a tinygrad call, where it reads no pipe. Two guards 
   `emfdtd`'s TinyGPU lock frees when the helper is gone, so the next run does not wait on an orphan.
   **But the card does not survive it (measured 2026-12-26):** a helper killed while it has the card open leaves
   the card unopenable ("No interface for NV:0 is available") until the TinyGPU driver extension has reset it,
-  which took up to about 40 minutes once; a run started meanwhile fails at once. This also happens when the
+  which took at most about 40 and at most about 11 minutes the two times it was measured; a run started meanwhile fails at once. This also happens when the
   deadline below stops a helper. Whether the watcher should let a healthy helper exit by itself first is open
   (docs/PLAN.md, "Helper watchdog", status).
 - **If `emfdtd` lives**, every request carries a deadline: 300 s for opening the card and the long requests
@@ -151,7 +151,7 @@ stray variable cannot hang a real run.
   card failing to boot ("Booter failed to execute, mailbox is ffffffff") until the TinyGPU driver extension
   restarted and reset it (on its own, within a few minutes, the one time it happened). A helper SIGKILLed or
   stopped by its deadline in the middle of a kernel does the same (2026-12-26: "No interface for NV:0 is
-  available", up to about 40 minutes; "When the helper hangs" above). `emfdtd` now waits for the helper to exit, and the helper turns a
+  available", for minutes: at most about 40 and 11 the two times; "When the helper hangs" above). `emfdtd` now waits for the helper to exit, and the helper turns a
   SIGTERM into an ordinary exit.
 - **In hand-written CUDA kernels, `blockDim` and `gridDim` read 0** under tinygrad's runtime: the block size is
   written into the kernels.
