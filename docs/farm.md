@@ -310,7 +310,8 @@ again, so the worker stayed offline until someone started it by hand. Every auto
 line per try in `agent.log` (`2026-12-26 08:01:02 cannot reach the coordinator HOST:PORT: ConnectionRefusedError: [Errno
 61] Connect call failed ('HOST', PORT); next try in 3.6 s`); a session that had connected starts again from 1 s. `agent status` shows it running, not
 connected, with the last error. The cap stays at 30 s, not minutes: the worker rewrites its status file once per try and
-`agent status` calls a worker whose file is older than 45 s hung, and coordinator restarts are routine. Retrying is the
+`agent status` trusts that file only while it is under 45 s old (a try that times out adds up to 15 s; an older file falls
+back to matching the worker's command line), and coordinator restarts are routine. Retrying is the
 worker's job, not the service manager's: the launchd entry keeps `KeepAlive` false and the systemd unit has no `Restart=`
 (the job they see is `agent start`, which exits 0 once the worker is detached, and a restart on a failed exit would re-run
 it every throttle interval forever, without backoff, for failures that waiting cannot fix, including "already running"
@@ -348,8 +349,8 @@ when task jobs are on ("Task jobs" below), and `"python": path` only when the ag
 **The agent's Python.** The worker runs on the Python named by `python` in `agent.json` (`agent configure --python PATH`;
 `--python ""` clears it; a `configure` without the flag keeps it, and the agent window keeps it through a Save). Unset, it
 runs on the Python that runs `agent start`, as before. Only this setting decides the worker's Python: the launcher's
-(`EMFDTD_PYTHON`, the one `emfdtd-farm` finds) and the window's only run the command, and `autostart` runs the same
-`agent start`, so the setting holds however the agent is started. A configured Python that is missing, older than 3.9 or
+(`EMFDTD_PYTHON`, the one `emfdtd-farm` finds) and the window's only run the command, and `autostart` runs `agent start
+--wait-for-coordinator`, so the setting holds however the agent is started. A configured Python that is missing, older than 3.9 or
 without TLS 1.3 fails the `python` check, and `agent start` refuses with the fix; there is no silent fallback.
 Why set it: a task job's `python3` is the worker's own Python, so the packages task jobs need must be installed in it
 (this repository's Gerber tools need numpy). Many Pythons refuse that: a uv-managed Python, Homebrew's and most Linux

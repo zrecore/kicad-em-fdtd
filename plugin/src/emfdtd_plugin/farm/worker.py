@@ -179,9 +179,10 @@ def choose(devices, allow):
 
 
 # Pauses between tries to reach the coordinator: 1 s doubling to 30 s. The cap stays at 30 s, not minutes:
-# the status file is rewritten once per try and `agent status` calls a worker whose file is older than
-# agent.STATUS_FRESH_S (45 s) hung, and coordinator restarts are routine (a worker should be back within half
-# a minute of one, with checkpointed jobs waiting for it).
+# the status file is rewritten once per try and `agent status` trusts it only while it is younger than
+# agent.STATUS_FRESH_S (45 s; a try that times out adds up to 15 s, and an older file falls back to the
+# command-line match), and coordinator restarts are routine (a worker should be back within half a minute of
+# one, with checkpointed jobs waiting for it).
 RECONNECT_FIRST_S = 1.0
 RECONNECT_CAP_S = 30.0
 RECONNECT_JITTER = 0.2  # each pause is shortened by up to this fraction, at random

@@ -95,7 +95,9 @@ def _quote(arg):
 
 def schtasks_create_argv(python, tool):
     """A per-user task at logon, limited rights (no elevation); the start waits for the coordinator as above
-    (schtasks /Create has no restart-on-failure without an XML task definition, and none is needed)."""
+    (schtasks /Create has no restart-on-failure without an XML task definition, and none is needed). Not run
+    on Windows from here: /TR is documented as at most 261 characters, so two long quoted paths plus the flag
+    could make `autostart on` fail there with schtasks' own message."""
     run = " ".join('"' + a + '"' for a in start_argv(python, tool))
     return ["schtasks", "/Create", "/SC", "ONLOGON", "/TN", TASK, "/TR", run, "/RL", "LIMITED", "/F"]
 
