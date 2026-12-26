@@ -163,3 +163,7 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
   Scenario: The solver keeps the TinyGPU helper's location, and nothing else of the worker's TinyGPU variables
     Then the environment a job's solver gets keeps EMFDTD_TINYGPU_PYTHON and EMFDTD_TINYGPU_CACHE
     And it drops EMFDTD_TINYGPU_TEST_HOOK and EMFDTD_TINYGPU_TESTING
+
+  Scenario: A change to the TinyGPU helper or its kernels is a solver change for the farm's build check
+    Given a checkout whose last commit changes only the TinyGPU helper's Python
+    Then the last solver change of that checkout is that commit

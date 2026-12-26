@@ -680,3 +680,38 @@ def _t_env_keeps(tg):
 def _t_env_drops(tg):
     """The helper's test hook never reaches a farm job."""
     assert not {"EMFDTD_TINYGPU_TEST_HOOK", "EMFDTD_TINYGPU_TESTING", "SECRET_TOKEN"} & set(tg["env"])
+
+
+@given("a checkout whose last commit changes only the TinyGPU helper's Python")
+def _g_helper_commit(tg, tmp_path):
+    """A scratch git repository: a C++ commit, then one that touches only src/fdtd_tg/py."""
+    import subprocess as sp
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.com")  # fmt: skip
+
+    def git(*argv):
+        """git in the scratch repository; returns its output."""
+        r = sp.run(
+            ["git", "-c", "commit.gpgsign=false", *argv], cwd=repo, env=env, capture_output=True, text=True
+        )
+        assert r.returncode == 0, r.stderr
+        return r.stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    for name in ("src/fdtd/solver.cpp", "src/fdtd_tg/py/tinygpu_helper/server.py"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(name)
+        git("add", name)
+        git("commit", "-q", "-m", name)
+    tg["repo"], tg["head"] = repo, git("rev-parse", "HEAD")
+
+
+@then("the last solver change of that checkout is that commit")
+def _t_helper_commit(tg):
+    """solver_rev.latest_solver_commit sees src/fdtd_tg/py as part of the solver (SOLVER_PATHS has src)."""
+    from emfdtd_plugin.farm import solver_rev
+
+    assert solver_rev.latest_solver_commit(tg["repo"]) == tg["head"]
