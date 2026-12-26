@@ -5,6 +5,20 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (port voltage record, 2026-12-25)
+- The setting `port_record` (Run, Advanced; off by default). With it on, a finished run also writes
+  `port_record.f64` in its folder: the driven port's voltage, source voltage and strip voltages at every time
+  step, as float64 columns after a small JSON header (8 bytes times 2 plus the strip count per step: 24 MB per
+  million steps for a one-strip port). It is output only: S11, `mesh.json` and the field files are byte-identical
+  with it on and off. A run resumed from a checkpoint writes the whole record, the same bytes as a run left
+  alone. The summary gets a `port record:` line and the JSON document a `port_record` object (`null` when off).
+  The farm does not return the file yet.
+- `scripts/port_record.py`: `info` shows a record's header; `check RUNDIR` recomputes S11 from the record and
+  compares it with `s11.s1p`; `scan` reports the envelope's decay rate and loaded Q, the decay in each third of
+  the ringing, envelope nulls and the beat of two close modes, the modes in the ringing, and a short-time
+  spectrum (`--json`, `--stft-csv`). It always says the smallest mode spacing the record can show. `scan`
+  needs numpy. Its `--selftest` runs in CI.
+
 ### Added (troubleshooting tools, 2026-12-25)
 - `scripts/mesh_sensitivity.py`: which mesh features move with a run's resonance, over many meshes of one board.
   `manifest DIR...` lists run folders grouped by recipe; `map MANIFEST.csv SNAPSHOT.json OUT_DIR --band F0 F1`

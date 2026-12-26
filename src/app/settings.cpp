@@ -620,6 +620,15 @@ void Settings::build() {
       "megabytes per run. off: only the S11 and the summary are kept. Runs can be pruned later (Open run, "
       "or the command line).",
       "Run", Tier::Advanced, {"save", "disk", "reload", "open run", "fields", "space", "prune"});
+  // Output only (src/app/port_record.hpp): the record is written from the run's result after the solve, so
+  // S11 and every other file are the same with it on or off (scripts/port_record_check.sh).
+  choice(
+      "port_record", "Keep the port voltage record",
+      "off (default). on: a finished run also writes port_record.f64, the driven port's voltage, source "
+      "voltage and strip voltages at every time step, as float64 with a small header, for studying how the "
+      "ringing dies away (scripts/port_record.py). Its size is 8 bytes times (2 + strips) per step: 24 MB "
+      "for a million steps of a one-strip port. It changes nothing the run computes.",
+      "Run", Tier::Advanced, {"port", "voltage", "record", "time", "ringing", "decay", "beat", "save"});
   num("antenna_keepout_along_mm", "Antenna keepout, width",
       "Width of the antenna's copper-free keepout along the board edge, from the part's datasheet. 0 uses "
       "the value of the antenna rule that matches the part, if any. Used by the Antenna tab.",
@@ -765,6 +774,8 @@ Value Settings::defaultValue(const std::string& key) const {
     return std::string("proper");
   if (key == "save_fields")
     return std::string("on");
+  if (key == "port_record")
+    return std::string("off");
   if (key == "far_field_mode")
     return std::string("channels"); // what a product transmits on; even points mostly miss a narrow resonance
   if (key == "far_field_ghz")
@@ -869,6 +880,8 @@ std::vector<std::string> Settings::choices(const std::string& key) const {
     return {"proper", "whole"};
   if (key == "save_fields")
     return {"on", "off"};
+  if (key == "port_record")
+    return {"off", "on"};
   if (key == "antenna_keepout_placement")
     return {"rule", "edge", "corner"};
   if (key == "pcb_profile") {

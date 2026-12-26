@@ -40,6 +40,7 @@
 #include "app/part_sensitivity.hpp"
 #include "app/paths.hpp"
 #include "app/phasor_feed.hpp"
+#include "app/port_record.hpp"
 #include "app/prepare.hpp"
 #include "app/results.hpp"
 #include "app/settings.hpp"
@@ -1542,6 +1543,13 @@ int main(int argc, char** argv) {
       for (const auto& n : prepared.model.notes)
         sum << "note: " << n << "\n";
     }
+    // After the S11 and the summary, so a record that cannot be written costs only itself; it holds the whole
+    // history after a resume too (the checkpoint carries it: sim::saveHost).
+    const app::PortRecordOutcome portRecord = app::savePortRecordIfAsked(runDir, settings, prepared, r);
+    if (const std::string line = portRecord.summaryLine(); !line.empty()) {
+      std::ofstream(runDir / "summary.txt", std::ios::app) << line << "\n";
+      std::printf("%s\n", line.c_str());
+    }
     std::size_t best = 0;
     for (std::size_t i = 1; i < r.s.s11.size(); ++i)
       if (std::abs(r.s.s11[i]) < std::abs(r.s.s11[best]))
@@ -1634,6 +1642,10 @@ int main(int argc, char** argv) {
       outcome.fieldsKept = fieldsKept;
       outcome.fieldsBytes = fieldsBytes;
       outcome.fieldsNote = fieldsNote;
+      outcome.portRecordAsked = portRecord.asked;
+      outcome.portRecordWritten = portRecord.written;
+      outcome.portRecordBytes = portRecord.bytes;
+      outcome.portRecordNote = portRecord.note;
       outcome.warning = app::limitWarning(r);
       outcome.s11Check = app::resonanceCheck(r.s);
       if (!r.s.s11.empty()) {

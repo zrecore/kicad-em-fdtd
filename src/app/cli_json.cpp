@@ -1,6 +1,7 @@
 #include "app/cli_json.hpp"
 
 #include "app/mesh_report.hpp"
+#include "app/port_record.hpp"
 #include "app/results.hpp"
 
 #include <algorithm>
@@ -290,6 +291,13 @@ std::string run(const std::string& version, const RunFacts& f, const RunOutcome&
     j["fields"] = {{"kept", o.fieldsKept}, {"bytes", o.fieldsBytes}, {"note", o.fieldsNote}};
   else
     j["fields"] = nullptr;
+  if (o.portRecordAsked)
+    j["port_record"] = {{"written", o.portRecordWritten},
+                        {"file", o.portRecordWritten ? kPortRecordFile : ""},
+                        {"bytes", o.portRecordBytes},
+                        {"note", o.portRecordNote}};
+  else
+    j["port_record"] = nullptr;
   return j.dump(2);
 }
 

@@ -70,6 +70,11 @@ struct RunOutcome {
   bool fieldsRequested = false, fieldsKept = false;
   std::uint64_t fieldsBytes = 0;
   std::string fieldsNote;
+  // setting port_record (app/port_record.hpp): asked for, and whether the record was written (its size, or
+  // the reason it was not)
+  bool portRecordAsked = false, portRecordWritten = false;
+  std::uint64_t portRecordBytes = 0;
+  std::string portRecordNote;
   std::string warning;  // app::limitWarning: cut short, or a port that saw nothing; empty: ended by itself
   std::string s11Check; // app::resonanceCheck: no resonance in the sweep; empty: none (the document has null)
 };
