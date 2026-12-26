@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (window: support link, 2026-12-26)
+- A "Support this project (Ko-fi)" link at the end of the Preview tab opens https://ko-fi.com/zrecore in the
+  browser (donations help cover equipment, development tools and testing); the usage text (`emfdtd` with no
+  arguments) ends with the same address.
+
 ### Fixed (farm: waiting for a job, a failed job's reason, 2026-12-26)
 - `scripts/farm_wait.py` first reads what the audit log already says: a job that ended between `submit` and the
   start of the wait (a refusal a fraction of a second after it ran) ended it never; now at once. A pause that a

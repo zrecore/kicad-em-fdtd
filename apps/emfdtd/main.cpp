@@ -44,6 +44,7 @@
 #include "app/prepare.hpp"
 #include "app/results.hpp"
 #include "app/settings.hpp"
+#include "app/support.hpp"
 #include "app/sweep.hpp"
 #include "board/dielectric.hpp"
 #include "board/geometry_override.hpp"
@@ -172,6 +173,10 @@ void usage() {
       "to an image\n"
       "Settings saved for this board in DIR/em-fdtd/settings.json are loaded first; command-line values "
       "win.\n");
+  // the donation link (the user's request, 2026-12-26), from the one place the window's link reads it too
+  // (the URL ends its line: a terminal that links addresses would take a following period or bracket into it)
+  std::fprintf(stderr, "Support this project: %.*s\n  %.*s\n", static_cast<int>(app::kSupportUrl.size()),
+               app::kSupportUrl.data(), static_cast<int>(app::kSupportNote.size()), app::kSupportNote.data());
 }
 
 const char* tierName(app::Tier t) {
