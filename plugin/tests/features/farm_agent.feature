@@ -67,6 +67,7 @@ Feature: A person configures, checks and inspects the farm agent without an assi
   Scenario Outline: The autostart files and commands are exactly what is documented
     Given a clean farm home
     Then the autostart for <platform> uses the mechanism <mechanism> and the text or command in <what>
+    And the autostart for <platform> starts the agent with --wait-for-coordinator, so a coordinator that is not reachable at login does not keep it offline
 
     Examples:
       | platform | mechanism | what          |

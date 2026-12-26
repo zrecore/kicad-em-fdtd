@@ -153,3 +153,43 @@ Feature: The agent starts and stops a real worker and says what it is doing
     When the user starts the agent
     Then the start fails saying "TLS 1.3"
     And no agent process was started
+
+  # Autostart (2026-12-26, mbp-intel): a start at login used to exit 1 when the coordinator was not reachable at
+  # that moment (Wi-Fi not up yet, coordinator off), and nothing tried again. A start with --wait-for-coordinator
+  # (what every autostart entry runs) starts the worker anyway, which retries by itself; a terminal start still
+  # refuses at once, and a problem that waiting cannot fix still stops both.
+  Scenario: A start at login with the coordinator down starts the worker anyway, and it connects when the coordinator is back
+    Given the coordinator is stopped
+    When the agent is started as autostart does
+    Then the start says the coordinator is not reachable yet and that the agent keeps trying
+    And the agent status says running and not connected, with the last error
+    When the coordinator is started again on its port
+    Then the agent status says running and connected to the coordinator with a pid and an uptime
+    And the log has a line for a failed try that names the next pause
+
+  Scenario: A start from a terminal with the coordinator down refuses at once, with the fix
+    Given the coordinator is stopped
+    When the user starts the agent
+    Then the start fails saying "The coordinator is reachable"
+    And the start fails saying "check the address, that the coordinator is running, and the firewall"
+    And no agent process was started
+
+  Scenario: A start at login with the coordinator down still refuses another problem, naming that one
+    Given the coordinator is stopped
+    And the recorded devices are deleted
+    When the agent is started as autostart does
+    Then the start fails saying "no recorded devices"
+    And no agent process was started
+
+  Scenario Outline: A start at login still refuses a problem that waiting cannot fix
+    Given <problem>
+    When the agent is started as autostart does
+    Then the start fails saying "<text>"
+    And no agent process was started
+
+    Examples:
+      | problem                                                          | text                      |
+      | the worker role is turned off                                    | The worker role is on     |
+      | no coordinator address is stored                                 | no coordinator address    |
+      | the worker identity is replaced by one issued by a different farm | rejected                  |
+      | the recorded devices are deleted                                 | no recorded devices       |

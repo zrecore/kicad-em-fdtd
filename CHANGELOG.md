@@ -5,6 +5,21 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (farm agent: macOS Local Network hint, autostart that recovers, 2026-12-26)
+- Autostart no longer leaves a worker offline when the coordinator is not reachable at login (Wi-Fi not up yet, the
+  coordinator off): every entry (launchd, systemd, Task Scheduler) runs the new `agent start --wait-for-coordinator`,
+  which starts the worker anyway when the only failed check is an unreachable coordinator; the worker keeps trying by
+  itself. Any other failed check still refuses, and `agent start` typed in a terminal still refuses at once. An entry
+  installed earlier needs `agent autostart on` again.
+- The worker writes one log line per try to reach the coordinator, with the next pause; pauses are 1 s doubling to
+  30 s as before, now shortened at random by up to 20 %, and they start again from 1 s after a session that had
+  connected (before, only after one that ended without an error).
+- macOS: when the coordinator is unreachable with errno 65 ("No route to host"), 51 or 64, `agent doctor`'s fix (the
+  window's "What to do"), the failed `agent start` and the worker's log line and last error say that an agent started
+  by launchd needs the Local Network permission for the Python that runs it (named), where to grant it, and that a
+  Terminal start working while the start at login fails is the telltale (found on mbp-intel, macOS 15). Tested by simulation (fake clock, an in-process coordinator stopped and restarted);
+  a real login on a Mac with the new entry is not yet checked.
+
 ### Added (TinyGPU back end: the solver on an NVIDIA eGPU attached to a Mac, phases 1-3, 2026-12-26)
 - An optional back end for macOS (`src/fdtd_tg/`): our step kernels in CUDA, compiled once at setup, launched through
   tinygrad 0.14.0's runtime and the TinyGPU driver extension in a helper process. `emfdtd --list-devices` lists the eGPU

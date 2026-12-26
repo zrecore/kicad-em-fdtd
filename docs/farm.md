@@ -277,12 +277,12 @@ shape, which the agent window uses.
 | `agent configure --solver PATH --device NAME [--device ...] (--no-lock \| --lock-command "CMD" \| --turn-from-coordinator) [--max-minutes N --max-steps N --max-input-mb N --max-tier T --watchdog S --work DIR --log FILE --python PATH]` | Validate and save the worker's settings in `agent.json` in the farm folder (private to you; no keys or tokens in it). The first time: a solver, a device and exactly one turn mode. **Once saved, only the flags you give change** (`agent configure --python PATH` alone changes just the Python; `--device` replaces the whole list); `--no-cpu-slot` and `--no-task-jobs` switch those off. Leaving a flag out never clears a setting: to remove a limit (`--max-minutes` and the like) or the work folder, edit the settings in the Farm window or replace them with `--json-in`. An agent has this if `agent configure --help` lists `--no-cpu-slot`; an older one needs every setting given again. The solver must exist. `--lock-command` takes one quoted string. |
 | `agent configure --show [--json]` / `--json-in [--json]` | Print the saved settings / replace them from a JSON object on stdin (same checks). |
 | `agent doctor [--json]` | Run every check (below), each with a one-line fix. Exit 0 only if all pass. |
-| `agent start` | Run the doctor, then start `worker --from-agent` detached from the terminal, logging to `agent.log` (rotated at 10 MB at each start). Refuses to start a second copy and says why it cannot start. |
+| `agent start [--wait-for-coordinator]` | Run the doctor, then start `worker --from-agent` detached from the terminal, logging to `agent.log` (rotated at 10 MB at each start). Refuses to start a second copy and says why it cannot start. With `--wait-for-coordinator` (what autostart runs) a coordinator that is only not reachable now (the doctor's probe ran and got no answer, so the certificate could not be checked either) does not stop it: it prints `the coordinator is not reachable yet (...): starting the agent anyway; it keeps trying ...` with the fix, and the worker keeps trying by itself (below). Every other failed check still refuses, with or without the flag; without it an unreachable coordinator refuses at once, as before. |
 | `agent stop [--timeout S]` | Polite stop (SIGTERM to the worker itself; on Windows a stop file the worker watches), wait for the worker and the process `agent start` launched, then kill the whole process tree; a running solver is ended too. |
 | `agent restart` | Stop, then start. |
 | `agent status [--json]` | Running or not, the worker's pid (and the launcher's, when it is another process), the Python it runs on, uptime, connected to the coordinator, the current job and its phase. |
 | `agent logs [-n N] [--follow]` | The last N lines of the log (default 50), optionally following. |
-| `agent autostart on\|off\|status [--json]` | Start the agent when you log in: a launchd user agent (macOS), a systemd user unit (Linux) or a Task Scheduler task at logon (Windows). **Off unless you turn it on**, `on` needs a saved configuration, `off` removes only what `on` installed. |
+| `agent autostart on\|off\|status [--json]` | Start the agent when you log in: a launchd user agent (macOS), a systemd user unit (Linux) or a Task Scheduler task at logon (Windows), each running `agent start --wait-for-coordinator`. **Off unless you turn it on**, `on` needs a saved configuration, `off` removes only what `on` installed. See "Autostart and a coordinator that is not there yet" below. |
 | `setup [--yes] [flags]` | Walk a new machine through: check Python, turn the worker role on, enroll (invitation address, fingerprint, one-time code, coordinator address), record the GPUs (one GPU call, explained first), save the settings, run the doctor, offer to start. With `--yes` and the flags it never asks and says which flag is missing. |
 
 The agent knows it is ours by a small `agent.status.json` the worker rewrites every 10 seconds (pid, connected, job, phase,
@@ -299,10 +299,37 @@ launcher `start` waited its full 10 s, `status` said "not connected" while the w
 **Doctor checks** (stable ids, in this order): `tls13` (this Python has TLS 1.3), `python` (the agent's Python, when one is
 configured: it runs, is 3.9 or newer and has TLS 1.3; otherwise it passes naming this Python), `role` (the worker role is on),
 `identity` (enrolled; the certificate is not expired when `openssl` can tell), `coordinator` (an address is stored and the TCP
-port answers), `certificate` (the TLS handshake completes and the coordinator takes our certificate: "rejected" otherwise),
+port answers; on macOS, when the connection fails with `EHOSTUNREACH` (errno 65, "No route to host"), `ENETUNREACH` (51) or
+`EHOSTDOWN` (64), the fix, which the window shows as "What to do", also names the Local Network permission: below), `certificate` (the TLS handshake completes and the coordinator takes our certificate: "rejected" otherwise),
 `solver` (`--version` runs; not a GPU call), `settings` (`--list-settings` lists settings), `devices` (the GPUs to offer were
 recorded with `devices --save` and the configured names match them), `workdir` (writable, at least 2 GiB free), `config`
 (saved and valid).
+
+**Autostart and a coordinator that is not there yet (2026-12-26).** On the macOS worker mbp-intel the start at login
+exited 1 whenever the coordinator was not reachable at that moment (Wi-Fi not up yet, the coordinator off), and nothing tried
+again, so the worker stayed offline until someone started it by hand. Every autostart entry now runs
+`agent start --wait-for-coordinator`: the worker starts anyway and keeps trying by itself, with pauses of 1 s doubling to
+30 s, each shortened at random by up to 20 % (so workers that lost the same coordinator do not all knock at once), and one
+line per try in `agent.log` (`2026-12-26 08:01:02 cannot reach the coordinator HOST:PORT: ConnectionRefusedError: [Errno
+61] Connect call failed ('HOST', PORT); next try in 3.6 s`); a session that had connected starts again from 1 s. `agent status` shows it running, not
+connected, with the last error. The cap stays at 30 s, not minutes: the worker rewrites its status file once per try and
+`agent status` trusts that file only while it is under 45 s old (a try that times out adds up to 15 s; an older file falls
+back to matching the worker's command line), and coordinator restarts are routine. Retrying is the
+worker's job, not the service manager's: the launchd entry keeps `KeepAlive` false and the systemd unit has no `Restart=`
+(the job they see is `agent start`, which exits 0 once the worker is detached, and a restart on a failed exit would re-run
+it every throttle interval forever, without backoff, for failures that waiting cannot fix, including "already running"
+when `autostart on` is run with the agent up); `schtasks /Create` has no restart-on-failure without an XML definition.
+So a failure waiting cannot fix (the worker role off, no identity, a rejected certificate, the solver, the devices, the
+configuration) still ends the start at login with the error in the log. **An entry installed before this change runs the
+old `agent start`: run `agent autostart on` again to rewrite it.**
+
+**macOS: the Local Network permission.** macOS 15 asks before a program reaches other machines on the local network. A
+farm agent started by launchd at login is not covered by the permission Terminal has: until the Python that runs the agent
+is allowed under System Settings > Privacy & Security > Local Network, every connection to the coordinator fails with
+`OSError: [Errno 65] No route to host` (seen on mbp-intel, 2026-12-26), while `agent start` from a Terminal works. That
+difference is the telltale. On macOS, for errnos 65, 51 and 64, the doctor's fix names the permission and the Python
+(`agent.json`'s `python`, or the one running the tool, with the file a venv's link resolves to), and the worker's log line
+and last error add a short form of it. Allow it (macOS may list it as "Python"), then `agent restart`.
 
 **JSON shapes.**
 `agent status --json` (`cpu_slot` added 2026-12-05: whether this worker offers its CPU, "CPU jobs"; `launcher_pid` and
@@ -325,8 +352,8 @@ when task jobs are on ("Task jobs" below), and `"python": path` only when the ag
 **The agent's Python.** The worker runs on the Python named by `python` in `agent.json` (`agent configure --python PATH`;
 `--python ""` clears it; a `configure` without the flag keeps it, and the agent window keeps it through a Save). Unset, it
 runs on the Python that runs `agent start`, as before. Only this setting decides the worker's Python: the launcher's
-(`EMFDTD_PYTHON`, the one `emfdtd-farm` finds) and the window's only run the command, and `autostart` runs the same
-`agent start`, so the setting holds however the agent is started. A configured Python that is missing, older than 3.9 or
+(`EMFDTD_PYTHON`, the one `emfdtd-farm` finds) and the window's only run the command, and `autostart` runs `agent start
+--wait-for-coordinator`, so the setting holds however the agent is started. A configured Python that is missing, older than 3.9 or
 without TLS 1.3 fails the `python` check, and `agent start` refuses with the fix; there is no silent fallback.
 Why set it: a task job's `python3` is the worker's own Python, so the packages task jobs need must be installed in it
 (this repository's Gerber tools need numpy). Many Pythons refuse that: a uv-managed Python, Homebrew's and most Linux
@@ -892,7 +919,10 @@ reports the build.
 - *cannot enable: this Python has no TLS 1.3*: use a newer Python (see Requirements).
 - *the coordinator's fingerprint is ..., not the one you gave*: stop; the address you reached is not your
   coordinator, or the fingerprint was mistyped.
-- A worker that cannot connect keeps retrying with growing pauses (1 s up to 30 s).
+- A worker that cannot connect keeps retrying with growing pauses (1 s up to 30 s, each shortened at random by up to 20 %)
+  and writes one line per try in its log (`cannot reach the coordinator HOST:PORT: ...; next try in N s`).
+- macOS, an agent started at login: `OSError: [Errno 65] No route to host` while a start from a Terminal works means the
+  Python that runs the agent lacks the Local Network permission ("macOS: the Local Network permission" above).
 - *does not exist / not allowed* on submit: the setting is unknown to the worker's solver, `expert`-tier or
   denied; list settings with `emfdtd --list-settings`.
 - Windows prompts for a firewall rule the first time the coordinator listens: allow it for the private network
