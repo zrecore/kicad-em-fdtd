@@ -613,3 +613,61 @@ SCENARIO("A resonant dipole run to the end of its ring-down radiates what its po
     }
   }
 }
+
+SCENARIO("A size estimate counts the far-field and current channels without building them, to the byte",
+         "[estimate]") {
+  GIVEN("the tiny board without room for a far field and with it, and the dipole in every far-field mode") {
+    struct Board {
+      std::string name;
+      board::Snapshot snap;
+      app::Prepared p;
+    };
+    std::vector<Board> boards;
+    boards.push_back({"tiny, no far-field box", checkpoint_test::snapshot(), tiny()});
+    auto roomy = tiny();
+    const board::GridPlan air{
+        .lateralCell = 1e-3, .maxDielectricCell = 0.4e-3, .airMargin = 12e-3, .airCell = 1e-3};
+    roomy.model = board::voxelize(checkpoint_test::snapshot(), board::Selection{}, air, 0.45e9);
+    boards.push_back({"tiny with air", checkpoint_test::snapshot(), roomy});
+    for (const char* mode : {"list", "even", "resonance", "record"})
+      boards.push_back({std::string("dipole, ") + mode, dipoleSnapshot(), DipoleRun::prepared(mode)});
+    WHEN("each is laid out in full and by sizes only") {
+      THEN("the saved bytes, the recording bound and limit and the far-field choice are the same, and the "
+           "estimate is the full layout's saved bytes") {
+        for (const Board& b : boards) {
+          INFO(b.name);
+          app::FieldRecorder full, sizes;
+          full.layout(b.snap, b.p);
+          sizes.layoutSizes(b.snap, b.p);
+          REQUIRE(sizes.savedBytes() == full.savedBytes());
+          REQUIRE(app::estimateFieldBytes(b.snap, b.p) == full.savedBytes());
+          REQUIRE(sizes.hasNtff == full.hasNtff);
+          REQUIRE(sizes.ntffNote == full.ntffNote);
+          REQUIRE(sizes.ntffFreqs == full.ntffFreqs);
+          REQUIRE(sizes.farPending == full.farPending);
+          REQUIRE(sizes.farNotes == full.farNotes);
+          REQUIRE(sizes.recordBound(b.p, 1000) == full.recordBound(b.p, 1000));
+          REQUIRE(sizes.recordStepLimit(b.p) == full.recordStepLimit(b.p));
+          REQUIRE(sizes.recordRefusal(b.p) == full.recordRefusal(b.p));
+          REQUIRE(sizes.currentList.channels.empty());
+          REQUIRE(sizes.ntffPlan.channels.empty());
+        }
+      }
+      AND_THEN("every board but the first has a far-field box and every board has surface-current cells, so "
+               "both counts were exercised") {
+        for (std::size_t n = 0; n < boards.size(); ++n) {
+          app::FieldRecorder full;
+          full.layout(boards[n].snap, boards[n].p);
+          REQUIRE(full.hasNtff == (n > 0));
+          REQUIRE(!full.currentList.channels.empty());
+        }
+      }
+      AND_THEN("a recorder laid out by sizes refuses to allocate or to record") {
+        app::FieldRecorder sizes;
+        sizes.layoutSizes(boards[1].snap, boards[1].p);
+        REQUIRE_THROWS_AS(sizes.allocate(), std::logic_error);
+        REQUIRE_THROWS_AS(sizes.startRecord(boards[1].p, scratch("sizes_only")), std::logic_error);
+      }
+    }
+  }
+}

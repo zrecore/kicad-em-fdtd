@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <stdexcept>
+#include <string>
 
 #include "fdtd/impedance.hpp"
 #include "fdtd/sparam.hpp"
@@ -29,10 +31,26 @@ void FieldRecorder::reset() {
   recordFile_.clear();
   stepsSeen_ = 0;
   hasNtff = false;
+  currentChannels_ = ntffChannels_ = 0;
+  sizesOnly_ = false;
 }
 
 void FieldRecorder::layout(const board::Snapshot& snap, const Prepared& prepared) {
+  layoutWith(snap, prepared, true);
+}
+
+void FieldRecorder::layoutSizes(const board::Snapshot& snap, const Prepared& prepared) {
+  layoutWith(snap, prepared, false);
+}
+
+void FieldRecorder::requireLists(const char* what) const {
+  if (sizesOnly_)
+    throw std::logic_error(std::string("FieldRecorder::") + what + " after layoutSizes()");
+}
+
+void FieldRecorder::layoutWith(const board::Snapshot& snap, const Prepared& prepared, bool lists) {
   reset();
+  sizesOnly_ = !lists;
   const fdtd::Grid& g = prepared.model.grid;
   const auto& m = prepared.model;
   // Ez on a plane mid-way between the outer copper layers, at 25 frequencies across the sweep.
@@ -65,7 +83,12 @@ void FieldRecorder::layout(const board::Snapshot& snap, const Prepared& prepared
   box.hi = {std::min(g.length(fdtd::X), bx1 + 0.3 * side), std::min(g.length(fdtd::Y), by1 + 0.3 * side),
             std::min(g.length(fdtd::Z), zc + 0.4 * side)};
   dv = viz::makeDisplayVolume(g, prepared.plan.volumeResolution, box);
-  currentList = fdtd::surfaceCurrentList(g, m.pecEdges);
+  if (lists) {
+    currentList = fdtd::surfaceCurrentList(g, m.pecEdges);
+    currentChannels_ = currentList.channels.size();
+  } else {
+    currentChannels_ = fdtd::surfaceCurrentChannelCount(g, m.pecEdges);
+  }
   // Far field: a box in free space inside the absorbing layer, at the frequencies the plan asks for
   const std::size_t pml = prepared.plan.pmlCells + 2;
   std::array<std::size_t, 3> lo{}, hi{};
@@ -85,7 +108,12 @@ void FieldRecorder::layout(const board::Snapshot& snap, const Prepared& prepared
                "(Settings) to get one.";
     return;
   }
-  ntffPlan = fdtd::makeNtffPlan(g, lo, hi);
+  if (lists) {
+    ntffPlan = fdtd::makeNtffPlan(g, lo, hi);
+    ntffChannels_ = ntffPlan.channels.size();
+  } else {
+    ntffChannels_ = fdtd::ntffChannelCount(lo, hi);
+  }
   // kept, because resonance and record choose their frequencies later, when the plan is out of reach
   request_ = prepared.plan.farField;
   band_ = prepared.plan.bandHz;
@@ -114,19 +142,20 @@ std::uint64_t FieldRecorder::savedBytes() const {
   const std::size_t f = frequencies.size();
   std::uint64_t n =
       fileBytes(f, plane.nu * plane.nv) + fileBytes(f, dv.voxels()) + fileBytes(f, 6 * plane.nu * plane.nv);
-  if (!currentList.channels.empty())
-    n += fileBytes(f, currentList.channels.size());
+  if (currentChannels_ != 0)
+    n += fileBytes(f, currentChannels_);
   if (hasNtff) {
     // a mode that waits for the S11 records up to three dips and the user's list
     const std::size_t count = farPending ? 3 + request_.listHz.size() : ntffFreqs.size();
     if (request_.mode != "record") // the recording's size depends on the run: see recordBound()
-      n += fileBytes(count, ntffPlan.channels.size());
+      n += fileBytes(count, ntffChannels_);
     n += 120u * 1024 * count; // farfield.json: a 36 x 72 table as text per frequency
   }
   return n;
 }
 
 void FieldRecorder::allocate() {
+  requireLists("allocate");
   phasors = std::make_unique<viz::PhasorAccumulator>(frequencies, plane.nu * plane.nv);
   volPhasors = std::make_unique<viz::PhasorAccumulator>(frequencies, dv.voxels());
   currentH = currentList.channels.empty()
@@ -209,6 +238,7 @@ void FieldRecorder::attach(sim::RunOptions& opt, const fdtd::Grid& g, std::mutex
 void FieldRecorder::resolveFar(const Prepared& prepared, const fdtd::SParam1& s11) {
   if (!hasNtff)
     return;
+  requireLists("resolveFar");
   const FarFieldChoice choice = chooseFarField(prepared.plan.farField, band_, sweep_, excitation_, &s11);
   ntffFreqs = choice.hz;
   farNotes = choice.notes;
@@ -221,8 +251,7 @@ void FieldRecorder::resolveFar(const Prepared& prepared, const fdtd::SParam1& s1
 // interval shown by a dry run is the one the run uses.
 std::uint64_t FieldRecorder::recordBound(const Prepared& prepared, std::size_t steps) const {
   const double dt = prepared.options.courant * fdtd::maxStableDt(prepared.model.grid);
-  return recordBytes(ntffPlan.channels.size(), steps,
-                     recordInterval(excitation_, dt, prepared.options.sampleEvery),
+  return recordBytes(ntffChannels_, steps, recordInterval(excitation_, dt, prepared.options.sampleEvery),
                      prepared.model.ports.empty() ? 0 : prepared.model.ports[0].parallel);
 }
 
@@ -274,6 +303,7 @@ std::string FieldRecorder::recordRefusal(const Prepared& prepared) const {
 void FieldRecorder::startRecord(const Prepared& prepared, const std::filesystem::path& fieldsDir) {
   if (!hasNtff)
     return;
+  requireLists("startRecord");
   if (const std::string why = recordRefusal(prepared); !why.empty())
     throw SettingsError(why);
   const double dt = prepared.options.courant * fdtd::maxStableDt(prepared.model.grid);
@@ -314,7 +344,7 @@ void FieldRecorder::save(const std::filesystem::path& runDir) const {
 
 std::uint64_t estimateFieldBytes(const board::Snapshot& snap, const Prepared& prepared) {
   FieldRecorder rec;
-  rec.layout(snap, prepared);
+  rec.layoutSizes(snap, prepared);
   return rec.savedBytes();
 }
 

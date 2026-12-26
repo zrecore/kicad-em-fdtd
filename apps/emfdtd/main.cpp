@@ -1263,7 +1263,7 @@ int main(int argc, char** argv) {
     }
     if (keepFields || farFieldFlag) { // what will be recorded, or what decides it; a bad list stops here
       app::FieldRecorder planned;
-      planned.layout(snap, prepared);
+      planned.layoutSizes(snap, prepared); // counts only: the run lays out its own recorder
       std::string text;
       for (double f : planned.ntffFreqs)
         text += (text.empty() ? "" : ", ") + shortNumber(f * 1e-9);
