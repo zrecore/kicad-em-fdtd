@@ -44,7 +44,7 @@ KiCAD PCB editor -> thin Python IPC plugin (kipy) -> board snapshot -> native C+
 - The plugin is a KiCAD IPC API plugin (`plugin.json`, separate process). Legacy SWIG `pcbnew` plugins are deprecated; do not use them. It must stay Python 3.9 compatible (KiCAD's bundled interpreter).
 - The solver/viewer is a separate native process with its own window (a plugin cannot draw inside KiCAD) and must also run standalone. Never `fork()` after Vulkan is initialized (Metal's compiler cannot run in a forked process).
 - One snapshot format (e.g. JSON plus binary blob) is shared by the plugin and the C++ app. The CPU backend sits behind the same interface as the GPU one (reference, fallback, differential tests).
-- Toolchain: CMake C++20, GLSL to SPIR-V with `glslc` at build time (no CUDA), GLFW, Dear ImGui, VMA later via FetchContent. Dependencies and licenses: see `docs/PLAN.md`.
+- Toolchain: CMake C++20, GLSL to SPIR-V with `glslc` at build time (no CUDA; the one exception is the optional TinyGPU back end for an NVIDIA eGPU on a Mac, `src/fdtd_tg/`, whose CUDA kernels tinygrad compiles at setup: docs/tinygpu.md, docs/PLAN.md "TinyGPU back end"), GLFW, Dear ImGui, VMA later via FetchContent. Dependencies and licenses: see `docs/PLAN.md`.
 
 ## Constraints that shape the design
 

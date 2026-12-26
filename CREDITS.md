@@ -19,6 +19,12 @@ behind each choice, and what was and was not checked, are in `docs/PLAN.md` (Lic
 [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Apache-2.0) are installed by the user (Homebrew on
 macOS). If a future release bundles them, their license and NOTICE files must ship with it.
 
+The optional TinyGPU back end (an NVIDIA eGPU on a Mac; `docs/tinygpu.md`) uses
+[tinygrad](https://github.com/tinygrad/tinygrad) 0.14.0 (MIT, the tiny corp) as a runtime dependency, installed by
+the user into its own Python environment. The TinyGPU.app driver (no license stated, signed by tinygrad, Corp.),
+NVIDIA's GSP firmware and tinygrad's CUDA compiler image are fetched by the user's machine at setup; this project
+does not ship or redistribute any of them.
+
 ## Build and test only (not shipped)
 
 [Catch2](https://github.com/catchorg/Catch2) (BSL-1.0), [shaderc / glslc](https://github.com/google/shaderc)
