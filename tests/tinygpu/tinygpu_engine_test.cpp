@@ -10,6 +10,7 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -295,6 +296,36 @@ SCENARIO("The TinyGPU engine refuses a phasor channel outside the grid before se
                         std::out_of_range);
       eng.advance(3);
       REQUIRE(eng.time() > 0);
+    }
+  }
+}
+
+// The wideband dielectric model runs on the CPU reference only until its GPU path is built (phase 3 of
+// out/dispersion-plan-20261225/PLAN.md): the TinyGPU engine has no pole update, so runOnePort must refuse it.
+SCENARIO("A wideband dielectric run on the TinyGPU engine is refused, saying how to run it on the CPU",
+         "[tinygpu][dispersion]") {
+  GIVEN("a model with two dielectric poles filling an 8 mm PEC box and one 50 ohm port") {
+    board::Model m{fdtd::Grid::uniform({8, 8, 8}, {8e-3, 8e-3, 8e-3})};
+    fdtd::Material slab{4.36, 0.004, false};
+    slab.deltaEps = {0.1, 0.05, 0, 0};
+    m.materials = {slab};
+    m.cellMaterial.assign(m.grid.cellCount(), 0);
+    m.poleHz = {1e9, 5e9};
+    board::PortPlan port{"P1", 50.0, 1, 1, {}, false};
+    port.edges.push_back({fdtd::LumpedPort{4, 4, 4, fdtd::Z, 50.0, {}}, 0, 1.0, 1.0});
+    m.ports.push_back(port);
+    sim::RunOptions opt;
+    opt.cpmlCells = 0;
+    opt.maxSteps = 32;
+    const auto cfg = testConfig();
+    WHEN("runOnePort is given the TinyGPU engine, then the CPU engine") {
+      const sim::EngineFactory tinygpu = [&](fdtd::Solver<float>& s) {
+        return std::make_unique<fdtd_tg::TinyGpuEngine>(cfg, s);
+      };
+      THEN("the TinyGPU run throws the refusal that names --cpu before a step; the CPU run goes ahead") {
+        REQUIRE_THROWS_WITH(sim::runOnePort(m, opt, tinygpu), Catch::Matchers::ContainsSubstring("--cpu"));
+        CHECK(sim::runOnePort(m, opt, sim::makeCpuEngine).steps == 32);
+      }
     }
   }
 }

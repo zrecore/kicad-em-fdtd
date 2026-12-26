@@ -665,6 +665,34 @@ SCENARIO(
   }
 }
 
+SCENARIO("A forced PEC edge inside the dispersion box loses exactly its own pole weight", "[dispersion]") {
+  GIVEN(
+      "a 5 x 6 x 7-cell grid (every axis a different size) filled with fitted FR-4, one Ex edge forced PEC") {
+    const auto [shape, pm] = fr4Wide();
+    const fdtd::Grid grid = fdtd::Grid::uniform({5, 6, 7}, {5e-3, 6e-3, 7e-3});
+    fdtd::Solver<float> s(grid, 0.95);
+    s.setPoles(shape.poleHz);
+    s.setMaterials({toMaterial(pm)}, std::vector<std::uint8_t>(grid.cellCount(), 0));
+    s.forcePecEdges({{fdtd::X, grid.nodeIndex(2, 3, 4)}});
+    THEN(
+        "that edge has no flag and no d, its neighbors along x, y and z keep both, and its ca and cb are 0") {
+      const fdtd::NodeBox& b = s.dispersionBox();
+      const auto flags = s.dispersiveEdges(fdtd::X);
+      const auto d0 = s.dispersionD(fdtd::X, 0);
+      CHECK(flags[b.local(2, 3, 4)] == 0);
+      CHECK(d0[b.local(2, 3, 4)] == 0.0f);
+      for (const auto& [i, j, k] : std::vector<std::array<std::size_t, 3>>{
+               {1, 3, 4}, {3, 3, 4}, {2, 2, 4}, {2, 4, 4}, {2, 3, 3}, {2, 3, 5}}) {
+        CAPTURE(i, j, k);
+        CHECK(flags[b.local(i, j, k)] == 1);
+        CHECK(d0[b.local(i, j, k)] > 0.0f);
+      }
+      CHECK(s.ca(fdtd::X)[grid.nodeIndex(2, 3, 4)] == 0.0f);
+      CHECK(s.cb(fdtd::X)[grid.nodeIndex(2, 3, 4)] == 0.0f);
+    }
+  }
+}
+
 SCENARIO("The solver's dispersion box and memory follow the materials and the poles", "[dispersion]") {
   GIVEN("the slab solver") {
     const auto [shape, pm] = fr4Wide();
