@@ -66,6 +66,38 @@ def _gap_port_named(ctx):
     assert "a port that drives only its own gap" in {w for w, _ in ctx["found"]}, (ctx["found"], ctx["notes"])
 
 
+@given("the real dry run of the board with copper across a part's whole gap")
+def _shorted_part(ctx):
+    """The cut-pad board with net B copper filling R1's gap up to pad 1."""
+    ctx["doc"] = _dry("shorted_part")
+
+
+@given("the real dry run of the board with an island of another net in a part's gap")
+def _foreign_part(ctx):
+    """The cut-pad board with an island of net C inside R1's gap."""
+    ctx["doc"] = _dry("foreign_part")
+
+
+@then("the strict findings name a part shorted in the model")
+def _shorted_named(ctx):
+    """The part whose gap copper joins both pads is refused, named as such."""
+    assert "a part shorted in the model" in {w for w, _ in ctx["found"]}, (ctx["found"], ctx["notes"])
+
+
+@then("the strict findings name a part or port touching another conductor in the model")
+def _foreign_named(ctx):
+    """The part with another conductor's copper in its gap is refused, named as such."""
+    what = "a part or port touching another conductor in the model"
+    assert what in {w for w, _ in ctx["found"]}, (ctx["found"], ctx["notes"])
+
+
+@then("no other strict finding is named")
+def _only_foreign(ctx):
+    """The island board's only strict finding is the one it was made for."""
+    only = {"a part or port touching another conductor in the model"}
+    assert {w for w, _ in ctx["found"]} == only, ctx["found"]
+
+
 @given("the real dry run of the clean board with the slab model")
 def _slab_sheet(ctx):
     ctx["doc"] = _dry("slab_sheet")

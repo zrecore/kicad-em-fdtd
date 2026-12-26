@@ -29,6 +29,21 @@ Feature: Before a job runs, its model is checked: by the submitter's dry run, an
     Then its notes include "WARNING: CHECK port strips: P1: none of its "
     And the strict findings name a port that drives only its own gap
 
+  Scenario: A fitted part whose gap copper joins its two pads is a strict finding
+    # 2026-12-26: cells of a part's gap that lie over copper go back to copper (the pour-short fix); when that copper
+    # joins both pads the part is shorted in the model
+    Given the real dry run of the board with copper across a part's whole gap
+    When its notes are judged
+    Then its notes include "the part is shorted in the model"
+    And the strict findings name a part shorted in the model
+
+  Scenario: A fitted part with another conductor's copper in its gap is a strict finding
+    Given the real dry run of the board with an island of another net in a part's gap
+    When its notes are judged
+    Then its notes include "so the part touches another conductor in the model"
+    And the strict findings name a part or port touching another conductor in the model
+    And no other strict finding is named
+
   Scenario: Slab copper asked for on a layer with no thickness is a strict finding
     # 2026-12-08: four runs of a slab known-answer test were void; their line snapshots had no copper thickness, so
     # "slab" stayed sheet copper and the files came out bit-identical to the sheet runs (docs/lessons.md 45)

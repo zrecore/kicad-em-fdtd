@@ -37,6 +37,17 @@ STRICT = (
         re.compile(r"^WARNING: CHECK port strips: .*: none of its \d+ strips"),
     ),
     ("a port whose terminals are joined", re.compile(r"^port '.*': its two terminals are joined by copper")),
+    # cells of a part's or port's gap over copper go back to copper (2026-12-26, the pour-short fix): copper
+    # of one conductor across the whole gap shorts the part; copper of a third conductor in the gap connects
+    # it to that conductor. Copper of one pad's own conductor only shortens the strips: noted, not refused.
+    (
+        "a part shorted in the model",
+        re.compile(r"^WARNING: CHECK (part|port) strips: .* so the (part|port) is shorted in the model"),
+    ),
+    (
+        "a part or port touching another conductor in the model",
+        re.compile(r"^WARNING: CHECK (part|port) strips: .* touches another conductor in the model"),
+    ),
     # slab copper asked for on a layer with no thickness: it stays a sheet, so the run is the sheet model
     # under another name (four void runs, 2026-12-08; docs/lessons.md 45)
     (
