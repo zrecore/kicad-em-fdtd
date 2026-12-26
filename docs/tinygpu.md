@@ -46,7 +46,8 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
    through Linux's `/sys/bus/pci` and VFIO, so on macOS a card is listed (IOKit) but cannot be opened, and
    `APLRemotePCIDevice` survives only in upstream's own `extra/setup_tinygpu_osx.sh`, which imports it and so fails
    on master too. Upstream's `docs/tinygpu.md` still describes the Mac setup; the path looks mid-rewrite onto the
-   socket-based `REMOTE` device ("hcq: work to adopt new remote", tinygrad #19909, 2026-12-18). Watch for that:
+   socket-based `REMOTE` device ("hcq: work to adopt new remote", tinygrad #19909, 2026-12-18); until a release has
+   it, install 0.14.0:
    ```
    /opt/homebrew/opt/python@3.12/bin/python3.12 -m venv ~/emfdtd-tinygpu-venv
    ~/emfdtd-tinygpu-venv/bin/pip install --require-hashes -r src/fdtd_tg/py/requirements.txt
