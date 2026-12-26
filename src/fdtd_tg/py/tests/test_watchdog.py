@@ -1,0 +1,261 @@
+"""Step definitions for features/watchdog.feature (the helper's watcher, request deadline and test hook,
+tinygpu_helper/watchdog.py), on the reference device. A watcher is the helper's child, not ours, so its exit
+is seen as end of file on the helper's stderr pipe: the watcher keeps stderr and closes it only by exiting."""
+
+import json
+import os
+import select
+import signal
+import struct
+import subprocess
+import threading
+import time
+
+import pytest
+from pytest_bdd import given, scenarios, then, when
+from tinygpu_helper import protocol as P
+from tinygpu_helper import watchdog as W
+
+from support import Client, Run
+
+scenarios("features/watchdog.feature")
+
+HANG_FIRST_STEP = {W.HOOK_VARIABLE: "hang:STEP:1", W.TESTING_VARIABLE: "1"}
+
+
+@pytest.fixture
+def ctx():
+    """The scenario's state; a helper still running at the end is killed (a hung one cannot QUIT)."""
+    c = {}
+    yield c
+    cl = c.get("a")
+    if cl is not None and cl.proc.poll() is None:
+        cl.proc.kill()
+        cl.proc.wait(timeout=10)
+    if cl is not None:
+        cl.cut_lifeline()
+        for fd in (cl.c2h_w, cl.h2c_r):
+            if fd is not None:
+                os.close(fd)
+        cl.proc.stderr.close()
+
+
+def _start(ctx, cache, env=None):
+    """A reference helper (stderr piped, read by the steps) with extra environment `env`."""
+    ctx["a"] = Client("reference", cache, env=env)
+    ctx["stderr"] = b""
+    return ctx["a"]
+
+
+def _read_stderr(ctx, until=None, timeout=5.0):
+    """Reads the helper's stderr until `until` (bytes) appears in it, or to end of file when `until` is None;
+    returns the seconds it took. Fails the test after `timeout` seconds."""
+    fd = ctx["a"].proc.stderr.fileno()
+    t0 = time.monotonic()
+    while until is None or until not in ctx["stderr"]:
+        left = timeout - (time.monotonic() - t0)
+        assert left > 0, f"stderr so far: {ctx['stderr'].decode(errors='replace')}"
+        ready, _, _ = select.select([fd], [], [], left)
+        if not ready:
+            continue
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            assert until is None, f"end of file before {until!r}: {ctx['stderr'].decode(errors='replace')}"
+            break
+        ctx["stderr"] += chunk
+    return time.monotonic() - t0
+
+
+def _open_fds(pid):
+    """The descriptor numbers process `pid` has open (/proc on Linux, lsof on macOS)."""
+    if os.path.isdir(f"/proc/{pid}/fd"):
+        return sorted(int(n) for n in os.listdir(f"/proc/{pid}/fd"))
+    out = subprocess.run(["lsof", "-a", "-p", str(pid), "-F", "f"], capture_output=True, text=True).stdout
+    return sorted(int(line[1:]) for line in out.splitlines() if line.startswith("f") and line[1:].isdigit())
+
+
+# ---- givens --------------------------------------------------------------------------------
+@given("a helper on the reference device started with the hang hook but without the test variable")
+def _g_hook_no_gate(ctx, kernel_cache):
+    """The hook variable alone (the test variable removed if the environment had it)."""
+    env = {W.HOOK_VARIABLE: "hang:STEP:1"}
+    saved = os.environ.pop(W.TESTING_VARIABLE, None)
+    try:
+        _start(ctx, kernel_cache, env)
+    finally:
+        if saved is not None:
+            os.environ[W.TESTING_VARIABLE] = saved
+
+
+@given("a thread that counts while it holds the GIL")
+def _g_counter(ctx):
+    """A daemon thread adding 1 to a counter every millisecond (time.sleep releases the GIL between)."""
+    ctx["count"] = [0]
+
+    def spin():
+        """Counts forever."""
+        while True:
+            ctx["count"][0] += 1
+            time.sleep(0.001)
+
+    threading.Thread(target=spin, daemon=True).start()
+    time.sleep(0.05)
+
+
+@given("a helper on the reference device")
+def _g_ref(ctx, kernel_cache):
+    """One reference helper, its HELLO kept."""
+    _start(ctx, kernel_cache)
+    ctx["hello"] = json.loads(ctx["a"].ok(P.HELLO).decode())
+
+
+@given("a helper on the reference device with the synthetic run")
+def _g_ref_run(ctx, kernel_cache):
+    """A reference helper with the synthetic run, idle after INIT."""
+    _g_ref(ctx, kernel_cache)
+    ctx["run"] = Run()
+    ctx["a"].ok(P.INIT, ctx["run"].init_payload())
+
+
+@given("a helper on the reference device with the hang hook at the first STEP")
+def _g_hang(ctx, kernel_cache):
+    """A reference helper with the synthetic run whose first STEP hangs holding the GIL."""
+    _start(ctx, kernel_cache, HANG_FIRST_STEP)
+    ctx["hello"] = json.loads(ctx["a"].ok(P.HELLO).decode())
+    ctx["run"] = Run()
+    ctx["a"].ok(P.INIT, ctx["run"].init_payload())
+
+
+@given("the helper is hung in that STEP")
+def _g_hung(ctx):
+    """Sends the STEP without waiting for its reply, then waits for the hook's message."""
+    run = ctx["run"]
+    words = run.waveform(run.port_table(), 0, 4).tobytes()
+    P.write_request(ctx["a"].c2h_w, P.STEP, 0, struct.pack("<I", 4), words)
+    _read_stderr(ctx, until=b"test hook: hanging in STEP 1", timeout=10)
+
+
+# ---- whens --------------------------------------------------------------------------------
+@when("it is sent HELLO")
+def _w_hello(ctx):
+    """HELLO, keeping the reply."""
+    ctx["reply"] = ctx["a"].call(P.HELLO)
+
+
+@when("the hook's GIL-holding call blocks for 1 second")
+def _w_hold(ctx):
+    """watchdog.hold_gil(1), counting what the thread did meanwhile."""
+    before = ctx["count"][0]
+    W.hold_gil(1)
+    ctx["counted"] = ctx["count"][0] - before
+
+
+@when("its watcher's open descriptors are listed")
+def _w_fds(ctx):
+    """The watcher's descriptors (its pid from HELLO)."""
+    ctx["fds"] = _open_fds(ctx["hello"]["watcher"])
+
+
+@when("its lifeline is closed")
+def _w_cut(ctx):
+    """Closes the lifeline's write end, as the kernel does when emfdtd dies."""
+    ctx["t0"] = time.monotonic()
+    ctx["a"].cut_lifeline()
+
+
+@when("a STEP is sent with a deadline of 1 second")
+def _w_deadline(ctx):
+    """STEP with deadline_ms 1000; the reply pipe reaches end of file when the helper stops itself. The wait
+    is bounded at 10 s, so a helper that never stops fails the test instead of hanging it."""
+    run, cl = ctx["run"], ctx["a"]
+    t0 = time.monotonic()
+    P.write_request(
+        cl.c2h_w, P.STEP, 1000, struct.pack("<I", 4), run.waveform(run.port_table(), 0, 4).tobytes()
+    )
+    ready, _, _ = select.select([cl.h2c_r], [], [], 10.0)
+    assert ready, "no reply and no end of file within 10 s: the deadline did not fire"
+    assert os.read(cl.h2c_r, 8) == b"", "a reply instead of end of file"
+    ctx["elapsed"] = time.monotonic() - t0
+
+
+@when("the helper is told to QUIT")
+def _w_quit(ctx):
+    """QUIT and its reply."""
+    ctx["a"].ok(P.QUIT)
+
+
+# ---- thens --------------------------------------------------------------------------------
+@then("the reply is an error naming the test variable")
+def _t_refused(ctx):
+    """ERROR naming EMFDTD_TINYGPU_TESTING."""
+    status, payload = ctx["reply"]
+    assert status == P.ERROR
+    assert W.TESTING_VARIABLE.encode() in payload
+
+
+@then("the helper has exited within 10 seconds")
+def _t_exited10(ctx):
+    """The worker process ended."""
+    ctx["a"].proc.wait(timeout=10)
+
+
+@then("the thread counted at most 2 times during that second")
+def _t_counted(ctx):
+    """About 1000 counts if the GIL had been released; at most one switch interval around the call."""
+    assert ctx["counted"] <= 2, ctx["counted"]
+
+
+@then("they are stdin, stdout, stderr, the lifeline and one more, five in all")
+def _t_five(ctx):
+    """0, 1, 2, the lifeline's number (the helper's --fd-life) and the pipe from the worker."""
+    fds = ctx["fds"]
+    assert len(fds) == 5, fds
+    assert fds[:3] == [0, 1, 2], fds
+    life = int(ctx["a"].proc.args[ctx["a"].proc.args.index("--fd-life") + 1])
+    assert life in fds, fds
+
+
+@then("neither protocol descriptor is among them")
+def _t_no_protocol(ctx):
+    """The helper's --fd-in and --fd-out numbers are closed in the watcher."""
+    args = ctx["a"].proc.args
+    for opt in ("--fd-in", "--fd-out"):
+        assert int(args[args.index(opt) + 1]) not in ctx["fds"], (opt, ctx["fds"])
+
+
+@then("the helper is killed by SIGKILL within 5 seconds")
+def _t_killed(ctx):
+    """The worker's status is SIGKILL, within 5 s of the lifeline closing."""
+    status = ctx["a"].proc.wait(timeout=5)
+    ctx["killed_after"] = time.monotonic() - ctx["t0"]
+    assert status == -signal.SIGKILL
+    assert ctx["killed_after"] < 5.0
+
+
+@then("the helper has exited within 5 seconds")
+def _t_exited5(ctx):
+    """The worker process ended within 5 s of the lifeline closing (by itself or killed)."""
+    ctx["a"].proc.wait(timeout=5)
+    assert time.monotonic() - ctx["t0"] < 5.0
+
+
+@then("its watcher has exited within 5 seconds")
+def _t_watcher_gone(ctx):
+    """The helper's stderr reaches end of file (the watcher held it) within 5 s."""
+    _read_stderr(ctx, until=None, timeout=5.0)
+
+
+@then("the reply pipe closes between 1 and 5 seconds after the request")
+def _t_deadline_time(ctx):
+    """The deadline fired after its 1 s, and not much later."""
+    assert 1.0 <= ctx["elapsed"] < 5.0, ctx["elapsed"]
+
+
+@then("the helper exited with status 1 having printed the timeout and the hung call")
+def _t_deadline_trace(ctx):
+    """faulthandler's _exit(1), its "Timeout" line and the hook's frame on stderr."""
+    assert ctx["a"].proc.wait(timeout=5) == 1
+    _read_stderr(ctx, until=None, timeout=5.0)
+    text = ctx["stderr"].decode(errors="replace")
+    assert "Timeout (0:00:01)" in text, text
+    assert "hold_gil" in text, text

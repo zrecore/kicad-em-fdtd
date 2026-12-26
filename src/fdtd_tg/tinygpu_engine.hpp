@@ -21,6 +21,7 @@ namespace fdtd_tg {
 struct DeviceInfo {
   std::string backend, name, arch, tinygrad;
   double vramBytes = 0;
+  int watcherPid = -1; // the helper's watcher process (docs/PLAN.md, "Helper watchdog"); -1 if none
 };
 
 // A run on a TinyGPU card (or the helper's reference device): owns the helper, mirrors the port histories and
@@ -47,6 +48,10 @@ public:
   const DeviceInfo& device() const { return info_; }
   // The helper's process id (for tests).
   int helperPid() const { return helper_->pid(); }
+  // The deadline the helper is given for a STEP of `steps` steps, in seconds: the larger of the floor and
+  // the factor times the slowest time per step measured so far (HelperConfig), kept below the request
+  // timeout.
+  double stepDeadline(std::uint32_t steps) const;
   // Source voltage of port p at each step so far (for tests; GpuSolver::portSourceVoltage).
   const std::vector<double>& portSourceVoltage(std::size_t p) const { return portVs_.at(p); }
 
@@ -60,6 +65,8 @@ private:
   };
   // Reads a list's sums back when stale.
   void syncList(std::size_t list) const;
+  // The deadline of the long requests (HELLO, INIT, readbacks, checkpoints), in seconds.
+  double longDeadline() const;
   std::unique_ptr<HelperProcess> helper_;
   DeviceInfo info_;
   fdtd_gpu::Layout layout_;
@@ -72,6 +79,8 @@ private:
   mutable std::array<std::uint64_t, 6> fieldSynced_{~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
   double dt_ = 0;
   std::uint64_t stepsDone_ = 0;
+  HelperConfig config_;           // the deadlines' settings
+  double slowestStepSeconds_ = 0; // the slowest STEP's wall time per step so far (its deadline's base)
 };
 
 } // namespace fdtd_tg
