@@ -14,14 +14,18 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "app/port_record.hpp"
 #include "core/bytes.hpp"
 #include "fdtd_tg/tinygpu_engine.hpp"
 #include "sim/simulation.hpp"
 
+#include "../checkpoint_model.hpp"
 #include "../line_into_boundary.hpp"
 
 namespace {
@@ -295,6 +299,95 @@ SCENARIO("The TinyGPU engine refuses a phasor channel outside the grid before se
                         std::out_of_range);
       eng.advance(3);
       REQUIRE(eng.time() > 0);
+    }
+  }
+}
+
+namespace {
+
+// The checkpoint board's 640-step run (tests/checkpoint_model.hpp) through sim::runOnePort on the TinyGPU
+// engine, left alone (checkpointed at step 320) and resumed from that checkpoint, and on the CPU engine; made
+// once and read by every THEN (docs/lessons.md 39). One TinyGPU engine is alive at a time (runOnePort ends
+// its own before returning), as the eGPU requires.
+struct RecordRuns {
+  sim::RunResult tg, resumed, cpu;
+};
+// The shared RecordRuns on the device `cfg` names, made on first use.
+const RecordRuns& recordRuns(const fdtd_tg::HelperConfig& cfg) {
+  static const RecordRuns runs = [&] {
+    RecordRuns out;
+    const auto model = checkpoint_test::loadModel();
+    const sim::EngineFactory tgFactory = [&](fdtd::Solver<float>& s) {
+      return std::make_unique<fdtd_tg::TinyGpuEngine>(cfg, s);
+    };
+    sim::Checkpoint saved;
+    sim::RunOptions opt = checkpoint_test::options();
+    opt.checkpointDue = [](std::size_t steps) { return steps == 320; };
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
+    out.tg = sim::runOnePort(model, opt, tgFactory);
+    sim::RunOptions again = checkpoint_test::options();
+    again.resume = &saved;
+    out.resumed = sim::runOnePort(model, again, tgFactory);
+    out.cpu = sim::runOnePort(model, checkpoint_test::options(), sim::makeCpuEngine);
+    return out;
+  }();
+  return runs;
+}
+
+// The whole bytes of a file.
+std::string fileBytes(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+} // namespace
+
+SCENARIO("The port voltage record works on the TinyGPU engine: its own histories, its S11, and the same "
+         "bytes after a resume",
+         "[tinygpu][port_record]") {
+  GIVEN(
+      "the two-pad board's 640-step run on the TinyGPU engine, resumed once from step 320, and on the CPU") {
+    const auto cfg = testConfig();
+    const RecordRuns& runs = recordRuns(cfg);
+    const app::PortRecordFacts facts{"P1", 50.0, {0.3e9, 0.6e9}, {0.3e9, 0.6e9}, 0.0, 1e-8};
+    const std::filesystem::path dir = std::filesystem::path(FDTD_TEST_TMP) / "tinygpu_port_record";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    WHEN("the records of the run left alone and of the resumed run are written and read back") {
+      app::writePortRecord(dir / "tg.f64", runs.tg, facts);
+      app::writePortRecord(dir / "resumed.f64", runs.resumed, facts);
+      const app::PortRecord rec = app::readPortRecord(dir / "tg.f64");
+      THEN("the record holds the TinyGPU run's port histories exactly (tolerance 0)") {
+        REQUIRE(rec.steps == 640);
+        REQUIRE(rec.voltage == runs.tg.portVoltage);
+        REQUIRE(rec.source == runs.tg.portSource);
+        REQUIRE(rec.strip.size() == runs.tg.stripVoltage.size());
+        for (std::size_t k = 0; k < rec.strip.size(); ++k)
+          REQUIRE(rec.strip[k] == runs.tg.stripVoltage[k]);
+      }
+      AND_THEN("S11 recomputed from the record is the TinyGPU run's S11 at every frequency, exactly") {
+        const auto s = fdtd::s11FromPort(rec.voltage, rec.source, rec.dt, runs.tg.s.frequenciesHz, 50.0);
+        REQUIRE(s.s11.size() == runs.tg.s.s11.size());
+        for (std::size_t i = 0; i < s.s11.size(); ++i)
+          REQUIRE(s.s11[i] == runs.tg.s.s11[i]);
+      }
+      AND_THEN("it is the TinyGPU engine's own voltage: within 1e-3 of its peak of the CPU run's (float "
+               "rounding in another operation order)") {
+        REQUIRE(runs.cpu.portVoltage.size() == rec.voltage.size());
+        double peak = 0, diff = 0;
+        for (std::size_t n = 0; n < rec.voltage.size(); ++n) {
+          peak = std::max(peak, std::abs(runs.cpu.portVoltage[n]));
+          diff = std::max(diff, std::abs(rec.voltage[n] - runs.cpu.portVoltage[n]));
+        }
+        REQUIRE(peak > 0);
+        REQUIRE(diff <= 1e-3 * peak);
+      }
+      AND_THEN("the resumed run's record has all 640 steps and is byte-identical to the run left alone") {
+        REQUIRE(runs.resumed.resumedFromStep == 320);
+        const std::string a = fileBytes(dir / "tg.f64"), b = fileBytes(dir / "resumed.f64");
+        REQUIRE(!a.empty());
+        REQUIRE(a == b);
+      }
     }
   }
 }
