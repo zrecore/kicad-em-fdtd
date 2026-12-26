@@ -60,6 +60,14 @@ else()
 endif()
 
 find_package(Vulkan REQUIRED COMPONENTS glslc)
+# LunarG's macOS SDK ships the loader as vulkan.framework, which binaries reference as @rpath/vulkan.framework; without
+# an LC_RPATH to its folder they abort at launch with "Library not loaded" (found on an Intel Mac worker, 2026-12-26).
+# Homebrew's loader is a plain dylib with an absolute install name, so this branch does not apply to it (CI, packages).
+if(APPLE AND Vulkan_LIBRARY MATCHES "^(.*)/[^/]+\\.framework")
+  list(APPEND CMAKE_BUILD_RPATH "${CMAKE_MATCH_1}")
+  list(APPEND CMAKE_INSTALL_RPATH "${CMAKE_MATCH_1}")
+  message(STATUS "Vulkan is a framework: rpath ${CMAKE_MATCH_1}")
+endif()
 include(cmake/Spirv.cmake)
 add_spirv_shaders(shaders shaders/hello.comp shaders/copy.comp shaders/fdtd_step.comp shaders/fdtd_step_twopass.comp shaders/fdtd_step_precise.comp shaders/fdtd_step_fold_precise.comp shaders/phasor_accum.comp shaders/slice_render.comp shaders/volume_field.comp shaders/volume_render.comp shaders/line2d_rb.comp)
 
