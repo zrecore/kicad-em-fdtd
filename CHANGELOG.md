@@ -5,6 +5,23 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (a port across two rounded pads, 2026-12-25)
+- A driven port that spans two pads, as the plugin's "select two pads" flow makes it (as wide as the pads
+  overlap), now gets the strip check fitted parts have had since 2026-12-05. On rounded or cut pad corners the
+  outer strips start off the copper. They used to count in the port's impedance, so its reference read
+  Z n / n_live, and part of the source drove strips that lead nowhere. In a test box with 7 of 8 strips live,
+  S11 into a 100 ohm load differed from square pads by 0.022 to 0.029 over 1 to 3 GHz; it now differs by 0.006
+  to 0.016. The dead strips are left out, the port's impedance and source are spread over the live ones, and a
+  `CHECK port strips` note says so. A port none of whose strips reaches the copper at both ends (its ends
+  placed short of the copper) is left as it was, with a `WARNING: CHECK port strips` that `emfdtd-farm submit
+  --strict` refuses. Parts and driven ports share one function for this. Models of boards fed through such a
+  port change; runs with vertical ports, single-strip ports or no dead strips are bit-identical
+  (`scripts/bit_identical.sh`, which now has an in-plane port case).
+- The wide-port note no longer says the radiation efficiency is overstated: an overstatement is not shown,
+  since the efficiency divides by the accepted power summed strip by strip, not by (1 - |S11|^2)
+  (docs/trust.md keeps what was measured). The |S11| apparent-loss warning stays. Text only: S11 and
+  mesh.json are unchanged.
+
 ### Added (troubleshooting tools, 2026-12-25)
 - `scripts/mesh_sensitivity.py`: which mesh features move with a run's resonance, over many meshes of one board.
   `manifest DIR...` lists run folders grouped by recipe; `map MANIFEST.csv SNAPSHOT.json OUT_DIR --band F0 F1`

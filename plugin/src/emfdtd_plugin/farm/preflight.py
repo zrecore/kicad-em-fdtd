@@ -30,6 +30,12 @@ STRICT = (
     # a fitted part none of whose strips reaches both pads is open in the model (2026-12-05); one whose
     # dead strips were left out holds its value and is only noted
     ("a part open in the model", re.compile(r"^WARNING: CHECK part strips: .*: none of its \d+ strips")),
+    # a driven port none of whose strips reaches the copper at both ends drives only its own gap (2026-12-25);
+    # one whose dead strips (rounded pad corners) were left out is only noted
+    (
+        "a port that drives only its own gap",
+        re.compile(r"^WARNING: CHECK port strips: .*: none of its \d+ strips"),
+    ),
     ("a port whose terminals are joined", re.compile(r"^port '.*': its two terminals are joined by copper")),
     # slab copper asked for on a layer with no thickness: it stays a sheet, so the run is the sheet model
     # under another name (four void runs, 2026-12-08; docs/lessons.md 45)

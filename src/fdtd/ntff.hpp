@@ -68,16 +68,17 @@ double surfaceFlux(const NtffPlan& plan, const PhasorOf& phasor);
 // What an antenna's far field and its port say together, at one frequency. Inputs: the far field (transform
 // phasors), Vs, the source's phasor made the same way (a transform of the same kind) and S11 at the port of
 // reference impedance z0. With the source of series resistance z0 the power it can deliver is |Vs|^2 / (4 z0)
-// and the power accepted is that times (1 - |S11|^2) (transform convention: twice the phasor values, so the
-// far field's phasor-convention power is doubled to match).
+// and the power accepted is the strip-resolved one when given (`accepted` below; every run passes it,
+// app::farFigures), else that times (1 - |S11|^2) (transform convention: twice the phasor values, so the far
+// field's phasor-convention power is doubled to match).
 struct AntennaFigures {
   double radiatedPower = 0;  // 2 x the integral of U, transform convention
   double availablePower = 0; // |Vs|^2 / (4 z0)
-  double acceptedPower = 0;  // available x (1 - |S11|^2)
+  double acceptedPower = 0;  // `accepted` when given (summed strip by strip), else available x (1 - |S11|^2)
   double efficiency = 0;     // radiated / accepted: radiation efficiency (losses in the model only)
   double directivity = 0;    // 4 pi U_peak / integral of U
   double gain = 0;           // efficiency x directivity (IEEE gain: referenced to the accepted power)
-  double realisedGain = 0;   // gain x (1 - |S11|^2): referenced to the available power, mismatch included
+  double realisedGain = 0;   // 4 pi U_peak / available = gain x accepted / available: mismatch included
   double peakThetaDeg = 0, peakPhiDeg = 0;
 };
 // `accepted`, if not negative, is the accepted power measured strip by strip (fdtd::acceptedPower) and
