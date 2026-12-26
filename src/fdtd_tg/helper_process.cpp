@@ -364,6 +364,7 @@ HelperProcess::HelperProcess(const HelperConfig& config, void (*onWait)(const st
                                 "--fd-in",          "3",
                                 "--fd-out",         "4",
                                 "--fd-life",        std::to_string(lifeRead),
+                                "--orphan-grace",   std::to_string(config.orphanGraceSeconds),
                                 "--start-deadline", std::to_string(startDeadline),
                                 "--backend",        config.backend,
                                 "--cache",          config.cache.string()};

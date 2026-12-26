@@ -22,18 +22,28 @@ Feature: The TinyGPU helper's watchdog ends a helper that emfdtd can no longer e
     Then they are stdin, stdout, stderr, the lifeline and one more, five in all
     And neither protocol descriptor is among them
 
-  Scenario: A helper hung holding the GIL is killed when its lifeline closes
-    Given a helper on the reference device with the hang hook at the first STEP
+  Scenario: A helper hung holding the GIL is killed only after the watcher's grace when emfdtd dies
+    Given a helper on the reference device with the hang hook at the first STEP and a 1 second grace
     And the helper is hung in that STEP
-    When its lifeline is closed
-    Then the helper is killed by SIGKILL within 5 seconds
+    When emfdtd dies
+    Then the helper is killed by SIGKILL between 1 and 6 seconds later
     And its watcher has exited within 5 seconds
+    And the watcher said it killed the helper
 
-  Scenario: An idle helper whose lifeline closes is gone within 5 seconds
+  Scenario: An idle helper whose emfdtd dies exits by itself, not killed
     Given a helper on the reference device with the synthetic run
-    When its lifeline is closed
-    Then the helper has exited within 5 seconds
+    When emfdtd dies
+    Then the helper has exited with status 0 within 5 seconds
     And its watcher has exited within 5 seconds
+    And the watcher said the helper exited by itself
+
+  Scenario: A helper with a long kernel in flight when emfdtd dies finishes it and exits by itself
+    Given a helper on the reference device with the slow hook at the first STEP
+    And the helper is in that slow STEP
+    When emfdtd dies
+    Then the helper has exited with status 0 within 10 seconds
+    And its watcher has exited within 5 seconds
+    And the watcher said the helper exited by itself
 
   Scenario: A request past its deadline stops the helper and prints where it hung
     Given a helper on the reference device with the hang hook at the first STEP

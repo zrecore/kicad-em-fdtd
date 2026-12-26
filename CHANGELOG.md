@@ -5,6 +5,27 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (TinyGPU: the helper watchdog, 2026-12-26)
+- A TinyGPU helper stuck inside tinygrad no longer outlives emfdtd with the eGPU and emfdtd's TinyGPU lock
+  (docs/PLAN.md, "Helper watchdog"). emfdtd gives the helper the read end of a lifeline pipe and keeps the only
+  write end (close-on-exec); the helper forks a watcher process before any import. When the lifeline closes
+  (emfdtd died in any way) the watcher gives the helper 30 s to exit by itself (an idle one exits at once, a
+  busy one after its kernel in flight, and tinygrad gives the card back) and SIGKILLs it only if it is still
+  running then (a hung one); it says which on stderr, and exits when the helper does. The watcher keeps only the
+  lifeline and a pipe from the helper, so a helper that dies by itself still ends the run at once.
+- Every request now carries a deadline (a protocol change on both sides): the helper stops itself after it,
+  printing where it hung (Python's faulthandler timer, which needs no GIL), and emfdtd's error names the request
+  and its deadline instead of waiting out its 600 s timeout. Opening the card and the long requests get 300 s,
+  a step chunk 20 times its slowest measured time per step with a 60 s floor (settings in `HelperConfig`).
+- A test hook (`EMFDTD_TINYGPU_TEST_HOOK=hang:STEP:N` or `crash:STEP:N`, refused unless
+  `EMFDTD_TINYGPU_TESTING=1`) hangs a STEP mid-kernel holding the GIL, or kills the helper; the watchdog's
+  scenarios (`tg_ref_watchdog`, `tg_card_watchdog`, the helper's `watchdog.feature`) use it.
+- Why the grace: the card gate found that a helper killed while it has the card open leaves the card
+  unopenable at once, for a time not yet measured (open again within about 40 and 11 minutes the two times),
+  while the lock reads free, so the next run fails at once; the first watcher killed at once and wedged the
+  card after a farm cancel. A really hung helper, or one stopped by its deadline, still costs the card this way
+  (docs/PLAN.md, "Helper watchdog").
+
 ### Fixed (farm: waiting for a job, a failed job's reason, 2026-12-26)
 - `scripts/farm_wait.py` first reads what the audit log already says: a job that ended between `submit` and the
   start of the wait (a refusal a fraction of a second after it ran) ended it never; now at once. A pause that a

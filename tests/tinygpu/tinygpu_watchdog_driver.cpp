@@ -8,7 +8,8 @@
 //         as emfdtd pauses with a checkpoint (its exit status for a pause).
 // Prints "helper <pid> watcher <pid>" once the engine is up and "stepping" after its first chunk, on stdout,
 // one flushed line each. Usage: tinygpu_watchdog_driver --python P --package DIR --cache DIR --backend B
-// --mode M [--state FILE]. Exit status 2 on bad arguments, 1 on an engine error (its message on stderr).
+// --mode M [--state FILE] [--grace S] (S: the watcher's orphan grace, HelperConfig::orphanGraceSeconds).
+// Exit status 2 on bad arguments, 1 on an engine error (its message on stderr).
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -56,6 +57,8 @@ int main(int argc, char** argv) {
       mode = value;
     else if (key == "--state")
       state = value;
+    else if (key == "--grace")
+      cfg.orphanGraceSeconds = std::stod(value);
     else {
       std::fprintf(stderr, "unknown option %s\n", key.c_str());
       return 2;

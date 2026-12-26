@@ -1,5 +1,6 @@
 // The TinyGPU helper's watchdog (docs/PLAN.md, "TinyGPU back end", "Helper watchdog"), end to end through
-// emfdtd's side: the lifeline and the watcher process end a helper whose emfdtd died, the request deadline
+// emfdtd's side: when emfdtd dies a healthy helper exits by itself (idle, or after the kernel in flight) and
+// the watcher SIGKILLs only a helper still running after its grace (a hung one), the request deadline
 // ends a hung helper while emfdtd lives, and neither touches what already worked (a helper dying by itself, a
 // group SIGTERM's checkpoint). The hang is the helper's test hook (EMFDTD_TINYGPU_TEST_HOOK with
 // EMFDTD_TINYGPU_TESTING=1), which blocks holding the GIL in the middle of a STEP, after its kernels are
@@ -110,6 +111,8 @@ std::unique_ptr<Driver> startDriver(const fdtd_tg::HelperConfig& cfg, const std:
     args.emplace_back("--state");
     args.push_back(state);
   }
+  args.emplace_back("--grace");
+  args.push_back(std::to_string(cfg.orphanGraceSeconds));
   std::vector<std::string> env;
   for (char** e = environ; *e; ++e)
     env.emplace_back(*e);
@@ -158,6 +161,25 @@ bool readUntil(Driver& d, const std::string& needle, double seconds) {
     d.text.append(buf, static_cast<std::size_t>(n));
   }
   return true;
+}
+
+// Reads the driver's output to end of file (every writer gone: the driver, the helper and its watcher); false
+// after `seconds`.
+bool readToEnd(Driver& d, double seconds) {
+  const auto t0 = Clock::now();
+  char buf[4096];
+  for (;;) {
+    const double left = seconds - since(t0);
+    if (left <= 0)
+      return false;
+    pollfd p{d.out, POLLIN, 0};
+    if (poll(&p, 1, static_cast<int>(left * 1000) + 1) <= 0)
+      continue;
+    const ssize_t n = read(d.out, buf, sizeof buf);
+    if (n <= 0)
+      return n == 0;
+    d.text.append(buf, static_cast<std::size_t>(n));
+  }
 }
 
 // The helper's and the watcher's pids from the driver's "helper <pid> watcher <pid>" line ({-1, -1} if
@@ -229,10 +251,12 @@ const std::vector<std::string> kHangThirdStep{"EMFDTD_TINYGPU_TEST_HOOK=hang:STE
 
 } // namespace
 
-SCENARIO("A helper hung holding the GIL is ended when emfdtd is SIGKILLed, and the next run starts at once",
+SCENARIO("A helper hung holding the GIL is SIGKILLed only after the watcher's grace when emfdtd is "
+         "SIGKILLed, and the next run starts",
          "[tinygpu][watchdog]") {
-  GIVEN("emfdtd stepping on a helper whose third STEP hangs mid-kernel holding the GIL") {
-    const auto cfg = tg_test::testConfig();
+  GIVEN("emfdtd stepping on a helper whose third STEP hangs mid-kernel holding the GIL; a 2 s grace") {
+    auto cfg = tg_test::testConfig();
+    cfg.orphanGraceSeconds = 2; // the default 30 s would only make the scenario slow
     auto d = startDriver(cfg, "run", kHangThirdStep);
     REQUIRE(readUntil(*d, "test hook: hanging in STEP 3", 180));
     const auto [helper, watcher] = pidsOf(*d);
@@ -243,17 +267,22 @@ SCENARIO("A helper hung holding the GIL is ended when emfdtd is SIGKILLed, and t
       kill(d->pid, SIGKILL);
       waitpid(d->pid, nullptr, 0);
       d->pid = -1;
-      const double gone = secondsUntilExit({helper, watcher}, 5.0);
+      const double gone = secondsUntilExit({helper, watcher}, 2.0 + 5.0);
+      const bool ended = readToEnd(*d, 5.0); // the watcher's message (they wrote to emfdtd's pipe)
       // one chain of sections (each nested in the last), so the GIVEN runs once: on the card each run boots
       // it
-      THEN("the helper and its watcher are gone within 5 s") {
-        measured("SIGKILL of emfdtd to helper and watcher gone (hung helper)", gone);
-        REQUIRE(gone >= 0);
-        AND_THEN("on the card, emfdtd's TinyGPU lock is free within 5 s (the reference device takes none)") {
+      THEN("the helper and its watcher are gone after the 2 s grace and within 5 s of it, the watcher "
+           "saying it killed the helper") {
+        measured("SIGKILL of emfdtd to hung helper and watcher gone (2 s grace)", gone);
+        INFO("output: " << d->text);
+        REQUIRE(gone >= 1.9);
+        REQUIRE(ended);
+        REQUIRE_THAT(d->text, Catch::Matchers::ContainsSubstring("still runs after 2 s: killing it"));
+        AND_THEN("on the card, emfdtd's TinyGPU lock is free by then (the reference device takes none)") {
           if (cfg.backend == "tinygpu") {
             REQUIRE(lockIsFree());
-            measured("SIGKILL of emfdtd to the TinyGPU lock free", since(t0));
-            REQUIRE(since(t0) < 5.0);
+            measured("SIGKILL of emfdtd to the TinyGPU lock free (2 s grace)", since(t0));
+            REQUIRE(since(t0) < 2.0 + 5.0);
           }
           AND_THEN("an immediate second run succeeds") {
             freshRunSucceeds(cfg);
@@ -264,8 +293,9 @@ SCENARIO("A helper hung holding the GIL is ended when emfdtd is SIGKILLed, and t
   }
 }
 
-SCENARIO("An idle helper whose emfdtd is SIGKILLed is gone within 5 s", "[tinygpu][watchdog]") {
-  GIVEN("emfdtd idle after its first chunk, its helper waiting for a request") {
+SCENARIO("An idle helper whose emfdtd is SIGKILLed exits by itself within 5 s, not killed",
+         "[tinygpu][watchdog]") {
+  GIVEN("emfdtd idle after its first chunk, its helper waiting for a request; the default 30 s grace") {
     const auto cfg = tg_test::testConfig();
     auto d = startDriver(cfg, "idle", {});
     REQUIRE(readUntil(*d, "stepping", 180));
@@ -277,10 +307,51 @@ SCENARIO("An idle helper whose emfdtd is SIGKILLed is gone within 5 s", "[tinygp
       waitpid(d->pid, nullptr, 0);
       d->pid = -1;
       const double gone = secondsUntilExit({helper, watcher}, 5.0);
-      THEN("the helper and its watcher are gone within 5 s, and the next run succeeds") {
-        measured("SIGKILL of emfdtd to helper and watcher gone (idle helper)", gone);
+      const bool ended = readToEnd(*d, 5.0);
+      THEN("the helper and its watcher are gone within 5 s, the watcher saying the helper exited by itself, "
+           "and the next run succeeds") {
+        measured("SIGKILL of emfdtd to idle helper and watcher gone", gone);
+        INFO("output: " << d->text);
         REQUIRE(gone >= 0);
-        freshRunSucceeds(cfg);
+        REQUIRE(ended);
+        REQUIRE_THAT(d->text, Catch::Matchers::ContainsSubstring("exited by itself"));
+        REQUIRE_THAT(d->text, !Catch::Matchers::ContainsSubstring("killing it"));
+        AND_THEN("the next run succeeds") {
+          freshRunSucceeds(cfg);
+        }
+      }
+    }
+  }
+}
+
+SCENARIO("A helper with a long kernel in flight when emfdtd is SIGKILLed finishes it and exits by itself, "
+         "not killed",
+         "[tinygpu][watchdog]") {
+  GIVEN("emfdtd stepping on a helper whose third STEP takes 3 s mid-kernel, holding the GIL; the default "
+        "30 s grace") {
+    const auto cfg = tg_test::testConfig();
+    auto d = startDriver(cfg, "run", {"EMFDTD_TINYGPU_TEST_HOOK=slow:STEP:3", "EMFDTD_TINYGPU_TESTING=1"});
+    REQUIRE(readUntil(*d, "test hook: slow STEP 3", 180));
+    const auto [helper, watcher] = pidsOf(*d);
+    REQUIRE(helper > 0);
+    REQUIRE(watcher > 0);
+    WHEN("emfdtd is SIGKILLed during that STEP") {
+      kill(d->pid, SIGKILL);
+      waitpid(d->pid, nullptr, 0);
+      d->pid = -1;
+      const double gone = secondsUntilExit({helper, watcher}, 10.0);
+      const bool ended = readToEnd(*d, 5.0);
+      THEN("the helper finishes the STEP and exits by itself within 10 s (3 s of kernel plus its exit), the "
+           "watcher saying so") {
+        measured("SIGKILL of emfdtd mid-kernel (3 s) to helper and watcher gone", gone);
+        INFO("output: " << d->text);
+        REQUIRE(gone >= 0);
+        REQUIRE(ended);
+        REQUIRE_THAT(d->text, Catch::Matchers::ContainsSubstring("exited by itself"));
+        REQUIRE_THAT(d->text, !Catch::Matchers::ContainsSubstring("killing it"));
+        AND_THEN("the next run succeeds") {
+          freshRunSucceeds(cfg);
+        }
       }
     }
   }
