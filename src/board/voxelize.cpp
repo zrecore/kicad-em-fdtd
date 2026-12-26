@@ -962,9 +962,11 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   // inclusive).
   using NodeXY = std::array<std::size_t, 2>;
   struct StripCheck {
-    std::size_t port = 0; // index in m.ports
-    std::string ref;      // the part's reference or the port's name
-    bool driven = false;  // a driven port (its own notes and Model::portStrips), else a lumped part
+    std::size_t port = 0;  // index in m.ports
+    std::string ref;       // the part's reference or the port's name
+    bool driven = false;   // a driven port (its own notes and Model::portStrips), else a lumped part
+    bool strips = true;    // run the live-strip check (not on a single-strip port: only the shorted cells)
+    std::size_t layer = 0; // stackup index of the plan's copper layer (the shorted-cell check reads its slab)
     std::vector<std::array<NodeXY, 2>> seeds;
     std::array<std::size_t, 4> window{};
   };
@@ -976,11 +978,12 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   // and one pad edge left out by rounding the middle of the list can be a dead corner strip, which would call
   // the whole port dead. Its window is the strips' span with a margin of as many nodes as it has strips plus
   // two, so the copper that joins a corner strip's end to the middle (the pad behind the gap) is inside it. A
-  // vertical port has no pad corners in its plane, and a single strip has none to drop (a terminal off the
-  // copper gets the port-path note "touches almost no copper" below), so neither is checked.
-  auto addPortCheck = [&](std::size_t index) {
+  // vertical port has no pad corners in its plane, so it is not checked. A single strip has none to drop (a
+  // terminal off the copper gets the port-path note "touches almost no copper" below), so it gets only the
+  // shorted-cell check (2026-12-26: its cells can lie over copper of one of its ends as a part's can).
+  auto addPortCheck = [&](std::size_t index, const PortDef& def) {
     const PortPlan& pp = m.ports[index];
-    if (pp.parallel < 2 || pp.edges.empty() || pp.edges.front().edge.component == fdtd::Z)
+    if (pp.edges.empty() || pp.edges.front().edge.component == fdtd::Z)
       return;
     const Axis d = pp.edges.front().edge.component, t = d == fdtd::X ? fdtd::Y : fdtd::X;
     std::size_t lo = std::numeric_limits<std::size_t>::max(), hi = 0;
@@ -1002,6 +1005,8 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     ck.port = index;
     ck.ref = pp.name;
     ck.driven = true;
+    ck.strips = pp.parallel >= 2;
+    ck.layer = layerIndex(def.layer);
     using Box = std::array<std::size_t, 4>;
     const std::size_t mid = pp.parallel / 2;
     for (std::size_t k = 0; k < 2 * pp.parallel; ++k) { // mid, mid - 1, mid + 1, mid - 2, ...
@@ -1017,7 +1022,7 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   };
   for (const PortDef& def : s.ports) {
     m.ports.push_back(expandGap(def));
-    addPortCheck(m.ports.size() - 1);
+    addPortCheck(m.ports.size() - 1, def);
     // A port that spans (nearly) the whole width of the copper it feeds averages a voltage that is not
     // uniform across the strips, so |S11| of a lossless load reads below 1 (measured: docs/PLAN.md, "Wide
     // ports"). The note no longer says the radiation efficiency is overstated: that is not shown, since the
@@ -1153,6 +1158,7 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
       StripCheck ck;
       ck.port = m.ports.size();
       ck.ref = c.ref;
+      ck.layer = layerIndex(c.layer);
       ck.seeds = {{NodeXY{nearestNode(fdtd::X, firstPad.x), nearestNode(fdtd::Y, firstPad.y)},
                    NodeXY{nearestNode(fdtd::X, secondPad.x), nearestNode(fdtd::Y, secondPad.y)}}};
       ck.window = {nearestNode(fdtd::X, std::min(A[0], B[0])) - 1,
@@ -1206,14 +1212,103 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   // conductor on both sides). With some but not all strips live, the plan
   // keeps the live ones only (keepLiveStrips); with none it is left as it was and a WARNING says so.
   //
+  // The conductor pieces of a check's window on z nodes kLo to kHi: per node, the number (1, 2, ...) of the
+  // piece it belongs to through PEC edges inside the window, or 0 when it touches none. at() is 0 outside.
+  struct Pieces {
+    std::array<std::size_t, 4> window{}; // i0, j0, i1, j1 (inclusive)
+    std::size_t kLo = 0, kHi = 0;
+    std::vector<std::uint32_t> id;
+    // the piece of node (i, j, kk), 0 outside the window or on no conductor
+    [[nodiscard]] std::uint32_t at(std::size_t i, std::size_t j, std::size_t kk) const {
+      const auto [i0, j0, i1, j1] = window;
+      if (i < i0 || i > i1 || j < j0 || j > j1 || kk < kLo || kk > kHi)
+        return 0;
+      return id[(i - i0) + (i1 - i0 + 1) * ((j - j0) + (j1 - j0 + 1) * (kk - kLo))];
+    }
+  };
+  auto pieces = [&](const std::array<std::size_t, 4>& window, std::size_t kLo, std::size_t kHi) {
+    Pieces pc{window, kLo, kHi, {}};
+    const auto [i0, j0, i1, j1] = window;
+    const std::size_t w = i1 - i0 + 1, h = j1 - j0 + 1;
+    pc.id.assign(w * h * (kHi - kLo + 1), 0);
+    auto slot = [&](std::size_t i, std::size_t j, std::size_t kk) {
+      return (i - i0) + w * ((j - j0) + h * (kk - kLo));
+    };
+    auto pec = [&](Axis ax, std::size_t i, std::size_t j, std::size_t kk) {
+      return std::ranges::binary_search(m.pecEdges, fdtd::PecEdge{ax, g.nodeIndex(i, j, kk)}, pecLess);
+    };
+    std::vector<char> seen(pc.id.size(), 0);
+    std::vector<std::array<std::size_t, 3>> todo, members;
+    std::uint32_t next = 0;
+    for (std::size_t kk = kLo; kk <= kHi; ++kk)
+      for (std::size_t j = j0; j <= j1; ++j)
+        for (std::size_t i = i0; i <= i1; ++i) {
+          if (seen[slot(i, j, kk)])
+            continue;
+          seen[slot(i, j, kk)] = 1;
+          todo.assign(1, {i, j, kk});
+          members.clear();
+          while (!todo.empty()) {
+            const auto [a, b, c] = todo.back();
+            todo.pop_back();
+            members.push_back({a, b, c});
+            auto go = [&](std::size_t na, std::size_t nb, std::size_t nc, bool linked) {
+              if (linked && !seen[slot(na, nb, nc)]) {
+                seen[slot(na, nb, nc)] = 1;
+                todo.push_back({na, nb, nc});
+              }
+            };
+            if (a < i1)
+              go(a + 1, b, c, pec(fdtd::X, a, b, c));
+            if (a > i0)
+              go(a - 1, b, c, pec(fdtd::X, a - 1, b, c));
+            if (b < j1)
+              go(a, b + 1, c, pec(fdtd::Y, a, b, c));
+            if (b > j0)
+              go(a, b - 1, c, pec(fdtd::Y, a, b - 1, c));
+            if (c < kHi)
+              go(a, b, c + 1, pec(fdtd::Z, a, b, c));
+            if (c > kLo)
+              go(a, b, c - 1, pec(fdtd::Z, a, b, c - 1));
+          }
+          if (members.size() > 1) { // a node that touches no PEC edge stays 0
+            ++next;
+            for (const auto& [a, b, c] : members)
+              pc.id[slot(a, b, c)] = next;
+          }
+        }
+    return pc;
+  };
+  // The pieces of a check's first seed pair whose two nodes both touch a conductor on plane k ({0, 0} when
+  // none does: then no strip is live).
+  auto seedPieces = [&](const Pieces& pc, const StripCheck& ck, std::size_t k) {
+    std::pair<std::uint32_t, std::uint32_t> ends{0, 0};
+    for (const auto& [first, second] : ck.seeds) {
+      ends = {pc.at(first[0], first[1], k), pc.at(second[0], second[1], k)};
+      if (ends.first != 0 && ends.second != 0)
+        return ends;
+    }
+    return std::pair<std::uint32_t, std::uint32_t>{0, 0};
+  };
+  // A plan edge the checks leave out goes back to what it was before the plan: PEC where expandGap removed
+  // PEC, inserted in order so the list stays sorted for the next check's binary search.
+  auto restorePec = [&](const std::string& ref, const PortEdge& pe) {
+    const auto& erased = erasedPec[ref];
+    const fdtd::PecEdge back{pe.edge.component, g.nodeIndex(pe.edge.i, pe.edge.j, pe.edge.k)};
+    if (std::ranges::any_of(
+            erased, [&](const fdtd::PecEdge& e) { return e.axis == back.axis && e.node == back.node; })) {
+      const auto at = std::ranges::lower_bound(m.pecEdges, back, pecLess);
+      if (at == m.pecEdges.end() || at->axis != back.axis || at->node != back.node)
+        m.pecEdges.insert(at, back);
+    }
+  };
   // keepLiveStrips checks one plan and, when some but not all of its strips are live, keeps the live ones,
   // renumbered, and spreads the part or the port over them so the model still holds its value (the user:
   // "include the fixes", 2026-12-05). Each edge's share of a strip is unchanged; the strips in parallel go
   // from all to live, so R and L per edge scale by live / all and C by all / live (expandGap's R_edge = R n
   // dl / length, L likewise, C = C length / (n dl)). A port's source per edge is sign * share * Vs
   // (sim::buildSolver) and its strip resistance Z * parallel (sim::runOnePort), so a port needs nothing more.
-  // A dropped strip's edges go back to what they were before the plan (PEC where expandGap removed PEC),
-  // inserted in order so the list stays sorted for the next check's binary search. Returns {live, all}, or
+  // A dropped strip's edges go back to what they were before the plan (restorePec). Returns {live, all}, or
   // nothing for a plan that is not checked (no edges, or vertical: no pad corners in its plane).
   auto keepLiveStrips = [&](const StripCheck& ck) -> std::optional<std::pair<std::size_t, std::size_t>> {
     PortPlan& pp = m.ports[ck.port];
@@ -1221,58 +1316,8 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
       return std::nullopt;
     const std::size_t k = pp.edges.front().edge.k;
     const Axis d = pp.edges.front().edge.component;
-    const auto [i0, j0, i1, j1] = ck.window;
-    const std::size_t w = i1 - i0 + 1, h = j1 - j0 + 1;
-    auto pec = [&](Axis ax, std::size_t i, std::size_t j) {
-      return std::ranges::binary_search(m.pecEdges, fdtd::PecEdge{ax, g.nodeIndex(i, j, k)}, pecLess);
-    };
-    // The window's nodes joined to node `seed` through PEC edges (empty if that node touches none or lies
-    // outside the window).
-    auto piece = [&](const std::array<std::size_t, 2>& seed) {
-      std::vector<char> in(w * h, 0);
-      const auto [si, sj] = seed;
-      if (si < i0 || si > i1 || sj < j0 || sj > j1)
-        return in;
-      std::vector<std::pair<std::size_t, std::size_t>> todo{{si, sj}};
-      in[(si - i0) + w * (sj - j0)] = 1;
-      bool touches = false;
-      while (!todo.empty()) {
-        const auto [i, j] = todo.back();
-        todo.pop_back();
-        auto go = [&](std::size_t ni, std::size_t nj, bool joined) {
-          if (!joined)
-            return;
-          touches = true;
-          char& seen = in[(ni - i0) + w * (nj - j0)];
-          if (!seen) {
-            seen = 1;
-            todo.emplace_back(ni, nj);
-          }
-        };
-        if (i < i1)
-          go(i + 1, j, pec(fdtd::X, i, j));
-        if (i > i0)
-          go(i - 1, j, pec(fdtd::X, i - 1, j));
-        if (j < j1)
-          go(i, j + 1, pec(fdtd::Y, i, j));
-        if (j > j0)
-          go(i, j - 1, pec(fdtd::Y, i, j - 1));
-      }
-      if (!touches)
-        std::ranges::fill(in, 0);
-      return in;
-    };
-    // the pieces of the first seed pair whose two nodes both touch a conductor (else empty: no strip is live)
-    std::vector<char> p1, p2;
-    for (const auto& [first, second] : ck.seeds) {
-      p1 = piece(first);
-      p2 = piece(second);
-      if (std::ranges::find(p1, char{1}) != p1.end() && std::ranges::find(p2, char{1}) != p2.end())
-        break;
-    }
-    auto inPiece = [&](const std::vector<char>& in, std::size_t i, std::size_t j) {
-      return i >= i0 && i <= i1 && j >= j0 && j <= j1 && in[(i - i0) + w * (j - j0)] != 0;
-    };
+    const Pieces pc = pieces(ck.window, k, k); // the plan's own plane (docs/lessons.md 38)
+    const auto [before, after] = seedPieces(pc, ck, k);
     // per strip: the lowest and highest edge index along the gap, and its x and y node across it
     std::vector<std::array<std::size_t, 2>> ends(pp.parallel, {std::numeric_limits<std::size_t>::max(), 0});
     std::vector<std::array<std::size_t, 2>> across(pp.parallel, {0, 0});
@@ -1293,7 +1338,7 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
       const std::size_t ai = d == fdtd::X ? e[0] : across[st][0], aj = d == fdtd::X ? across[st][1] : e[0];
       const std::size_t bi = d == fdtd::X ? e[1] + 1 : across[st][0],
                         bj = d == fdtd::X ? across[st][1] : e[1] + 1;
-      isLive[st] = static_cast<char>(inPiece(p1, ai, aj) && inPiece(p2, bi, bj));
+      isLive[st] = static_cast<char>(before != 0 && pc.at(ai, aj, k) == before && pc.at(bi, bj, k) == after);
       live += isLive[st] != 0;
     }
     if (live == all || live == 0)
@@ -1303,18 +1348,11 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     for (std::size_t st = 0, n = 0; st < all; ++st)
       if (isLive[st])
         renumber[st] = n++;
-    const auto& erased = erasedPec[ck.ref];
     std::vector<PortEdge> kept;
     kept.reserve(pp.series * live);
     for (const PortEdge& pe : pp.edges) {
       if (!isLive[pe.strip]) {
-        const fdtd::PecEdge back{pe.edge.component, g.nodeIndex(pe.edge.i, pe.edge.j, pe.edge.k)};
-        if (std::ranges::any_of(
-                erased, [&](const fdtd::PecEdge& e) { return e.axis == back.axis && e.node == back.node; })) {
-          const auto at = std::ranges::lower_bound(m.pecEdges, back, pecLess);
-          if (at == m.pecEdges.end() || at->axis != back.axis || at->node != back.node)
-            m.pecEdges.insert(at, back);
-        }
+        restorePec(ck.ref, pe);
         continue;
       }
       PortEdge q = pe;
@@ -1329,20 +1367,108 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     pp.parallel = live;
     return std::pair{live, all};
   };
-  for (const StripCheck& ck : stripChecks) {
-    const auto counts = keepLiveStrips(ck);
-    if (!counts)
-      continue;
-    const auto [live, all] = *counts;
+  // The shorted-cell check (2026-12-26; docs/trust.md): expandGap lays every strip from pad box to pad box,
+  // so where copper of one conductor reaches into the gap (a shunt part's ground pad in a pour that fills up
+  // to the clearance from the other pad) the cells over it have both nodes in that conductor. They carry no
+  // voltage, and the part read its value times the fraction of the gap not over copper (a 50 ohm box read
+  // 16.73 ohm with two thirds of its gap over copper, out/load-control-diag-20261225). dropShortedCells, run
+  // after keepLiveStrips, finds every cell of the plan whose two nodes lie in one piece (a flood fill within
+  // the same window, on the plan's plane and, for slab copper, through the slab: its other face and z edges
+  // join the ends of a cell even where the copper is no wider than the strips), gives those edges back
+  // (restorePec), and spreads the part or port over each strip's open length: share = dl / open (it was dl /
+  // length), so R and L per edge scale by length / open and C by open / length, and a port's source per strip
+  // still sums to 1. Pieces are found within the window only: pads joined by copper far away (a loop, an
+  // inductance) are not a short. When the two ends lie in one piece, or a strip has no open cell, the plan is
+  // shorted: it is left as it was and the caller warns. A plan without a shorted cell is not touched.
+  struct ShortCut {
+    std::size_t shorted = 0, cells = 0;      // cells over copper that joins their two ends; all cells
+    std::size_t openLo = 0, openHi = 0;      // open cells per strip, fewest and most
+    double gap = 0;                          // metres: the longest strip as laid
+    double overLo = 0, overHi = 0;           // metres over copper per strip, least and most
+    double lenLo = 0, lenHi = 0;             // metres open per strip, least and most
+    bool joined = false, wholeStrip = false; // the ends in one piece; a strip with no open cell
+    bool foreign = false;                    // some of those cells lie on a piece that holds neither end
+  };
+  auto dropShortedCells = [&](const StripCheck& ck) -> std::optional<ShortCut> {
+    PortPlan& pp = m.ports[ck.port];
+    if (pp.edges.empty() || ck.seeds.empty() || pp.edges.front().edge.component == fdtd::Z)
+      return std::nullopt;
+    const std::size_t k = pp.edges.front().edge.k;
+    const Axis d = pp.edges.front().edge.component;
+    const std::size_t kLo = std::min({slabLoNode[ck.layer], slabHiNode[ck.layer], k}),
+                      kHi = std::max({slabLoNode[ck.layer], slabHiNode[ck.layer], k});
+    const Pieces pc = pieces(ck.window, kLo, kHi);
+    const auto [before, after] = seedPieces(pc, ck, k);
+    if (before == 0) // the ends touch no copper: the live-strip check and the port-path notes speak for it
+      return std::nullopt;
+    ShortCut cut;
+    cut.cells = pp.edges.size();
+    cut.joined = before == after;
+    std::vector<char> shorted(pp.edges.size(), 0);
+    std::vector<double> laid(pp.parallel, 0.0), openLen(pp.parallel, 0.0);
+    std::vector<std::size_t> openCells(pp.parallel, 0);
+    for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+      const fdtd::LumpedPort& l = pp.edges[e].edge;
+      const double dl = g.cellSize(d, d == fdtd::X ? l.i : l.j);
+      const std::uint32_t a = pc.at(l.i, l.j, k),
+                          b = d == fdtd::X ? pc.at(l.i + 1, l.j, k) : pc.at(l.i, l.j + 1, k);
+      laid[pp.edges[e].strip] += dl;
+      if (a != 0 && a == b) {
+        shorted[e] = 1;
+        ++cut.shorted;
+        cut.foreign = cut.foreign || (a != before && a != after);
+      } else {
+        openLen[pp.edges[e].strip] += dl;
+        ++openCells[pp.edges[e].strip];
+      }
+    }
+    if (cut.shorted == 0) // nothing to drop; pads joined around the gap get the "copper of nets touch" note
+      return cut;
+    cut.openLo = *std::ranges::min_element(openCells);
+    cut.openHi = *std::ranges::max_element(openCells);
+    cut.wholeStrip = cut.openLo == 0;
+    cut.gap = *std::ranges::max_element(laid);
+    cut.overLo = cut.overHi = laid[0] - openLen[0];
+    cut.lenLo = cut.lenHi = openLen[0];
+    for (std::size_t st = 1; st < pp.parallel; ++st) {
+      cut.overLo = std::min(cut.overLo, laid[st] - openLen[st]);
+      cut.overHi = std::max(cut.overHi, laid[st] - openLen[st]);
+      cut.lenLo = std::min(cut.lenLo, openLen[st]);
+      cut.lenHi = std::max(cut.lenHi, openLen[st]);
+    }
+    if (cut.joined || cut.wholeStrip)
+      return cut;
+    std::vector<PortEdge> kept;
+    kept.reserve(pp.edges.size() - cut.shorted);
+    for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+      const PortEdge& pe = pp.edges[e];
+      if (shorted[e]) {
+        restorePec(ck.ref, pe);
+        continue;
+      }
+      PortEdge q = pe;
+      q.share = g.cellSize(d, d == fdtd::X ? pe.edge.i : pe.edge.j) / openLen[pe.strip];
+      const double f = q.share / pe.share; // length / open
+      if (std::isfinite(q.edge.resistance))
+        q.edge.resistance *= f;
+      q.edge.inductance *= f;
+      q.edge.capacitance /= f;
+      kept.push_back(q);
+    }
+    pp.edges = std::move(kept);
+    return cut;
+  };
+  // a note's pieces joined in one string (no temporaries per piece)
+  auto concat = [](std::initializer_list<std::string_view> parts) {
+    std::string text;
+    for (const std::string_view p : parts)
+      text += p;
+    return text;
+  };
+  // The live-strip check's notes and counts for one plan, given keepLiveStrips' {live, all}.
+  auto noteLiveStrips = [&](const StripCheck& ck, std::size_t live, std::size_t all) {
     const std::string n = std::to_string(all), nLive = std::to_string(live),
                       dead = std::to_string(all - live);
-    // the note's pieces joined in one string (no temporaries per piece)
-    auto joined = [](std::initializer_list<std::string_view> parts) {
-      std::string text;
-      for (const std::string_view p : parts)
-        text += p;
-      return text;
-    };
     // the fixed text of each note, after the counts
     constexpr std::string_view portNone = " strips reaches the copper at both of its ends in the mesh, so "
                                           "the port drives only its own gap: put "
@@ -1358,19 +1484,19 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     if (ck.driven) {
       m.portStrips[ck.ref] = {live, all};
       if (live == 0)
-        m.notes.push_back(joined({"WARNING: CHECK port strips: ", ck.ref, ": none of its ", n, portNone}));
+        m.notes.push_back(concat({"WARNING: CHECK port strips: ", ck.ref, ": none of its ", n, portNone}));
       else if (live < all)
-        m.notes.push_back(joined({"CHECK port strips: ", ck.ref, ": ", dead, " of its ", n, portSome, nLive,
+        m.notes.push_back(concat({"CHECK port strips: ", ck.ref, ": ", dead, " of its ", n, portSome, nLive,
                                   " that reach both ends"}));
-      continue;
+      return;
     }
     m.partStrips[ck.ref] = {live, all};
     if (live == 0) {
-      m.notes.push_back(joined({"WARNING: CHECK part strips: ", ck.ref, ": none of its ", n, partNone}));
-      continue;
+      m.notes.push_back(concat({"WARNING: CHECK part strips: ", ck.ref, ": none of its ", n, partNone}));
+      return;
     }
     if (live == all)
-      continue;
+      return;
     // the part's own note gives the strips the model now has
     const std::string was = ", " + n + " strip(s);";
     for (std::string& note : m.notes)
@@ -1378,8 +1504,78 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
         note.replace(note.find(was), was.size(), ", " + nLive + " strip(s);");
         break;
       }
-    m.notes.push_back(joined({"CHECK part strips: ", ck.ref, ": ", dead, " of its ", n, partSome, nLive,
+    m.notes.push_back(concat({"CHECK part strips: ", ck.ref, ": ", dead, " of its ", n, partSome, nLive,
                               " that reach both pads"}));
+  };
+  // The shorted-cell check's note for one plan (none when no cell was shorted). A shorted part is a WARNING
+  // (the model is not the board); a driven port whose two ends lie in one piece already gets the port-path
+  // note "its two terminals are joined" (below), which --strict refuses.
+  auto noteShortedCells = [&](const StripCheck& ck, const ShortCut& cut) {
+    const std::string nShort = std::to_string(cut.shorted), n = std::to_string(cut.cells);
+    const std::string_view kind = ck.driven ? "port" : "part";
+    if (cut.shorted == 0) // byte-identical notes for every plan without a shorted cell
+      return;
+    if (cut.joined || cut.wholeStrip) {
+      if (ck.driven && cut.joined)
+        return;
+      m.notes.push_back(concat({"WARNING: CHECK ", kind, " strips: ", ck.ref,
+                                ck.driven ? ": a strip lies wholly on copper of one conductor in the mesh ("
+                                          : ": copper of one conductor joins its two pads in the mesh (",
+                                nShort, " of its ", n, " cells across the gap lie on it), so the ", kind,
+                                " is shorted in the model: keep pours and other copper out of the gap"}));
+      return;
+    }
+    // metres as "a" or "a to b" millimetres, 3 significant digits
+    auto mm = [](double lo, double hi) {
+      char buf[64];
+      if (hi - lo < 1e-9)
+        std::snprintf(buf, sizeof buf, "%.3g", lo * 1e3);
+      else
+        std::snprintf(buf, sizeof buf, "%.3g to %.3g", lo * 1e3, hi * 1e3);
+      return std::string(buf);
+    };
+    // the fixed text of the note, between its numbers
+    constexpr std::string_view overCopper =
+        " cells across the gap lie on copper that joins both ends of each "
+        "(a pour or other copper reaching into the gap: ";
+    constexpr std::string_view portForeign =
+        "; some of that copper belongs to neither end, so the port touches "
+        "another conductor in the model: keep copper out of its gap";
+    constexpr std::string_view partForeign =
+        "; some of that copper belongs to neither pad, so the part touches "
+        "another conductor in the model: keep copper out from under it";
+    const std::string_view foreign = !cut.foreign ? "" : ck.driven ? portForeign : partForeign;
+    m.notes.push_back(
+        concat({cut.foreign ? "WARNING: CHECK " : "CHECK ", kind, " strips: ", ck.ref, ": ", nShort,
+                " of its ", n, overCopper, mm(cut.overLo, cut.overHi), " of the gap's ", mm(cut.gap, cut.gap),
+                " mm) and were left out; its ", ck.driven ? "source and its impedance are" : "value is",
+                " spread over the open ", mm(cut.lenLo, cut.lenHi), " mm of each strip", foreign}));
+    if (ck.driven)
+      return;
+    // the part's own note gives the cells each strip now has
+    const std::string was = ", " + std::to_string(m.ports[ck.port].series) + " cell(s) across the gap";
+    const std::string now =
+        ", " +
+        (cut.openLo == cut.openHi ? std::to_string(cut.openLo)
+                                  : std::to_string(cut.openLo) + " to " + std::to_string(cut.openHi)) +
+        " cell(s) across the gap";
+    for (std::string& note : m.notes)
+      if (note.starts_with("component " + ck.ref + ": ") && note.find(was) != std::string::npos) {
+        note.replace(note.find(was), was.size(), now);
+        break;
+      }
+  };
+  for (const StripCheck& ck : stripChecks) {
+    if (ck.strips) {
+      const auto counts = keepLiveStrips(ck);
+      if (counts) {
+        noteLiveStrips(ck, counts->first, counts->second);
+        if (counts->first == 0) // a dead plan is reported as such and left as it was
+          continue;
+      }
+    }
+    if (const auto cut = dropShortedCells(ck))
+      noteShortedCells(ck, *cut);
   }
 
   for (const std::string& n : sel.netNotes)
