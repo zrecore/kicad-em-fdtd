@@ -17,9 +17,10 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   --strict` refuses. Parts and driven ports share one function for this. Models of boards fed through such a
   port change; runs with vertical ports, single-strip ports or no dead strips are bit-identical
   (`scripts/bit_identical.sh`, which now has an in-plane port case).
-- The wide-port note no longer says the radiation efficiency is overstated. The efficiency divides by the
-  accepted power summed strip by strip, not by (1 - |S11|^2) (docs/trust.md); the |S11| apparent-loss warning
-  stays. Text only: S11 and mesh.json are unchanged.
+- The wide-port note no longer says the radiation efficiency is overstated: an overstatement is not shown,
+  since the efficiency divides by the accepted power summed strip by strip, not by (1 - |S11|^2)
+  (docs/trust.md keeps what was measured). The |S11| apparent-loss warning stays. Text only: S11 and
+  mesh.json are unchanged.
 
 ### Added (troubleshooting tools, 2026-12-25)
 - `scripts/mesh_sensitivity.py`: which mesh features move with a run's resonance, over many meshes of one board.

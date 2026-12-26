@@ -956,21 +956,25 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     return plan2;
   };
   // What the strip check needs of each lumped part and each driven port with a width (run after the PEC edges
-  // are final, below): its plan, a seed node on the conductor before the gap and one on the conductor after
-  // it (x and y node indices on the plan's plane), and the window the flood fill stays in (node indices x0,
-  // y0, x1, y1, inclusive).
+  // are final, below): its plan, the seeds (pairs of a node on the conductor before the gap and one on the
+  // conductor after it, x and y node indices on the plan's plane; the first pair whose two nodes both touch
+  // conductor edges is used), and the window the flood fill stays in (node indices x0, y0, x1, y1,
+  // inclusive).
+  using NodeXY = std::array<std::size_t, 2>;
   struct StripCheck {
     std::size_t port = 0; // index in m.ports
     std::string ref;      // the part's reference or the port's name
     bool driven = false;  // a driven port (its own notes and Model::portStrips), else a lumped part
-    std::array<std::size_t, 2> first{}, second{};
+    std::vector<std::array<NodeXY, 2>> seeds;
     std::array<std::size_t, 4> window{};
   };
   std::vector<StripCheck> stripChecks;
   // Queues the strip check of the driven port m.ports[index] (2026-12-25): the plugin's two-pad port is as
   // wide as the pads overlap (port_between in plugin/src/emfdtd_plugin/geometry.py), so on rounded pads its
   // outer strips start off the copper just as a part's do (docs/trust.md). Its seeds are the two end nodes of
-  // its middle strip; its window is the strips' span with a margin of as many nodes as it has strips plus
+  // each strip, from the middle strip outward: the middle one is normally on the copper, but with few strips
+  // and one pad edge left out by rounding the middle of the list can be a dead corner strip, which would call
+  // the whole port dead. Its window is the strips' span with a margin of as many nodes as it has strips plus
   // two, so the copper that joins a corner strip's end to the middle (the pad behind the gap) is inside it. A
   // vertical port has no pad corners in its plane, and a single strip has none to drop (a terminal off the
   // copper gets the port-path note "touches almost no copper" below), so neither is checked.
@@ -979,19 +983,17 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     if (pp.parallel < 2 || pp.edges.empty() || pp.edges.front().edge.component == fdtd::Z)
       return;
     const Axis d = pp.edges.front().edge.component, t = d == fdtd::X ? fdtd::Y : fdtd::X;
-    const std::size_t mid = pp.parallel / 2;
-    std::size_t lo = std::numeric_limits<std::size_t>::max(), hi = 0, across = 0;
+    std::size_t lo = std::numeric_limits<std::size_t>::max(), hi = 0;
     std::size_t tMin = std::numeric_limits<std::size_t>::max(), tMax = 0;
+    std::vector<std::size_t> acrossOf(pp.parallel, 0); // each strip's node across the gap
     for (const PortEdge& pe : pp.edges) {
       const std::size_t along = d == fdtd::X ? pe.edge.i : pe.edge.j,
                         at = d == fdtd::X ? pe.edge.j : pe.edge.i;
       tMin = std::min(tMin, at);
       tMax = std::max(tMax, at);
-      if (pe.strip == mid) {
-        lo = std::min(lo, along);
-        hi = std::max(hi, along);
-        across = at;
-      }
+      lo = std::min(lo, along); // every strip spans the same cells along the gap (expandGap)
+      hi = std::max(hi, along);
+      acrossOf[pe.strip] = at;
     }
     const std::size_t margin = pp.parallel + 2;
     const std::size_t a0 = lo - std::min(lo, margin), a1 = std::min(hi + 1 + margin, g.nodes(d) - 1);
@@ -1000,10 +1002,16 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     ck.port = index;
     ck.ref = pp.name;
     ck.driven = true;
-    using Pair = std::array<std::size_t, 2>;
     using Box = std::array<std::size_t, 4>;
-    ck.first = d == fdtd::X ? Pair{lo, across} : Pair{across, lo};
-    ck.second = d == fdtd::X ? Pair{hi + 1, across} : Pair{across, hi + 1};
+    const std::size_t mid = pp.parallel / 2;
+    for (std::size_t k = 0; k < 2 * pp.parallel; ++k) { // mid, mid - 1, mid + 1, mid - 2, ...
+      const std::size_t off = (k + 1) / 2;
+      if (k % 2 == 1 ? off > mid : mid + off >= pp.parallel)
+        continue;
+      const std::size_t across = acrossOf[k % 2 == 1 ? mid - off : mid + off];
+      ck.seeds.push_back(d == fdtd::X ? std::array<NodeXY, 2>{NodeXY{lo, across}, NodeXY{hi + 1, across}}
+                                      : std::array<NodeXY, 2>{NodeXY{across, lo}, NodeXY{across, hi + 1}});
+    }
     ck.window = d == fdtd::X ? Box{a0, t0, a1, t1} : Box{t0, a0, t1, a1};
     stripChecks.push_back(std::move(ck));
   };
@@ -1012,10 +1020,11 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     addPortCheck(m.ports.size() - 1);
     // A port that spans (nearly) the whole width of the copper it feeds averages a voltage that is not
     // uniform across the strips, so |S11| of a lossless load reads below 1 (measured: docs/PLAN.md, "Wide
-    // ports"). The radiation efficiency is not affected and the note does not say it is: it divides by the
-    // accepted power summed strip by strip (fdtd::acceptedPower, passed by app::farFigures since the
-    // diagnosis in docs/PLAN.md, "Done after the diagnosis"). The strip-voltage spread is known only after
-    // the solve, so the note cannot give its size.
+    // ports"). The note no longer says the radiation efficiency is overstated: that is not shown, since the
+    // efficiency divides by the accepted power summed strip by strip (fdtd::acceptedPower, passed by
+    // app::farFigures since the diagnosis in docs/PLAN.md, "Done after the diagnosis"; fdtd::antennaFigures);
+    // docs/trust.md keeps what was and was not measured. The strip-voltage spread is known only after the
+    // solve, so the note cannot give its size.
     if (def.width > 0) {
       double narrowest = 1e300;
       for (const CopperShape& cs : s.copper)
@@ -1144,8 +1153,8 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
       StripCheck ck;
       ck.port = m.ports.size();
       ck.ref = c.ref;
-      ck.first = {nearestNode(fdtd::X, firstPad.x), nearestNode(fdtd::Y, firstPad.y)};
-      ck.second = {nearestNode(fdtd::X, secondPad.x), nearestNode(fdtd::Y, secondPad.y)};
+      ck.seeds = {{NodeXY{nearestNode(fdtd::X, firstPad.x), nearestNode(fdtd::Y, firstPad.y)},
+                   NodeXY{nearestNode(fdtd::X, secondPad.x), nearestNode(fdtd::Y, secondPad.y)}}};
       ck.window = {nearestNode(fdtd::X, std::min(A[0], B[0])) - 1,
                    nearestNode(fdtd::Y, std::min(A[1], B[1])) - 1,
                    std::min(nearestNode(fdtd::X, std::max(A[2], B[2])) + 2, g.nodes(fdtd::X) - 1),
@@ -1192,8 +1201,9 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   // end on a node the copper raster leaves off the pad. It carries no current but still counts in the
   // per-edge share: a part holds R n / n_live (L the same, C the inverse), and a port's reference reads Z n /
   // n_live while part of its source drives a strip that leads nowhere. A strip is live when its first node is
-  // in the conductor piece of the first seed and its last node in that of the second (a flood fill over the
-  // PEC edges of the plan's plane, within the check's window). With some but not all strips live, the plan
+  // in the conductor piece of the seed before the gap and its last node in that of the seed after it (a flood
+  // fill over the PEC edges of the plan's plane, within the check's window; the first seed pair that touches
+  // conductor on both sides). With some but not all strips live, the plan
   // keeps the live ones only (keepLiveStrips); with none it is left as it was and a WARNING says so.
   //
   // keepLiveStrips checks one plan and, when some but not all of its strips are live, keeps the live ones,
@@ -1207,7 +1217,7 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   // nothing for a plan that is not checked (no edges, or vertical: no pad corners in its plane).
   auto keepLiveStrips = [&](const StripCheck& ck) -> std::optional<std::pair<std::size_t, std::size_t>> {
     PortPlan& pp = m.ports[ck.port];
-    if (pp.edges.empty() || pp.edges.front().edge.component == fdtd::Z)
+    if (pp.edges.empty() || ck.seeds.empty() || pp.edges.front().edge.component == fdtd::Z)
       return std::nullopt;
     const std::size_t k = pp.edges.front().edge.k;
     const Axis d = pp.edges.front().edge.component;
@@ -1252,7 +1262,14 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
         std::ranges::fill(in, 0);
       return in;
     };
-    const std::vector<char> p1 = piece(ck.first), p2 = piece(ck.second);
+    // the pieces of the first seed pair whose two nodes both touch a conductor (else empty: no strip is live)
+    std::vector<char> p1, p2;
+    for (const auto& [first, second] : ck.seeds) {
+      p1 = piece(first);
+      p2 = piece(second);
+      if (std::ranges::find(p1, char{1}) != p1.end() && std::ranges::find(p2, char{1}) != p2.end())
+        break;
+    }
     auto inPiece = [&](const std::vector<char>& in, std::size_t i, std::size_t j) {
       return i >= i0 && i <= i1 && j >= j0 && j <= j1 && in[(i - i0) + w * (j - j0)] != 0;
     };

@@ -43,6 +43,7 @@ board::Snapshot boxSnapshot(const std::string& name, const std::string& copper, 
 // (an octagon, like a rounded pad) when `cut`; pad 2 x 5.1-5.5 mm, the same y. Box pad i is {x0, y0, x1, y1}.
 const std::array<double, 4> kSmallPad1{0.0025, 0.0066, 0.0029, 0.0074},
     kSmallPad2{0.0051, 0.0066, 0.0055, 0.0074};
+// Small pad 1's polygon as JSON (metres): the octagon when `cut`, else the rectangle.
 std::string smallPad1(bool cut) {
   return cut ? "[[0.00267,0.0066],[0.00273,0.0066],[0.0029,0.00677],[0.0029,0.00723],"
                "[0.00273,0.0074],[0.00267,0.0074],[0.0025,0.00723],[0.0025,0.00677]]"
@@ -59,6 +60,7 @@ const std::string kSmallPadNets =
 // when `cut`; pad 2 x 5.1-5.9 mm, the same y.
 const std::array<double, 4> kBigPad1{0.0021, 0.0062, 0.0029, 0.0078},
     kBigPad2{0.0051, 0.0062, 0.0059, 0.0078};
+// Big pad 1's polygon as JSON (metres): the octagon when `cut`, else the rectangle.
 std::string bigPad1(bool cut) {
   return cut ? "[[0.00244,0.0062],[0.00256,0.0062],[0.0029,0.00654],[0.0029,0.00746],"
                "[0.00256,0.0078],[0.00244,0.0078],[0.0021,0.00746],[0.0021,0.00654]]"
@@ -146,14 +148,20 @@ std::string portBetween(const std::array<double, 4>& a, const std::array<double,
   return buf;
 }
 
-// The small-pad box with no part: the pads are plain copper (no owner) and the driven 50 ohm port P1 spans
-// them as the plugin's two-pad flow makes it (portBetween); pad 1's corners cut when `cut`.
-board::Snapshot portOnPads(bool cut) {
+// The small-pad box with no part: the pads are plain copper (no owner), pad 1's polygon `pad1` (JSON, within
+// kSmallPad1's box), and the driven 50 ohm port P1 spans them as the plugin's two-pad flow makes it
+// (portBetween).
+board::Snapshot portOnPadsWith(const std::string& pad1) {
   return boxSnapshot(
       "portstrips",
-      kSmallPadNets + R"(,{"layer":"F.Cu","owner":"","net":"A","polygon":)" + smallPad1(cut) +
+      kSmallPadNets + R"(,{"layer":"F.Cu","owner":"","net":"A","polygon":)" + pad1 +
           R"(},{"layer":"F.Cu","owner":"","net":"B","polygon":[[0.0051,0.0066],[0.0055,0.0066],[0.0055,0.0074],[0.0051,0.0074]]})",
       "", portBetween(kSmallPad1, kSmallPad2));
+}
+
+// portOnPadsWith with small pad 1, its corners cut when `cut`.
+board::Snapshot portOnPads(bool cut) {
+  return portOnPadsWith(smallPad1(cut));
 }
 
 // The big-pad box with the driven 50 ohm port P1 across the big pads (portBetween; pad 1's corners cut when
@@ -308,6 +316,24 @@ SCENARIO("A driven port's dead strips are left out and its source and impedance 
       REQUIRE(noteFor(m, "CHECK port strips: P1: ").empty());
     }
   }
+  GIVEN("the port across a square pad 1 with a notch (y 6.875-7.125 mm, 0.2 mm deep) in the middle of its "
+        "facing edge") {
+    // the middle strip of the list ends in the notch, so it is dead while the others reach the pad
+    const auto m = board::voxelize(
+        portOnPadsWith(
+            "[[0.0025,0.0066],[0.0029,0.0066],[0.0029,0.006875],[0.0027,0.006875],[0.0027,0.007125],"
+            "[0.0029,0.007125],[0.0029,0.0074],[0.0025,0.0074]]"),
+        board::Selection{}, plan, 1e9);
+    const auto& p = planOf(m, "P1");
+    const auto [live, all] = m.portStrips.at("P1");
+    THEN("only the notch's strips are left out, not the whole port, and the plan presents 50 ohm") {
+      INFO("live " << live << " of " << all << "; " << noteFor(m, "CHECK port strips: P1: "));
+      REQUIRE(live < all);
+      REQUIRE(live + 3 >= all);
+      REQUIRE(noteFor(m, "CHECK port strips: P1: ").rfind("WARNING: ", 0) != 0);
+      REQUIRE(std::abs(planOhms(p) - 50.0) < 1e-9);
+    }
+  }
   GIVEN("a port whose ends are a cell short of the copper on both sides, so no strip reaches it") {
     // the part boxes' P1: x 3.0-5.0 mm while the copper ends at 2.9 and starts at 5.1 mm
     const auto m = board::voxelize(partOnPad(false), board::Selection{}, plan, 1e9);
@@ -320,6 +346,41 @@ SCENARIO("A driven port's dead strips are left out and its source and impedance 
       REQUIRE(p.parallel == m.portStrips.at("P1").second);
       for (const auto& e : p.edges)
         REQUIRE(std::abs(e.edge.resistance - 50.0 * static_cast<double>(p.parallel) * e.share) < 1e-9);
+    }
+  }
+}
+
+SCENARIO(
+    "A port with few strips on cut-corner pads keeps every strip that reaches the pads' straight edges") {
+  // On coarse cells the port has 2 to 4 strips and rounding can leave one pad edge out, so the strip in the
+  // middle of the list can be a dead corner strip. Strips whose y lies on the straight part of pad 1's facing
+  // edge (y 6.77 to 7.23 mm, past the 0.17 mm cuts) end on pad 1 and on net B's solid copper: they are live
+  // whatever the mesh, so the check must keep at least those, and never call such a port dead.
+  for (const double cell : {0.4e-3, 0.3e-3, 0.27e-3, 0.2e-3, 0.16e-3, 0.13e-3}) {
+    GIVEN("the plugin's port across the small pads, pad 1's corners cut, on " << cell * 1e3 << " mm cells") {
+      const board::GridPlan plan{
+          .lateralCell = cell, .maxDielectricCell = 0.4e-3, .airMargin = 2e-3, .airCell = 1e-3};
+      const auto m = board::voxelize(portOnPads(true), board::Selection{}, plan, 1e9);
+      const auto& p = planOf(m, "P1");
+      std::vector<std::size_t> straight; // across-gap nodes of the strips on the straight part of the edge
+      for (const auto& e : p.edges) {
+        const double y = m.originY + m.grid.edge(fdtd::Y, e.edge.j);
+        if (y > 0.00677 + 1e-9 && y < 0.00723 - 1e-9 &&
+            std::find(straight.begin(), straight.end(), e.edge.j) == straight.end())
+          straight.push_back(e.edge.j);
+      }
+      THEN("the plan keeps at least the strips on the straight edge, presents 50 ohm, and gives no warning") {
+        const auto counts =
+            m.portStrips.count("P1") ? m.portStrips.at("P1") : std::pair{p.parallel, p.parallel};
+        INFO("strips on the straight edge " << straight.size() << ", live " << counts.first << " of "
+                                            << counts.second << "; "
+                                            << noteFor(m, "CHECK port strips: P1: "));
+        REQUIRE(counts.first >= straight.size());
+        REQUIRE(p.parallel == counts.first);
+        REQUIRE(std::abs(planOhms(p) - 50.0) < 1e-9);
+        if (!straight.empty())
+          REQUIRE(noteFor(m, "CHECK port strips: P1: ").rfind("WARNING: ", 0) != 0);
+      }
     }
   }
 }
