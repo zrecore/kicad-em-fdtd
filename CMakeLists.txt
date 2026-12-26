@@ -69,7 +69,7 @@ if(APPLE AND Vulkan_LIBRARY MATCHES "^(.*)/[^/]+\\.framework")
   message(STATUS "Vulkan is a framework: rpath ${CMAKE_MATCH_1}")
 endif()
 include(cmake/Spirv.cmake)
-add_spirv_shaders(shaders shaders/hello.comp shaders/copy.comp shaders/fdtd_step.comp shaders/fdtd_step_twopass.comp shaders/fdtd_step_precise.comp shaders/fdtd_step_fold_precise.comp shaders/phasor_accum.comp shaders/slice_render.comp shaders/volume_field.comp shaders/volume_render.comp shaders/line2d_rb.comp)
+add_spirv_shaders(shaders shaders/hello.comp shaders/copy.comp shaders/fdtd_step.comp shaders/fdtd_step_twopass.comp shaders/fdtd_step_precise.comp shaders/fdtd_step_fold_precise.comp shaders/fdtd_step_disp.comp shaders/phasor_accum.comp shaders/slice_render.comp shaders/volume_field.comp shaders/volume_render.comp shaders/line2d_rb.comp)
 
 # Anything that loads a SPIR-V file links this to learn where they are.
 add_library(fdtd_shaders INTERFACE)

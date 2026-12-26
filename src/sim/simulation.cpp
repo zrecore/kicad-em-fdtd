@@ -145,13 +145,18 @@ std::unique_ptr<Engine> makeCpuEngine(fdtd::Solver<float>& solver) {
   return std::make_unique<CpuEngine>(solver);
 }
 
-std::string_view engineRefusal(const board::Model& model, bool cpuEngine) {
-  if (cpuEngine || model.poleHz.empty())
+std::string_view engineRefusal(const board::Model& model, Backend backend) {
+  if (backend == Backend::Cpu || backend == Backend::Vulkan || model.poleHz.empty())
     return {};
-  return "dielectric_model = wideband runs on the CPU only for now: its GPU path is not built yet. Run it on "
-         "the "
-         "CPU with --cpu (or the setting backend = cpu), or set dielectric_model = constant to run on the "
-         "GPU.";
+  if (backend == Backend::FarmGpu)
+    return "dielectric_model = wideband does not run on the farm's GPUs yet: a job may go to a TinyGPU card, "
+           "whose kernels have no pole terms, or to a worker whose solver predates the GPU path. Run it on "
+           "this "
+           "machine's GPU or a CPU, or set dielectric_model = constant.";
+  return "dielectric_model = wideband does not run on a TinyGPU card yet: its kernels have no pole terms. "
+         "Run "
+         "it on a Vulkan GPU (another --device) or the CPU with --cpu (or the setting backend = cpu), or set "
+         "dielectric_model = constant.";
 }
 
 std::function<double(double)> bandPulse(double fMinHz, double fMaxHz) {
@@ -206,7 +211,7 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
   auto solver = buildSolver(model, opt, pulse);
   auto engine = makeEngine(solver);
   if (solver.dispersive() && !engine->runsDispersion()) // never run a wideband model without its poles
-    throw std::runtime_error(std::string(engineRefusal(model, false)));
+    throw std::runtime_error(std::string(engineRefusal(model, Backend::TinyGpu))); // the only such engine
   const board::PortPlan& port = model.ports[0];
   RunResult r;
   r.dt = solver.dt();

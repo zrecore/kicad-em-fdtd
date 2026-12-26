@@ -4,6 +4,7 @@
 #include <array>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "core/dispatch.hpp"
@@ -31,6 +32,29 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, fdtd::Solver<float>& init, ReleaseHos
 GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd::Solver<float>* release,
                      StepKernel kernel)
     : ctx_(ctx), nodeCount_(init.grid().nodeCount()), ports_(init.ports()), dt_(init.dt()) {
+  // The kernel: a run with dispersive edges must take the pole terms (nothing else knows bits 24-26 of the
+  // material word), and FoldDispersive needs the dispersion table such a run alone has.
+  const bool dispersive = init.dispersive();
+  if (dispersive && kernel == StepKernel::Fold)
+    kernel = StepKernel::FoldDispersive;
+  if (dispersive != (kernel == StepKernel::FoldDispersive))
+    throw std::invalid_argument(dispersive
+                                    ? "a wideband dielectric run steps only with the FoldDispersive kernel"
+                                    : "the FoldDispersive kernel needs a run with dispersive edges");
+  kernel_ = kernel;
+  // Checked before any buffer exists: the kernel's bindings (13 with the dispersion table and the pole
+  // state; Vulkan promises only 4) and the pole state as one storage buffer.
+  const VkPhysicalDeviceLimits& limits = ctx.properties().limits;
+  fdtd_gpu::requireStorageBuffers(limits.maxPerStageDescriptorStorageBuffers, dispersive);
+  const fdtd_gpu::Layout layout = fdtd_gpu::layoutOf(init);
+  if (layout.dispStateFloats * sizeof(float) > limits.maxStorageBufferRange)
+    throw std::runtime_error(
+        "the wideband dielectric's pole state (" +
+        std::to_string(layout.dispStateFloats * sizeof(float) / 1000000) +
+        " MB) is larger than this GPU's largest storage buffer (" +
+        std::to_string(limits.maxStorageBufferRange / 1000000) +
+        " MB): run it on the CPU with --cpu, use a coarser mesh, or set dielectric_model = "
+        "constant");
   const std::size_t fieldBytes = nodeCount_ * sizeof(float);
   // The simulation state is device-resident: in VRAM on a discrete GPU (a staging copy brings the initial
   // data in and the few read-backs out), the plain host-visible buffer on unified memory.
@@ -46,7 +70,6 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd
 
   // 7: tables: 1/cell and 1/dual sizes, then (with CPML) b and a at cells (H) and at nodes (E), per axis
   // (fdtd_gpu::writeTables). One submit stays near 25 ms (fdtd_gpu::layoutOf).
-  const fdtd_gpu::Layout layout = fdtd_gpu::layoutOf(init);
   stepsPerSubmit_ = layout.stepsPerSubmit;
   const std::size_t pml = layout.pml;
   buffers_.push_back(
@@ -56,10 +79,17 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd
   // Edge coefficients depend only on (ca, cb), and few distinct pairs exist: a 1-byte palette index per edge
   // (3 per node, packed in one word) instead of six floats per node, written straight into the staging copy
   // (fdtd_gpu::packMaterials never reads it back: docs/lessons.md 47).
+  // A wideband run's entries also carry d_p, and its dispersion table is written here into a host copy (1040
+  // floats): the per-edge d it comes from goes with the coefficients just below.
+  std::vector<std::array<float, core::kMaxPoles>> poleWeights;
   const auto paletteData = fdtd_gpu::packMaterials(
-      init, std::span<std::uint32_t>(reinterpret_cast<std::uint32_t*>(buffers_[6]->as<float>().data()),
-                                     nodeCount_));
+      init,
+      std::span<std::uint32_t>(reinterpret_cast<std::uint32_t*>(buffers_[6]->as<float>().data()), nodeCount_),
+      &poleWeights);
   paletteMaterials_ = paletteData.size();
+  std::vector<float> dispCoef(layout.dispCoefFloats);
+  if (dispersive)
+    fdtd_gpu::writeDispersion(init, poleWeights, dispCoef);
   buffers_[6]->upload();
   buffers_[6]->releaseStaging();
   if (release)
@@ -105,6 +135,18 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd
   portV_.resize(portCount);
   portVs_.resize(portCount);
 
+  // 11 and 12, FoldDispersive only: the dispersion table and the pole state S, zero on the device like psi
+  // (fdtd_gpu::kDispHeader has the layouts). A constant run binds neither (11 buffers, as before).
+  if (dispersive) {
+    buffers_.push_back(
+        std::make_unique<vkcore::Buffer>(ctx, dispCoef.size() * sizeof(float), resident, onDemand));
+    buffers_[11]->ensureStaging();
+    upload<float>(*buffers_[11], 0, dispCoef);
+    buffers_.push_back(
+        std::make_unique<vkcore::Buffer>(ctx, layout.dispStateFloats * sizeof(float), resident, onDemand));
+    buffers_[12]->fill(0u);
+  }
+
   // The dispatch order of one leapfrog step. A folded kernel adds the CPML terms inside the H and E phases,
   // so only the two-pass kernels dispatch the six CPML phases.
   const bool fold = kernel == StepKernel::Fold || kernel == StepKernel::PreciseFold;
@@ -129,10 +171,13 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd
   const char* shader = kernel == StepKernel::Fold             ? "/fdtd_step.comp.spv"
                        : kernel == StepKernel::TwoPass        ? "/fdtd_step_twopass.comp.spv"
                        : kernel == StepKernel::PreciseTwoPass ? "/fdtd_step_precise.comp.spv"
-                                                              : "/fdtd_step_fold_precise.comp.spv";
-  pipeline_ =
-      std::make_unique<vkcore::ComputePipeline>(ctx, core::resourceDir("shaders", FDTD_SHADER_DIR) + shader,
-                                                11, static_cast<std::uint32_t>(sizeof(fdtd_gpu::StepParams)));
+                       : kernel == StepKernel::PreciseFold    ? "/fdtd_step_fold_precise.comp.spv"
+                                                              : "/fdtd_step_disp.comp.spv";
+  // Each kernel's own descriptor layout: 11 storage buffers, 13 for FoldDispersive. A shared 13-binding
+  // layout with dummies would have made every constant run need 13 too (requireStorageBuffers).
+  pipeline_ = std::make_unique<vkcore::ComputePipeline>(
+      ctx, core::resourceDir("shaders", FDTD_SHADER_DIR) + shader, fdtd_gpu::stepStorageBuffers(dispersive),
+      static_cast<std::uint32_t>(sizeof(fdtd_gpu::StepParams)));
 }
 
 // See the header; takes effect from the next step().
@@ -202,6 +247,11 @@ void GpuSolver::saveState(core::ByteWriter& w) const {
   buffers_[9]->download();
   w.putArray<float>(buffers_[9]->as<float>());
   buffers_[9]->releaseStaging();
+  if (layout_.dispStateFloats) { // a wideband run's pole state
+    buffers_[12]->download();
+    w.putArray<float>(buffers_[12]->as<float>().first(layout_.dispStateFloats));
+    buffers_[12]->releaseStaging();
+  }
   buffers_[10]->download();
   fdtd_gpu::writePortState(w, ports_.size(), buffers_[10]->as<float>());
   fdtd_gpu::writeHistories(w, ports_, portV_, portVs_);
@@ -223,6 +273,12 @@ void GpuSolver::restoreState(core::ByteReader& r) {
   r.getArrayInto(buffers_[9]->as<float>());
   buffers_[9]->upload();
   buffers_[9]->releaseStaging();
+  if (layout_.dispStateFloats) { // the header matched, so the pole state is there and of this size
+    buffers_[12]->ensureStaging();
+    r.getArrayInto(buffers_[12]->as<float>().first(layout_.dispStateFloats));
+    buffers_[12]->upload();
+    buffers_[12]->releaseStaging();
+  }
   fdtd_gpu::readPortState(r, ports_.size(), buffers_[10]->as<float>());
   buffers_[10]->upload();
   fdtd_gpu::readHistories(r, ports_, steps, portV_, portVs_);

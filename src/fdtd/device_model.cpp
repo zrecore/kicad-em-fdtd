@@ -5,6 +5,7 @@
 #include <cstring>
 #include <numbers>
 #include <stdexcept>
+#include <string>
 
 #include "core/units.hpp"
 
@@ -12,8 +13,10 @@ namespace fdtd_gpu {
 namespace {
 constexpr std::uint32_t kGpuTag = 0x53'55'50'47; // "GPUS"
 // 2: passive loads keep no voltage history; 3: the x slab's CPML psi in layer order (shaders/fdtd_step.comp),
-// so a format-2 checkpoint would resume with psi scrambled and is refused instead.
-constexpr std::uint32_t kGpuVersion = 3;
+// so a format-2 checkpoint would resume with psi scrambled and is refused instead; 4 (2026-12-26): the header
+// holds the pole state's size and a wideband run's S follows psi. Older versions are refused (no backward
+// compatibility before a public release, and a resume across binaries is refused anyway).
+constexpr std::uint32_t kGpuVersion = 4;
 
 // The two other axes of derivative axis d, in increasing order (matches the shader).
 std::array<std::size_t, 2> otherAxes(std::size_t d) {
@@ -53,12 +56,15 @@ Layout layoutOf(const fdtd::Solver<float>& s) {
   l.portWords = kPortHeader + kPortStride * l.portCount + std::size_t{2} * kMaxStepsPerSubmit * l.portCount;
   l.stepsPerSubmit = static_cast<std::uint32_t>(
       std::clamp<std::size_t>(50'000'000 / std::max<std::size_t>(l.nodes, 1), 1, kMaxStepsPerSubmit));
+  if (s.dispersive()) {
+    l.dispCoefFloats = kDispHeader + core::kMaxPoles * kMaxPalette;
+    l.dispStateFloats = 3 * s.dispersionPoles().size() * s.dispersionBox().nodes();
+  }
   return l;
 }
 
 // See the header.
-std::uint32_t PaletteBuilder::index(float a, float b, bool add) {
-  const std::pair<float, float> key{a, b};
+std::uint32_t PaletteBuilder::index(const PaletteKey& key, bool add) {
   if (haveLast_ && key == lastKey_)
     return lastIndex_;
   auto it = map_.find(key);
@@ -68,7 +74,8 @@ std::uint32_t PaletteBuilder::index(float a, float b, bool add) {
     if (map_.size() == kMaxPalette)
       throw std::runtime_error("more than 256 distinct edge materials; widen the material index");
     it = map_.emplace(key, static_cast<std::uint32_t>(map_.size())).first;
-    pairs_.push_back({a, b});
+    pairs_.push_back({key[0], key[1]});
+    d_.push_back({key[2], key[3], key[4], key[5]});
   }
   lastKey_ = key;
   lastIndex_ = it->second;
@@ -76,20 +83,127 @@ std::uint32_t PaletteBuilder::index(float a, float b, bool add) {
   return lastIndex_;
 }
 
-// See the header. Pass 1 numbers the pairs (X, then Y, then Z, by first appearance); pass 2 writes each
-// node's word once.
-std::vector<std::array<float, 2>> packMaterials(const fdtd::Solver<float>& s, std::span<std::uint32_t> mat) {
+// See the header. Pass 1 numbers the keys (X, then Y, then Z, by first appearance); pass 2 writes each
+// node's word once. A constant run takes the loops every earlier build ran (the pair-only index, no box test
+// per node: lesson 48, setup time is watched).
+std::vector<std::array<float, 2>>
+packMaterials(const fdtd::Solver<float>& s, std::span<std::uint32_t> mat,
+              std::vector<std::array<float, core::kMaxPoles>>* poleWeights) {
   const std::size_t nodes = s.grid().nodeCount();
   const std::array<std::span<const float>, 3> ca{s.ca(fdtd::X), s.ca(fdtd::Y), s.ca(fdtd::Z)};
   const std::array<std::span<const float>, 3> cb{s.cb(fdtd::X), s.cb(fdtd::Y), s.cb(fdtd::Z)};
   PaletteBuilder palette;
-  for (std::size_t a = 0; a < 3; ++a)
+  if (!s.dispersive()) {
+    for (std::size_t a = 0; a < 3; ++a)
+      for (std::size_t n = 0; n < nodes; ++n)
+        palette.index(ca[a][n], cb[a][n], true);
     for (std::size_t n = 0; n < nodes; ++n)
-      palette.index(ca[a][n], cb[a][n], true);
-  for (std::size_t n = 0; n < nodes; ++n)
-    mat[n] = palette.index(ca[0][n], cb[0][n], false) | (palette.index(ca[1][n], cb[1][n], false) << 8U) |
-             (palette.index(ca[2][n], cb[2][n], false) << 16U);
+      mat[n] = palette.index(ca[0][n], cb[0][n], false) | (palette.index(ca[1][n], cb[1][n], false) << 8U) |
+               (palette.index(ca[2][n], cb[2][n], false) << 16U);
+  } else {
+    if (!poleWeights)
+      throw std::logic_error("packMaterials: a dispersive run needs the dispersive kernel's pole weights");
+    const fdtd::Grid& g = s.grid();
+    const fdtd::NodeBox& box = s.dispersionBox();
+    const std::size_t poles = s.dispersionPoles().size();
+    const std::size_t nx = g.nodes(fdtd::X), ny = g.nodes(fdtd::Y), nz = g.nodes(fdtd::Z);
+    std::array<std::span<const std::uint8_t>, 3> flag;
+    std::array<std::array<std::span<const float>, core::kMaxPoles>, 3> d;
+    for (std::size_t a = 0; a < 3; ++a) {
+      flag[a] = s.dispersiveEdges(static_cast<fdtd::Axis>(a));
+      for (std::size_t p = 0; p < poles; ++p)
+        d[a][p] = s.dispersionD(static_cast<fdtd::Axis>(a), p);
+    }
+    // Edge a of node n = (i, j, k): its key, and whether it is dispersive. Off the box, or on a box edge
+    // without weight, the key is (ca, cb, 0...) as in a constant run.
+    const auto key = [&](std::size_t a, std::size_t n, std::size_t i, std::size_t j, std::size_t k,
+                         bool& dispersive) {
+      PaletteKey out{ca[a][n], cb[a][n]};
+      dispersive = false;
+      if (box.contains(i, j, k)) {
+        const std::size_t l = box.local(i, j, k);
+        if (flag[a][l]) {
+          dispersive = true;
+          for (std::size_t p = 0; p < poles; ++p)
+            out[2 + p] = d[a][p][l];
+        }
+      }
+      return out;
+    };
+    // Calls f(n, i, j, k) for every node in index order (x fastest), without a division per node.
+    const auto eachNode = [&](auto&& f) {
+      std::size_t n = 0;
+      for (std::size_t k = 0; k < nz; ++k)
+        for (std::size_t j = 0; j < ny; ++j)
+          for (std::size_t i = 0; i < nx; ++i, ++n)
+            f(n, i, j, k);
+    };
+    bool dispersive = false;
+    for (std::size_t a = 0; a < 3; ++a)
+      eachNode([&](std::size_t n, std::size_t i, std::size_t j, std::size_t k) {
+        palette.index(key(a, n, i, j, k, dispersive), true);
+      });
+    eachNode([&](std::size_t n, std::size_t i, std::size_t j, std::size_t k) {
+      std::uint32_t word = 0;
+      for (std::size_t a = 0; a < 3; ++a) {
+        word |= palette.index(key(a, n, i, j, k, dispersive), false) << (8U * a);
+        if (dispersive)
+          word |= 1U << (kDispersiveBit + a);
+      }
+      mat[n] = word;
+    });
+  }
+  if (poleWeights)
+    *poleWeights = palette.poleWeights();
   return palette.pairs();
+}
+
+// See the header.
+void writeDispersion(const fdtd::Solver<float>& s,
+                     std::span<const std::array<float, core::kMaxPoles>> poleWeights, std::span<float> coef) {
+  if (!s.dispersive())
+    throw std::invalid_argument("writeDispersion: the run has no dispersive edge");
+  if (coef.size() != kDispHeader + core::kMaxPoles * kMaxPalette || poleWeights.size() > kMaxPalette)
+    throw std::invalid_argument("writeDispersion: the table or the palette has another size");
+  std::ranges::fill(coef, 0.0f);
+  const fdtd::NodeBox& box = s.dispersionBox();
+  // A header word holding an unsigned integer as its bits (the shader reads it with floatBitsToUint).
+  const auto putWord = [&](std::size_t at, std::size_t v) {
+    const auto u = static_cast<std::uint32_t>(v);
+    std::memcpy(&coef[at], &u, sizeof u);
+  };
+  putWord(0, s.dispersionPoles().size());
+  for (std::size_t a = 0; a < 3; ++a) {
+    putWord(1 + a, box.lo[a]);
+    putWord(4 + a, box.size[a]);
+  }
+  putWord(7, box.nodes());
+  for (std::size_t p = 0; p < core::kMaxPoles; ++p) {
+    coef[8 + p] = s.dispersionG(p);
+    coef[12 + p] = s.dispersionC(p);
+  }
+  for (std::size_t e = 0; e < poleWeights.size(); ++e)
+    for (std::size_t p = 0; p < core::kMaxPoles; ++p)
+      coef[kDispHeader + core::kMaxPoles * e + p] = poleWeights[e][p];
+}
+
+// See the header.
+std::uint32_t stepStorageBuffers(bool dispersive) {
+  return dispersive ? 13 : 11;
+}
+
+// See the header.
+void requireStorageBuffers(std::uint32_t deviceLimit, bool dispersive) {
+  const std::uint32_t need = stepStorageBuffers(dispersive);
+  if (deviceLimit >= need)
+    return;
+  std::string why = "this GPU binds at most " + std::to_string(deviceLimit) +
+                    " storage buffers per shader stage and the step kernel needs " + std::to_string(need);
+  if (dispersive)
+    why +=
+        " for dielectric_model = wideband; run it on the CPU with --cpu (or the setting backend = cpu), or "
+        "set dielectric_model = constant";
+  throw std::runtime_error(why);
 }
 
 // See the header.
@@ -262,19 +376,27 @@ void writeStateHeader(core::ByteWriter& w, const Layout& layout, std::uint64_t s
   w.put<std::uint64_t>(layout.nodes);
   w.put<std::uint64_t>(layout.portCount);
   w.put<std::uint64_t>(layout.psiFloats);
+  w.put<std::uint64_t>(layout.dispStateFloats);
   w.put<std::uint64_t>(stepsDone);
 }
 
 // See the header.
 std::uint64_t readStateHeader(core::ByteReader& r, const Layout& layout) {
-  if (r.get<std::uint32_t>() != kGpuTag || r.get<std::uint32_t>() != kGpuVersion)
+  if (r.get<std::uint32_t>() != kGpuTag)
     throw std::runtime_error("the checkpoint's GPU state has another format");
+  if (const auto version = r.get<std::uint32_t>(); version != kGpuVersion)
+    throw std::runtime_error("the checkpoint's GPU state has format version " + std::to_string(version) +
+                             "; this build reads version " + std::to_string(kGpuVersion));
   if (r.get<std::uint64_t>() != layout.nodes)
     throw std::runtime_error("the checkpoint was written for a grid of another size");
   if (r.get<std::uint64_t>() != layout.portCount)
     throw std::runtime_error("the checkpoint was written for another number of ports");
   if (r.get<std::uint64_t>() != layout.psiFloats)
     throw std::runtime_error("the checkpoint was written with another number of CPML layers");
+  if (const auto disp = r.get<std::uint64_t>(); disp != layout.dispStateFloats)
+    throw std::runtime_error("the checkpoint was written with another dielectric model (a pole state of " +
+                             std::to_string(disp) + " floats; this run has " +
+                             std::to_string(layout.dispStateFloats) + ")");
   return r.get<std::uint64_t>();
 }
 
