@@ -42,7 +42,11 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
    - TinyGPU.app has no license stated by its publisher; this project never redistributes it.
 2. **A Python for tinygrad.** tinygrad's development branch removed the macOS TinyGPU path in September 2026 and its
    maintainers point users to the released version, so the back end pins **tinygrad 0.14.0** from PyPI by hash
-   (0.15.0 no longer has TinyGPU):
+   (0.15.0 no longer has TinyGPU). Checked again 2026-12-26 against 0.15.0 and master: `PCIDevice` opens a GPU only
+   through Linux's `/sys/bus/pci` and VFIO, so on macOS a card is listed (IOKit) but cannot be opened, and
+   `APLRemotePCIDevice` survives only in upstream's own `extra/setup_tinygpu_osx.sh`, which imports it and so fails
+   on master too. Upstream's `docs/tinygpu.md` still describes the Mac setup; the path looks mid-rewrite onto the
+   socket-based `REMOTE` device ("hcq: work to adopt new remote", tinygrad #19909, 2026-12-18). Watch for that:
    ```
    /opt/homebrew/opt/python@3.12/bin/python3.12 -m venv ~/emfdtd-tinygpu-venv
    ~/emfdtd-tinygpu-venv/bin/pip install --require-hashes -r src/fdtd_tg/py/requirements.txt
