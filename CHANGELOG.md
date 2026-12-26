@@ -5,6 +5,19 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (TinyGPU back end: the solver on an NVIDIA eGPU attached to a Mac, phases 1-3, 2026-12-26)
+- An optional back end for macOS (`src/fdtd_tg/`): our step kernels in CUDA, compiled once at setup, launched through
+  tinygrad 0.14.0's runtime and the TinyGPU driver extension in a helper process. `emfdtd --list-devices` lists the eGPU
+  when the helper is configured, without opening it; `--device` picks it. Setup and traps: `docs/tinygpu.md`.
+- Checked on an RTX 4060 Ti over Thunderbolt 4: S11 within 4e-9 of the Vulkan solver on the patch board, a paused and
+  resumed run byte-identical, the engine scenarios pass. Not yet compared: the field files (slice, volume, NTFF) against
+  Vulkan. The shared GPU model (`fdtd_gpu::DeviceModel`) leaves the Vulkan path bit-identical. The farm does not use
+  TinyGPU devices yet (planned).
+
+### Fixed (build against LunarG's macOS SDK, 2026-12-26)
+- Binaries built against the SDK's `vulkan.framework` had no rpath to it and aborted at launch ("Library not loaded");
+  CMake now adds the framework's folder to the build and install rpath. Homebrew's loader is unaffected.
+
 ### Fixed (a port across two rounded pads, 2026-12-25)
 - A driven port that spans two pads, as the plugin's "select two pads" flow makes it (as wide as the pads
   overlap), now gets the strip check fitted parts have had since 2026-12-05. On rounded or cut pad corners the
