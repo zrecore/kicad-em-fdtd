@@ -615,7 +615,7 @@ template <class T> void Solver<T>::updateEDispersive() {
   // part takes the branch per edge, so the rest of the row stays the plain loop the compiler vectorizes.
   // Measured 2026-12-25 on the patch sample (box 2 to 3 % of the grid, 6 threads, 3008 steps, medians of 3):
   // with the branch on every edge 1.1 to 1.3 times slower than the constant model (a busy machine), with it
-  // only here 1.6 to 3.4 % slower.
+  // only here 1.6 to 3.4 % slower, about the run-to-run spread.
   const auto span = [&](std::size_t j, std::size_t k, std::size_t from,
                         std::size_t to) -> std::pair<std::size_t, std::size_t> {
     if (j - box_.lo[1] >= box_.size[1] || k - box_.lo[2] >= box_.size[2]) // unsigned: below lo wraps
