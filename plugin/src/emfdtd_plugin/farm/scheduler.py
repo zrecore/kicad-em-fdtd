@@ -1267,6 +1267,8 @@ class Scheduler:
                         # None: the worker has not said (an old worker)
                         "ceiling_minutes": self._ceiling(w, d),
                         "kind": "cpu" if self._is_cpu(d) else "gpu",
+                        # vulkan, tinygpu (an eGPU on a Mac) or cpu; None: the worker did not say (older)
+                        "backend": d.get("backend"),
                         "state": "offline" if not w["online"] else "busy" if d.get("busy") else "idle",
                         "ok": d.get("ok", True),
                     }

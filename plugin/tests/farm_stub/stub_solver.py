@@ -10,6 +10,57 @@ import sys
 import time
 
 args = sys.argv[1:]
+# The rows of --list-devices. A file "stub-tinygpu" in the working folder (a worker's work folder: it scrubs the
+# environment) or STUB_TINYGPU adds an NVIDIA eGPU reached through TinyGPU (docs/tinygpu.md); its text is "ready"
+# or "unprepared" (setup has not compiled the kernels: listed, not usable).
+ROWS = [
+    {"index": 0, "name": "Stub GPU A", "uuid": "aaaa1111bbbb2222cccc3333dddd4444", "memory_bytes": 8 << 30,
+     "vulkan": [1, 4], "driver": "Stub 1.0", "discrete": True, "usable": True, "backend": "vulkan"},
+    {"index": 1, "name": "Stub GPU B", "uuid": "eeee5555ffff6666aaaa7777bbbb8888", "memory_bytes": 8 << 30,
+     "vulkan": [1, 4], "driver": "Stub 1.0", "discrete": True, "usable": True, "backend": "vulkan"},
+    {"index": None, "name": "Old GPU", "uuid": "0000000000000000000000000000cafe", "memory_bytes": 1 << 30,
+     "vulkan": [1, 1], "driver": "Old", "discrete": True, "usable": False, "backend": "vulkan"},
+]  # fmt: skip
+TINYGPU = os.environ.get("STUB_TINYGPU") or (
+    open("stub-tinygpu").read().strip() if os.path.isfile("stub-tinygpu") else ""
+)
+if TINYGPU:
+    ROWS.append(
+        {"index": None, "name": "NVIDIA AD106 (TinyGPU)", "uuid": "746710de28030000", "memory_bytes": 16 << 30,
+         "vulkan": [0, 0], "driver": "tinygrad TinyGPU", "discrete": True, "usable": TINYGPU == "ready",
+         "backend": "tinygpu"}
+    )  # fmt: skip
+if args[:1] == ["--list-devices"] and "--json" in args:
+    # like the real solver (docs/cli-json.md): one indented document on stdout, the driver's chatter on stderr;
+    # --backend tinygpu makes no Vulkan call (each call is logged to ./stub-list-calls for the scenarios)
+    backend = args[args.index("--backend") + 1] if "--backend" in args else ""
+    with open("stub-list-calls", "a") as f:
+        f.write((backend or "all") + "\n")
+    if backend != "tinygpu":
+        print("[mvk-info] a Vulkan driver's line on stderr", file=sys.stderr)
+    rows = [r for r in ROWS if not backend or r["backend"] == backend]
+    print(json.dumps({"schema": 1, "tool": "emfdtd", "version": "0.0.0", "devices": rows}, indent=2))
+    sys.exit(0)
+if args[:1] == ["--tinygpu-check"]:
+    # STUB_TINYGPU_CHECK: "ok", or "fail:ID" (that check fails with a fix), as the real solver's document
+    want = os.environ.get("STUB_TINYGPU_CHECK", "ok")
+    ids = ["config", "python", "tinygrad", "app", "driver", "app_zip", "kernels", "card"]
+    bad = want.split(":", 1)[1] if want.startswith("fail:") else ""
+    fixes = {
+        "driver": "System Settings > General > Login Items & Extensions > Driver Extensions: turn TinyGPU on"
+    }
+    rows = [
+        {
+            "id": i,
+            "ok": i != bad,
+            "detail": f"stub {i}",
+            "fix": fixes.get(i, "run scripts/tinygpu/setup.sh") if i == bad else "",
+        }
+        for i in ids
+    ]
+    doc = {"python": "/stub/venv/bin/python", "configured": True, "ok": not bad, "checks": rows}
+    print(json.dumps({"schema": 1, "tool": "emfdtd", "version": "0.0.0", "tinygpu": doc}, indent=2))
+    sys.exit(0 if not bad else 1)
 if args[:1] == ["--list-devices"]:
     print(
         "0  Stub GPU A  uuid aaaa1111bbbb2222cccc3333dddd4444  discrete  8.0 GiB  vulkan 1.4  driver Stub 1.0"
@@ -20,6 +71,11 @@ if args[:1] == ["--list-devices"]:
     print(
         "2  Old GPU  uuid 0000000000000000000000000000cafe  discrete  1.0 GiB  vulkan 1.1  driver Old  (below Vulkan 1.2: not usable)"
     )
+    if TINYGPU:
+        note = "" if TINYGPU == "ready" else "  (run the TinyGPU setup first)"
+        print(
+            f"-  NVIDIA AD106 (TinyGPU)  uuid 746710de28030000  discrete  16.0 GiB  backend tinygpu  driver tinygrad TinyGPU{note}"
+        )
     sys.exit(0)
 if args[:1] == ["--build-info"]:
     # STUB_BUILD_INFO overrides the line ("none": an older solver that does not know the flag)
@@ -117,6 +173,20 @@ if stub.get("refuse_after_note"):  # the real solver's notes come first, its ref
     print("note: WARNING: a second note", file=sys.stderr, flush=True)
     print("emfdtd: stub refuses this model: run it with --cpu", file=sys.stderr, flush=True)
     sys.exit(2)
+if stub.get("open_fail_once") and not os.path.exists(stub["open_fail_once"]):
+    # a wedged eGPU, once: the helper's words when the card will not open (docs/tinygpu.md)
+    open(stub["open_fail_once"], "w").write("failed once\n")
+    print(
+        "tinygpu_helper: ExceptionGroup: No interface for NV:0 is available is available (2 sub-exceptions)",
+        file=sys.stderr,
+        flush=True,
+    )
+    print(
+        "emfdtd: TinyGPU helper: ExceptionGroup: No interface for NV:0 is available is available (2 sub-exceptions)",
+        file=sys.stderr,
+        flush=True,
+    )
+    sys.exit(1)
 if stub.get("reject"):
     print("emfdtd: unknown setting", file=sys.stderr, flush=True)
     sys.exit(7)
@@ -199,6 +269,8 @@ every = int(stub.get("checkpoint_lines", 0))
 for n in range(start, int(stub.get("lines", 2))):
     if ckdir and os.path.exists(os.path.join(ckdir, "stop")):
         write_checkpoint(n)
+        if stub.get("stop_marker"):  # a scenario can tell a run that stopped by itself from a killed one
+            open(stub["stop_marker"], "w").write(f"stopped at step {n}\n")
         print(f"paused: checkpoint at step {n}", flush=True)
         sys.exit(75)
     print(f"step {n}", flush=True)

@@ -43,6 +43,24 @@ std::optional<HelperConfig> loadHelperConfig();
 // output, "[]" when it fails. Bounded to `timeoutSeconds`.
 std::string probeDevices(const HelperConfig& config, double timeoutSeconds = 20);
 
+// One row of `emfdtd --tinygpu-check`: a stable id, what was found, what to do when it failed.
+struct HelperCheck {
+  std::string id, detail, fix;
+  bool ok = false;
+};
+// Whether this Mac is ready to run the TinyGPU back end: the configuration emfdtd found, then the helper's
+// own checks (python, tinygrad, app, driver, app_zip, kernels, card: tinygpu_helper/checks.py).
+struct HelperReport {
+  bool configured = false;
+  std::string python, cache, package;
+  std::vector<HelperCheck> checks;
+  // True when a helper is configured and every check passed.
+  bool ok() const;
+};
+// Runs the checks: the configuration as a run would load it, then `python -m tinygpu_helper --check` (no card
+// is opened; bounded to `timeoutSeconds`). Never throws: a failure is a failed row.
+HelperReport checkHelper(double timeoutSeconds = 120);
+
 // A TinyGPU-reachable card as `--list-devices` shows it.
 struct Card {
   std::string uuid; // "7467" (ASCII "tg") + PCI vendor + device id + "0000": hex, stable, never a Vulkan uuid

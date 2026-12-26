@@ -22,7 +22,13 @@ struct Device {
   double mcellsPerS = 0;
   std::string kind = "gpu"; // "cpu": a worker's CPU offered as a slot (docs/farm.md); absent: a GPU
   std::string uuid;         // the device's id on its worker ("cpu" for the CPU slot)
+  // How the worker runs it: "vulkan", "tinygpu" (an NVIDIA eGPU on a Mac: docs/tinygpu.md) or "cpu"; empty
+  // from a coordinator older than the field (the window then says nothing about it).
+  std::string backend;
 };
+// The words the Farm tab shows for a device's backend ("Vulkan", "TinyGPU eGPU"); empty when it is not known
+// or is the CPU slot (whose row already says "CPU slot").
+std::string backendWords(const std::string& backend);
 struct Job {
   std::string id, label, state, worker, phase, reason;
   std::string device; // the uuid of the device it ran or runs on (empty while queued)

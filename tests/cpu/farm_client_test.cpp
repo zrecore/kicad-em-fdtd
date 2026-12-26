@@ -96,6 +96,21 @@ SCENARIO("The window reads the farm tool's JSON", "[farm]") {
       REQUIRE_FALSE(s.jobs[2].cpu);
       REQUIRE_FALSE(s.jobs[2].dryRun);
     }
+    THEN("a device carries its backend (Vulkan or a TinyGPU eGPU), and an older coordinator that sends none "
+         "leaves it empty") {
+      REQUIRE(farm::parseQueue(
+          R"j({"devices":[{"worker":"mac","name":"Apple M1 Pro","state":"idle","mcells_per_s":2242,"kind":"gpu","backend":"vulkan"},
+                         {"worker":"mac","name":"NVIDIA AD106 (TinyGPU)","state":"busy","mcells_per_s":3075,"kind":"gpu","backend":"tinygpu"},
+                         {"worker":"old","name":"RTX","state":"idle","mcells_per_s":1800}],
+              "jobs":[]})j",
+          s, error));
+      REQUIRE(s.devices.size() == 3);
+      REQUIRE(farm::backendWords(s.devices[0].backend) == "Vulkan");
+      REQUIRE(farm::backendWords(s.devices[1].backend) == "TinyGPU eGPU");
+      REQUIRE(s.devices[2].backend.empty());
+      REQUIRE(farm::backendWords(s.devices[2].backend).empty());
+      REQUIRE(farm::backendWords("cpu").empty()); // the CPU slot's row already says "CPU slot"
+    }
     THEN("members list what each may do") {
       REQUIRE(farm::parseMembers(
           R"({"members":[{"key":"client:a","fingerprint":"ff","may":["submit","cancel"],"revoked":true}]})",

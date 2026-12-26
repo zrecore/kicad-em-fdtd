@@ -12,6 +12,10 @@ ENV_KEEP_EXACT = {
     "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "TMPDIR",
     "LANG", "LC_ALL", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "COMSPEC", "PATHEXT", "VULKAN_SDK",
     "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "LD_LIBRARY_PATH",
+    # where the TinyGPU helper's Python and kernels are (docs/tinygpu.md); a hand-started worker passes them
+    # on,
+    # a launchd one has tinygpu.json instead. Not the helper's test-hook variables.
+    "EMFDTD_TINYGPU_PYTHON", "EMFDTD_TINYGPU_CACHE",
 }  # fmt: skip
 ENV_KEEP_PREFIX = ("VK_", "XDG_", "EMFDTD_DEVICE_", "MESA_", "__GLX", "NVIDIA_")
 
@@ -30,9 +34,33 @@ class Running:
         self.killed = False
         self.turn_timed_out = False  # pump(): the start marker never came within the wait allowed for it
         self.turn_started = False  # pump(): the start marker came (a run with no marker never sets it)
+        # Seconds between a SIGTERM and the SIGKILL, or None to SIGKILL at once. Set for a solve on an eGPU
+        # (TinyGPU): emfdtd ends on SIGTERM at the next chunk (status 75 with a checkpoint folder, else 143)
+        # and
+        # its helper closes the card, because a helper killed mid-kernel left the card unusable for minutes
+        # (2026-12-26, docs/tinygpu.md).
+        self.grace_s = None
+        self._terminated = False
 
     def kill_tree(self):
+        """Stop the child and everything in its process group for good: SIGKILL at once, or with grace_s set,
+        SIGTERM now and SIGKILL after grace_s seconds if it is still running (Windows: taskkill /T /F)."""
         self.killed = True
+        if self.proc.returncode is not None:
+            return
+        if self.grace_s and sys.platform != "win32":
+            if self._terminated:
+                return  # asked once; the SIGKILL is already scheduled
+            self._terminated = True
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.proc.pid, signal.SIGTERM)
+            with contextlib.suppress(RuntimeError):  # no running loop: nothing can wait, kill now
+                asyncio.get_running_loop().call_later(self.grace_s, self._kill_now)
+                return
+        self._kill_now()
+
+    def _kill_now(self):
+        """SIGKILL the child's process group (no-op once it has ended)."""
         if self.proc.returncode is not None:
             return
         if sys.platform == "win32":

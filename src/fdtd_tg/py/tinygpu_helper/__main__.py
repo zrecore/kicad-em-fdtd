@@ -5,12 +5,15 @@
   python -m tinygpu_helper --setup [--arch sm_89] [--cache DIR]   # compile the kernels once (Docker), record
   the card
   python -m tinygpu_helper --probe [--cache DIR]                  # list the cards without opening them (JSON)
+  python -m tinygpu_helper --check [--cache DIR]                  # is this Mac ready? (JSON; opens no card)
+  python -m tinygpu_helper --prefetch                             # seed tinygrad's TinyGPU.app zip cache
 
 --serve is what emfdtd starts: frames on fds N and M (protocol.py), logs on stderr; with --fd-life the
 read end of emfdtd's lifeline pipe, watched by a watcher process forked first thing (watchdog.py), and a
 deadline of S seconds for opening the device. --probe never opens a
 card: the farm lists devices before every job (docs/PLAN.md, "TinyGPU back end", advisor change 5). Exit
-status 0, or 2 on bad arguments, 1 on a failed setup.
+status 0, or 2 on bad arguments, 1 on a failed setup or prefetch (--check exits 0 and says in its JSON).
+--setup without --arch opens the card, so it first takes emfdtd's TinyGPU lock (checks.card_turn).
 """
 
 import sys
@@ -26,6 +29,7 @@ import json  # noqa: E402
 import pathlib  # noqa: E402
 import signal  # noqa: E402
 
+from . import checks as C  # noqa: E402
 from . import devices as D  # noqa: E402
 from . import kernels as K  # noqa: E402
 from . import protocol as P  # noqa: E402
@@ -42,15 +46,16 @@ def setup(cache, arch):
     records the card's name, architecture and memory next to the cubins; returns the record."""
     record = {}
     if arch is None:  # open the card itself (no cubins are needed for that) to read its architecture
-        from tinygrad.device import Device as TgDevice
+        with C.card_turn(lambda text: print(text, file=sys.stderr)):
+            from tinygrad.device import Device as TgDevice
 
-        d = TgDevice["NV"]
-        impl = d.iface.dev_impl
-        arch = d.arch
-        record = {
-            "name": "NVIDIA {} (TinyGPU)".format(getattr(impl, "chip_name", "GPU")),
-            "vram_bytes": int(getattr(impl, "vram_size", 0)),
-        }
+            d = TgDevice["NV"]
+            impl = d.iface.dev_impl
+            arch = d.arch
+            record = {
+                "name": "NVIDIA {} (TinyGPU)".format(getattr(impl, "chip_name", "GPU")),
+                "vram_bytes": int(getattr(impl, "vram_size", 0)),
+            }
     K.compile_cubins(cache, arch)
     record["arch"] = arch
     path = pathlib.Path(cache) / K.DEVICE_RECORD
@@ -72,6 +77,8 @@ def main(argv):
     mode.add_argument("--serve", action="store_true")
     mode.add_argument("--setup", action="store_true")
     mode.add_argument("--probe", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--prefetch", action="store_true")
     ap.add_argument("--fd-in", type=int)
     ap.add_argument("--fd-out", type=int)
     ap.add_argument("--backend", default="tinygpu", choices=["tinygpu", "reference"])
@@ -82,6 +89,16 @@ def main(argv):
     a = ap.parse_args(argv)
     if a.probe:
         print(json.dumps(probe(a.cache)))
+        return 0
+    if a.check:
+        print(json.dumps(C.run_checks(a.cache, D.probe)))
+        return 0
+    if a.prefetch:
+        try:
+            print(json.dumps({"app_zip": str(C.prefetch())}))
+        except Exception as e:  # noqa: BLE001 (report and fail)
+            print(f"prefetch failed: {type(e).__name__}: {e}", file=sys.stderr)
+            return 1
         return 0
     if a.setup:
         try:

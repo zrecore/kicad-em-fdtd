@@ -17,6 +17,7 @@ import ssl
 import statistics
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from . import (
@@ -34,11 +35,19 @@ from . import (
     tasks,
 )
 
+# A row of `emfdtd --list-devices` as text: a Vulkan version, or "backend tinygpu" for an NVIDIA eGPU on a Mac
+# (docs/tinygpu.md). The worker itself reads the JSON form (list_devices); this reads the text a person
+# pastes,
+# and the stub solver's text in the tests.
 DEVICE_LINE = re.compile(
     r"^(?P<index>\d+|-)\s{2}(?P<name>.+?)\s{2}uuid (?P<uuid>[0-9a-f]*)\s{2}(?P<kind>\S+)\s{2}"
-    r"(?P<mem>[\d.]+) GiB\s{2}vulkan (?P<major>\d+)\.(?P<minor>\d+)\s{2}driver (?P<driver>.*?)"
-    r"(?P<unusable>\s{2}\(below Vulkan 1\.2: not usable\))?$"
+    r"(?P<mem>[\d.]+) GiB\s{2}(?:vulkan (?P<major>\d+)\.(?P<minor>\d+)|backend (?P<backend>tinygpu))"
+    r"\s{2}driver (?P<driver>.*?)"
+    r"(?P<unusable>\s{2}\((?:below Vulkan 1\.2: not usable|run the TinyGPU setup first)\))?$"
 )
+# How a worker runs a device: the solver's Vulkan back end, the TinyGPU back end (an NVIDIA eGPU on a Mac), or
+# the CPU slot. Anything else a worker or a solver sends is not one of these and is dropped.
+BACKENDS = ("vulkan", "tinygpu", "cpu")
 PROGRESS_PERCENT = re.compile(r"^progress: \d+ steps, about (\d{1,3})%")
 SPEED = re.compile(r"in ([\d.]+) s \(([\d.]+) Mcells/s\)")  # the solver's end-of-run line
 MIN_RATE_RUN_S = 180.0  # a shorter run is mostly setup: it does not say how fast the device is
@@ -56,6 +65,15 @@ CHECKPOINT_EVERY_RANGE = (10.0, 3600.0)  # seconds between checkpoints: the offe
 RETENTION_S = 7 * 24 * 3600  # job folders (and so checkpoints) are kept this long
 MAX_CHECKPOINTS_IN_HELLO = 64
 EXIT_PAUSED = 75  # the solver's exit status after it wrote a checkpoint at a pause request
+# An eGPU that will not open (docs/tinygpu.md, "Recovering a card that will not open"): tinygrad's words when
+# a
+# TinyGPU card is wedged, which the device check (an IOKit scan that opens nothing) cannot see. The worker
+# then
+# takes the device offline for WEDGE_RETRY_S and the job goes back to the queue. Measured 2026-12-26: a helper
+# killed mid-kernel left the RTX unopenable for 4.3 to 6.3 min (out/tinygpu-phase6-20261226) and up to 656 s
+# (out/tinygpu-watchdog-20261226/recovery.log); 15 minutes covers both with room.
+WEDGE_MARKERS = ("No interface for NV",)
+WEDGE_RETRY_S = 15 * 60.0
 # A CPU job behind a local CPU queue (cpu_lock_command, e.g. with_cpu_lock.sh) may wait hours for its turn.
 # That wait must not count against the job's ceiling, so the queue runs this small launcher, which prints the
 # marker (on stderr: a dry run's stdout is its JSON) and then becomes the solver (execv; on Windows it runs it
@@ -143,24 +161,97 @@ class JobCancelled(Exception):
 
 
 def parse_devices(text):
-    """Devices from `emfdtd --list-devices`."""
+    """Devices from the text of `emfdtd --list-devices` (each with its backend; a TinyGPU row has Vulkan
+    0.0)."""
     out = []
     for line in text.splitlines():
         m = DEVICE_LINE.match(line.strip())
         if not m:
             continue
+        tinygpu = m["backend"] == "tinygpu"
         out.append(
             {
                 "name": m["name"],
                 "uuid": m["uuid"],
                 "discrete": m["kind"] == "discrete",
                 "memory_bytes": int(float(m["mem"]) * (1 << 30)),
-                "vulkan": (int(m["major"]), int(m["minor"])),
+                "vulkan": (0, 0) if tinygpu else (int(m["major"]), int(m["minor"])),
                 "driver": m["driver"],
                 "usable": m["unusable"] is None and m["uuid"] != "",
+                "backend": "tinygpu" if tinygpu else "vulkan",
             }
         )
     return out
+
+
+def _last_document(text):
+    """The JSON object the solver printed last in `text` (a lock command may print its own lines first, on the
+    same stdout: with_gpu_lock.sh does), or None. The solver's document starts with a line that is "{"."""
+    lines = text.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        if not lines[i].startswith("{"):
+            continue
+        try:
+            doc = json.loads("\n".join(lines[i:]))
+        except ValueError:
+            continue
+        if isinstance(doc, dict):
+            return doc
+    return None
+
+
+def parse_device_document(text):
+    """Devices from `emfdtd --list-devices --json` (docs/cli-json.md), in the shape devices.json keeps:
+    {name, uuid, discrete, memory_bytes, vulkan [major, minor], driver, usable, backend}. A row without a
+    backend is a Vulkan one (a solver older than the field); a backend this worker does not know is dropped.
+    Raises ValueError when there is no device document in `text` (the error document's message is kept)."""
+    doc = _last_document(text)
+    if doc is None:
+        raise ValueError("the solver printed no device list: " + text.strip()[-200:])
+    if not isinstance(doc.get("devices"), list):
+        raise ValueError("the solver could not list devices: " + str(doc.get("error", doc))[:200])
+    out = []
+    for row in doc["devices"]:
+        if not isinstance(row, dict):
+            continue
+        backend = row.get("backend") or "vulkan"
+        if backend not in ("vulkan", "tinygpu"):
+            continue
+        vk = row.get("vulkan") if isinstance(row.get("vulkan"), list) and len(row["vulkan"]) == 2 else [0, 0]
+        uuid_ = str(row.get("uuid") or "").lower()
+        mem = row.get("memory_bytes")
+        out.append(
+            {
+                "name": str(row.get("name") or ""),
+                "uuid": uuid_,
+                "discrete": row.get("discrete") is True,
+                "memory_bytes": int(mem)
+                if isinstance(mem, (int, float)) and not isinstance(mem, bool)
+                else 0,
+                "vulkan": [int(vk[0]), int(vk[1])],
+                "driver": str(row.get("driver") or ""),
+                "usable": row.get("usable") is True and uuid_ != "",
+                "backend": backend,
+            }
+        )
+    return out
+
+
+def device_backend(device):
+    """A recorded device's backend: what it says, else "vulkan" (devices.json recorded before backends)."""
+    backend = device.get("backend") if isinstance(device, dict) else None
+    return backend if backend in BACKENDS else "vulkan"
+
+
+def device_lock_for(device_locks, uuid_):
+    """The lock command of the longest prefix in `device_locks` that `uuid_` starts with ([] is a turn of its
+    own with no outside command), or None when no entry covers the device (it then takes the worker's own
+    turn)."""
+    best = None
+    for prefix, command in (device_locks or {}).items():
+        if uuid_.startswith(prefix) and (best is None or len(prefix) > len(best[0])):
+            best = (prefix, command)
+    return None if best is None else list(best[1])
 
 
 def choose(devices, allow):
@@ -250,6 +341,7 @@ class Worker:
         task_capabilities=(),
         task_wrapper=(),
         task_env=None,
+        device_locks=None,
     ):
         modes = [bool(lock_command), bool(no_lock), bool(turn_from_coordinator)]
         if sum(modes) != 1:
@@ -282,6 +374,8 @@ class Worker:
         }  # fmt: skip
         self.caps = {**policy.DEFAULT_LIMITS, **(caps or {})}
         self.bad_devices = set()  # devices the last pre-job check did not find
+        self._wedged = {}  # eGPU uuid -> loop time when it is offered again (WEDGE_MARKERS)
+        self.wedge_retry_s = WEDGE_RETRY_S
         self.bundle, self.host, self.port = bundle, host, port
         self.solver = str(solver)
         self.build = ("unknown", False)  # (rev, dirty) of the solver, set by probe_build
@@ -290,6 +384,11 @@ class Worker:
         self.work_root = Path(work_root)
         self.allow = list(allow)
         self.lock_command = list(lock_command)
+        # A turn of its own for some GPUs (docs/farm.md, "An eGPU on a Mac"): uuid prefix -> lock command, []
+        # for none (the solver takes the device's own lock: emfdtd's TinyGPU lock for an eGPU). A covered
+        # device never waits for the worker's lock command or the coordinator's turn, and the other GPUs never
+        # wait for its lock.
+        self.device_locks = {str(k).lower(): [str(a) for a in v] for k, v in (device_locks or {}).items()}
         self.heartbeat = heartbeat
         self.running = {}  # job id -> procs.Running (the solve)
         self._children = {}  # job id or None -> other solver children (device listing)
@@ -415,14 +514,16 @@ class Worker:
             for r in list(rs):
                 r.kill_tree()
 
-    async def _child(self, job, argv, cwd, timeout):
+    async def _child(self, job, argv, cwd, timeout, stdout_path=None):
         """Run a short solver child (device listing) to completion. It is registered so a cancel, the
-        watchdog or a timeout kills it, and it is always dead when this returns or raises."""
-        running = await procs.start(argv, cwd=cwd)
+        watchdog or a timeout kills it, and it is always dead when this returns or raises. With `stdout_path`
+        its stdout goes to that file and the text returned is its stderr."""
+        running = await procs.start(argv, cwd=cwd, stdout_path=stdout_path)
         self._children.setdefault(job, []).append(running)
         try:
-            out, _ = await asyncio.wait_for(running.proc.communicate(), timeout)
-            return running.proc.returncode, out.decode("utf-8", "replace")
+            out, err = await asyncio.wait_for(running.proc.communicate(), timeout)
+            text = err if stdout_path else out
+            return running.proc.returncode, (text or b"").decode("utf-8", "replace")
         finally:
             if running.proc.returncode is None:
                 running.kill_tree()
@@ -437,8 +538,8 @@ class Worker:
         for r in procs_:
             r.kill_tree()
         for r in procs_:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(r.proc.wait(), 10)
+            with contextlib.suppress(Exception):  # an eGPU solve gets its grace to close the card
+                await asyncio.wait_for(r.proc.wait(), 10 + (r.grace_s or 0))
 
     def _check_cancelled(self, job):
         if job in self.cancelled:
@@ -462,25 +563,62 @@ class Worker:
 
     # --- the solver ---------------------------------------------------------------------------
 
-    def _gpu_prefix(self):
-        """What goes in front of a solver call that creates a Vulkan instance: the lock command (the turn)."""
+    def _own_lock(self, device):
+        """The device's own lock command from device_locks ([]: none needed), or None when it has no entry."""
+        return device_lock_for(self.device_locks, device) if device else None
+
+    def _gpu_prefix(self, device=None):
+        """What goes in front of a solver call that uses a GPU: the device's own lock command when
+        device_locks
+        covers it, else the worker's lock command (the turn)."""
+        own = self._own_lock(device)
+        if own is not None:
+            return own
         return self.lock_command if self.mode == "lock" else []
 
-    async def _capture(self, *args, gpu=False):
-        """Run the solver for its text output. gpu=True for anything that creates a Vulkan instance (device
-        listing, a solve): it goes through the lock command, like every other use of the GPU."""
+    async def _capture(self, *args, gpu=False, device=None, stdout_path=None):
+        """Run the solver for its text output. gpu=True for anything that uses a GPU (device listing, a
+        solve):
+        it goes through the turn of `device` (the worker's lock command when None), like every other use of
+        the GPU. With `stdout_path` the solver's stdout goes to that file and the text returned is its
+        stderr."""
         self.work_root.mkdir(parents=True, exist_ok=True)
-        prefix = self._gpu_prefix() if gpu else []
+        prefix = self._gpu_prefix(device) if gpu else []
         waits_for_turn = gpu and bool(prefix)
         timeout = self.lock_wait_s + 60 if waits_for_turn else 60
-        return await self._child(None, [*prefix, self.solver, *args], str(self.work_root), timeout)
+        argv = [*prefix, self.solver, *args]
+        return await self._child(None, argv, str(self.work_root), timeout, stdout_path=stdout_path)
 
-    async def devices(self):
-        """Live enumeration (a Vulkan call): via the lock command, or while the coordinator holds the turn."""
-        code, text = await self._capture("--list-devices", gpu=True)
-        if code != 0:
-            raise RuntimeError("the solver could not list devices: " + text[-200:])
-        return choose(parse_devices(text), self.allow)
+    async def list_devices(self, backend=None, device=None):
+        """Every device the solver sees (`--list-devices --json`, docs/cli-json.md), each with its backend.
+        `backend` "tinygpu" asks for the TinyGPU cards only, which makes no Vulkan call (an eGPU job's check
+        must not touch the Apple GPU), "vulkan" for the Vulkan devices only. It goes through the turn of
+        `device` (None: the worker's lock command). The document is read from stdout alone, in a file of its
+        own (two jobs may check at once), after any lines the lock command printed there first."""
+        args = ["--list-devices", "--json"] + (["--backend", backend] if backend else [])
+        out = self.work_root / f"devices-{uuid.uuid4().hex[:12]}.json"
+        try:
+            code, err = await self._capture(*args, gpu=True, device=device, stdout_path=str(out))
+            text = out.read_text(encoding="utf-8", errors="replace") if out.exists() else ""
+        finally:
+            with contextlib.suppress(OSError):
+                out.unlink()
+        try:
+            return parse_device_document(text)
+        except ValueError as e:
+            raise RuntimeError(f"{e} (exit {code}; {err.strip()[-200:]})") from None
+
+    async def devices(self, backend=None, device=None):
+        """The usable devices this worker may offer, listed live (see list_devices)."""
+        return choose(await self.list_devices(backend, device), self.allow)
+
+    def recorded_backend(self, device):
+        """The backend recorded for one of this worker's GPUs ("vulkan" when it is not recorded)."""
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            for d in json.loads(self._devices_file().read_text()):
+                if d.get("uuid") == device:
+                    return device_backend(d)
+        return "vulkan"
 
     def _devices_file(self):
         return self.work_root / "devices.json"
@@ -510,6 +648,7 @@ class Worker:
             "driver": "",
             "usable": True,
             "kind": "cpu",
+            "backend": "cpu",
         }
 
     def recorded_devices(self):
@@ -613,6 +752,8 @@ class Worker:
                 "mcells_per_s": self._speed.get(d["uuid"], 0.0),
                 "solver_rev": self.build[0],
                 "solver_dirty": self.build[1],
+                # how this worker runs it (the Farm tab and `queue` show it): vulkan, tinygpu or cpu
+                "backend": "cpu" if jobs.is_cpu_device(d["uuid"]) else device_backend(d),
             }
             if jobs.is_cpu_device(d["uuid"]):
                 wire["queue_wait_s"] = self.cpu_wait_s if self.cpu_lock_command else 0.0
@@ -906,7 +1047,14 @@ class Worker:
 
     def _heartbeat_message(self):
         """A heartbeat: each known device's health and speed, and this machine's RAM and memory pressure."""
-        known = set(self._speed) | self.bad_devices
+        now = asyncio.get_running_loop().time()
+        back = set()
+        for uuid_, until in list(self._wedged.items()):  # a wedged eGPU is offered again after its wait
+            if now >= until:
+                del self._wedged[uuid_]
+                self.bad_devices.discard(uuid_)
+                back.add(uuid_)  # said ok once, even with no speed measured yet
+        known = set(self._speed) | self.bad_devices | back
         payload = [
             {"uuid": u, "ok": u not in self.bad_devices, "mcells_per_s": self._speed.get(u, 0.0)}
             for u in known
@@ -1056,7 +1204,8 @@ class Worker:
                 raise jobs.JobError("this worker offers no CPU slot")
             if cpu != jobs.wants_cpu(offer.get("spec")):
                 raise jobs.JobError("this job and the device it was offered disagree on CPU or GPU")
-            if not cpu and self.mode == "coordinator" and offer.get("turn") is not True:
+            own_turn = not cpu and self._own_lock(device) is not None  # device_locks: its own turn
+            if not cpu and not own_turn and self.mode == "coordinator" and offer.get("turn") is not True:
                 raise jobs.JobError("this worker only runs jobs while the coordinator holds the GPU turn")
             await self._send(ctl, {"type": "accept", "job": job, "lease": lease})
             if jobs.is_task(offer.get("spec")):  # commands, not the solver: before anything asks the solver
@@ -1085,9 +1234,12 @@ class Worker:
                 self._check_cancelled(job)
                 await self._dry_run(job, lease, spec, work, limits, ctl)
                 return
-            if not cpu:  # a live Vulkan check, inside the GPU turn; the CPU slot needs none
+            if not cpu:  # a live check, inside this device's turn; the CPU slot needs none
                 await self._phase(ctl, job, lease, "checking that the GPU is present")
-                if device not in {d["uuid"] for d in await self.devices()}:
+                # only this device's kind: an eGPU's check makes no Vulkan call (the Apple GPU is another
+                # turn)
+                kind = self.recorded_backend(device)
+                if device not in {d["uuid"] for d in await self.devices(kind, device)}:
                     self.bad_devices.add(device)
                     raise DeviceGone("the GPU is not present any more")
                 self.bad_devices.discard(device)
@@ -1165,11 +1317,42 @@ class Worker:
 
     def _cancel(self, job):
         """The coordinator wants this job stopped, wherever it is: fetching input, checking the device, in the
-        the solve. Mark it, kill what is running, and cancel the task so nothing new starts."""
+        the solve. Mark it, kill what is running, and cancel the task so nothing new starts. A solve on an
+        eGPU
+        (TinyGPU) is asked to stop instead (_stop_gently): a killed TinyGPU helper can leave the card
+        unusable."""
         task = self.tasks.get(job)
         if task is None:
             return
         self.cancelled.add(job)
+        if self._stop_gently(job):
+            return
+        self._cancel_now(job)
+
+    def _stop_gently(self, job):
+        """For a running eGPU solve with a checkpoint folder: write its stop file, so emfdtd writes a
+        checkpoint, ends with status 75 and its TinyGPU helper gives the card back as it exits; if it is still
+        running after checkpoint_wait_s, it is killed (_cancel_now). True when that was started. Found
+        2026-12-26: a cancel that SIGKILLed emfdtd's process group, then the helper's watcher the helper, left
+        the RTX answering "No interface for NV:0 is available" (out/tinygpu-phase6-20261226)."""
+        folder, running = self._ckpt_dirs.get(job), self.running.get(job)
+        device = self._job_devices.get(job)
+        if folder is None or running is None or not device or jobs.is_cpu_device(device):
+            return False
+        if self.recorded_backend(device) != "tinygpu":
+            return False
+        try:
+            (folder / "stop").write_text("stop\n")
+        except OSError:
+            return False
+        asyncio.get_running_loop().call_later(self.checkpoint_wait_s, self._cancel_now, job)
+        return True
+
+    def _cancel_now(self, job):
+        """Kill what is running of the job and cancel its task (a no-op once the job has ended)."""
+        task = self.tasks.get(job)
+        if task is None:
+            return
         r = self.running.get(job)
         if r:
             r.kill_tree()
@@ -1214,7 +1397,7 @@ class Worker:
             f.write(check.summary() + "\n")
         return False
 
-    async def _solve(self, job, lease, argv, work, device, limits, ctl, ckpt=None, check=None):
+    async def _solve(self, job, lease, argv, work, device, limits, ctl, ckpt=None, check=None):  # noqa: C901
         """Run the solver and report. Returns "paused" when it left a checkpoint (the folder is kept). `check`
         (preflight.ModelCheck) compares the run's grid with the submitter's as the solver prints it, and stops
         a run whose model differs before it solves."""
@@ -1228,6 +1411,8 @@ class Worker:
             if marker else "starting the solver (preparing the model, then solving)",
         )  # fmt: skip
         running = await procs.start(cmd, cwd=str(work / "run"))
+        if self.recorded_backend(device) == "tinygpu":  # every kill of it: SIGTERM, a grace, then SIGKILL
+            running.grace_s = self.checkpoint_wait_s
         self._track(job, running)
         self._status(solver_pids=sorted({*self._pids(), running.proc.pid}))
         loop = asyncio.get_running_loop()
@@ -1273,6 +1458,10 @@ class Worker:
         )
         if await self._turn_never_came(running, ctl, job, lease, marker, code, last):
             return
+        if (
+            job in self.cancelled
+        ):  # stopped gently for a cancel (_stop_gently): "stopped" is sent, not "paused"
+            return
         if await self._model_verdict(check, state, log, ctl, job, lease):
             return
         memory_paused = job in self._memory_paused
@@ -1307,11 +1496,36 @@ class Worker:
                     ctl, {**fail, "reason": f"{CHECKPOINT_REFUSED} " + " | ".join(last[-2:])[:200]}
                 )
                 return
+            if await self._wedge_check(ctl, job, lease, device, last):
+                return
             await self._send(ctl, {**fail, "reason": f"the solver exited with {code}: " + last_words(last)})
             return
         await self._deliver(job, lease, ctl, work, "--keep-fields" in argv, limits)
         if state["speed"]:
             self._note_speed(device, state["speed"], state["seconds"], resumed)
+
+    async def _wedge_check(self, ctl, job, lease, device, last):
+        """True when an eGPU run failed because the card would not open (WEDGE_MARKERS in its last lines): the
+        device is reported not ok at once (a heartbeat before the failure, so the job is not offered straight
+        back to it), offered again after wedge_retry_s, and the job goes back to the queue."""
+        if self.recorded_backend(device) != "tinygpu" or not any(
+            m in x for x in last[-6:] for m in WEDGE_MARKERS
+        ):
+            return False
+        self.bad_devices.add(device)
+        self._wedged[device] = asyncio.get_running_loop().time() + self.wedge_retry_s
+        with contextlib.suppress(Exception):
+            await self._send(ctl, self._heartbeat_message())
+        minutes = self.wedge_retry_s / 60
+        reason = (
+            f"the eGPU would not open (TinyGPU: {last_words(last, 1, 120)}); this worker offers it again in "
+            f"{minutes:g} min (docs/tinygpu.md, recovering a card) and the job goes back to the queue"
+        )
+        await self._send(
+            ctl, {"type": "fail", "job": job, "lease": lease, "retry": True, "reason": reason[:300]}
+        )
+        self._status(last_error=reason[:300])
+        return True
 
     def _wrap(self, job, device, argv):
         """(command, start marker or None) for a solver run on `device`. A GPU run goes behind the GPU's lock
@@ -1319,7 +1533,7 @@ class Worker:
         through the launcher that prints the marker once the queue lets it start, with --threads when the
         owner set cpu_threads."""
         if not jobs.is_cpu_device(device):
-            return self._gpu_prefix() + argv, None
+            return self._gpu_prefix(device) + argv, None
         if self.cpu_threads:
             argv = list(argv) + ["--threads", str(self.cpu_threads)]
         if not self.cpu_lock_command:

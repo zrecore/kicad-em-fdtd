@@ -157,20 +157,23 @@ std::optional<HelperConfig> loadHelperConfig() {
   return c;
 }
 
-// See the header.
-std::string probeDevices(const HelperConfig& config, double timeoutSeconds) {
+namespace {
+// The last line of what `python -m tinygpu_helper MODE --cache CACHE` prints (its JSON), or nothing when it
+// cannot start, exits with an error or outlives `timeoutSeconds` (then it is killed). Opens no card: the
+// modes asked through here (--probe, --check) never do.
+std::optional<std::string> queryHelper(const HelperConfig& config, const char* mode, double timeoutSeconds) {
   int out[2];
   if (pipe(out) != 0)
-    return "[]";
+    return std::nullopt;
   std::vector<std::string> argv{config.python, "-m",      "tinygpu_helper",
-                                "--probe",     "--cache", config.cache.string()};
+                                mode,          "--cache", config.cache.string()};
   int pid = -1;
   try {
     pid = spawnHelper(argv, helperEnvironment(config), -1, -1, out[1]);
   } catch (const HelperError&) {
     close(out[0]);
     close(out[1]);
-    return "[]";
+    return std::nullopt;
   }
   close(out[1]);
   std::string text;
@@ -195,9 +198,65 @@ std::string probeDevices(const HelperConfig& config, double timeoutSeconds) {
   int status = 0;
   waitpid(pid, &status, 0);
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-    return "[]";
+    return std::nullopt;
   const auto start = text.rfind('\n', text.size() > 1 ? text.size() - 2 : 0); // the JSON is the last line
   return start == std::string::npos ? text : text.substr(start + 1);
+}
+} // namespace
+
+// See the header.
+std::string probeDevices(const HelperConfig& config, double timeoutSeconds) {
+  return queryHelper(config, "--probe", timeoutSeconds).value_or("[]");
+}
+
+// See the header.
+HelperReport checkHelper(double timeoutSeconds) {
+  HelperReport r;
+  std::optional<HelperConfig> config;
+  try {
+    config = loadHelperConfig();
+  } catch (const HelperError& e) {
+    r.checks.push_back({"config", e.what(), "fix or delete tinygpu.json (docs/tinygpu.md, Setup)", false});
+    return r;
+  }
+  if (!config) {
+    r.checks.push_back({"config",
+                        "no TinyGPU helper is configured (no tinygpu.json in " +
+                            app::userConfigDir().string() + ", no EMFDTD_TINYGPU_PYTHON)",
+                        "run scripts/tinygpu/setup.sh (docs/tinygpu.md, Setup)", false});
+    return r;
+  }
+  r.configured = true;
+  r.python = config->python;
+  r.cache = config->cache.string();
+  r.package = config->package.string();
+  r.checks.push_back({"config", "python " + r.python + ", kernel cache " + r.cache, "", true});
+  const auto text = queryHelper(*config, "--check", timeoutSeconds);
+  nlohmann::json doc;
+  try {
+    doc = text ? nlohmann::json::parse(*text) : nlohmann::json();
+  } catch (const std::exception&) {
+    doc = nlohmann::json();
+  }
+  if (!doc.is_object() || !doc.contains("checks") || !doc["checks"].is_array()) {
+    r.checks.push_back({"helper", "the helper's Python " + r.python + " did not answer its check",
+                        "run scripts/tinygpu/setup.sh (docs/tinygpu.md, Setup)", false});
+    return r;
+  }
+  for (const auto& c : doc["checks"]) {
+    auto text_of = [&](const char* key) {
+      return c.contains(key) && c[key].is_string() ? c[key].get<std::string>() : std::string();
+    };
+    r.checks.push_back({text_of("id"), text_of("detail"), text_of("fix"),
+                        c.contains("ok") && c["ok"].is_boolean() && c["ok"].get<bool>()});
+  }
+  return r;
+}
+
+// See the header.
+bool HelperReport::ok() const {
+  return configured && !checks.empty() &&
+         std::all_of(checks.begin(), checks.end(), [](const HelperCheck& c) { return c.ok; });
 }
 
 // See the header.

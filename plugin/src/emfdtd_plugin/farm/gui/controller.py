@@ -277,6 +277,10 @@ class Settings:
     # The agent's Python (docs/farm.md, "The agent's Python"): no control here; kept through a Save, or a Save
     # would quietly move the worker back to the Python the window runs on
     python: str = ""
+    # A GPU's own turn (docs/farm.md, "An eGPU on a Mac"): no control here; kept through a Save, or a Save
+    # would
+    # put the eGPU back behind the Apple GPU's lock without a word
+    device_locks: dict = field(default_factory=dict)
 
     def to_json(self):
         """The document `agent configure --json-in` takes (the agent's own shape; it refuses unknown keys):
@@ -303,6 +307,8 @@ class Settings:
         d.update(self.task)
         if self.python:
             d["python"] = self.python
+        if self.device_locks:
+            d["device_locks"] = {k: list(v) for k, v in self.device_locks.items()}
         return d
 
     @classmethod
@@ -337,6 +343,7 @@ class Settings:
             else None,
             task={k: v for k, v in d.items() if k.startswith("task_")},
             python=s("python"),
+            device_locks=dict(d.get("device_locks") or {}) if isinstance(d.get("device_locks"), dict) else {},
         )
 
 

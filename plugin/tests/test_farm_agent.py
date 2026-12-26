@@ -203,7 +203,7 @@ def _fails(ctx):
 
 @then(
     "the report has the checks tls13, python, role, identity, coordinator, certificate, solver, build, "
-    "settings, devices, workdir, config in that order"
+    "settings, devices, workdir, config, tinygpu in that order"
 )
 def _ids(ctx):
     report = _json(ctx["out"])
@@ -222,6 +222,7 @@ def _ids(ctx):
         "devices",
         "workdir",
         "config",
+        "tinygpu",
     ]
 
 

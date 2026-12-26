@@ -90,6 +90,13 @@ std::atomic<bool> gPauseSignal{false};
 extern "C" void onPauseSignal(int) {
   gPauseSignal.store(true);
 }
+// Set by SIGTERM on a TinyGPU run without --checkpoint-dir: the run stops at the next chunk and the engine
+// closes its helper normally (exit status 143), because a helper killed mid-kernel left the eGPU unusable for
+// minutes (2026-12-26, docs/tinygpu.md, "Recovering a card that will not open").
+std::atomic<bool> gStopSignal{false};
+extern "C" void onStopSignal(int) {
+  gStopSignal.store(true);
+}
 
 void usage() {
   std::fprintf(
@@ -123,6 +130,9 @@ void usage() {
       "  --device SEL             GPU to use: index or UUID prefix from --list-devices (also env "
       "EMFDTD_DEVICE)\n"
       "  --list-devices           (first argument) list the Vulkan devices with UUID and driver, then exit\n"
+      "                           (--backend vulkan|tinygpu: only that kind; tinygpu makes no Vulkan call)\n"
+      "  --tinygpu-check          (first argument) check the TinyGPU helper (Python, tinygrad, driver, "
+      "kernels)\n"
       "  --cpu | --gpu            force a backend (default: setting 'backend', auto = GPU if present)\n"
       "  --threads N|auto         processor cores for the CPU tasks (solver, far field, CPU drawing; a CPU "
       "solve "
@@ -292,8 +302,11 @@ void runViewer(const fdtd::Grid& g, const viz::Plane& plane, const viz::PhasorAc
 
 } // namespace
 
-void listDevices() {
-  const auto devices = vkcore::listDevices();
+// The device list as text. `backend`: "" lists every device; "vulkan" only the Vulkan ones; "tinygpu" only
+// the TinyGPU cards, with no Vulkan call at all (the farm's pre-job check of an eGPU job must not touch the
+// Apple GPU, whose turn is another lock: docs/farm.md, "An eGPU on a Mac").
+void listDevices(const std::string& backend) {
+  const auto devices = backend == "tinygpu" ? std::vector<vkcore::DeviceInfo>{} : vkcore::listDevices();
   std::size_t usableIndex = 0;
   for (const auto& d : devices) {
     const bool ok = vkcore::usable(d);
@@ -305,12 +318,12 @@ void listDevices() {
                 d.driver.empty() ? "unknown" : d.driver.c_str(),
                 ok ? "" : "  (below Vulkan 1.2: not usable)");
   }
-  if (devices.empty())
+  if (devices.empty() && backend != "tinygpu")
     std::printf("no Vulkan devices found\n");
 #ifdef FDTD_HAVE_TINYGPU
   // eGPUs through TinyGPU (docs/tinygpu.md), listed from an IOKit scan without opening them; --device takes
-  // the uuid. "backend tinygpu" in place of a Vulkan version (the farm reads these lines too).
-  if (const auto cfg = fdtd_tg::loadHelperConfig())
+  // the uuid. "backend tinygpu" in place of a Vulkan version.
+  if (const auto cfg = backend == "vulkan" ? std::nullopt : fdtd_tg::loadHelperConfig())
     for (const auto& c : fdtd_tg::listCards(*cfg))
       std::printf("-  %s  uuid %s  discrete  %.1f GiB  backend tinygpu  driver tinygrad TinyGPU%s\n",
                   c.name.c_str(), c.uuid.c_str(), c.vramBytes / (1024.0 * 1024.0 * 1024.0),
@@ -355,13 +368,15 @@ app::clijson::DeviceRow deviceRow(const vkcore::DeviceInfo& d, std::optional<int
   return r;
 }
 
-std::string devicesJson() {
+// The device list as one JSON document; `backend` filters it as in listDevices.
+std::string devicesJson(const std::string& backend) {
   std::vector<app::clijson::DeviceRow> rows;
   int usableIndex = 0;
-  for (const auto& d : vkcore::listDevices())
-    rows.push_back(deviceRow(d, vkcore::usable(d) ? std::optional<int>(usableIndex++) : std::nullopt));
+  if (backend != "tinygpu")
+    for (const auto& d : vkcore::listDevices())
+      rows.push_back(deviceRow(d, vkcore::usable(d) ? std::optional<int>(usableIndex++) : std::nullopt));
 #ifdef FDTD_HAVE_TINYGPU
-  if (const auto cfg = fdtd_tg::loadHelperConfig())
+  if (const auto cfg = backend == "vulkan" ? std::nullopt : fdtd_tg::loadHelperConfig())
     for (const auto& c : fdtd_tg::listCards(*cfg)) {
       app::clijson::DeviceRow r;
       r.name = c.name;
@@ -446,11 +461,35 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (std::string(argv[1]) == "--list-devices") {
+      std::string backend; // --backend vulkan|tinygpu: only that kind (docs/cli-json.md)
+      for (int i = 2; i + 1 < argc; ++i)
+        if (std::string(argv[i]) == "--backend")
+          backend = argv[i + 1];
+      if (!backend.empty() && backend != "vulkan" && backend != "tinygpu")
+        return fail(2, "--backend takes vulkan or tinygpu");
       if (jsonMode)
-        emitJson(devicesJson());
+        emitJson(devicesJson(backend));
       else
-        listDevices();
+        listDevices(backend);
       return 0;
+    }
+    if (std::string(argv[1]) == "--tinygpu-check") { // the TinyGPU helper's own checks (docs/tinygpu.md)
+#ifdef FDTD_HAVE_TINYGPU
+      const fdtd_tg::HelperReport report = fdtd_tg::checkHelper();
+      app::clijson::TinygpuCheck doc{report.configured, report.ok(),    report.python,
+                                     report.cache,      report.package, {}};
+      for (const auto& c : report.checks) {
+        doc.checks.push_back({c.id, c.detail, c.fix, c.ok});
+        std::printf("%-8s %-9s %s\n", c.ok ? "OK" : "PROBLEM", c.id.c_str(), c.detail.c_str());
+        if (!c.ok && !c.fix.empty())
+          std::printf("%-18s what to do: %s\n", "", c.fix.c_str());
+      }
+      if (jsonMode)
+        emitJson(app::clijson::tinygpuCheck(FDTD_VERSION, doc));
+      return report.ok() ? 0 : 1;
+#else
+      return fail(1, "this build has no TinyGPU back end (macOS only)");
+#endif
     }
     const app::Catalog catalog =
         app::Catalog::load(core::resourceDir("data", FDTD_DATA_DIR) + "/radio_profiles.json");
@@ -1497,7 +1536,9 @@ int main(int argc, char** argv) {
       sens->attach(opt);
     }
     std::atomic<bool> done{false}, stop{false};
-    opt.shouldStop = [&] { return stop.load(); };
+    opt.shouldStop = [&] { return stop.load() || gStopSignal.load(); };
+    if (tinygpu && !store)
+      std::signal(SIGTERM, onStopSignal); // with a store, SIGTERM writes a checkpoint instead (below)
     auto lastCheckpoint = std::chrono::steady_clock::now();
     bool stepping = false;
     if (store) {
@@ -1581,6 +1622,10 @@ int main(int argc, char** argv) {
       if (jsonMode)
         emitJson(app::clijson::paused(FDTD_VERSION, runDir.string(), r.steps, checkpointDir));
       return 75; // EX_TEMPFAIL: not an error, resume with --resume
+    }
+    if (gStopSignal.load()) { // a TinyGPU run asked to stop: the helper has closed the card; no results
+      std::printf("stopped: SIGTERM at step %zu, the TinyGPU helper closed the card\n", r.steps);
+      return 143; // as a shell reports SIGTERM
     }
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     const std::size_t stepsHere = r.steps - r.resumedFromStep; // a resumed run times only its own part

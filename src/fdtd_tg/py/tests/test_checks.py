@@ -1,0 +1,240 @@
+"""Step definitions for features/checks.feature: the helper's readiness checks (tinygpu_helper.checks), each
+fed fake inputs, plus one real `--check` process and the card turn setup takes."""
+
+import importlib.metadata
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+from pytest_bdd import given, parsers, scenarios, then, when
+from tinygpu_helper import checks as C
+from tinygpu_helper import kernels as K
+
+scenarios("features/checks.feature")
+
+ENABLED = (
+    "1 extension(s)\n--- com.apple.system_extension.driver_extension\n"
+    "enabled\tactive\tteamID\tbundleID (version)\tname\t[state]\n"
+    "*\t*\t9YG3G8543N\torg.tinygrad.tinygpu.driver2 (1.0.0/3)\torg.tinygrad.tinygpu.driver2"
+    "\t[activated enabled]\n"
+)
+WAITING = ENABLED.replace("[activated enabled]", "[activated waiting for user]")
+
+
+@pytest.fixture
+def mac(tmp_path):
+    """A fake Mac where everything is in place: the inputs run_checks takes, each replaceable by a step."""
+    app = tmp_path / "Applications" / "TinyGPU.app"
+    app.mkdir(parents=True)
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    (downloads / C.APP_ZIP).write_bytes(b"zip")
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / K.DEVICE_RECORD).write_text(json.dumps({"arch": "sm_89"}))
+    src = K.source()
+    for name in K.KERNELS:
+        K.cubin_path(cache, name, "sm_89", src).write_bytes(b"cubin")
+    return {
+        "app": app,
+        "downloads": downloads,
+        "cache": cache,
+        "listing": ENABLED,
+        "version": "0.14.0",
+        "cards": [{"vendor": "10de", "device": "2803"}],
+    }
+
+
+@given(
+    "a Mac with tinygrad 0.14.0, TinyGPU.app, its driver enabled, the app zip cached, the kernels compiled "
+    "and a card attached"
+)
+def _g_mac(mac):
+    """The fake Mac as built by the fixture."""
+
+
+@given("tinygrad 0.15.0 is installed instead")
+def _g_tg015(mac):
+    """Another tinygrad release in the helper's Python."""
+    mac["version"] = "0.15.0"
+
+
+@given("tinygrad is not installed")
+def _g_no_tg(mac):
+    """No tinygrad at all."""
+    mac["version"] = None
+
+
+@given("TinyGPU.app is not in Applications")
+def _g_no_app(mac):
+    """The app folder is gone."""
+    mac["app"].rmdir()
+
+
+@given("the driver extension waits for the user")
+def _g_waiting(mac):
+    """Installed but not yet approved in System Settings."""
+    mac["listing"] = WAITING
+
+
+@given("the app zip is not in tinygrad's cache")
+def _g_no_zip(mac):
+    """tinygrad's download cache lacks the zip (ensure_app would pkill the server and reinstall)."""
+    (mac["downloads"] / C.APP_ZIP).unlink()
+
+
+@given("the kernels were compiled for an older source")
+def _g_old_cubins(mac):
+    """The cubins carry another source's hash: the current source's names are missing."""
+    for p in mac["cache"].glob("*.cubin"):
+        p.rename(p.with_name(p.name.replace("sm_89_", "sm_89_old")))
+
+
+@given("no card answers the scan")
+def _g_no_card(mac):
+    """The IOKit scan finds nothing."""
+    mac["cards"] = []
+
+
+@when("the helper's checks run")
+def _w_run(mac):
+    """run_checks with the fake inputs."""
+
+    def version_of(name):
+        """The fake metadata lookup."""
+        if mac["version"] is None:
+            raise importlib.metadata.PackageNotFoundError(name)
+        return mac["version"]
+
+    mac["report"] = C.run_checks(
+        mac["cache"],
+        lambda: mac["cards"],
+        app=mac["app"],
+        listing=mac["listing"],
+        downloads=mac["downloads"],
+        version_of=version_of,
+    )
+
+
+@then("the checks are python, tinygrad, app, driver, app_zip, kernels and card in that order")
+def _t_order(mac):
+    """The fixed order the doctor and emfdtd print."""
+    ids = [c["id"] for c in mac["report"]["checks"]]
+    assert ids == ["python", "tinygrad", "app", "driver", "app_zip", "kernels", "card"], ids
+
+
+@then("every check passes")
+def _t_all_pass(mac):
+    """No failing row."""
+    assert all(c["ok"] for c in mac["report"]["checks"]), mac["report"]
+
+
+@then(parsers.parse('only the check "{cid}" fails'))
+def _t_only(mac, cid):
+    """Exactly one row failed, the named one."""
+    failed = [c["id"] for c in mac["report"]["checks"] if not c["ok"]]
+    assert failed == [cid], mac["report"]
+
+
+@then(parsers.parse('its fix says "{text}"'))
+def _t_fix(mac, text):
+    """The failing row's fix names what to do."""
+    row = next(c for c in mac["report"]["checks"] if not c["ok"])
+    assert text in row["fix"], row
+
+
+@when(
+    parsers.parse('"python -m tinygpu_helper --check" runs on this test\'s Python with an empty kernel cache')
+)
+def _w_process(mac, tmp_path):
+    """The real command line, in a folder of its own, on a Python that has no tinygrad (CI's)."""
+    empty = tmp_path / "empty-cache"
+    empty.mkdir()
+    env = dict(os.environ, PYTHONPATH=str(pathlib.Path(C.__file__).resolve().parent.parent))
+    t0 = time.monotonic()
+    mac["proc"] = subprocess.run(
+        [sys.executable, "-m", "tinygpu_helper", "--check", "--cache", str(empty)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=str(tmp_path),
+        env=env,
+    )
+    mac["took"] = time.monotonic() - t0
+
+
+@then("it exits 0 within 30 seconds with one JSON line")
+def _t_process(mac):
+    """Exit 0, quick, and its stdout is one JSON document on one line."""
+    p = mac["proc"]
+    assert p.returncode == 0 and mac["took"] < 30, (p.returncode, mac["took"], p.stderr)
+    lines = p.stdout.strip().splitlines()
+    assert len(lines) == 1, p.stdout
+    mac["report"] = json.loads(lines[0])
+
+
+@then("the tinygrad, kernels and card checks fail, each with a fix")
+def _t_process_rows(mac):
+    """Without tinygrad and setup those three cannot pass, and each says what to do."""
+    rows = {c["id"]: c for c in mac["report"]["checks"]}
+    try:
+        importlib.metadata.version("tinygrad")
+        must_fail = ("kernels",)  # a test Python with tinygrad may also see a real card
+    except importlib.metadata.PackageNotFoundError:
+        must_fail = ("tinygrad", "kernels", "card")
+    for cid in must_fail:
+        assert not rows[cid]["ok"] and rows[cid]["fix"], rows[cid]
+
+
+@given(parsers.parse('emfdtd\'s TinyGPU lock file held by "{holder}"'))
+def _g_held(mac, tmp_path, holder):
+    """A lock file in this test's folder, held by an open file of this process (as emfdtd holds it)."""
+    import fcntl
+
+    path = tmp_path / "emfdtd_tinygpu.lock"
+    fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    os.pwrite(fd, holder.encode(), 0)
+    mac["lock"], mac["holder_fd"] = path, fd
+
+
+@when("the card turn is asked for")
+def _w_turn(mac):
+    """card_turn in a thread (its own open file, so it waits like another process would)."""
+    mac["said"], mac["got"], mac["release"] = [], threading.Event(), threading.Event()
+
+    def take():
+        """Takes the turn, reports it, holds it until released."""
+        with C.card_turn(mac["said"].append, path=str(mac["lock"])):
+            mac["got"].set()
+            mac["release"].wait(10)
+
+    mac["thread"] = threading.Thread(target=take, daemon=True)
+    mac["thread"].start()
+
+
+@then(parsers.parse('it has not got the turn after 0.5 seconds and has said "{text}"'))
+def _t_waits(mac, text):
+    """Still waiting, and it named the holder."""
+    assert not mac["got"].wait(0.5)
+    assert any(text in s for s in mac["said"]), mac["said"]
+
+
+@when("the holder lets go")
+def _w_release(mac):
+    """The holder closes its file (which releases the flock)."""
+    os.close(mac["holder_fd"])
+
+
+@then("it gets the turn within 2 seconds and writes its own pid into the lock file")
+def _t_got(mac):
+    """The waiter got it and says so in the file, as emfdtd does."""
+    assert mac["got"].wait(2)
+    assert f"pid {os.getpid()}" in mac["lock"].read_text()
+    mac["release"].set()
+    mac["thread"].join(5)

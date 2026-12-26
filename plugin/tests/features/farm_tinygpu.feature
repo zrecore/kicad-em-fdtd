@@ -1,0 +1,165 @@
+Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its own, with its own turn
+
+  A Mac worker with an eGPU offers it beside its Apple GPU (docs/farm.md, "An eGPU on a Mac"; docs/PLAN.md,
+  "TinyGPU back end", item 7). The worker reads `emfdtd --list-devices --json`, so the eGPU's row (backend
+  tinygpu, no Vulkan version) is no longer dropped. The agent setting device_locks gives a device its own turn,
+  so an eGPU job never queues behind the Apple GPU's shared lock and an Apple-GPU job never behind the eGPU.
+
+  Scenario: The device list is read from the solver's JSON, with each device's backend
+    Given the stub solver lists a TinyGPU eGPU beside its Vulkan GPUs
+    When the worker lists the devices through a lock command that prints its own lines first
+    Then the eGPU "NVIDIA AD106 (TinyGPU)" is listed as a discrete 16.0 GiB device with backend "tinygpu" and usable
+    And the device "Stub GPU A" has backend "vulkan"
+    And the device "Old GPU" is not usable
+
+  Scenario: An eGPU whose kernels setup has not compiled is listed but not offered
+    Given the stub solver lists a TinyGPU eGPU that setup has not prepared
+    When the worker lists the devices through a lock command that prints its own lines first
+    Then the eGPU "NVIDIA AD106 (TinyGPU)" is listed but not usable
+    And a worker allowed "7467" offers no device
+
+  Scenario: A device list recorded before backends existed reads as Vulkan
+    Given a devices.json recorded by an older agent, with no backend
+    Then the recorded device "Stub GPU A" has backend "vulkan" when the worker offers it
+
+  Scenario: The worker tells the coordinator each device's backend, and the queue shows it
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with no lock
+    Then the coordinator lists "Stub GPU A" of "mac" with backend "vulkan"
+    And the coordinator lists "NVIDIA AD106 (TinyGPU)" of "mac" with backend "tinygpu"
+    And the queue text names the backend of every device of "mac"
+
+  Scenario Outline: The coordinator keeps a device's backend only when it is one it knows
+    Then a device sent with backend <sent> is kept with backend <kept>
+
+    Examples:
+      | sent      | kept    |
+      | "tinygpu" | tinygpu |
+      | "vulkan"  | vulkan  |
+      | "metal"   | none    |
+      | 7         | none    |
+      | absent    | none    |
+
+  Scenario: An eGPU job runs under its own turn while the Apple GPU's lock is held by someone else
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose GPU lock is held by someone else and whose eGPU takes its own turn
+    When "alice" submits a job pinned to the eGPU
+    Then the job finishes within 15 seconds on the eGPU
+    And the Apple GPU's lock command was never used
+    And the job's device check asked the solver for TinyGPU devices only
+
+  Scenario: An Apple-GPU job never waits for the eGPU's turn
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose eGPU's own lock is held by someone else
+    When "alice" submits a job pinned to the Apple GPU
+    Then the job finishes within 15 seconds on the Apple GPU
+    And the eGPU's lock command was never used
+
+  Scenario: A job on each GPU runs at the same time, each under its own lock
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, each with a lock command of its own
+    When "alice" submits a slow job pinned to the eGPU and a slow job pinned to the Apple GPU
+    Then both jobs are running at the same time on "mac"
+    And each job's solve went through its own device's lock command only
+
+  Scenario: A worker that waits for the coordinator's turn runs an eGPU job on the eGPU's own turn
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the eGPU that relies on the coordinator's turn and gives the eGPU its own turn
+    When "alice" submits a job pinned to the eGPU
+    Then the job finishes within 15 seconds on the eGPU
+
+  Scenario: Cancelling an eGPU job ends it and the next eGPU job runs
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose GPU lock is held by someone else and whose eGPU takes its own turn
+    When "alice" submits a job pinned to the eGPU whose solver hangs
+    And the job is running
+    And "alice" cancels it
+    Then the job is cancelled and the solver process is gone
+    When "alice" submits a job pinned to the eGPU
+    Then the newest job finishes within 15 seconds on the eGPU
+
+  Scenario: Cancelling a running eGPU job asks the solver to stop, so its helper gives the card back
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose GPU lock is held by someone else and whose eGPU takes its own turn
+    When "alice" submits a slow job pinned to the eGPU that notes how it stopped
+    And the job is running
+    And "alice" cancels it
+    Then the job is cancelled within 5 seconds
+    And the solver stopped by itself at its stop file, not by a kill
+
+  Scenario: An eGPU that will not open goes offline for a while and the job waits for it, then runs
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose eGPU is offered again 3 seconds after a failed open
+    When "alice" submits a job pinned to the eGPU whose card will not open the first time
+    Then within 5 seconds the coordinator shows the eGPU of "mac" not ok and the job queued again
+    And the newest job finishes within 20 seconds on the eGPU
+
+  Scenario: An eGPU job is stopped with SIGTERM first and killed only after a grace period
+    Then a solver child marked for an eGPU gets SIGTERM, and SIGKILL only once the grace period has passed
+
+  Scenario Outline: The per-device turn is an agent setting, validated
+    Given a clean farm home
+    When the user configures the agent with the stub solver, two devices, a lock command and <locks>
+    Then <outcome>
+
+    Examples:
+      | locks                                      | outcome                                                               |
+      | --device-lock 7467=none                    | the saved device_locks are {"7467": []}                               |
+      | --device-lock "7467=sh /x/egpu_lock.sh"    | the saved device_locks are {"7467": ["sh", "/x/egpu_lock.sh"]}        |
+      | --device-lock 74=none                      | the command fails saying "4 to 32 hex digits"                         |
+      | --device-lock 7467                         | the command fails saying "PREFIX=COMMAND"                             |
+      | --device-lock "7467=sh a" --device-lock "7467=sh b" | the command fails saying "twice"                             |
+
+  Scenario: The per-device turn survives other changes, is shown, and can be cleared
+    Given a clean farm home
+    When the user configures the agent with the stub solver, two devices, a lock command and --device-lock 7467=none
+    And the user runs "agent configure --max-minutes 30"
+    Then the saved device_locks are {"7467": []}
+    And "agent configure --show --json" prints device_locks {"7467": []}
+    When the user runs "agent configure --no-device-locks"
+    Then the saved configuration has no device_locks
+
+  Scenario: The agent window keeps the per-device turn through a Save
+    Then a configuration with device_locks read into the agent window's settings and saved keeps them
+
+  Scenario: The doctor passes the eGPU check as not offered when no eGPU is offered
+    Given a clean farm home
+    And an agent configured for the stub GPU A only
+    When the user runs "agent doctor --json"
+    Then the doctor's last check is "tinygpu"
+    And the check "tinygpu" passes saying "no eGPU is offered"
+
+  Scenario: The doctor asks the solver whether the eGPU's helper is ready
+    Given a clean farm home
+    And an agent configured for the stub GPU A and the eGPU
+    And the solver's TinyGPU check passes
+    When the user runs "agent doctor --json"
+    Then the check "tinygpu" passes saying "python, tinygrad, app, driver, app_zip, kernels, card"
+
+  Scenario: The doctor names the eGPU check that failed and its fix
+    Given a clean farm home
+    And an agent configured for the stub GPU A and the eGPU
+    And the solver's TinyGPU check fails at "driver"
+    When the user runs "agent doctor --json"
+    Then the check "tinygpu" fails saying "driver"
+    And the check "tinygpu" has a fix saying "Driver Extensions"
+
+  Scenario: Setup records the eGPU and gives it its own turn
+    Given a clean farm home
+    And the stub solver lists a TinyGPU eGPU beside its Vulkan GPUs, for setup
+    When the devices are recorded for an agent offering "stub gpu a" and "7467" behind a lock command
+    Then the recorded devices are "Stub GPU A" with backend "vulkan" and "NVIDIA AD106 (TinyGPU)" with backend "tinygpu"
+    And the configuration gives "746710de28030000" its own turn
+    And setup said the eGPU takes emfdtd's own TinyGPU lock
+
+  Scenario: The solver keeps the TinyGPU helper's location, and nothing else of the worker's TinyGPU variables
+    Then the environment a job's solver gets keeps EMFDTD_TINYGPU_PYTHON and EMFDTD_TINYGPU_CACHE
+    And it drops EMFDTD_TINYGPU_TEST_HOOK and EMFDTD_TINYGPU_TESTING

@@ -386,7 +386,7 @@ def _lock_wait_allowance():
     async def go():
         seen = {}
 
-        async def fake_child(self, job, argv, cwd, timeout):
+        async def fake_child(self, job, argv, cwd, timeout, stdout_path=None):
             seen[tuple(argv[:1])] = timeout
             return 0, ""
 
