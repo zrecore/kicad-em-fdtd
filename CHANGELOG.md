@@ -5,6 +5,18 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (troubleshooting tools, 2026-12-25)
+- `scripts/mesh_sensitivity.py`: which mesh features move with a run's resonance, over many meshes of one board.
+  `manifest DIR...` lists run folders grouped by recipe; `map MANIFEST.csv SNAPSHOT.json OUT_DIR --band F0 F1`
+  ranks the copper findings (bridges, breaks, floating pieces) and copper-edge snaps against the resonance
+  (rank correlation, a permutation test across the whole family, leave-one-out) and draws a map of the board. It
+  refuses a group whose runs have identical meshes. It finds candidates for a held-lines test, never a cause.
+  Make the runs with `--set check_lines_per_kind=0` so every finding is listed. Needs numpy.
+- `scripts/farm_wait.py JOB...`: waits until farm jobs end and exits at the first pause (status 3) or failure
+  (1), or when all are done (0), so a background wait wakes its caller. It replaces a `tail -F | grep` watch
+  that never exited (docs/lessons.md 56).
+- Both have a `--selftest`, run in CI.
+
 ### Changed (GPU step: the absorbing boundary is computed inside the field updates, 2026-12-24)
 - The absorbing-boundary (CPML) terms are now added inside the H and E updates instead of in six separate GPU
   passes after them. GPU runs are faster on the development Mac: 19 to 28 % on 3.7 to 8.0 M cell boards and 6 to
