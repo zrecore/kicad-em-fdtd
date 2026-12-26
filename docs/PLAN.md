@@ -1734,8 +1734,8 @@ below 0.9 of the 600 s request timeout), a u32 deadline in every request header.
 first choice and works without the GIL (checked on Pythons 3.9, 3.12 and 3.15 against a blocking `ctypes.PyDLL`
 call), so the watcher does not enforce deadlines. Scenarios: `tests/tinygpu/tinygpu_watchdog_test.cpp`
 (`tg_ref_watchdog`, `tg_card_watchdog`; "emfdtd" is `tinygpu_watchdog_driver`, since emfdtd cannot run on the
-reference device) and `src/fdtd_tg/py/tests/features/watchdog.feature`. Measured (out/tinygpu-watchdog-20261226/,
-in the worktree's `out/`):
+reference device) and `src/fdtd_tg/py/tests/features/watchdog.feature`. Measured (the main checkout's
+out/tinygpu-watchdog-20261226/):
 - *Reference device (release build), each against its THEN:* hung helper, emfdtd SIGKILLed: helper and watcher
   gone in 0.003 s (< 5 s), the next run starts; idle helper: 0.008 s (< 5 s); hung STEP with a 2 s deadline:
   the error, naming "STEP passed its 2 s deadline", after 2.012 s (< 10 s); a helper killing itself: the error
@@ -1751,19 +1751,28 @@ in the worktree's `out/`):
   could not open the card ("No interface for NV:0 is available": tinygrad's PCI reset RPC to the TinyGPU server
   ended in "Connection closed"), so the later scenarios ran on an unopenable card and failed (not exercised on a
   healthy card: SIGKILL, crash, idle). It opened again at 11:43:56, about 40 minutes later (the first probe the
-  GPU queue allowed; the true time is shorter or equal). **The gate itself, through the real emfdtd**
+  GPU queue allowed: an upper bound only). **The gate itself, through the real emfdtd**
   (`card_gate_emfdtd.py --kill-only`, one lock hold, the card opened first at 12:22:03): emfdtd SIGKILLed with its
   helper hung mid-kernel in its 20th STEP; helper and watcher gone in 0.008 s, the TinyGPU lock free at 0.018 s
   (THENs < 5 s); **the immediate second run failed after 2.4 s, same error**. A new TinyGPU driver-extension
   process started at 12:22:20 (and one at 11:04:03 after the first failure), and the TinyGPU server process was no
-  longer running. Recovery: unopenable at +6 s after the kill, open again at the next probe, 12:33:08 (+656 s; it asked for the GPU lock at +3 min and waited for it, so the card came back somewhere in between; out/tinygpu-watchdog-20261226/recovery.log). Two kills, two outages: at most about 40 and at most about 11 minutes.
+  longer running. Recovery: unopenable at +6 s after the kill, open again at the next probe,
+  12:33:08 (+656 s; it asked for the GPU lock at +3 min and waited for it; nothing was measured in between;
+  recovery.log). So each outage is bounded above only (about 40 and 11 minutes); how long the card really stays
+  unopenable is not measured. Both new driver-extension processes started right after a failed open (11:04:03,
+  12:22:20), so recovery may take seconds, or be set off by an open attempt rather than by time (untested). The
+  first measurement to make: one kill, then an open probe every 15 s. After recovery, with no kill: the helper's
+  `@tinygpu` pytest on the card passes (eGPU bit-identical to the reference; the helper's only child is its
+  watcher), and phase 4's `out/phase4/pgroup_test.py` through the real emfdtd passes (group SIGTERM: exit 75, a
+  checkpoint, the resume's S11 identical to an uninterrupted run); no helper was left running.
 - *Finding:* a helper that dies abruptly while it has the card open (SIGKILL, or the deadline's `_exit`) leaves
-  the card unopenable for minutes, until the TinyGPU driver extension has reset it, as the SIGTERM-mid-exit case of
-  2026-12-25 did. The watchdog does what it was built to do (the orphan and its lock are gone at once), and so it
+  the card unopenable: at once (measured, twice), for up to about 11 to 40 minutes (bounds, not durations);
+  that it lasts until the TinyGPU driver extension has reset the card is derived (as the SIGTERM-mid-exit case of
+  2026-12-25), not measured. The watchdog does what it was built to do (the orphan and its lock are gone at once), and so it
   turns a held lock into one that reads free over an unusable card, the outcome this plan called worse.
 - *Consequences (derived, untested):* the watcher also SIGKILLs a healthy or idle helper the moment emfdtd dies;
   before the watchdog such a helper exited by itself at end of file and the card survived (phase 4's kill test).
-  So a farm cancel or a crash of a healthy run would now cost the card for minutes, with the lock reading free,
+  So a farm cancel or a crash of a healthy run would now cost the card for a while, with the lock reading free,
   and a false deadline costs the card as well as the run. Not decided here: whether the watcher should give the
   helper a chance to exit by itself first, whether the lock should be held until the card opens again, or whether
   to keep the watchdog only for a helper that is really hung. These are the user's decisions.

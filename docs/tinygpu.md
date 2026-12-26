@@ -15,7 +15,7 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | The helper (`src/fdtd_tg/py/tinygpu_helper`) and the kernels (`src/fdtd_tg/kernels/fdtd_step.cu`, compiled with `--fmad=false`) | built: bit-identical to their C++ build on the eGPU over 3 x 64 steps with CPML, ports and phasor samples |
 | The back end in `emfdtd` on the command line: `--list-devices`, `--device <uuid>`, S11, kept fields, far field, checkpoints | built (macOS only): the patch test board gives the Vulkan back end's S11 within 4e-9, and a paused and resumed run the same S11 file |
 | Hardware differential tests against the CPU and Vulkan | built (phase 4): pass on small boards; the benchmark case meets the absolute S11 gate (1e-6), chosen after it missed the relative one at its dip (see Tests) |
-| The helper watchdog: a helper stuck in tinygrad never outlives `emfdtd`, and a hung request fails the run with its name | built (2026-12-26), but its card gate failed: a killed helper leaves the card unopenable for minutes (see "When the helper hangs") |
+| The helper watchdog: a helper stuck in tinygrad never outlives `emfdtd`, and a hung request fails the run with its name | built (2026-12-26), but its card gate failed: a killed helper leaves the card unopenable for a while (see "When the helper hangs") |
 | The window's device picker | planned: `--ui` with a TinyGPU card is refused for now |
 | A setup script (`scripts/tinygpu/setup.sh`) | planned |
 | The eGPU as a farm device | planned: the farm does not see TinyGPU rows yet (its parser skips lines without a Vulkan version) |
@@ -102,8 +102,9 @@ helper can get stuck inside a tinygrad call, where it reads no pipe. Two guards 
   helper does. `pgrep -P <helper>` therefore shows one child: the watcher. Its pid is in the helper's HELLO.
   `emfdtd`'s TinyGPU lock frees when the helper is gone, so the next run does not wait on an orphan.
   **But the card does not survive it (measured 2026-12-26):** a helper killed while it has the card open leaves
-  the card unopenable ("No interface for NV:0 is available") until the TinyGPU driver extension has reset it,
-  which took at most about 40 and at most about 11 minutes the two times it was measured; a run started meanwhile fails at once. This also happens when the
+  the card unopenable ("No interface for NV:0 is available"), presumably until the TinyGPU driver extension has reset it (derived);
+  it opened again within about 40 and about 11 minutes the two times (upper bounds: the probes were sparse;
+  the real outage is not measured); a run started meanwhile fails at once. This also happens when the
   deadline below stops a helper. Whether the watcher should let a healthy helper exit by itself first is open
   (docs/PLAN.md, "Helper watchdog", status).
 - **If `emfdtd` lives**, every request carries a deadline: 300 s for opening the card and the long requests
@@ -151,7 +152,7 @@ stray variable cannot hang a real run.
   card failing to boot ("Booter failed to execute, mailbox is ffffffff") until the TinyGPU driver extension
   restarted and reset it (on its own, within a few minutes, the one time it happened). A helper SIGKILLed or
   stopped by its deadline in the middle of a kernel does the same (2026-12-26: "No interface for NV:0 is
-  available", for minutes: at most about 40 and 11 the two times; "When the helper hangs" above). `emfdtd` now waits for the helper to exit, and the helper turns a
+  available"; open again within about 40 and 11 minutes the two times, upper bounds; "When the helper hangs" above). `emfdtd` now waits for the helper to exit, and the helper turns a
   SIGTERM into an ordinary exit.
 - **In hand-written CUDA kernels, `blockDim` and `gridDim` read 0** under tinygrad's runtime: the block size is
   written into the kernels.
