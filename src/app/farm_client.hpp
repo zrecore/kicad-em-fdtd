@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -28,7 +29,7 @@ struct Device {
 };
 // The words the Farm tab shows for a device's backend ("Vulkan", "TinyGPU eGPU"); empty when it is not known
 // or is the CPU slot (whose row already says "CPU slot").
-std::string backendWords(const std::string& backend);
+std::string_view backendWords(std::string_view backend);
 struct Job {
   std::string id, label, state, worker, phase, reason;
   std::string device; // the uuid of the device it ran or runs on (empty while queued)

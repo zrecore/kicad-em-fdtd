@@ -4160,7 +4160,7 @@ void Ui::drawFarmTab(float, float) {
         wrapped("No devices have joined the farm yet.");
       for (const auto& d : s.devices) {
         // the backend says how the worker runs it (an eGPU on a Mac goes through TinyGPU: docs/tinygpu.md)
-        const std::string how = d.kind == "cpu" ? std::string() : farm::backendWords(d.backend);
+        const std::string how = d.kind == "cpu" ? std::string() : std::string(farm::backendWords(d.backend));
         wrapped(d.worker + ": " + (d.kind == "cpu" ? "CPU slot (" + d.name + ")" : d.name) +
                 (how.empty() ? "" : ", " + how) + ", " + d.state +
                 (d.mcellsPerS > 0 ? strf(", %.0f Mcells/s", d.mcellsPerS) : std::string()));

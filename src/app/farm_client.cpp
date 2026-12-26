@@ -91,7 +91,7 @@ bool parseStatus(const std::string& json, Snapshot& out, std::string& error) {
 }
 
 // See the header.
-std::string backendWords(const std::string& backend) {
+std::string_view backendWords(std::string_view backend) {
   if (backend == "vulkan")
     return "Vulkan";
   if (backend == "tinygpu")
