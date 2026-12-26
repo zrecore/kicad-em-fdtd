@@ -93,6 +93,7 @@ std::string openUrl(const std::string& url) {
 #else
   const std::vector<std::string> argv = openUrlCommand(url);
   std::vector<char*> args;
+  args.reserve(argv.size() + 1);
   for (const std::string& a : argv)
     args.push_back(const_cast<char*>(a.c_str()));
   args.push_back(nullptr);
