@@ -42,8 +42,14 @@ struct NtffPlan {
   std::array<double, 3> centre{}; // phase origin
 };
 
-// A box with its faces on the node planes lo[a] and hi[a] along every axis a (lo < hi).
+// A box with its faces on the node planes lo[a] and hi[a] along every axis a (1 <= lo < hi < nodes: the H
+// samples of a face sit half a cell either side of it). Channels are numbered in the order they are first
+// used, each sample once (the box's edges are shared by two faces); the vectors are allocated to size.
 NtffPlan makeNtffPlan(const Grid& grid, std::array<std::size_t, 3> lo, std::array<std::size_t, 3> hi);
+
+// The number of channels makeNtffPlan gives for the same box, without building the plan (a size estimate
+// needs only this: out/efficiency-audit-20261225, finding 3). Depends on the node indices only.
+std::size_t ntffChannelCount(std::array<std::size_t, 3> lo, std::array<std::size_t, 3> hi);
 
 using PhasorOf = std::function<std::complex<double>(std::uint32_t channel)>;
 

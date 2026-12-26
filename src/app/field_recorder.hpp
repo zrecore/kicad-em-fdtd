@@ -51,6 +51,12 @@ struct FieldRecorder {
   void reset();
   // Display plane, volume box, current list and far-field box for the prepared model. No big allocation.
   void layout(const board::Snapshot& snap, const Prepared& prepared);
+  // The same layout without the two lists that grow with the board, the current list and the far-field plan:
+  // only their channel counts (a size estimate, which built both cost a large board's dry run seconds and a
+  // gigabyte: out/efficiency-audit-20261225, finding 3). savedBytes(), recordBound(), recordStepLimit() and
+  // recordRefusal() answer as after layout(); allocate(), resolveFar() and startRecord() throw
+  // std::logic_error.
+  void layoutSizes(const board::Snapshot& snap, const Prepared& prepared);
   // Bytes saved/loaded files take for the current layout (the .f16 files and the far-field table).
   std::uint64_t savedBytes() const;
   // For the mode "resonance": the frequencies from the first solve's S11, before allocate() and attach() of
@@ -82,6 +88,13 @@ struct FieldRecorder {
   void save(const std::filesystem::path& runDir) const;
 
 private:
+  // layout() with the lists (`lists`) or with their counts only (layoutSizes).
+  void layoutWith(const board::Snapshot& snap, const Prepared& prepared, bool lists);
+  // Throws std::logic_error naming `what` when the recorder was laid out by layoutSizes.
+  void requireLists(const char* what) const;
+
+  std::size_t currentChannels_ = 0, ntffChannels_ = 0; // the lists' sizes, also after layoutSizes
+  bool sizesOnly_ = false;
   std::vector<std::unique_ptr<PhasorFeed>> feeds_;
   std::unique_ptr<PhasorFeed> farFeed_;
   std::unique_ptr<FarRecorder> farRecord_;
