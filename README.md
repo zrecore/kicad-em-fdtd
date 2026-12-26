@@ -52,4 +52,6 @@ Tab to the field slice, then arrows pan, + and - zoom, Home resets; Tab to the 3
 
 **Checking it.** `emfdtd SNAPSHOT.json --ui-screenshot out.png --ui-a11y-dump tree.txt` writes what a screen reader is told and exits 1 if any control has no name. Not yet tried with VoiceOver itself (Cmd+F5 on macOS).
 
+**Support the plugin's development:** donations on [Ko-fi (ko-fi.com/zrecore)](https://ko-fi.com/zrecore) help cover the cost of equipment (GPUs for the solver, test boards, measurement gear), software development tools, and testing.
+
 License: MIT (see LICENSE). Credits, dependency licenses and data sources are in [CREDITS.md](CREDITS.md); the reasoning is in docs/PLAN.md.
