@@ -10,7 +10,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   coordinator off): every entry (launchd, systemd, Task Scheduler) runs the new `agent start --wait-for-coordinator`,
   which starts the worker anyway when the only failed check is an unreachable coordinator; the worker keeps trying by
   itself. Any other failed check still refuses, and `agent start` typed in a terminal still refuses at once. An entry
-  installed earlier needs `agent autostart on` again.
+  installed earlier needs `agent autostart on` again, which now works with that entry loaded: on macOS it unloads the
+  old job before loading the new one (macOS 15 answered the second bootstrap with "5: Input/output error", leaving the
+  rewritten plist and the old job loaded; found on mbp-intel).
 - The worker writes one log line per try to reach the coordinator, with the next pause; pauses are 1 s doubling to
   30 s as before, now shortened at random by up to 20 %, and they start again from 1 s after a session that had
   connected (before, only after one that ended without an error).

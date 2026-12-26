@@ -130,6 +130,11 @@ def on(python, tool, log, platform=None, home=None):
         path = plist_path(home)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(launchd_plist(python, tool, log))
+        # Unload an entry that is already loaded first: macOS 15 answers a bootstrap of a loaded label
+        # with "Bootstrap failed: 5: Input/output error", not an "already" message, which left the
+        # rewritten plist and the old job loaded (mbp-intel, 2026-12-26). A failed bootout only means
+        # nothing was loaded. The worker runs detached from the job, so this does not stop it.
+        _run(["launchctl", "bootout", f"gui/{_uid()}/{LABEL}"])
         code, out = _run(["launchctl", "bootstrap", f"gui/{_uid()}", str(path)])
         if code != 0 and "already" not in out.lower():
             raise RuntimeError(f"launchctl bootstrap failed: {out.strip()}")

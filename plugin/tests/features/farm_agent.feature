@@ -75,6 +75,13 @@ Feature: A person configures, checks and inspects the farm agent without an assi
       | linux    | systemd   | the unit      |
       | win32    | schtasks  | the task argv |
 
+  # Found 2026-12-26 on mbp-intel (macOS 15.8.5): re-running `agent autostart on` with the entry already loaded made
+  # launchctl bootstrap fail with "Bootstrap failed: 5: Input/output error" (not an "already" message), leaving a
+  # rewritten plist and the old job loaded; the upgrade advice (run `autostart on` again) hit exactly this.
+  Scenario: Turning autostart on again on macOS reloads an entry that is already loaded
+    Given a clean farm home
+    Then on darwin a second autostart on unloads the loaded entry before loading the new one, and succeeds
+
   Scenario Outline: Turning autostart on and off installs and removes only its own entry
     Given a clean farm home
     Then on <platform> autostart on writes its file, runs the install commands, and off removes them again

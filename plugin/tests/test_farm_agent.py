@@ -341,6 +341,37 @@ def _autostart_waits(platform):
         assert autostart.schtasks_create_argv("py", "f")[7].endswith('"start" "--wait-for-coordinator"')
 
 
+@then("on darwin a second autostart on unloads the loaded entry before loading the new one, and succeeds")
+def _reload_loaded(monkeypatch, tmp_path):
+    """A fake launchctl like macOS 15: bootstrap of a label that is still loaded fails with error 5."""
+    loaded = {"label": False}
+    ran = []
+
+    def fake(argv):
+        """Record the command; bootout unloads, bootstrap loads or fails with error 5 when already loaded."""
+        ran.append(list(argv))
+        if argv[1] == "bootout":
+            was = loaded["label"]
+            loaded["label"] = False
+            return (0, "") if was else (3, "Boot-out failed: 3: No such process")
+        if argv[1] == "bootstrap":
+            if loaded["label"]:
+                return 5, "Bootstrap failed: 5: Input/output error"
+            loaded["label"] = True
+            return 0, ""
+        return 0, ""
+
+    monkeypatch.setattr(autostart, "_run", fake)
+    home = tmp_path / "fakehome"
+    py, tool, log = "/usr/bin/python3", "/opt/f/emfdtd_farm.py", "/tmp/a.log"
+    autostart.on(py, tool, log, platform="darwin", home=home)  # first install: nothing was loaded
+    assert loaded["label"]
+    ran.clear()
+    detail = autostart.on(py, tool, log, platform="darwin", home=home)  # again, with the entry loaded
+    assert detail and loaded["label"]
+    assert [a[1] for a in ran] == ["bootout", "bootstrap"]
+
+
 @then(
     parsers.parse(
         "on {platform} autostart on writes its file, runs the install commands, and off removes them again"
@@ -356,7 +387,10 @@ def _install(platform, monkeypatch, tmp_path):
     if platform == "darwin":
         path = autostart.plist_path(home)
         assert path.read_text() == autostart.launchd_plist(py, tool, log)
-        assert ran == [["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)]]
+        assert ran == [
+            ["launchctl", "bootout", f"gui/{os.getuid()}/{autostart.LABEL}"],
+            ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)],
+        ]
     elif platform == "linux":
         path = autostart.unit_path(home)
         assert path.read_text() == autostart.systemd_unit(py, tool)
