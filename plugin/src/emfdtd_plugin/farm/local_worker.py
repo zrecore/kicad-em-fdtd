@@ -84,7 +84,7 @@ def _find_solver(given):
 def _discover_and_record(solver, lock_command, turn_mode):
     """List the GPUs through the solver (one Vulkan call, behind the lock command if any), keep one per
     physical GPU, record them for the worker's `hello`. Returns the chosen devices."""
-    from .worker import Worker, choose, parse_devices
+    from .worker import Worker, choose
 
     async def go():
         w = Worker(
@@ -97,8 +97,7 @@ def _discover_and_record(solver, lock_command, turn_mode):
             lock_command=lock_command,
             no_lock=turn_mode in ("none", "coordinator"),
         )
-        _, text = await w._capture("--list-devices", gpu=True)
-        return w, parse_devices(text)
+        return w, await w.list_devices()
 
     w, found = asyncio.run(go())
     usable = [d for d in found if d["usable"]]
@@ -107,7 +106,11 @@ def _discover_and_record(solver, lock_command, turn_mode):
         raise agent.AgentError(
             "the solver found no usable GPU on this computer (Vulkan 1.2 is required"
             + (
-                ": " + ", ".join(f"{d['name']} (vulkan {d['vulkan'][0]}.{d['vulkan'][1]})" for d in found)
+                ": "
+                + ", ".join(
+                    f"{d['name']} ({d.get('backend', 'vulkan')} {d['vulkan'][0]}.{d['vulkan'][1]})"
+                    for d in found
+                )
                 if found
                 else ""
             )
@@ -160,6 +163,7 @@ def enable(solver=None, lock_command=None, max_minutes=None, start=True):
         "turn": turn,
         "max_minutes": max_minutes or cfg.get("max_minutes") or DEFAULT_MAX_MINUTES,
     }
+    new, _ = agent.egpu_turns(new, chosen)  # an eGPU takes its own turn, not this GPU's lock (docs/farm.md)
     new = agent.validate(new)
     agent.save(new)
     if start and not agent.status()["running"]:

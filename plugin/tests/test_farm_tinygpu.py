@@ -1,0 +1,794 @@
+"""Step definitions for features/farm_tinygpu.feature: an NVIDIA eGPU on a Mac (TinyGPU) as a farm device
+with its
+own turn. Everything here runs the stub solver (tests/farm_stub): never the real card, whose tinygrad would
+miss
+its caches under the tests' temporary HOME (docs/tinygpu.md)."""
+
+import asyncio
+import contextlib
+import fcntl
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from pytest_bdd import given, parsers, scenarios, then, when
+
+from emfdtd_plugin.farm import agent, autostart, client, pki, policy, procs
+from emfdtd_plugin.farm.coordinator import Coordinator
+from emfdtd_plugin.farm.gui.controller import Settings
+from emfdtd_plugin.farm.worker import Worker, device_backend
+from farm_stub.paths import FILELOCK, STUB
+from test_farm_agent import _cli, _json
+
+scenarios("features/farm_tinygpu.feature")
+
+EGPU = "746710de28030000"
+GPU_A = "aaaa1111bbbb2222cccc3333dddd4444"
+
+
+@pytest.fixture
+def tg():
+    """The scenario's state; every lock file it holds is released at the end."""
+    c = {"held": []}
+    yield c
+    for fd in c["held"]:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def _hold(path):
+    """Takes an exclusive flock on `path` in this process (someone else has that GPU) and returns the fd."""
+    fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def _lock(tmp, name):
+    """A FILELOCK command for one GPU: [python, filelock.py, LOCKFILE, LOG]; returns (command, lockfile,
+    log)."""
+    lockfile, log = tmp / f"{name}.lock", tmp / f"{name}.log"
+    return [sys.executable, FILELOCK, str(lockfile), str(log)], lockfile, log
+
+
+def _work(tmp, name, tinygpu="ready"):
+    """A worker's folder whose stub solver lists the eGPU too (the stub reads ./stub-tinygpu)."""
+    work = tmp / ("work-" + name)
+    work.mkdir(parents=True, exist_ok=True)
+    if tinygpu:
+        (work / "stub-tinygpu").write_text(tinygpu)
+    return work
+
+
+def _record(work, allow):
+    """What `devices --save` records for this worker: the live JSON listing, allow list applied."""
+    w = Worker({}, "", 0, STUB, work, allow, no_lock=True)
+    devs = asyncio.run(w.devices())
+    w.save_devices(devs)
+    return devs
+
+
+def _mac_worker(farm, name, allow, **kw):
+    """A worker on the farm's loop with the stub solver, offering `allow` (recorded first, as setup does)."""
+    work = _work(farm.tmp, name)
+    _record(work, allow)
+    policy.add_device("worker", name)
+    bundle = pki.issue("worker", name)
+    kw.setdefault("checkpoint_wait_s", 1.0)
+
+    async def make():
+        w = Worker(bundle, "127.0.0.1", farm.coord.port, STUB, work, allow, heartbeat=0.3, **kw)
+        farm.workers[name] = w
+        farm.worker_tasks[name] = asyncio.ensure_future(w.run_forever())
+        await asyncio.wait_for(w.connected.wait(), 15)
+        return w
+
+    return farm.run(make())
+
+
+# --- the device list ---------------------------------------------------------------------------------------
+
+
+@given("the stub solver lists a TinyGPU eGPU beside its Vulkan GPUs")
+def _g_list(tg, tmp_path):
+    """The eGPU is ready (setup compiled its kernels)."""
+    tg["work"] = _work(tmp_path, "list")
+
+
+@given("the stub solver lists a TinyGPU eGPU that setup has not prepared")
+def _g_list_unprepared(tg, tmp_path):
+    """The eGPU is attached but setup has not run."""
+    tg["work"] = _work(tmp_path, "list", "unprepared")
+
+
+@when("the worker lists the devices through a lock command that prints its own lines first")
+def _w_list(tg, tmp_path):
+    """list_devices through a FILELOCK command (it prints a line on stdout before the solver's document)."""
+    cmd, _, tg["lock_log"] = _lock(tmp_path, "gpu")
+    w = Worker({}, "", 0, STUB, tg["work"], ["stub", "7467"], lock_command=cmd)
+    tg["found"] = asyncio.run(w.list_devices())
+
+
+def _found(tg, name):
+    """The listed device of that name."""
+    return next(d for d in tg["found"] if d["name"] == name)
+
+
+@then(
+    parsers.parse(
+        'the eGPU "{name}" is listed as a discrete {gib:f} GiB device with backend "{backend}" and usable'
+    )
+)
+def _t_egpu(tg, name, gib, backend):
+    """The TinyGPU row with its backend and memory."""
+    d = _found(tg, name)
+    assert d["backend"] == backend and d["discrete"] and d["usable"], d
+    assert abs(d["memory_bytes"] / (1 << 30) - gib) < 1e-9 and d["uuid"] == EGPU, d
+
+
+@then(parsers.parse('the device "{name}" has backend "{backend}"'))
+def _t_backend(tg, name, backend):
+    """A Vulkan row says so."""
+    assert _found(tg, name)["backend"] == backend
+
+
+@then(parsers.parse('the device "{name}" is not usable'))
+def _t_unusable(tg, name):
+    """Below Vulkan 1.2."""
+    assert _found(tg, name)["usable"] is False
+
+
+@then(parsers.parse('the eGPU "{name}" is listed but not usable'))
+def _t_listed_unusable(tg, name):
+    """Before setup: listed, not usable."""
+    assert _found(tg, name)["usable"] is False
+
+
+@then(parsers.parse('a worker allowed "{allow}" offers no device'))
+def _t_none(tg, allow):
+    """choose() drops it."""
+    w = Worker({}, "", 0, STUB, tg["work"], [allow], no_lock=True)
+    assert asyncio.run(w.devices()) == []
+
+
+@given("a devices.json recorded by an older agent, with no backend")
+def _g_old_record(tg, tmp_path):
+    """The shape devices.json had before 2026-12-26."""
+    work = tmp_path / "work-old"
+    work.mkdir()
+    old = {"name": "Stub GPU A", "uuid": GPU_A, "discrete": True, "memory_bytes": 8 << 30, "vulkan": [1, 4]}
+    (work / "devices.json").write_text(json.dumps([{**old, "driver": "Stub", "usable": True}]))
+    tg["work"] = work
+
+
+@then(parsers.parse('the recorded device "{name}" has backend "{backend}" when the worker offers it'))
+def _t_old_record(tg, name, backend):
+    """The hello says vulkan for it."""
+    w = Worker({}, "", 0, STUB, tg["work"], ["stub gpu a"], no_lock=True)
+    wire = w._wire_devices(w.recorded_devices())
+    assert [d["backend"] for d in wire if d["name"] == name] == [backend], wire
+
+
+# --- the coordinator ---------------------------------------------------------------------------------------
+
+
+@given('a worker "mac" offering the stub Vulkan GPU A and the eGPU, with no lock')
+def _g_mac_nolock(farm):
+    """Both devices, nobody else's."""
+    _mac_worker(farm, "mac", ["stub gpu a", "7467"], no_lock=True)
+
+
+def _listing(farm):
+    """The coordinator's device rows (what `queue --json` and the Farm tab get)."""
+    return farm.call(client.status, "alice")["devices"]
+
+
+@then(parsers.parse('the coordinator lists "{name}" of "{worker}" with backend "{backend}"'))
+def _t_listing(farm, name, worker, backend):
+    """The row keeps the backend the worker sent."""
+    rows = [d for d in _listing(farm) if d["worker"] == worker and d["name"] == name]
+    assert [d["backend"] for d in rows] == [backend], rows
+
+
+@then(parsers.parse('the queue text names the backend of every device of "{worker}"'))
+def _t_queue_text(farm, worker, monkeypatch, capsys):
+    """`queue` prints Vulkan or TinyGPU on each GPU row."""
+    from emfdtd_plugin.farm import cli
+
+    st = farm.call(client.status, "alice")
+    monkeypatch.setattr(cli, "_connection", lambda: ("127.0.0.1", farm.coord.port))
+    monkeypatch.setattr(cli, "_run", lambda coro: (coro.close(), st)[1])
+    pki.save_identity("client", farm.clients["alice"])
+    from emfdtd_plugin.farm import config
+
+    config.set_enabled("client", True)
+    cli.main(["queue"])
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip().startswith(worker)]
+    assert any("TinyGPU" in ln and "NVIDIA AD106" in ln for ln in lines), lines
+    assert any("Vulkan" in ln and "Stub GPU A" in ln for ln in lines), lines
+
+
+@then(parsers.parse("a device sent with backend {sent} is kept with backend {kept}"))
+def _t_clean(sent, kept):
+    """_clean_devices keeps vulkan, tinygpu and cpu, and drops anything else."""
+    d = {"uuid": EGPU, "name": "x"}
+    if sent != "absent":
+        d["backend"] = json.loads(sent)
+    out = Coordinator._clean_devices([d])[0]
+    assert out.get("backend") == (None if kept == "none" else kept), out
+
+
+# --- per-device turns --------------------------------------------------------------------------------------
+
+
+@given(
+    'a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose GPU lock is held by someone else and '
+    "whose eGPU takes its own turn"
+)
+def _g_mac_gpu_held(farm, tg):
+    """The worker's lock command (the Apple GPU's) waits on a file this test holds; the eGPU has [] (none)."""
+    cmd, lockfile, tg["gpu_log"] = _lock(farm.tmp, "apple")
+    tg["held"].append(_hold(lockfile))
+    _mac_worker(farm, "mac", ["stub gpu a", "7467"], lock_command=cmd, device_locks={"7467": []})
+
+
+@given(
+    'a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose eGPU\'s own lock is held by someone '
+    "else"
+)
+def _g_mac_egpu_held(farm, tg):
+    """The eGPU's own lock command waits on a file this test holds; the Apple GPU's lock is free."""
+    cmd, _, tg["gpu_log"] = _lock(farm.tmp, "apple")
+    ecmd, elock, tg["egpu_log"] = _lock(farm.tmp, "egpu")
+    tg["held"].append(_hold(elock))
+    _mac_worker(farm, "mac", ["stub gpu a", "7467"], lock_command=cmd, device_locks={"7467": ecmd})
+
+
+@given('a worker "mac" offering the stub Vulkan GPU A and the eGPU, each with a lock command of its own')
+def _g_mac_both(farm, tg):
+    """Two free locks, one per GPU."""
+    cmd, _, tg["gpu_log"] = _lock(farm.tmp, "apple")
+    ecmd, _, tg["egpu_log"] = _lock(farm.tmp, "egpu")
+    _mac_worker(farm, "mac", ["stub gpu a", "7467"], lock_command=cmd, device_locks={"7467": ecmd})
+
+
+@given(
+    'a worker "mac" offering the eGPU that relies on the coordinator\'s turn and gives the eGPU its own turn'
+)
+def _g_mac_coord(farm):
+    """No gate holds a turn for "mac": only the eGPU's own turn can let a job run."""
+    _mac_worker(farm, "mac", ["7467"], turn_from_coordinator=True, device_locks={"7467": []})
+
+
+def _submit(farm, pin, **stub):
+    """Alice submits a job pinned to a device of "mac"."""
+    farm.who = "alice"
+    return farm.submit("alice", {"profile": "bluetooth", "sets": {}, "pin": pin}, **stub)
+
+
+@when('"alice" submits a job pinned to the eGPU')
+def _w_pin_egpu(farm):
+    """Pinned to mac:7467."""
+    _submit(farm, "mac:7467")
+
+
+@when('"alice" submits a job pinned to the Apple GPU')
+def _w_pin_apple(farm):
+    """Pinned to mac:aaaa (the stub's Vulkan GPU A)."""
+    _submit(farm, "mac:aaaa")
+
+
+@given(
+    'a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose eGPU is offered again 3 seconds '
+    "after a failed open"
+)
+def _g_mac_wedge(farm):
+    """A short wedge wait, so the scenario sees the device come back."""
+    w = _mac_worker(farm, "mac", ["stub gpu a", "7467"], no_lock=True, device_locks={"7467": []})
+    w.wedge_retry_s = 3.0
+
+
+@when('"alice" submits a job pinned to the eGPU whose card will not open the first time')
+def _w_open_fail(farm):
+    """The stub prints tinygrad's "No interface for NV:0" and exits 1, once."""
+    _submit(farm, "mac:7467", open_fail_once=str(farm.tmp / "opened-once"))
+
+
+@then(
+    parsers.parse(
+        'within {n:d} seconds the coordinator shows the eGPU of "{worker}" not ok and the job queued again'
+    )
+)
+def _t_offline(farm, n, worker):
+    """The device row says not ok and the job has had one attempt and waits."""
+    end = time.time() + n
+    seen = None
+    while time.time() < end:
+        st = farm.call(client.status, "alice")
+        dev = next(d for d in st["devices"] if d["worker"] == worker and d["uuid"] == EGPU)
+        job = next(j for j in st["jobs"] if j["job"] == farm.jobs[0])
+        seen = (dev.get("ok"), job["state"], job.get("attempts"))
+        if dev.get("ok") is False and job["state"] == "queued" and job.get("attempts") == 1:
+            return
+        time.sleep(0.05)
+    raise AssertionError(seen)
+
+
+@then("a solver child marked for an eGPU gets SIGTERM, and SIGKILL only once the grace period has passed")
+def _t_grace():
+    """procs.Running.kill_tree with grace_s: a child that traps SIGTERM is still alive just after the call and
+    dead after the grace."""
+    from emfdtd_plugin.farm import procs as P
+
+    code = (
+        "import signal, time; signal.signal(signal.SIGTERM, lambda *a: print('TERM', flush=True)); "
+        "print('up', flush=True); time.sleep(60)"
+    )
+
+    async def go():
+        r = await P.start([sys.executable, "-c", code], cwd=".")
+        assert (await r.stream.readline()).strip() == b"up"
+        r.grace_s = 1.0
+        t0 = time.monotonic()
+        r.kill_tree()
+        assert (await asyncio.wait_for(r.stream.readline(), 5)).strip() == b"TERM"
+        assert r.proc.returncode is None  # SIGTERM only: still running
+        await asyncio.wait_for(r.proc.wait(), 5)
+        took = time.monotonic() - t0
+        assert 0.9 <= took < 3.0, took  # killed at the end of the 1 s grace
+        assert r.proc.returncode == -9
+
+    asyncio.run(go())
+
+
+@when('"alice" submits a job pinned to the eGPU whose solver hangs')
+def _w_pin_hang(farm):
+    """A stub solve that never ends (it writes its pid)."""
+    farm.pid = str(farm.tmp / "solver.pid")
+    _submit(farm, "mac:7467", hang=True, pid_file=farm.pid)
+
+
+@when('"alice" submits a slow job pinned to the eGPU that notes how it stopped')
+def _w_pin_slow_marker(farm):
+    """A stub solve of about 30 s that writes a marker when it stops at its stop file (and its pid)."""
+    farm.pid = str(farm.tmp / "solver.pid")
+    farm.marker = farm.tmp / "stopped.txt"
+    _submit(farm, "mac:7467", lines=300, sleep=0.1, pid_file=farm.pid, stop_marker=str(farm.marker))
+
+
+@then(parsers.parse("the job is cancelled within {n:d} seconds"))
+def _t_cancelled(farm, n):
+    """Cancelled, not failed or paused."""
+    info = farm.wait_state("alice", farm.jobs[0], ("cancelled", "failed", "done", "paused"), timeout=n)
+    assert info["state"] == "cancelled", info
+
+
+@then("no kill timer of that cancel is left on the worker")
+def _t_no_timer(farm):
+    """The attempt has ended, so its SIGKILL timer was cancelled (it must not stop a later attempt)."""
+    end = time.time() + 5
+    while farm.workers["mac"]._gentle_timers and time.time() < end:
+        time.sleep(0.1)
+    assert farm.workers["mac"]._gentle_timers == {}
+
+
+@then("the solver stopped by itself at its stop file, not by a kill")
+def _t_stopped_itself(farm):
+    """The stub wrote its marker (it reached its stop-file branch) and its process is gone."""
+    end = time.time() + 5
+    while not farm.marker.exists() and time.time() < end:
+        time.sleep(0.1)
+    assert farm.marker.exists() and "stopped at step" in farm.marker.read_text(), sorted(
+        p.name for p in farm.tmp.iterdir()
+    )
+    end = time.time() + 5
+    pid = int(Path(farm.pid).read_text())
+    while time.time() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    raise AssertionError("the solver is still alive")
+
+
+@when('"alice" submits a slow job pinned to the eGPU and a slow job pinned to the Apple GPU')
+def _w_two_slow(farm):
+    """Two jobs of about 4 s each."""
+    _submit(farm, "mac:7467", lines=40, sleep=0.1)
+    _submit(farm, "mac:aaaa", lines=40, sleep=0.1)
+
+
+@when("the job is running")
+def _w_running(farm):
+    """The hanging solver has started."""
+    farm.wait_state("alice", farm.jobs[0], ("running",))
+    end = time.time() + 10
+    while not Path(farm.pid).exists() and time.time() < end:
+        time.sleep(0.1)
+    time.sleep(0.3)
+
+
+def _finished_on(farm, job, device, seconds):
+    """The job ended done within `seconds`, on that device."""
+    info = farm.wait_state("alice", job, ("done", "failed", "cancelled"), timeout=seconds)
+    assert info["state"] == "done", info
+    assert info.get("device") == device, info
+
+
+@then(parsers.parse("the job finishes within {n:d} seconds on the eGPU"))
+def _t_done_egpu(farm, n):
+    """Done on the eGPU."""
+    _finished_on(farm, farm.jobs[0], EGPU, n)
+
+
+@then(parsers.parse("the newest job finishes within {n:d} seconds on the eGPU"))
+def _t_newest_done_egpu(farm, n):
+    """The job after the cancelled one is done on the eGPU."""
+    _finished_on(farm, farm.jobs[-1], EGPU, n)
+
+
+@then(parsers.parse("the job finishes within {n:d} seconds on the Apple GPU"))
+def _t_done_apple(farm, n):
+    """Done on GPU A."""
+    _finished_on(farm, farm.jobs[0], GPU_A, n)
+
+
+def _log_lines(path):
+    """The commands a FILELOCK lock ran ([] when it never ran)."""
+    return path.read_text().splitlines() if path.exists() else []
+
+
+@then("the Apple GPU's lock command was never used")
+def _t_apple_unused(tg):
+    """Nothing went through the held lock (the worker connects with no GPU call)."""
+    assert _log_lines(tg["gpu_log"]) == []
+
+
+@then("the eGPU's lock command was never used")
+def _t_egpu_unused(tg):
+    """Nothing went through the eGPU's held lock."""
+    assert _log_lines(tg["egpu_log"]) == []
+
+
+@then("the job's device check asked the solver for TinyGPU devices only")
+def _t_check_tinygpu(farm):
+    """The stub logs each JSON listing's filter: the job's check was --backend tinygpu (no Vulkan call); the
+    recording before the worker started is the only unfiltered one."""
+    calls = (farm.tmp / "work-mac" / "stub-list-calls").read_text().split()
+    assert calls == ["all", "tinygpu"], calls
+
+
+@then(parsers.parse('both jobs are running at the same time on "{worker}"'))
+def _t_both(farm, worker):
+    """Two running jobs on the one worker, one per GPU."""
+    end = time.time() + 15
+    while time.time() < end:
+        st = farm.call(client.status, "alice")["jobs"]
+        running = [j for j in st if j["state"] == "running" and j["worker"] == worker]
+        if len(running) == 2:
+            assert {j["device"] for j in running} == {EGPU, GPU_A}, running
+            return
+        time.sleep(0.05)
+    raise AssertionError("the two jobs never ran together")
+
+
+@then("each job's solve went through its own device's lock command only")
+def _t_each_own(farm, tg):
+    """The Apple lock ran only GPU A's commands and the eGPU's lock only the eGPU's."""
+    for job in farm.jobs:
+        farm.wait_state("alice", job, ("done",), timeout=20)
+    apple, egpu = _log_lines(tg["gpu_log"]), _log_lines(tg["egpu_log"])
+    assert apple and all(EGPU not in x and "--backend tinygpu" not in x for x in apple), apple
+    assert egpu and all(GPU_A not in x and "--backend vulkan" not in x for x in egpu), egpu
+    assert any(f"--device {EGPU}" in x for x in egpu) and any(f"--device {GPU_A}" in x for x in apple)
+
+
+# --- the agent setting --------------------------------------------------------------------------------------
+
+
+@given("a clean farm home")
+def _g_clean(monkeypatch, tmp_path):
+    """A farm folder and HOME of this test's own; nothing external is run."""
+    monkeypatch.setenv("EMFDTD_FARM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(tmp_path / "userhome"))
+    monkeypatch.setattr(autostart, "_run", lambda argv: (0, ""))
+
+
+@when(
+    parsers.parse(
+        "the user configures the agent with the stub solver, two devices, a lock command and {locks}"
+    )
+)
+def _w_configure(tg, locks):
+    """agent configure with the given --device-lock flags."""
+    _cli(
+        tg,
+        f'agent configure --solver {STUB} --device "stub gpu a" --device 7467 --lock-command "sh /x/lock.sh" '
+        + locks,
+    )
+
+
+@when(parsers.parse('the user runs "{command}"'))
+def _w_run(tg, command):
+    """An `emfdtd_farm.py` command, in this process."""
+    _cli(tg, command)
+
+
+@then(parsers.parse("the saved device_locks are {expected}"))
+def _t_saved(tg, expected):
+    """agent.json holds exactly that map."""
+    assert tg["code"] == 0, tg
+    assert agent.load()["device_locks"] == json.loads(expected)
+
+
+@then(parsers.parse('the command fails saying "{text}"'))
+def _t_fails(tg, text):
+    """A refusal with a reason; nothing saved."""
+    assert tg["code"] != 0 and text in tg["out"] + tg["err"], tg
+    assert agent.load() is None
+
+
+@then(parsers.parse('"{command}" prints device_locks {expected}'))
+def _t_show(tg, command, expected):
+    """--show --json has the map."""
+    _cli(tg, command)
+    assert _json(tg["out"])["device_locks"] == json.loads(expected)
+
+
+@then("the saved configuration has no device_locks")
+def _t_cleared(tg):
+    """--no-device-locks removed it."""
+    assert tg["code"] == 0 and "device_locks" not in agent.load(), tg
+
+
+@then("a configuration with device_locks read into the agent window's settings and saved keeps them")
+def _t_window():
+    """Settings.from_json then to_json (what the window's Save sends to `configure --json-in`)."""
+    cfg = {"solver": STUB, "devices": ["a"], "turn": {"mode": "lock", "lock_command": ["x"]}}
+    cfg["device_locks"] = {"7467": []}
+    assert Settings.from_json(cfg).to_json()["device_locks"] == {"7467": []}
+
+
+# --- the doctor
+# ----------------------------------------------------------------------------------------------
+
+
+def _configure_agent(allow, tinygpu):
+    """agent.json and devices.json for these devices (the eGPU listed when `tinygpu`)."""
+    work = agent.work_dir({})
+    work.mkdir(parents=True, exist_ok=True)
+    if tinygpu:
+        (work / "stub-tinygpu").write_text("ready")
+    _record(work, allow)
+    agent.save(
+        {"solver": STUB, "devices": allow, "turn": {"mode": "none", "lock_command": []}, "watchdog": 5}
+    )
+
+
+@given("an agent configured for the stub GPU A only")
+def _g_agent_a():
+    """No eGPU offered."""
+    _configure_agent(["stub gpu a"], False)
+
+
+@given("an agent configured for the stub GPU A and the eGPU")
+def _g_agent_egpu():
+    """The eGPU offered too."""
+    _configure_agent(["stub gpu a", "7467"], True)
+
+
+@given("the solver's TinyGPU check passes")
+def _g_check_ok(monkeypatch):
+    """The stub's --tinygpu-check document says every check passed."""
+    monkeypatch.setenv("STUB_TINYGPU_CHECK", "ok")
+    monkeypatch.setattr(procs, "ENV_KEEP_EXACT", procs.ENV_KEEP_EXACT | {"STUB_TINYGPU_CHECK"})
+
+
+@given(parsers.parse('the solver\'s TinyGPU check fails at "{cid}"'))
+def _g_check_fail(monkeypatch, cid):
+    """The stub's document fails that one check."""
+    monkeypatch.setenv("STUB_TINYGPU_CHECK", "fail:" + cid)
+    monkeypatch.setattr(procs, "ENV_KEEP_EXACT", procs.ENV_KEEP_EXACT | {"STUB_TINYGPU_CHECK"})
+
+
+def _check(tg, cid):
+    """One check of the doctor's report."""
+    return {c["id"]: c for c in _json(tg["out"])["checks"]}[cid]
+
+
+@then(parsers.parse('the doctor\'s last check is "{cid}"'))
+def _t_last(tg, cid):
+    """New ids go at the end."""
+    assert _json(tg["out"])["checks"][-1]["id"] == cid
+
+
+@then(parsers.parse('the check "{cid}" passes saying "{text}"'))
+def _t_passes(tg, cid, text):
+    """Passed, with that detail."""
+    c = _check(tg, cid)
+    assert c["ok"] is True and text in c["detail"], c
+
+
+@then(parsers.parse('the check "{cid}" fails saying "{text}"'))
+def _t_check_fails(tg, cid, text):
+    """Failed, with that detail."""
+    c = _check(tg, cid)
+    assert c["ok"] is False and text in c["detail"], c
+
+
+@then(parsers.parse('the check "{cid}" has a fix saying "{text}"'))
+def _t_fix(tg, cid, text):
+    """The fix names what to do."""
+    assert text in _check(tg, cid)["fix"]
+
+
+# --- setup
+# ---------------------------------------------------------------------------------------------------
+
+
+@given("the stub solver lists a TinyGPU eGPU beside its Vulkan GPUs, for setup")
+def _g_setup_list(tg):
+    """The agent's work folder lists the eGPU."""
+    work = agent.work_dir({})
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "stub-tinygpu").write_text("ready")
+
+
+@when(parsers.parse('the devices are recorded for an agent offering "{a}" and "{b}" behind a lock command'))
+def _w_setup_record(tg, tmp_path, a, b):
+    """setup's step 5 and 6: record the devices, then give each new eGPU its own turn."""
+    cmd, _, _ = _lock(tmp_path, "apple")
+    cfg = agent.validate(
+        {"solver": STUB, "devices": [a, b], "turn": {"mode": "lock", "lock_command": cmd}, "watchdog": 5}
+    )
+    tg["chosen"] = agent.record_devices(cfg)
+    tg["cfg"], tg["added"] = agent.egpu_turns(cfg, tg["chosen"])
+
+
+@then(parsers.parse('the recorded devices are "{a}" with backend "{ba}" and "{b}" with backend "{bb}"'))
+def _t_recorded(tg, a, ba, b, bb):
+    """devices.json keeps each device's backend."""
+    saved = json.loads((agent.work_dir({}) / "devices.json").read_text())
+    assert [(d["name"], device_backend(d)) for d in saved] == [(a, ba), (b, bb)], saved
+
+
+@then(parsers.parse('the configuration gives "{uuid}" its own turn'))
+def _t_own_turn(tg, uuid):
+    """device_locks has [] for it, and the configuration is valid."""
+    assert agent.validate(tg["cfg"])["device_locks"] == {uuid: []}
+
+
+@then("setup said the eGPU takes emfdtd's own TinyGPU lock")
+def _t_said(tg):
+    """The eGPU's name is reported (setup prints it with the reason)."""
+    assert tg["added"] == ["NVIDIA AD106 (TinyGPU)"]
+
+
+# --- the job's environment
+# -----------------------------------------------------------------------------------
+
+
+@then("the environment a job's solver gets keeps EMFDTD_TINYGPU_PYTHON and EMFDTD_TINYGPU_CACHE")
+def _t_env_keeps(tg):
+    """Where the helper is: a hand-started worker passes it on (a launchd agent uses tinygpu.json)."""
+    env = {
+        "EMFDTD_TINYGPU_PYTHON": "/v/bin/python",
+        "EMFDTD_TINYGPU_CACHE": "/c",
+        "EMFDTD_TINYGPU_TEST_HOOK": "hang:STEP",
+        "EMFDTD_TINYGPU_TESTING": "1",
+        "SECRET_TOKEN": "x",
+    }
+    tg["env"] = procs.scrubbed_env(env)
+    assert tg["env"]["EMFDTD_TINYGPU_PYTHON"] == "/v/bin/python" and tg["env"]["EMFDTD_TINYGPU_CACHE"] == "/c"
+
+
+@then("it drops EMFDTD_TINYGPU_TEST_HOOK and EMFDTD_TINYGPU_TESTING")
+def _t_env_drops(tg):
+    """The helper's test hook never reaches a farm job."""
+    assert not {"EMFDTD_TINYGPU_TEST_HOOK", "EMFDTD_TINYGPU_TESTING", "SECRET_TOKEN"} & set(tg["env"])
+
+
+@given("a checkout whose last commit changes only the TinyGPU helper's Python")
+def _g_helper_commit(tg, tmp_path):
+    """A scratch git repository: a C++ commit, then one that touches only src/fdtd_tg/py."""
+    import subprocess as sp
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.com")  # fmt: skip
+
+    def git(*argv):
+        """git in the scratch repository; returns its output."""
+        r = sp.run(
+            ["git", "-c", "commit.gpgsign=false", *argv], cwd=repo, env=env, capture_output=True, text=True
+        )
+        assert r.returncode == 0, r.stderr
+        return r.stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    for name in ("src/fdtd/solver.cpp", "src/fdtd_tg/py/tinygpu_helper/server.py"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(name)
+        git("add", name)
+        git("commit", "-q", "-m", name)
+    tg["repo"], tg["head"] = repo, git("rev-parse", "HEAD")
+
+
+@then("the last solver change of that checkout is that commit")
+def _t_helper_commit(tg):
+    """solver_rev.latest_solver_commit sees src/fdtd_tg/py as part of the solver (SOLVER_PATHS has src)."""
+    from emfdtd_plugin.farm import solver_rev
+
+    assert solver_rev.latest_solver_commit(tg["repo"]) == tg["head"]
+
+
+@pytest.fixture
+def _agent_cleanup():
+    """Stops an agent a scenario started (never the real one: the farm home is this test's own)."""
+    from conftest import real_farm_home
+    from emfdtd_plugin.farm import config
+
+    yield
+    assert config.home().resolve() != real_farm_home(), "a test was about to stop the real farm agent"
+    with contextlib.suppress(Exception):
+        agent.stop(15)
+
+
+@given(
+    parsers.parse(
+        'this machine is enrolled as the worker "{name}", configured for the stub GPU A and the eGPU with '
+        "--device-lock 7467=none and a GPU lock held by someone else"
+    )
+)
+def _g_agent_enrolled(farm, tg, name, _agent_cleanup):
+    """What `setup` leaves: identity, coordinator address, recorded devices (the eGPU too) and agent.json with
+    a lock command for the worker and device_locks {"7467": []}; the lock's file is held by this test."""
+    from emfdtd_plugin.farm import config
+
+    policy.add_device("worker", name)
+    pki.save_identity("worker", pki.issue("worker", name))
+    config.set_enabled("worker", True)
+    (config.home() / "coordinator.json").write_text(
+        json.dumps({"host": "127.0.0.1", "port": farm.coord.port})
+    )
+    cmd, lockfile, tg["gpu_log"] = _lock(farm.tmp, "apple")
+    tg["held"].append(_hold(lockfile))
+    work = agent.work_dir({})
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "stub-tinygpu").write_text("ready")
+    _record(work, ["stub gpu a", "7467"])
+    agent.save(
+        agent.validate(
+            {"solver": STUB, "devices": ["stub gpu a", "7467"], "turn": {"mode": "lock", "lock_command": cmd},
+             "watchdog": 5, "device_locks": agent.parse_device_locks(["7467=none"])}
+        )
+    )  # fmt: skip
+    tg["agent_worker"] = name
+
+
+@when("the agent is started")
+def _w_agent_start(farm, tg):
+    """`agent start` (the doctor, then `worker --from-agent` detached), until the worker is online."""
+    agent.start()
+    end = time.time() + 30
+    while time.time() < end and not farm.coord.sched.workers.get(tg["agent_worker"], {}).get("online"):
+        time.sleep(0.1)
+    assert farm.coord.sched.workers.get(tg["agent_worker"], {}).get("online"), (
+        "the agent's worker never connected"
+    )
+
+
+@when(parsers.parse('"alice" submits a job pinned to "{pin}"'))
+def _w_pin_any(farm, pin):
+    """A job pinned to `pin`."""
+    _submit(farm, pin)
+
+
+@then(parsers.parse("that job finishes within {n:d} seconds on the eGPU"))
+def _t_that_done(farm, n):
+    """The job is done on the eGPU."""
+    _finished_on(farm, farm.jobs[-1], EGPU, n)

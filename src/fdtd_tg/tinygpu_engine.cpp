@@ -1,6 +1,7 @@
 #include "fdtd_tg/tinygpu_engine.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <nlohmann/json.hpp>
@@ -43,11 +44,12 @@ std::string textOf(const nlohmann::json& j, const char* key) {
 // See the header. Same order as GpuSolver's releasing setup: the materials are packed before the coefficients
 // are freed; the node-sized arrays go once the helper holds the run.
 TinyGpuEngine::TinyGpuEngine(const HelperConfig& config, fdtd::Solver<float>& init)
-    : layout_(fdtd_gpu::layoutOf(init)), ports_(init.ports()), dt_(init.dt()) {
+    : layout_(fdtd_gpu::layoutOf(init)), ports_(init.ports()), dt_(init.dt()), config_(config) {
   helper_ = std::make_unique<HelperProcess>(config, [](const std::string& holder) {
     std::fprintf(stderr, "TinyGPU: waiting for the eGPU, in use by %s\n", holder.c_str());
   });
-  const auto hello = nlohmann::json::parse(helper_->call(protocol::kHello));
+  const auto hello =
+      nlohmann::json::parse(helper_->call(protocol::kHello, std::span<const std::uint8_t>{}, longDeadline()));
   info_.backend = textOf(hello, "backend");
   info_.name = textOf(hello, "name");
   info_.arch = textOf(hello, "arch");
@@ -55,6 +57,8 @@ TinyGpuEngine::TinyGpuEngine(const HelperConfig& config, fdtd::Solver<float>& in
   info_.vramBytes = hello.contains("vram_bytes") && hello["vram_bytes"].is_number()
                         ? hello["vram_bytes"].get<double>()
                         : 0.0;
+  info_.watcherPid =
+      hello.contains("watcher") && hello["watcher"].is_number_integer() ? hello["watcher"].get<int>() : -1;
 
   std::vector<std::uint32_t> mat(layout_.nodes);
   const auto palettePairs = fdtd_gpu::packMaterials(init, mat);
@@ -92,8 +96,20 @@ TinyGpuEngine::TinyGpuEngine(const HelperConfig& config, fdtd::Solver<float>& in
     for (fdtd::Kind kind : {fdtd::Kind::E, fdtd::Kind::H})
       for (fdtd::Axis a : {fdtd::X, fdtd::Y, fdtd::Z})
         parts.push_back(bytesOf(init.field(kind, a)));
-  helper_->call(protocol::kInit, parts);
+  helper_->call(protocol::kInit, parts, longDeadline());
   init.releaseHostState();
+}
+
+// See the header. 0.9 of the request timeout at most, so the helper's own stop (which names the request)
+// comes before emfdtd's timeout.
+double TinyGpuEngine::longDeadline() const {
+  return std::min(config_.startDeadlineSeconds, 0.9 * config_.requestTimeoutSeconds);
+}
+
+// See the header.
+double TinyGpuEngine::stepDeadline(std::uint32_t steps) const {
+  const double measured = config_.stepDeadlineFactor * slowestStepSeconds_ * steps;
+  return std::min(std::max(config_.stepDeadlineFloorSeconds, measured), 0.9 * config_.requestTimeoutSeconds);
 }
 
 // See the header: chunks of the layout's steps per submission, each with its waveform in and its log out, as
@@ -104,7 +120,10 @@ void TinyGpuEngine::advance(std::uint32_t steps) {
     if (!ports_.empty())
       fdtd_gpu::writeWaveform(ports_, stepsDone_, dt_, chunk, words_, portVs_);
     const std::span<const std::uint8_t> parts[2] = {bytesOfValue(chunk), bytesOf(words_)};
-    const auto reply = helper_->call(protocol::kStep, parts);
+    const auto start = std::chrono::steady_clock::now();
+    const auto reply = helper_->call(protocol::kStep, parts, stepDeadline(chunk));
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    slowestStepSeconds_ = std::max(slowestStepSeconds_, took / chunk);
     words_ = floatsAt(reply, 0, layout_.portWords);
     if (!ports_.empty())
       fdtd_gpu::readPortLog(ports_, chunk, words_, portDl_, portV_);
@@ -120,7 +139,8 @@ std::span<const float> TinyGpuEngine::field(fdtd::Kind kind, fdtd::Axis a) const
   const std::size_t index = (kind == fdtd::Kind::E ? 0 : 3) + a;
   if (fieldSynced_[index] != stepsDone_) {
     const auto c = static_cast<std::uint32_t>(index);
-    fields_[index] = floatsAt(helper_->call(protocol::kField, bytesOfValue(c)), 0, layout_.nodes);
+    fields_[index] =
+        floatsAt(helper_->call(protocol::kField, bytesOfValue(c), longDeadline()), 0, layout_.nodes);
     fieldSynced_[index] = stepsDone_;
   }
   return fields_[index];
@@ -136,7 +156,7 @@ std::size_t TinyGpuEngine::addPhasorList(std::vector<fdtd::PhasorChannel> channe
                                  static_cast<std::uint32_t>(frequenciesHz.size())};
   const std::span<const std::uint8_t> parts[2] = {bytesOf(std::span<const std::uint32_t>(head)),
                                                   bytesOf(words)};
-  const auto reply = helper_->call(protocol::kAddList, parts);
+  const auto reply = helper_->call(protocol::kAddList, parts, longDeadline());
   std::uint32_t id = 0;
   if (reply.size() == 4)
     std::memcpy(&id, reply.data(), 4);
@@ -157,7 +177,7 @@ void TinyGpuEngine::accumulate(std::size_t list, double weight) {
   fdtd_gpu::phasorTrig(l.frequencies, stepsDone_, dt_, weight, trig);
   const auto id = static_cast<std::uint32_t>(list);
   const std::span<const std::uint8_t> parts[2] = {bytesOfValue(id), bytesOf(trig)};
-  helper_->call(protocol::kAccum, parts);
+  helper_->call(protocol::kAccum, parts, stepDeadline(1)); // may run a queued sample first
   l.stale = true;
 }
 
@@ -167,8 +187,8 @@ void TinyGpuEngine::syncList(std::size_t list) const {
   if (!l.stale)
     return;
   const auto id = static_cast<std::uint32_t>(list);
-  l.acc =
-      floatsAt(helper_->call(protocol::kPhasors, bytesOfValue(id)), 0, 2 * l.channels * l.frequencies.size());
+  l.acc = floatsAt(helper_->call(protocol::kPhasors, bytesOfValue(id), longDeadline()), 0,
+                   2 * l.channels * l.frequencies.size());
   l.stale = false;
 }
 
@@ -197,7 +217,7 @@ void TinyGpuEngine::copyPhasors(std::size_t list, std::span<float> re, std::span
 void TinyGpuEngine::saveState(core::ByteWriter& w) const {
   if (!lists_.empty())
     throw std::runtime_error("checkpoints do not cover phasor lists (animation views)");
-  const auto reply = helper_->call(protocol::kSave);
+  const auto reply = helper_->call(protocol::kSave, std::span<const std::uint8_t>{}, longDeadline());
   fdtd_gpu::writeStateHeader(w, layout_, stepsDone_);
   std::size_t off = 0;
   for (int c = 0; c < 6; ++c) {
@@ -227,7 +247,7 @@ void TinyGpuEngine::restoreState(core::ByteReader& r) {
     parts.push_back(bytesOf(v));
   parts.push_back(bytesOf(psi));
   parts.push_back(bytesOf(words_));
-  helper_->call(protocol::kRestore, parts);
+  helper_->call(protocol::kRestore, parts, longDeadline());
   fdtd_gpu::readHistories(r, ports_, steps, portV_, portVs_);
   stepsDone_ = steps;
   fieldSynced_.fill(~0ull);

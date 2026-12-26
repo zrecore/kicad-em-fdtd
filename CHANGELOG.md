@@ -5,6 +5,56 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (TinyGPU phase 6: the eGPU on the farm, 2026-12-26)
+- A Mac worker offers its NVIDIA eGPU (TinyGPU back end) as a farm device of its own beside its Apple GPU
+  (docs/farm.md, "An eGPU on a Mac"). The worker reads `emfdtd --list-devices --json` (stdout alone), so the
+  TinyGPU row is no longer dropped; every device carries its backend (vulkan, tinygpu, cpu) to the coordinator,
+  `queue` and the Farm tab, whose device rows now say "Vulkan" or "TinyGPU eGPU".
+- `device_locks`, a GPU's own turn: `agent configure --device-lock PREFIX=COMMAND|none` (and the worker's
+  `--device-lock`). The eGPU uses `none`: emfdtd's own TinyGPU lock is its turn. An eGPU job never waits for the
+  Apple GPU's shared lock (its device check is `--list-devices --backend tinygpu`, no Vulkan call), an Apple-GPU
+  job never for the eGPU, and on a worker that takes the coordinator's turn the eGPU needs none. `setup` and
+  `local-worker enable` give a recorded eGPU this entry; the agent window keeps it through a Save.
+- The doctor's `tinygpu` check (last): `emfdtd --tinygpu-check --json` in a job's environment (the helper's Python,
+  tinygrad 0.14.0, TinyGPU.app, the driver extension, tinygrad's app zip, the kernels, the card); passes as not
+  offered when no eGPU is.
+- `emfdtd --list-devices --backend vulkan|tinygpu`, `emfdtd --tinygpu-check [--json]` (docs/cli-json.md); the
+  helper's `--check` and `--prefetch`; `--setup` now takes emfdtd's TinyGPU lock before it opens the card.
+- `scripts/tinygpu/setup.sh`: the venv by hash, tinygrad's TinyGPU.app zip seeded through tinygrad's own fetch,
+  the kernels compiled (and the GSP firmware fetched), `tinygpu.json`, then the checks. TinyGPU.app and its driver
+  stay manual steps; the app is never shipped.
+- A job's solver keeps `EMFDTD_TINYGPU_PYTHON` and `EMFDTD_TINYGPU_CACHE` (not the helper's test-hook variables).
+
+### Fixed (TinyGPU phase 6)
+- A farm cancel SIGKILLed an eGPU job's process group, the watcher then SIGKILLed the helper mid-kernel, and the
+  card would not open for 4.3 to 6.3 minutes (the kernel logged a DART InvalidPTE fault: the card read host memory
+  the killed process's death had unmapped). Every farm stop of an eGPU solve now sends SIGTERM, waits the
+  checkpoint grace (60 s), then SIGKILLs; a cancel writes the checkpoint stop file first; emfdtd stops a TinyGPU
+  run cleanly on SIGTERM without `--checkpoint-dir` (exit 143). An eGPU run that fails with "No interface for
+  NV:0" takes the device offline for 15 minutes and requeues the job (docs/tinygpu.md, "Recovering a card that
+  will not open").
+
+### Added (TinyGPU: the helper watchdog, 2026-12-26)
+- A TinyGPU helper stuck inside tinygrad no longer outlives emfdtd with the eGPU and emfdtd's TinyGPU lock
+  (docs/PLAN.md, "Helper watchdog"). emfdtd gives the helper the read end of a lifeline pipe and keeps the only
+  write end (close-on-exec); the helper forks a watcher process before any import. When the lifeline closes
+  (emfdtd died in any way) the watcher gives the helper 30 s to exit by itself (an idle one exits at once, a
+  busy one after its kernel in flight, and tinygrad gives the card back) and SIGKILLs it only if it is still
+  running then (a hung one); it says which on stderr, and exits when the helper does. The watcher keeps only the
+  lifeline and a pipe from the helper, so a helper that dies by itself still ends the run at once.
+- Every request now carries a deadline (a protocol change on both sides): the helper stops itself after it,
+  printing where it hung (Python's faulthandler timer, which needs no GIL), and emfdtd's error names the request
+  and its deadline instead of waiting out its 600 s timeout. Opening the card and the long requests get 300 s,
+  a step chunk 20 times its slowest measured time per step with a 60 s floor (settings in `HelperConfig`).
+- A test hook (`EMFDTD_TINYGPU_TEST_HOOK=hang:STEP:N` or `crash:STEP:N`, refused unless
+  `EMFDTD_TINYGPU_TESTING=1`) hangs a STEP mid-kernel holding the GIL, or kills the helper; the watchdog's
+  scenarios (`tg_ref_watchdog`, `tg_card_watchdog`, the helper's `watchdog.feature`) use it.
+- Why the grace: the card gate found that a helper killed while it has the card open leaves the card
+  unopenable at once, for a time not yet measured (open again within about 40 and 11 minutes the two times),
+  while the lock reads free, so the next run fails at once; the first watcher killed at once and wedged the
+  card after a farm cancel. A really hung helper, or one stopped by its deadline, still costs the card this way
+  (docs/PLAN.md, "Helper watchdog").
+
 ### Fixed (farm: waiting for a job, a failed job's reason, 2026-12-26)
 - `scripts/farm_wait.py` first reads what the audit log already says: a job that ended between `submit` and the
   start of the wait (a refusal a fraction of a second after it ran) ended it never; now at once. A pause that a

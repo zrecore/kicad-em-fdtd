@@ -76,19 +76,36 @@ if(APPLE)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   set(FDTD_TINYGPU_TEST_PYTHON "${Python3_EXECUTABLE}" CACHE STRING
       "Python that runs the TinyGPU helper's reference device in the tests (EMFDTD_TINYGPU_TEST_PYTHON overrides)")
-  add_executable(tests_tinygpu tinygpu/tinygpu_engine_test.cpp tinygpu/tinygpu_cross_test.cpp)
+  # The watchdog scenarios' stand-in for emfdtd (tinygpu/tinygpu_watchdog_driver.cpp): emfdtd cannot run on the
+  # reference device, and a scenario must SIGKILL "emfdtd" without killing itself.
+  add_executable(tinygpu_watchdog_driver tinygpu/tinygpu_watchdog_driver.cpp)
+  target_link_libraries(tinygpu_watchdog_driver PRIVATE fdtd_tg fdtd_options)
+  target_include_directories(tinygpu_watchdog_driver PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests)
+  add_executable(tests_tinygpu tinygpu/tinygpu_engine_test.cpp tinygpu/tinygpu_cross_test.cpp
+                               tinygpu/tinygpu_watchdog_test.cpp)
+  add_dependencies(tests_tinygpu tinygpu_watchdog_driver)
   target_link_libraries(tests_tinygpu PRIVATE fdtd_tg fdtd_vk vkcore fdtd_shaders sim appcore fdtd_options
                                               Catch2::Catch2WithMain)
   target_compile_definitions(tests_tinygpu PRIVATE FDTD_TEST_TMP="${CMAKE_BINARY_DIR}/test-tmp"
                              FDTD_TINYGPU_TEST_PYTHON="${FDTD_TINYGPU_TEST_PYTHON}"
-                             FDTD_TINYGPU_PACKAGE="${CMAKE_SOURCE_DIR}/src/fdtd_tg/py")
+                             FDTD_TINYGPU_PACKAGE="${CMAKE_SOURCE_DIR}/src/fdtd_tg/py"
+                             FDTD_TG_WATCHDOG_DRIVER="$<TARGET_FILE:tinygpu_watchdog_driver>")
   # Timeouts about 7 times the measured runs (tg_ref: 11 s release, 83 s under the ci sanitizers; tg_card: about
   # 90 s, mostly the card's GSP boot per engine), so a hung helper fails the test instead of holding the queue.
-  add_test(NAME tg_ref COMMAND tests_tinygpu "~[cross]")
+  add_test(NAME tg_ref COMMAND tests_tinygpu "~[cross]~[watchdog]")
   set_tests_properties(tg_ref PROPERTIES LABELS tg_ref TIMEOUT 600 ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=reference")
-  add_test(NAME tg_card COMMAND tests_tinygpu "~[cross]")
+  add_test(NAME tg_card COMMAND tests_tinygpu "~[cross]~[watchdog]")
   # Catch2 exits with 4 when every test case was skipped (no eGPU configured): ctest shows that as skipped
   set_tests_properties(tg_card PROPERTIES LABELS tg_card TIMEOUT 900 SKIP_RETURN_CODE 4
+                       ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=tinygpu")
+  # The helper watchdog's scenarios (tag watchdog: they kill and hang helpers) in entries of their own under the
+  # same labels, so a killed helper never runs between the bit-identical scenarios above. Each scenario waits
+  # at most 180 s for its helper to start and 10 s for a hang to end (docs/PLAN.md, "Helper watchdog").
+  add_test(NAME tg_ref_watchdog COMMAND tests_tinygpu "[watchdog]")
+  set_tests_properties(tg_ref_watchdog PROPERTIES LABELS tg_ref TIMEOUT 600
+                       ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=reference")
+  add_test(NAME tg_card_watchdog COMMAND tests_tinygpu "[watchdog]")
+  set_tests_properties(tg_card_watchdog PROPERTIES LABELS tg_card TIMEOUT 900 SKIP_RETURN_CODE 4
                        ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=tinygpu")
   # Label tg_cross: the TinyGPU engine against the Vulkan one (tag cross): needs this Mac's GPU, so run it under
   # the GPU lock; the TinyGPU side runs on EMFDTD_TINYGPU_BACKEND's device (reference by default, tinygpu = card).

@@ -219,6 +219,15 @@ def _parser():
         help="the coordinator holds this GPU's turn for each job (gates.json) and says so in the offer",
     )
     s.add_argument(
+        "--device-lock",
+        action="append",
+        default=[],
+        metavar="PREFIX=COMMAND",
+        help="a turn of its own for the GPU whose uuid starts with PREFIX (none: an eGPU, emfdtd takes its "
+        "own "
+        "TinyGPU lock); repeatable",
+    )
+    s.add_argument(
         "--max-minutes",
         type=float,
         help="this worker's own ceiling per job (a coordinator may only lower it)",
@@ -736,6 +745,7 @@ def _args_from_agent(args):
     ns.task_capabilities = ",".join(cfg.get("task_capabilities") or [])
     ns.task_wrapper = list(cfg.get("task_wrapper") or [])
     ns.task_env = dict(cfg.get("task_env") or {})
+    ns.device_locks = dict(cfg.get("device_locks") or {})  # docs/farm.md, "An eGPU on a Mac"
     return ns
 
 
@@ -984,7 +994,7 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
         say(f"enrolled as {role} {bundle.get('name', '')}. Next: emfdtd-farm {nxt}")
         return 0
     if cmd == "devices":
-        from .worker import Worker, parse_devices
+        from .worker import Worker
 
         async def go():
             w = Worker(
@@ -997,8 +1007,7 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
                 lock_command=args.lock_command,
                 no_lock=args.no_lock,
             )
-            code, text = await w._capture("--list-devices", gpu=True)
-            return w, parse_devices(text)
+            return w, await w.list_devices()
 
         worker, found = asyncio.run(go())
         if args.save:
@@ -1012,9 +1021,9 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             say(f"recorded {len(chosen)} device(s) in {worker._devices_file()}")
         for d in found:
             gib = d["memory_bytes"] / (1 << 30)
-            vk = f"{d['vulkan'][0]}.{d['vulkan'][1]}"
+            how = "tinygpu" if d.get("backend") == "tinygpu" else f"vulkan {d['vulkan'][0]}.{d['vulkan'][1]}"
             note = "" if d["usable"] else "  (not usable)"
-            say(f"{d['uuid']}  {d['name']}  {gib:.1f} GiB  vulkan {vk}  {d['driver']}{note}")
+            say(f"{d['uuid']}  {d['name']}  {gib:.1f} GiB  {how}  {d['driver']}{note}")
         return 0
     if cmd == "worker":
         from .worker import Worker
@@ -1043,6 +1052,10 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             if value is not None:
                 caps[key] = value
         host, port = _connection()
+        try:
+            locks = getattr(args, "device_locks", None) or agent.parse_device_locks(args.device_lock)
+        except agent.AgentError as e:
+            raise SystemExit(f"error: {e}") from None
         if args.cpu_lock_command and not args.cpu_slot:
             raise SystemExit("--cpu-lock-command is for a worker with --cpu-slot")
         try:
@@ -1056,7 +1069,7 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
                 cpu_threads=getattr(args, "cpu_threads", None),
                 task_jobs=args.task_jobs, task_commands=_names(args.task_commands),
                 task_capabilities=_names(args.task_capabilities), task_wrapper=args.task_wrapper,
-                task_env=getattr(args, "task_env", None),
+                task_env=getattr(args, "task_env", None), device_locks=locks,
             )  # fmt: skip
         except ValueError as e:
             raise SystemExit(f"error: {e}") from None
@@ -1125,8 +1138,10 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
         for d in st["devices"]:
             build = solver_rev.label(d.get("solver_rev"), d.get("solver_dirty"))
             tasks_note = ("  task jobs: " + ", ".join(d.get("capabilities") or [])) if d.get("task") else ""
+            how = {"vulkan": "Vulkan", "tinygpu": "TinyGPU"}.get(d.get("backend") or "", "")
             say(  # a CPU slot's name says so: "CPU (10 cores)"
-                f"  {d['worker']:<14} {d['name']:<28} {d['state']:<8} {d['mcells_per_s']:.0f} Mcells/s"
+                f"  {d['worker']:<14} {d['name']:<28} {how:<8} {d['state']:<8}"
+                f" {d['mcells_per_s']:.0f} Mcells/s"
                 f"  {build}  {solver_rev.agent_label(d.get('agent_rev'), d.get('agent_dirty'))}{tasks_note}"
             )
         for lk in st.get("locks", []):

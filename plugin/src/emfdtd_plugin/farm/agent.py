@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -22,7 +23,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import autostart, config, enroll, jobs, netdiag, pki, solver_rev
+from . import autostart, config, enroll, jobs, netdiag, pki, procs, solver_rev
 
 TOOL = Path(__file__).resolve().parents[3] / "tools" / "emfdtd_farm.py"
 STATUS_FRESH_S = 45.0  # a worker that has not touched its status file for this long is hung or gone
@@ -56,6 +57,9 @@ CONFIG_KEYS = (
     # `agent start`.
     # Task jobs' python3 is this Python, so the packages they need are installed here (a venv, say).
     "python",
+    # a turn of its own for some GPUs (docs/farm.md, "An eGPU on a Mac"): {uuid prefix: lock command}, [] for
+    # no outside command (an eGPU: emfdtd takes its own TinyGPU lock); absent: every GPU takes `turn`
+    "device_locks",
 )
 CHECK_TITLES = {
     "tls13": "Python has TLS 1.3",
@@ -70,7 +74,13 @@ CHECK_TITLES = {
     "devices": "The GPUs to offer are recorded",
     "workdir": "The work folder is writable and has room",
     "config": "The agent is configured",
+    "tinygpu": "The eGPU's TinyGPU helper is ready",
 }
+# The word `--device-lock PREFIX=none` uses for a device with no outside lock command (its own lock: for an
+# eGPU,
+# the TinyGPU lock emfdtd takes itself; a wrapper taking that same file would deadlock the solver it starts).
+NO_LOCK_WORD = "none"
+HEX_PREFIX = re.compile(r"^[0-9a-f]{4,32}$")
 
 
 class AgentError(Exception):
@@ -177,6 +187,7 @@ def validate(cfg):
     cpu = _cpu_settings(cfg)
     task = _task_settings(cfg, bool(cpu))
     py = _python_setting(cfg)
+    locks = _device_locks_setting(cfg)
     return {
         "solver": str(Path(solver)),
         "devices": list(devices),
@@ -193,7 +204,62 @@ def validate(cfg):
         **(
             {"python": py} if py else {}
         ),  # left out when unset: an older configuration reads exactly as before
+        **({"device_locks": locks} if locks else {}),
     }
+
+
+def _device_locks_setting(cfg):
+    """agent.json's `device_locks` normalised ({prefix: [words]}), {} when unset; AgentError when a prefix is
+    not 4 to 32 hex digits or a command is not a list of words."""
+    locks = cfg.get("device_locks")
+    if locks is None:
+        return {}
+    if not isinstance(locks, dict):
+        raise AgentError("device_locks must map GPU uuid prefixes to lock commands")
+    out = {}
+    for prefix, command in locks.items():
+        if not (isinstance(prefix, str) and HEX_PREFIX.match(prefix.lower())):
+            raise AgentError(f"device_locks: {prefix!r} must be a GPU uuid prefix of 4 to 32 hex digits")
+        if not (isinstance(command, list) and all(isinstance(a, str) and a for a in command)):
+            raise AgentError(
+                f"device_locks: the lock command of {prefix} must be a list of words ([] for none)"
+            )
+        out[prefix.lower()] = list(command)
+    return out
+
+
+def parse_device_locks(items):
+    """`--device-lock PREFIX=COMMAND` flags as {prefix: [words]} (COMMAND `none`: [], the device's own lock);
+    AgentError for a flag without "=", a bad prefix or one prefix given twice."""
+    out = {}
+    for item in items or []:
+        prefix, eq, command = item.partition("=")
+        prefix = prefix.strip().lower()
+        if not eq:
+            raise AgentError(f"--device-lock takes PREFIX=COMMAND (or PREFIX={NO_LOCK_WORD}), not {item!r}")
+        if not HEX_PREFIX.match(prefix):
+            raise AgentError(f"--device-lock: {prefix!r} must be a GPU uuid prefix of 4 to 32 hex digits")
+        if prefix in out:
+            raise AgentError(f"--device-lock: {prefix} is given twice")
+        out[prefix] = [] if command.strip() == NO_LOCK_WORD else _words(command)
+        if not out[prefix] and command.strip() != NO_LOCK_WORD:
+            raise AgentError(f"--device-lock {prefix}= needs a command, or {NO_LOCK_WORD}")
+    return out
+
+
+def egpu_turns(cfg, chosen):
+    """(cfg with a turn of its own for every recorded TinyGPU device that device_locks does not cover yet,
+    the names of those devices). An eGPU is used only through emfdtd, which takes its own TinyGPU lock, so it
+    needs no outside lock command; behind the worker's lock command it would wait for the Apple GPU."""
+    from .worker import device_backend, device_lock_for
+
+    locks = dict(cfg.get("device_locks") or {})
+    added = []
+    for d in chosen:
+        if device_backend(d) == "tinygpu" and device_lock_for(locks, d["uuid"]) is None:
+            locks[d["uuid"]] = []
+            added.append(d["name"])
+    return ({**cfg, "device_locks": locks} if locks else cfg), added
 
 
 def _python_setting(cfg):
@@ -321,10 +387,12 @@ def config_from_args(args):
     py = getattr(args, "python", None)
     if py is None:  # no flag: the saved choice is kept, as task_env is ("" clears it)
         py = (load() or {}).get("python")
+    locks = parse_device_locks(getattr(args, "device_lock", None))
     return {
         **cpu,
         **task,
         **({"python": py} if py else {}),
+        **({"device_locks": locks} if locks else {}),
         "solver": args.solver,
         "devices": args.device,
         "turn": turn,
@@ -402,6 +470,10 @@ def merge_args(saved, args):
         if getattr(args, key) is not None:
             cfg[key] = getattr(args, key)
     _merge_cpu_and_tasks(cfg, args)
+    if getattr(args, "no_device_locks", False):
+        cfg.pop("device_locks", None)
+    if getattr(args, "device_lock", None):  # replaces the whole map, as --device replaces the list
+        cfg["device_locks"] = parse_device_locks(args.device_lock)
     if args.python is not None:  # "" clears it
         if args.python:
             cfg["python"] = args.python
@@ -950,6 +1022,7 @@ def _doctor():
         for cid in ("solver", "build", "settings", "devices", "workdir"):
             checks.append(_check(cid, False, f"not checked: {cfg_error}", fix_cfg))
         checks.append(_check("config", False, cfg_error, fix_cfg))
+        checks.append(_check("tinygpu", False, f"not checked: {cfg_error}", fix_cfg))
         return {"ok": False, "checks": checks}, reach
     code, out = _solver_check(cfg["solver"], "--version")
     checks.append(
@@ -1003,9 +1076,48 @@ def _doctor():
     checks.append(
         _check("config", True, f"turn: {cfg['turn']['mode']}, devices: {', '.join(cfg['devices'])}")
     )
+    checks.append(_tinygpu_check(cfg, recorded))
     order = list(CHECK_TITLES)
     checks.sort(key=lambda c: order.index(c["id"]))
     return {"ok": all(c["ok"] for c in checks), "checks": checks}, reach
+
+
+def _tinygpu_check(cfg, recorded):
+    """The eGPU check: passes as not offered when no recorded TinyGPU device is offered (every Linux and
+    Windows
+    worker); otherwise asks the solver (`--tinygpu-check --json`, which asks the helper's own Python; nothing
+    opens the card) in the environment a job's solver gets, so it finds the helper exactly as a job would."""
+    from .worker import choose, device_backend
+
+    egpus = [d for d in choose(recorded or [], cfg["devices"]) if device_backend(d) == "tinygpu"]
+    if not egpus:
+        return _check("tinygpu", True, "no eGPU is offered")
+    fix = "run scripts/tinygpu/setup.sh on this Mac (docs/tinygpu.md, Setup), then the doctor again"
+    try:
+        r = subprocess.run(
+            [cfg["solver"], "--tinygpu-check", "--json"],
+            capture_output=True, text=True, timeout=180, check=False, env=procs.scrubbed_env(),
+        )  # fmt: skip
+        out = r.stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        return _check("tinygpu", False, f"the solver could not check the TinyGPU helper: {e}", fix)
+    from .worker import _last_document
+
+    doc = _last_document(out) or {}
+    report = doc.get("tinygpu") if isinstance(doc.get("tinygpu"), dict) else None
+    if report is None:
+        why = str(doc.get("error") or out.strip()[-200:] or "no answer")
+        return _check("tinygpu", False, f"the solver did not check the TinyGPU helper: {why}", fix)
+    rows = [c for c in report.get("checks", []) if isinstance(c, dict)]
+    bad = [c for c in rows if not c.get("ok")]
+    names = ", ".join(d["name"] for d in egpus)
+    if bad or not rows:
+        first = bad[0] if bad else {"id": "helper", "detail": "no checks", "fix": fix}
+        detail = f"{names}: {first.get('id')}: {first.get('detail')}"
+        more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
+        return _check("tinygpu", False, (detail + more)[:300], str(first.get("fix") or fix))
+    ids = ", ".join(str(c.get("id")) for c in rows if c.get("id") != "config")
+    return _check("tinygpu", True, f"{names}: {ids} pass (python {report.get('python', '?')})")
 
 
 def _read_json_list(path):
@@ -1123,6 +1235,16 @@ def add_parsers(sub):
         help="the Python the worker runs on, e.g. a venv's (task jobs' python3 is this one); "
         '--python "" goes back to the Python that runs agent start',
     )
+    s.add_argument(
+        "--device-lock",
+        action="append",
+        default=[],
+        metavar="PREFIX=COMMAND",
+        help="a turn of its own for the GPU whose uuid starts with PREFIX: its lock command as one quoted "
+        f"string, or {NO_LOCK_WORD} for an eGPU (emfdtd takes its own TinyGPU lock); repeatable; when given, "
+        "the whole map is replaced",
+    )
+    s.add_argument("--no-device-locks", action="store_true", help="every GPU takes the worker's turn again")
     s.add_argument("--show", action="store_true", help="print the saved configuration")
     s.add_argument("--json-in", action="store_true", help="read the new configuration as JSON on stdin")
     s.add_argument("--json", action="store_true")
@@ -1166,6 +1288,7 @@ def add_parsers(sub):
     s.add_argument("--watchdog", type=float)
     s.add_argument("--work")
     s.add_argument("--log")
+    s.add_argument("--device-lock", action="append", default=[], metavar="PREFIX=COMMAND")
     s.add_argument("--start", action="store_true", help="start the agent at the end")
     del argparse
 
@@ -1332,7 +1455,7 @@ def _hostport(text):
 
 def record_devices(cfg):
     """`devices --save` for this configuration: one Vulkan call (through the lock command if there is one)."""
-    from .worker import Worker, choose, parse_devices
+    from .worker import Worker, choose
 
     turn = cfg["turn"]
 
@@ -1347,8 +1470,7 @@ def record_devices(cfg):
             lock_command=turn["lock_command"],
             no_lock=turn["mode"] in ("none", "coordinator"),
         )
-        _, text = await w._capture("--list-devices", gpu=True)
-        return w, parse_devices(text)
+        return w, await w.list_devices()
 
     w, found = asyncio.run(go())
     chosen = choose(found, cfg["devices"])
@@ -1364,7 +1486,7 @@ def record_devices(cfg):
     return chosen
 
 
-def _setup(args, out, stdin):
+def _setup(args, out, stdin):  # noqa: C901  (complexity ratchet: split when next touched)
     def say(text=""):
         print(text, file=out)
 
@@ -1437,7 +1559,15 @@ def _setup(args, out, stdin):
         if not holding.lower().startswith("y"):
             raise AgentError("get the GPU's turn first, then run setup again")
     chosen = record_devices(cfg)
-    say("   recorded: " + ", ".join(d["name"] for d in chosen))
+    say("   recorded: " + ", ".join(f"{d['name']} ({d.get('backend', 'vulkan')})" for d in chosen))
+    cfg, added = egpu_turns(cfg, chosen)
+    for name in added:
+        say(
+            f"   {name} is an eGPU (TinyGPU): it takes its own turn, emfdtd's own TinyGPU lock, so its jobs "
+            "never "
+            'wait for the other GPU\'s lock (docs/farm.md, "An eGPU on a Mac")'
+        )
+    cfg = validate(cfg)
     save(cfg)
     say("6. Saved " + str(config_file()))
     report = doctor()

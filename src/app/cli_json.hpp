@@ -34,6 +34,20 @@ struct DeviceRow {
 };
 std::string devicesList(const std::string& version, const std::vector<DeviceRow>& devices);
 
+// One check of `emfdtd --tinygpu-check`: a stable id, what was found, what to do when it failed.
+struct CheckRow {
+  std::string id, detail, fix;
+  bool ok = false;
+};
+// The whole TinyGPU check: the configuration emfdtd found and every row (docs/tinygpu.md).
+struct TinygpuCheck {
+  bool configured = false, ok = false;
+  std::string python, cache, package;
+  std::vector<CheckRow> checks;
+};
+// `emfdtd --tinygpu-check --json`: whether the TinyGPU helper is ready, as one document.
+std::string tinygpuCheck(const std::string& version, const TinygpuCheck& check);
+
 // What a dry run prints and a run adds to: the plan, the estimate and the notes.
 struct RunFacts {
   std::string profile, variant, variantStatus;

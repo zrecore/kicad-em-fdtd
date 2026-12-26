@@ -472,6 +472,10 @@ class Coordinator:
                 d.get("discrete"), bool
             ):  # absent from an older worker: judged as discrete (more RAM)
                 out[-1]["discrete"] = d["discrete"]
+            # how the worker runs it (vulkan, tinygpu: an eGPU on a Mac, cpu); kept only when it is one of
+            # these
+            if d.get("backend") in ("vulkan", "tinygpu", "cpu"):
+                out[-1]["backend"] = d["backend"]
             if cpu:  # how long a CPU job may wait in the worker machine's own CPU queue (seconds, <= 1 day)
                 wait = d.get("queue_wait_s")
                 ok = isinstance(wait, (int, float)) and not isinstance(wait, bool) and 0 <= wait <= 86400

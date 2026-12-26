@@ -125,6 +125,11 @@ need farm_cpu "Checked on win-egpu's CPU" "a finished dry run, with no S11 to op
 (EMFDTD_FARM_STUB_WORKER_JSON=true; EMFDTD_FARM_STUB_AGENT=cpu_slot; export EMFDTD_FARM_STUB_WORKER_JSON EMFDTD_FARM_STUB_AGENT
  run agent_cpu_slot Farm 720x1400)
 need agent_cpu_slot "This computer's CPU is also offered to the farm" "the Agent section names the CPU slot"
+# A worker that offers an eGPU through TinyGPU beside its Apple GPU (docs/tinygpu.md): each row names its backend,
+# at the smallest window size (the rows wrap, nothing runs off the edge).
+(EMFDTD_FARM_STUB_TINYGPU=1; export EMFDTD_FARM_STUB_TINYGPU; run farm_tinygpu Farm 720x520)
+need farm_tinygpu 'text "mac-studio: NVIDIA AD106 (TinyGPU), TinyGPU eGPU, busy, 3075 Mcells/s"' "an eGPU row with its backend"
+need farm_tinygpu 'text "mac-studio: Apple M1 Pro, Vulkan, idle, 1200 Mcells/s"' "a Vulkan row with its backend"
 # A fetched farm result shows its S11 and says where it came from.
 mkdir -p "$OUT/fetched"
 printf '# Hz S RI R 50\n2.4e9 -0.3 0.1\n2.45e9 -0.4 0.2\n2.5e9 -0.5 0.2\n' > "$OUT/fetched/s11.s1p"

@@ -150,13 +150,16 @@ class Run:
 
 
 class Client:
-    """emfdtd's side, in Python: starts the helper with a protocol pipe pair and sends frames."""
+    """emfdtd's side, in Python: starts the helper with a protocol pipe pair and a lifeline; sends frames."""
 
-    def __init__(self, backend, cache, python=None):
-        """Starts `python -m tinygpu_helper --serve` on fresh pipes (protocol never on stdin/stdout)."""
+    def __init__(self, backend, cache, python=None, env=None, extra_args=()):
+        """Starts `python -m tinygpu_helper --serve` on fresh pipes (protocol never on stdin/stdout), with the
+        read end of a lifeline whose write end this object keeps (as emfdtd does); `env` adds variables and
+        `extra_args` arguments (e.g. --orphan-grace)."""
         self.c2h_r, self.c2h_w = os.pipe()
         self.h2c_r, self.h2c_w = os.pipe()
-        env = dict(os.environ, PYTHONPATH=str(PKG_ROOT))
+        self.life_r, self.life_w = os.pipe()
+        env = dict(os.environ, PYTHONPATH=str(PKG_ROOT), **(env or {}))
         self.proc = subprocess.Popen(
             [
                 python or sys.executable,
@@ -167,23 +170,42 @@ class Client:
                 str(self.c2h_r),
                 "--fd-out",
                 str(self.h2c_w),
+                "--fd-life",
+                str(self.life_r),
                 "--backend",
                 backend,
                 "--cache",
                 str(cache),
+                *extra_args,
             ],
-            pass_fds=(self.c2h_r, self.h2c_w),
+            pass_fds=(self.c2h_r, self.h2c_w, self.life_r),
             env=env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
         os.close(self.c2h_r)
         os.close(self.h2c_w)
+        os.close(self.life_r)
 
-    def call(self, code, *parts):
-        """Sends one request; returns (status, payload)."""
-        P.write_frame(self.c2h_w, code, *parts)
+    def call(self, code, *parts, deadline_ms=0):
+        """Sends one request (with a deadline in milliseconds, 0: none); returns (status, payload)."""
+        P.write_request(self.c2h_w, code, deadline_ms, *parts)
         return P.read_frame(self.h2c_r)
+
+    def cut_lifeline(self):
+        """Closes the lifeline's write end, as the kernel does when emfdtd dies."""
+        if self.life_w is not None:
+            os.close(self.life_w)
+            self.life_w = None
+
+    def die(self):
+        """Closes every pipe end emfdtd holds (requests, replies, lifeline), as its death does."""
+        for name in ("c2h_w", "h2c_r"):
+            fd = getattr(self, name)
+            if fd is not None:
+                os.close(fd)
+                setattr(self, name, None)
+        self.cut_lifeline()
 
     def ok(self, code, *parts):
         """Sends one request and returns its payload; fails the test with the helper's message on an error."""
@@ -192,12 +214,22 @@ class Client:
         return payload
 
     def close(self):
-        """QUIT, then waits for the helper to exit; returns its exit status."""
+        """QUIT, then waits for the helper to exit (only then is the lifeline cut, as emfdtd does: the watcher
+        must not kill a helper on its way out); returns its exit status."""
+        if self.c2h_w is None:
+            return self.proc.returncode
         with contextlib.suppress(EOFError, OSError):
             self.call(P.QUIT)
         os.close(self.c2h_w)
         os.close(self.h2c_r)
-        return self.proc.wait(timeout=60)
+        self.c2h_w = self.h2c_r = None
+        try:
+            status = self.proc.wait(timeout=60)
+        finally:
+            self.cut_lifeline()
+        if self.proc.stderr:
+            self.proc.stderr.close()
+        return status
 
 
 def step(client, run, words, start, steps):

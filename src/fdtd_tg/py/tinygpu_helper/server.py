@@ -5,10 +5,13 @@ and runs the step in the order the Vulkan back end does (GpuSolver::step): any q
 then per step H, E and, with ports, PORTS and COUNTER.
 """
 
+import contextlib
 import json
 import struct
+import sys
 
 from . import protocol as P
+from . import watchdog as W
 
 STEP_PARAMS_BYTES = 104  # sizeof(fdtd_gpu::StepParams), static_assert in src/shared/fdtd_params.h
 PALETTE_FLOATS = 2 * 256  # (ca, cb) x kMaxPalette
@@ -21,17 +24,19 @@ class RunError(Exception):
 class EngineServer:
     """One run on one device, driven by protocol frames."""
 
-    def __init__(self, device):
-        """Serves `device` (a devices.Device); the run itself starts with INIT."""
+    def __init__(self, device, hook=None):
+        """Serves `device` (a devices.Device); the run itself starts with INIT. `hook` is the watchdog's test
+        hook (watchdog.TestHook) or None."""
         self.dev = device
+        self.hook = hook
         self.layout = None
         self.lists = []
         self.queued = []
 
     # ---- commands --------------------------------------------------------------------------------
     def hello(self, payload):
-        """HELLO: the device's description as JSON."""
-        return [json.dumps(self.dev.info()).encode()]
+        """HELLO: the device's description as JSON, with the watcher's pid."""
+        return [json.dumps(dict(self.dev.info(), watcher=W.watcher_pid())).encode()]
 
     def init(self, payload):
         """INIT: the layout, the step parameters and every buffer's initial content (fields default to 0)."""
@@ -100,6 +105,8 @@ class EngineServer:
                 launches.append(("fdtd_ports", f[:3] + [self.mat, self.pal, self.words, self.params], ports))
                 launches.append(("fdtd_counter", [self.words], 1))
         self.dev.run(launches)
+        if self.hook:  # the kernels are queued and not yet waited for: a hang here is a hang mid-kernel
+            self.hook.reached("STEP")
         return [self.dev.read(self.words, 4 * int(lay["portWords"]))]
 
     def field(self, payload):
@@ -229,6 +236,8 @@ class EngineServer:
         name = self.HANDLERS.get(code)
         if name is None:
             return P.ERROR, [f"unknown opcode {code}".encode()]
+        if self.hook and code != P.STEP:  # STEP's hook point is inside step(), mid-kernel
+            self.hook.reached(P.NAMES[code])
         try:
             return P.OK, getattr(self, name)(payload)
         except RunError as e:
@@ -236,18 +245,36 @@ class EngineServer:
 
     def serve(self, fd_in, fd_out):
         """Answers frames until QUIT or the client closes the pipe. A device error (the eGPU gone, a hang) is
-        reported to the client and ends the helper: the run cannot continue on a broken device."""
+        reported to the client and ends the helper: the run cannot continue on a broken device. Each request's
+        deadline runs from when it has been read to when its reply is written; waiting for the next request
+        has none (an idle helper is not hung). When emfdtd dies, the helper ends here by itself, within
+        the watcher's grace: at end of file on its request pipe when idle, or, with a request in flight, once
+        the request's kernels are done and its reply finds the pipe closed; it then exits normally, so
+        tinygrad gives the card back (a killed helper leaves the card unopenable for a while, docs/PLAN.md
+        "Helper watchdog")."""
+        try:
+            self._serve(fd_in, fd_out)
+        except BrokenPipeError:
+            with contextlib.suppress(OSError):  # emfdtd's stderr may be gone too
+                print("tinygpu_helper: emfdtd closed the reply pipe; exiting", file=sys.stderr)
+
+    def _serve(self, fd_in, fd_out):
+        """serve()'s loop; a reply to a closed pipe raises BrokenPipeError (Python ignores SIGPIPE)."""
         while True:
             try:
-                code, payload = P.read_frame(fd_in)
+                code, deadline_ms, payload = P.read_request(fd_in)
             except EOFError:
                 return
             if code == P.QUIT:
                 P.write_frame(fd_out, P.OK)
                 return
+            W.arm(deadline_ms / 1000.0)
             try:
-                status, parts = self.handle(code, payload)
-            except Exception as e:  # noqa: BLE001 (the device failed: say why, then stop)
-                P.write_frame(fd_out, P.ERROR, (f"device error: {type(e).__name__}: {e}").encode())
-                return
-            P.write_frame(fd_out, status, *parts)
+                try:
+                    status, parts = self.handle(code, payload)
+                except Exception as e:  # noqa: BLE001 (the device failed: say why, then stop)
+                    P.write_frame(fd_out, P.ERROR, (f"device error: {type(e).__name__}: {e}").encode())
+                    return
+                P.write_frame(fd_out, status, *parts)
+            finally:
+                W.disarm()  # before the next wait and before any exit (tinygrad's exit gives the card back)

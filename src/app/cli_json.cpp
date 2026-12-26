@@ -220,6 +220,16 @@ std::string devicesList(const std::string& version, const std::vector<DeviceRow>
   return j.dump(2);
 }
 
+std::string tinygpuCheck(const std::string& version, const TinygpuCheck& check) {
+  Json j = header(version);
+  Json rows = Json::array();
+  for (const CheckRow& c : check.checks)
+    rows.push_back({{"id", c.id}, {"ok", c.ok}, {"detail", c.detail}, {"fix", c.fix}});
+  j["tinygpu"] = {{"configured", check.configured}, {"ok", check.ok},           {"python", check.python},
+                  {"cache", check.cache},           {"package", check.package}, {"checks", rows}};
+  return j.dump(2);
+}
+
 RunFacts runFacts(const Settings& settings, const Prepared& prepared, const Estimate& estimate, bool gpu,
                   const std::string& device, const std::vector<std::string>& extraNotes) {
   RunFacts f;

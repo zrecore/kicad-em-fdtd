@@ -9,6 +9,11 @@ if [ -n "$EMFDTD_FARM_STUB_CPU" ]; then
   CPUDEV=',{"worker":"win-egpu","uuid":"cpu","name":"CPU (16 threads)","kind":"cpu","mcells_per_s":80.0,"state":"idle","ok":true}'
   MORE=',{"job":"c0c0c0c01111222233334444aaaacccc","owner":"client:mac-main","label":"box-control","state":"queued","attempts":0,"worker":null,"device":null,"progress":"","percent":null,"started":null,"reason":"","cpu":true},{"job":"d1d1d1d01111222233334444aaaadddd","owner":"client:mac-main","label":"box-check","state":"done","attempts":1,"worker":"win-egpu","device":"cpu","progress":"","percent":null,"started":null,"reason":"","cpu":true,"dry_run":true}'
 fi
+# EMFDTD_FARM_STUB_TINYGPU=1: mac-studio also offers an NVIDIA eGPU through TinyGPU (docs/tinygpu.md), busy with a job
+TGDEV=""
+if [ -n "$EMFDTD_FARM_STUB_TINYGPU" ]; then
+  TGDEV=',{"worker":"mac-studio","uuid":"746710de28030000","name":"NVIDIA AD106 (TinyGPU)","driver":"tinygrad TinyGPU","kind":"gpu","backend":"tinygpu","mcells_per_s":3075.0,"state":"busy","ok":true}'
+fi
 if [ -n "$EMFDTD_FARM_STUB_MANY" ]; then
   i=1
   while [ "$i" -le "$EMFDTD_FARM_STUB_MANY" ]; do
@@ -24,8 +29,8 @@ queue)
   now=$(date +%s)
   started=$((now - 372))
   cat <<JSON
-{"devices":[{"worker":"win-egpu","uuid":"99cb","name":"NVIDIA GeForce RTX 4060 Ti","driver":"NVIDIA","mcells_per_s":1832.0,"state":"busy","ok":true},
-            {"worker":"mac-studio","uuid":"190a","name":"Apple M1 Pro","driver":"KosmicKrisp","mcells_per_s":1200.0,"state":"idle","ok":true}$CPUDEV],
+{"devices":[{"worker":"win-egpu","uuid":"99cb","name":"NVIDIA GeForce RTX 4060 Ti","driver":"NVIDIA","backend":"vulkan","mcells_per_s":1832.0,"state":"busy","ok":true},
+            {"worker":"mac-studio","uuid":"190a","name":"Apple M1 Pro","driver":"KosmicKrisp","backend":"vulkan","mcells_per_s":1200.0,"state":"idle","ok":true}$TGDEV$CPUDEV],
  "jobs":[{"job":"9cf37054e5064a39b9298f6ec19fe720","owner":"client:mac-main","label":"nd_med_01-on-RTX","state":"running","attempts":1,"worker":"win-egpu","device":"99cb","progress":"progress: 41200 steps, about 37%, 312 s","percent":37,"started":$started,"reason":""},
          {"job":"aaaa0000bbbb1111cccc2222dddd3333","owner":"client:mac-main","label":"patch-farm-2","state":"queued","attempts":0,"worker":null,"device":null,"progress":"","percent":null,"started":null,"reason":""},
          {"job":"d0d0d0d01111222233334444aaaabbbb","owner":"client:mac-main","label":"patch-farm-1","state":"done","attempts":1,"worker":"win-egpu","device":"99cb","progress":"","percent":null,"started":null,"reason":""},
