@@ -263,6 +263,7 @@ job to it like any device (`submit --device WORKER:7467`).
   command prints there. Each device carries its `backend` (`vulkan`, `tinygpu`, or `cpu` for the CPU slot) to the
   coordinator; `queue` prints it and the Farm tab shows it. `devices.json` keeps it (a file recorded before has none and
   reads as Vulkan).
+- **Seed its speed with a real job first.** A device's first finished run sets its speed even when it is short (later runs under 3 minutes are ignored), and the scheduler places jobs by that figure. On 2026-12-26 a 7-second test job seeded the eGPU at 281 Mcells/s, below the M1; a benchmark-size job then measured 3044 (the D60 slab case capped at 25 000 steps, about 5 minutes). So make a new device's first farm job one of at least a few minutes on a large grid, or remove a short first sample from the worker's `speed.json` (in its work folder) and restart the idle agent.
 - **Its own turn: `device_locks`.** `emfdtd-farm agent configure --device-lock 7467=none` (or `setup`, which adds it for a
   recorded eGPU). For a device whose uuid starts with a listed prefix, that command replaces the worker's turn: its jobs and
   their device checks go through it and never through `--lock-command`, and on a worker that takes the coordinator's turn
