@@ -571,9 +571,9 @@ SCENARIO("The update coefficients are the same bytes at any thread count", "[thr
       return out;
     };
     const auto serial = coefficientsAt(1);
-    THEN("at 2, 3, 9 threads and the budget ca and cb equal the serial build's byte for byte") {
+    THEN("at 2, 3, 9 threads and the process budget ca and cb equal the serial build's byte for byte") {
       REQUIRE(serial[0].size() == model.grid.nodeCount());
-      for (const int threads : {2, 3, 9, core::threadBudget()}) {
+      for (const int threads : {2, 3, 9, keep.saved.threads}) { // the budget from before this scenario set 1
         INFO("threads " << threads);
         const auto c = coefficientsAt(threads);
         REQUIRE(c.size() == serial.size());
