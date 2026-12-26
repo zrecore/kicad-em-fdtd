@@ -5,6 +5,14 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (faster setup, less memory for the field-size estimate, 2026-12-26)
+- Every run printed its saved-field size by building the whole far-field box plan and a set of every forced copper
+  edge, only to count them. It now counts them: on an 81 M-cell coupon a dry run takes 3.8 s instead of 5.3 s and
+  peaks at 1.04 GB instead of 1.70 GB; on the TI board at 63 cells per wavelength 1.96 s instead of 2.21 s and 127 MB
+  instead of 316 MB. Where the lists are needed (the window, `--keep-fields`, the far field) they are built without
+  search trees and allocated once (a TI run that keeps its fields peaks 75 MB lower). Results are identical: S11,
+  mesh.json and every field file byte for byte (`scripts/bit_identical.sh`, CPU and GPU), and the dry run's JSON.
+
 ### Added (TinyGPU back end: the solver on an NVIDIA eGPU attached to a Mac, phases 1-3, 2026-12-26)
 - An optional back end for macOS (`src/fdtd_tg/`): our step kernels in CUDA, compiled once at setup, launched through
   tinygrad 0.14.0's runtime and the TinyGPU driver extension in a helper process. `emfdtd --list-devices` lists the eGPU
