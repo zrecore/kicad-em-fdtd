@@ -569,6 +569,9 @@ def start(wait_s=10.0, wait_for_coordinator=False, notes=None):
                 f"one log line per try. If it never connects: {coord['fix']}"
             )
         failed = []
+    if wait_for_coordinator:
+        # name first what waiting cannot fix: that is why this start refuses (a stable sort keeps the order)
+        failed.sort(key=lambda c: c["id"] in WAITABLE_CHECKS)
     if failed:
         first = failed[0]
         more = f" (and {len(failed) - 1} more: run `agent doctor`)" if len(failed) > 1 else ""
