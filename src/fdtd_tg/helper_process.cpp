@@ -71,17 +71,28 @@ std::vector<char*> cArray(std::vector<std::string>& v) {
 
 // Starts `argv` with the protocol pipes at fds 3 (requests) and 4 (replies) when given, stdin from /dev/null,
 // stdout (where tinygrad and Docker print) onto our stderr or onto `stdoutFd`, and no other descriptor
-// (POSIX_SPAWN_CLOEXEC_DEFAULT). Returns the pid; throws HelperError.
+// (POSIX_SPAWN_CLOEXEC_DEFAULT) but `lockFd` (kept at its number when >= 0), in a process group of its own.
+// Returns the pid; throws HelperError.
+// The own group: a signal to emfdtd's group (Ctrl-C, a supervisor's SIGTERM for a checkpoint) must reach
+// emfdtd alone, which then saves through the helper and ends it; in emfdtd's group a group SIGTERM ended the
+// helper first and the run failed without its checkpoint (2026-12-26, out/phase4/pgroup_test.py). A helper
+// whose emfdtd dies outright still ends: its request pipe reaches end of file.
+// The lock: the helper shares emfdtd's open TinyGPU lock file, and a flock belongs to the open file, so the
+// lock stays held until both have closed it. Without that, a SIGKILLed emfdtd freed the lock while its
+// orphaned helper still had the card (out/phase4/kill9_test.py), and the next run could collide with it.
 int spawnHelper(std::vector<std::string> argv, std::vector<std::string> env, int requestFd, int replyFd,
-                int stdoutFd) {
+                int stdoutFd, int lockFd = -1) {
   posix_spawn_file_actions_t fa;
   posix_spawnattr_t attr;
   posix_spawn_file_actions_init(&fa);
   posix_spawnattr_init(&attr);
-  posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP);
+  posix_spawnattr_setpgroup(&attr, 0); // 0: a new group led by the helper
   posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
   posix_spawn_file_actions_adddup2(&fa, stdoutFd >= 0 ? stdoutFd : 2, 1);
   posix_spawn_file_actions_addinherit_np(&fa, 2);
+  if (lockFd >= 0)
+    posix_spawn_file_actions_addinherit_np(&fa, lockFd);
   if (requestFd >= 0) {
     posix_spawn_file_actions_adddup2(&fa, requestFd, 3);
     posix_spawn_file_actions_adddup2(&fa, replyFd, 4);
@@ -231,6 +242,13 @@ HelperProcess::HelperProcess(const HelperConfig& config, void (*onWait)(const st
       releaseLock();
       throw HelperError("cannot open the TinyGPU lock " + lockPath + ": " + std::strerror(errno));
     }
+    if (lockFd_ < 10) { // above the helper's protocol fds 3 and 4, which spawnHelper's dup2 would replace
+      const int high = fcntl(lockFd_, F_DUPFD_CLOEXEC, 10);
+      if (high >= 0) {
+        close(lockFd_);
+        lockFd_ = high;
+      }
+    }
     if (flock(lockFd_, LOCK_EX | LOCK_NB) != 0) {
       char holder[256] = {};
       const ssize_t n = pread(lockFd_, holder, sizeof holder - 1, 0);
@@ -256,7 +274,7 @@ HelperProcess::HelperProcess(const HelperConfig& config, void (*onWait)(const st
       config.python, "-m", "tinygpu_helper", "--serve",      "--fd-in", "3",
       "--fd-out",    "4",  "--backend",      config.backend, "--cache", config.cache.string()};
   try {
-    pid_ = spawnHelper(argv, helperEnvironment(config), req[0], rep[1], -1);
+    pid_ = spawnHelper(argv, helperEnvironment(config), req[0], rep[1], -1, lockFd_);
   } catch (...) {
     for (int fd : {req[0], req[1], rep[0], rep[1]})
       close(fd);

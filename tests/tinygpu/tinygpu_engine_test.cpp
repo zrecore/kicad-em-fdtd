@@ -19,42 +19,24 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "app/port_record.hpp"
 #include "core/bytes.hpp"
 #include "fdtd_tg/tinygpu_engine.hpp"
 #include "sim/simulation.hpp"
+#include "tinygpu_test_support.hpp"
 
 #include "../checkpoint_model.hpp"
 #include "../line_into_boundary.hpp"
 
 namespace {
 
-// The helper configuration for the device under test (see the file comment). SKIPs the scenario when no
-// Python is available for it.
-fdtd_tg::HelperConfig testConfig() {
-  fdtd_tg::HelperConfig c;
-  const char* backend = std::getenv("EMFDTD_TINYGPU_BACKEND");
-  c.backend = backend && *backend ? backend : "reference";
-  const char* py =
-      std::getenv(c.backend == "tinygpu" ? "EMFDTD_TINYGPU_PYTHON" : "EMFDTD_TINYGPU_TEST_PYTHON");
-  if (c.backend == "tinygpu" && !(py && *py)) // CMake's Python has no tinygrad: the card needs the setup's
-    SKIP("no eGPU configured: set EMFDTD_TINYGPU_PYTHON and EMFDTD_TINYGPU_CACHE (docs/tinygpu.md)");
-  c.python = py && *py ? py : FDTD_TINYGPU_TEST_PYTHON;
-  if (c.python.empty())
-    SKIP("no Python for the TinyGPU helper (set EMFDTD_TINYGPU_TEST_PYTHON)");
-  c.package = FDTD_TINYGPU_PACKAGE;
-  const char* cache = std::getenv("EMFDTD_TINYGPU_CACHE");
-  c.cache =
-      cache && *cache ? std::filesystem::path(cache) : std::filesystem::path(FDTD_TEST_TMP) / "tinygpu-cache";
-  return c;
-}
-
-// A pulse in Ez at node (i, j, k) of a solver (the GPU scenarios' seed).
-void seedPulse(fdtd::Solver<float>& s, std::size_t i, std::size_t j, std::size_t k) {
-  s.mutableField(fdtd::Kind::E, fdtd::Z)[s.grid().nodeIndex(i, j, k)] = 1.0f;
-}
+using tg_test::gradedEdges;
+using tg_test::pulse;
+using tg_test::seedPulse;
+using tg_test::testConfig;
 
 // Largest |engine - cpu| over the six fields, relative to the largest CPU value.
 double relativeDifference(const fdtd::Solver<float>& cpu, const sim::Engine& eng) {
@@ -70,24 +52,6 @@ double relativeDifference(const fdtd::Solver<float>& cpu, const sim::Engine& eng
       }
     }
   return maxVal > 0 ? maxDiff / maxVal : maxDiff;
-}
-
-// Graded edges: `cells` cells starting at 1 mm, each `ratio` times the last.
-std::array<std::vector<double>, 3> gradedEdges(int cells, double ratio) {
-  std::array<std::vector<double>, 3> edges;
-  for (auto& e : edges) {
-    double x = 0;
-    e.push_back(x);
-    for (int i = 0; i < cells; ++i)
-      e.push_back(x += 1e-3 * std::pow(ratio, i));
-  }
-  return edges;
-}
-
-// A 50 ohm port's pulse (the GPU scenarios' waveform).
-double pulse(double t) {
-  const double tau = 2e-11, u = (t - 4 * tau) / tau;
-  return -u * std::exp(-u * u);
 }
 
 } // namespace
@@ -286,6 +250,21 @@ SCENARIO("A second eGPU engine in the same process is refused at once instead of
         first.advance(3);
         REQUIRE(first.time() > 0);
       }
+    }
+  }
+}
+
+SCENARIO("The helper runs in a process group of its own, so a signal to emfdtd's group reaches emfdtd only",
+         "[tinygpu]") {
+  GIVEN("a TinyGPU engine") {
+    const auto cfg = testConfig();
+    fdtd::Solver<float> s(fdtd::Grid(gradedEdges(10, 1.0)), 0.95);
+    fdtd_tg::TinyGpuEngine eng(cfg, s);
+    THEN("the helper leads its own process group, which is not this process's") {
+      const int pid = eng.helperPid();
+      REQUIRE(pid > 0);
+      REQUIRE(getpgid(pid) == pid);
+      REQUIRE(getpgid(pid) != getpgrp());
     }
   }
 }

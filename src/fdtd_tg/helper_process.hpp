@@ -70,6 +70,8 @@ public:
   std::vector<std::uint8_t> call(std::uint32_t opcode, std::span<const std::span<const std::uint8_t>> parts);
   // call() for a request without payload, or with one part.
   std::vector<std::uint8_t> call(std::uint32_t opcode, std::span<const std::uint8_t> part = {});
+  // The helper's process id (-1 once it has ended), for tests.
+  int pid() const { return pid_; }
 
 private:
   // Ends the helper after a failure and closes the pipes: closes its request pipe and waits 30 s for it to

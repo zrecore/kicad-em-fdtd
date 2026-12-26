@@ -14,7 +14,7 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | Hand-written FDTD kernels through tinygrad's runtime | built as a prototype: 3365 to 3417 Mcells/s, bit-identical to a NumPy reference (`out/tinygpu-20261225/PROTOTYPE.md`, private) |
 | The helper (`src/fdtd_tg/py/tinygpu_helper`) and the kernels (`src/fdtd_tg/kernels/fdtd_step.cu`, compiled with `--fmad=false`) | built: bit-identical to their C++ build on the eGPU over 3 x 64 steps with CPML, ports and phasor samples |
 | The back end in `emfdtd` on the command line: `--list-devices`, `--device <uuid>`, S11, kept fields, far field, checkpoints | built (macOS only): the patch test board gives the Vulkan back end's S11 within 4e-9, and a paused and resumed run the same S11 file |
-| Hardware differential tests against the CPU and Vulkan | planned (phase 4) |
+| Hardware differential tests against the CPU and Vulkan | built (phase 4): pass on small boards; the benchmark case misses the 1e-6 S11 gate at its dip (see Tests) |
 | The window's device picker | planned: `--ui` with a TinyGPU card is refused for now |
 | A setup script (`scripts/tinygpu/setup.sh`) | planned |
 | The eGPU as a farm device | planned: the farm does not see TinyGPU rows yet (its parser skips lines without a Vulkan version) |
@@ -84,6 +84,20 @@ A setup script (`scripts/tinygpu/setup.sh`) that does steps 2, 3 and 5 and pre-s
 - One run at a time uses the card. A second `emfdtd` waits for the first (a machine-wide lock in the per-user
   temporary folder) and prints who holds it.
 - The window (`--ui`) does not offer the card yet.
+
+## Tests
+
+- `ctest -L tg_ref` (in `check.sh` and CI on macOS): the engine's scenarios on the reference device, the kernels'
+  C++ build through the helper; no GPU. `cd src/fdtd_tg/py && python3 -m pytest` (CI): the helper's own.
+- `ctest -L tg_card` with `EMFDTD_TINYGPU_PYTHON` and `EMFDTD_TINYGPU_CACHE` set: the same scenarios on the card
+  (skipped without them). With `EMFDTD_TINYGPU_TESTS=1` the helper's pytest adds its two card scenarios.
+- `ctest -L tg_cross` (in `check.sh --gpu`, under the GPU lock): the TinyGPU engine against the Vulkan engine on
+  this Mac's GPU, on the reference device or, with `EMFDTD_TINYGPU_BACKEND=tinygpu`, the card. Fields and phasors
+  within 1e-5 of the peak over the run, S11 within 1e-6 relative.
+- Measured 2026-12-26 on the benchmark case (34.35 M cells, 418 272 steps): 3075 Mcells/s end to end on the
+  RTX 4060 Ti, comparable to Vulkan on the same card under Windows (2887; one run each), same steps and best match as the RTX's Vulkan run,
+  S11 within 4.3e-7 everywhere but 1.6e-6 relative at the dip (|S11| 0.083), over the 1e-6 gate. The cause is not
+  established; docs/trust.md.
 
 ## Things that bite
 
