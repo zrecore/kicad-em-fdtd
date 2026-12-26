@@ -14,7 +14,7 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | Hand-written FDTD kernels through tinygrad's runtime | built as a prototype: 3365 to 3417 Mcells/s, bit-identical to a NumPy reference (`out/tinygpu-20261225/PROTOTYPE.md`, private) |
 | The helper (`src/fdtd_tg/py/tinygpu_helper`) and the kernels (`src/fdtd_tg/kernels/fdtd_step.cu`, compiled with `--fmad=false`) | built: bit-identical to their C++ build on the eGPU over 3 x 64 steps with CPML, ports and phasor samples |
 | The back end in `emfdtd` on the command line: `--list-devices`, `--device <uuid>`, S11, kept fields, far field, checkpoints | built (macOS only): the patch test board gives the Vulkan back end's S11 within 4e-9, and a paused and resumed run the same S11 file |
-| Hardware differential tests against the CPU and Vulkan | built (phase 4): pass on small boards; the benchmark case misses the 1e-6 S11 gate at its dip (see Tests) |
+| Hardware differential tests against the CPU and Vulkan | built (phase 4): pass on small boards; the benchmark case meets the absolute S11 gate (1e-6), chosen after it missed the relative one at its dip (see Tests) |
 | The window's device picker | planned: `--ui` with a TinyGPU card is refused for now |
 | A setup script (`scripts/tinygpu/setup.sh`) | planned |
 | The eGPU as a farm device | planned: the farm does not see TinyGPU rows yet (its parser skips lines without a Vulkan version) |
@@ -96,8 +96,7 @@ A setup script (`scripts/tinygpu/setup.sh`) that does steps 2, 3 and 5 and pre-s
   within 1e-5 of the peak over the run, S11 within 1e-6 relative.
 - Measured 2026-12-26 on the benchmark case (34.35 M cells, 418 272 steps): 3075 Mcells/s end to end on the
   RTX 4060 Ti, comparable to Vulkan on the same card under Windows (2887; one run each), same steps and best match as the RTX's Vulkan run,
-  S11 within 4.3e-7 everywhere but 1.6e-6 relative at the dip (|S11| 0.083), over the 1e-6 gate. The cause is not
-  established; docs/trust.md.
+  S11 within 4.3e-7 everywhere but 1.6e-6 relative at the dip (|S11| 0.083), over the 1e-6 relative gate. The user chose (2026-12-26, after this result) to judge the benchmark against an absolute S11 gate of 1e-6 near the dip, where relative error grows as |S11| falls; it meets that (4.3e-7). The relative gate was written first and missed; the cause stays open. docs/trust.md.
 
 ## Things that bite
 
