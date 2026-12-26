@@ -2,9 +2,12 @@
 // of 2026-12-26): the one donation URL the window and the usage text share, and the opener that hands a web
 // address to the system's browser.
 #include <catch2/catch_test_macros.hpp>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
 
 #include "app/open_url.hpp"
 #include "app/support.hpp"

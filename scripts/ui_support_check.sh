@@ -12,9 +12,14 @@ BIN=${1:-build/release/apps/emfdtd/emfdtd}
 OUT=out/ui-support
 mkdir -p "$OUT/project"
 python3 plugin/tools/make_patch_snapshot.py "$OUT/patch.json" >/dev/null
-URL=https://ko-fi.com/zrecore # app::kSupportUrl (src/app/support.hpp)
+# The address from the usage text (emfdtd with no arguments prints it on stderr and exits 2), so the one copy in
+# src/app/support.hpp is the only one and the usage line is checked too.
+URL=$("$BIN" 2>&1 >/dev/null | sed -n 's/^Support this project: //p' || true)
+case "$URL" in https://?*) ;; *) echo "ui_support_check: the usage text names no support address" >&2; exit 1 ;; esac
 NAME="Support this project (Ko-fi)"
 LOG="$OUT/opened.txt"
+EMFDTD_OPEN_URL_LOG="$PWD/$LOG" # every run records a press here instead of opening a browser
+export EMFDTD_OPEN_URL_LOG
 run() { # name size extra-args...
   name=$1; size=$2; shift 2
   "$BIN" "$OUT/patch.json" --project-dir "$OUT/project" --profile wifi --set mesh_preset=coarse --cpu \
@@ -28,7 +33,7 @@ fail() { echo "ui_support_check: $1" >&2; exit 1; }
 
 # No press: the link is there and nothing is opened.
 : >"$LOG"
-EMFDTD_OPEN_URL_LOG="$PWD/$LOG" run idle 720x520
+run idle 720x520
 need idle "button \"$NAME\"" "the link"
 need idle "Opens $URL in your web browser" "the address in the link's help"
 need idle 'text "Donations help cover equipment, development tools and testing."' "the note beside the link"
@@ -38,7 +43,7 @@ need idle 'text "Donations help cover equipment, development tools and testing."
 # screenshot shows the link (it sits below the fold) in both themes.
 for theme in dark light; do
   : >"$LOG"
-  EMFDTD_OPEN_URL_LOG="$PWD/$LOG" run "press_$theme" 720x520 --set "ui_theme=$theme" --ui-a11y-act "click:$NAME"
+  run "press_$theme" 720x520 --set "ui_theme=$theme" --ui-a11y-act "click:$NAME"
   grep -q "a11y-act click \"$NAME\"" "$OUT/press_$theme.log" || fail "the press did not reach the link ($theme)"
   [ "$(cat "$LOG")" = "$URL" ] || fail "the press recorded \"$(cat "$LOG")\", not exactly $URL ($theme)"
   need "press_$theme" "Opened $URL in your browser" "the result of the press ($theme)"
@@ -50,9 +55,9 @@ need press_nolog "Not opened in a screenshot run: $URL" "the refusal to open a b
 
 # Larger text and a larger window: still there, still named.
 : >"$LOG"
-EMFDTD_OPEN_URL_LOG="$PWD/$LOG" run big_text 720x520 --set text_scale=150% --ui-a11y-act "focus:$NAME"
+run big_text 720x520 --set text_scale=150% --ui-a11y-act "focus:$NAME"
 need big_text "button\*\{0,1\} \"$NAME\"" "the link at 150 % text"
 [ ! -s "$LOG" ] || fail "a focus opened the page"
-EMFDTD_OPEN_URL_LOG="$PWD/$LOG" run wide 1024x640 --ui-a11y-act "focus:$NAME"
+run wide 1024x640 --ui-a11y-act "focus:$NAME"
 need wide "button\*\{0,1\} \"$NAME\"" "the link at 1024x640"
 echo "ui_support_check: ok"

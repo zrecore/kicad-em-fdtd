@@ -2567,8 +2567,17 @@ void Ui::drawSupportLink() {
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImColor(alpha(pal.accent, 40)).Value);
   ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImColor(alpha(pal.accent, 70)).Value);
   ImGui::PushStyleColor(ImGuiCol_Text, ImColor(pal.accent).Value);
-  const bool pressed = button("Support this project (Ko-fi)");
+  const char* label = "Support this project (Ko-fi)";
+  const bool pressed = button(label);
   ImGui::PopStyleColor(4);
+  { // underlined, as links are: at rest it is only coloured text, which "differentiate without colour" and a
+    // reader who cannot tell the accent from the text colour would not see as a control (2026-12-26
+    // screenshot)
+    const ImVec2 pad = ImGui::GetStyle().FramePadding, at = ImGui::GetItemRectMin();
+    const float y = at.y + pad.y + ImGui::GetFontSize();
+    ImGui::GetWindowDrawList()->AddLine({at.x + pad.x, y}, {at.x + pad.x + ImGui::CalcTextSize(label).x, y},
+                                        pal.accent, std::max(1.0f, px(1)));
+  }
   if (gTree)
     gTree->mutableBack().help = "Opens " + url + " in your web browser. " + std::string(app::kSupportNote);
   ImGui::SetItemTooltip("%s", url.c_str()); // the pointer's view of the address the help above gives
