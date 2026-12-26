@@ -1826,7 +1826,7 @@ out/tinygpu-watchdog-20261226/):
 
 *Measured 2026-12-26 on the RTX 4060 Ti (out/tinygpu-phase6-20261226/, each run under one hold of the shared
 GPU lock):*
-- End to end (e2e-20261226-124027): with the Apple GPU's lock held by another process, a farm job pinned to the
+- End to end (e2e-20261226-124027, again on the final code as e2e-20261226-132258, all pass): with the Apple GPU's lock held by another process, a farm job pinned to the
   eGPU was done in 7.2 s without touching that lock; then an Apple job and an eGPU job ran at the same time,
   each through its own lock only. All three S11 files are byte-identical to direct runs. The helper started no
   child process and no docker process appeared (Docker Desktop was left running: other agents use it).
@@ -1845,6 +1845,11 @@ GPU lock):*
   time-limit stop, a worker stop as `agent stop` does it, and emfdtd SIGKILLed directly (the watcher: "exited by
   itself 0.14 s later"); each mid-run, each followed at once by an eGPU job whose S11 equals the reference. A
   farm SIGTERM gives exit 143 in 0.2 s and the helper exits on QUIT, never on a signal (sigterm-130330).
+
+- No Vulkan on the eGPU path (DYLD_PRINT_LIBRARIES, novulkan-*): `--list-devices --backend tinygpu` and a
+  `--gpu --device 7467` solve load no KosmicKrisp or MoltenVK library; plain `--list-devices` loads both. From an
+  install prefix (`cmake --install`), `--tinygpu-check` passes with the package in `share/emfdtd/tinygpu` and an
+  eGPU solve gives the gate's reference S11 byte for byte.
 
 *Not covered:* wedge detection on the card (stub scenarios only: nothing wedged after the fix); the setup
 script's compile step on a fresh Mac; a worker process that exits before its grace ends (its SIGKILL never

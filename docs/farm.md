@@ -257,7 +257,7 @@ and with the variable set any failure to build the window fails the test; `EMFDT
 
 A Mac with an NVIDIA eGPU reached through TinyGPU (docs/tinygpu.md) offers it as a farm device of its own beside its Apple
 GPU, with its own measured speed, memory fit, checkpoints and turn. Nothing changes in the protocol or the scheduler: pin a
-job to it like any device (`--pin WORKER:7467`).
+job to it like any device (`submit --device WORKER:7467`).
 
 - **Discovery.** The worker reads `emfdtd --list-devices --json` (docs/cli-json.md), stdout alone, after any lines the lock
   command prints there. Each device carries its `backend` (`vulkan`, `tinygpu`, or `cpu` for the CPU slot) to the

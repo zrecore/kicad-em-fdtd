@@ -14,7 +14,7 @@
 #            ~/Library/Application Support/kicad-em-fdtd/tinygpu.json); --no-config writes none
 # --arch     compile for this architecture without opening the card (no card record: --list-devices then
 #            shows the card as needing setup)                   --package the folder holding tinygpu_helper
-#            (default: this source tree's src/fdtd_tg/py, else <prefix>/share/emfdtd/tinygpu)
+#            (default: this source tree's src/fdtd_tg/py; an installed emfdtd has <prefix>/share/emfdtd/tinygpu)
 # --skip-compile  stop before compiling (no Docker needed); the kernels check then fails until it runs
 # Exit status: 0 ready; 3 a manual step is missing (the message says which); 1 a step failed.
 # The card is opened only by the compile step, under emfdtd's own TinyGPU lock (the helper takes it); on a Mac
@@ -44,10 +44,10 @@ done
 say() { echo "tinygpu setup: $*"; }
 manual() { echo "tinygpu setup: MANUAL STEP: $*" >&2; exit 3; }
 
-# where the helper package is: a source tree, else an installed emfdtd
+# where the helper package is: this source tree's, or --package (an installed emfdtd's share/emfdtd/tinygpu; the
+# script itself is not installed)
 if [ -z "$PACKAGE" ]; then
   if [ -d "$HERE/../../src/fdtd_tg/py/tinygpu_helper" ]; then PACKAGE=$(cd "$HERE/../../src/fdtd_tg/py" && pwd)
-  elif [ -d "$HERE/../../share/emfdtd/tinygpu/tinygpu_helper" ]; then PACKAGE=$(cd "$HERE/../../share/emfdtd/tinygpu" && pwd)
   else echo "setup.sh: no tinygpu_helper package found; give --package DIR" >&2; exit 1; fi
 fi
 [ "$(uname -s)" = Darwin ] || { echo "setup.sh: TinyGPU is macOS only" >&2; exit 1; }
