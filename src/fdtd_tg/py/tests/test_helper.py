@@ -217,11 +217,14 @@ def _t_exited(ctx):
     assert ctx["a"].proc.wait(timeout=10) != 0
 
 
-@then("the helper has no child process (tinygrad's Docker compile server is never started)")
+@then("the helper's only child is its watcher (tinygrad's Docker compile server is never started)")
 def _t_no_children(ctx):
-    """pgrep -P lists no child of the helper (exit status 1: none)."""
+    """pgrep -P lists one child of the helper: the watcher HELLO names (a fork of the helper, watchdog.py)."""
+    import json
+
+    watcher = json.loads(ctx["a"].ok(P.HELLO).decode())["watcher"]
     r = subprocess.run(["pgrep", "-P", str(ctx["a"].proc.pid)], capture_output=True, text=True)
-    assert r.returncode == 1, f"children: {r.stdout.split()}"
+    assert [int(p) for p in r.stdout.split()] == [watcher], f"children: {r.stdout.split()}"
 
 
 @then("they equal the fields that were sent, bit for bit")

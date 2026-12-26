@@ -1,6 +1,7 @@
 // The TinyGPU helper process (docs/tinygpu.md): found from its configuration, started once per run with
 // posix_spawn (never fork(): CLAUDE.md), driven over a dedicated fd pair, and stopped with the run.
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -23,6 +24,12 @@ struct HelperConfig {
   std::filesystem::path cache;        // the kernel cache setup filled (cubins, devices.json)
   std::string backend = "tinygpu";    // "tinygpu", or "reference" (the kernels' C++ build: no GPU, for tests)
   double requestTimeoutSeconds = 600; // longest wait for one reply before the helper counts as hung
+  // The helper's own deadlines (docs/PLAN.md, "Helper watchdog"): it stops itself, printing where it hung,
+  // when it has not answered in time, so a hang is named long before requestTimeoutSeconds. Loose on purpose:
+  // a false stop loses an unattended run. Each is kept below requestTimeoutSeconds (TinyGpuEngine).
+  double startDeadlineSeconds = 300;    // opening the card (GSP boot) and the long requests (INIT, readbacks)
+  double stepDeadlineFloorSeconds = 60; // a step chunk at least: above tinygrad's ~30 s dead-card error
+  double stepDeadlineFactor = 20;       // a step chunk: this many times its slowest measured time per step
 };
 
 // The configuration: the Python from $EMFDTD_TINYGPU_PYTHON, else from tinygpu.json in the user configuration
@@ -43,6 +50,10 @@ struct Card {
   std::string arch; // "sm_89"; empty before setup compiled the kernels
   double vramBytes = 0; // 0 before setup
 };
+// The machine-wide TinyGPU lock file emfdtd takes for the eGPU (in this user's temporary folder; the helper
+// shares the open file, so it reads held while either has the card).
+std::string tinygpuLockPath();
+
 // The uuid prefix every TinyGPU card has: a `--device` selector starting with it names a TinyGPU card.
 inline constexpr const char* kCardUuidPrefix = "7467";
 // The cards the probe lists (no card is opened). Empty when the probe fails or finds none.
@@ -51,7 +62,10 @@ std::vector<Card> listCards(const HelperConfig& config);
 // digits).
 bool isCardSelector(const std::string& selector);
 
-// One running helper: its pid, its request and reply pipes, and for the eGPU the machine-wide lock it holds.
+// One running helper: its pid, its request and reply pipes, its lifeline, and for the eGPU the machine-wide
+// lock it holds. The lifeline is a pipe whose write end only this object holds (close-on-exec): the kernel
+// closes it when emfdtd dies in any way, and the helper's watcher process then kills the helper, so a helper
+// stuck inside tinygrad never outlives emfdtd with the card and the lock (docs/PLAN.md, "Helper watchdog").
 class HelperProcess {
 public:
   // Starts the helper serving `config.backend`. For the eGPU it first takes the machine-wide TinyGPU lock,
@@ -64,19 +78,26 @@ public:
   HelperProcess(const HelperProcess&) = delete;
   HelperProcess& operator=(const HelperProcess&) = delete;
 
-  // Sends one request (opcode and payload parts) and returns the reply's payload; sending and the reply are
-  // each bounded by the request timeout. Throws HelperError with the helper's message for a refused request,
-  // and kills the helper (it cannot be trusted after) on a device error, a timeout or a broken pipe.
-  std::vector<std::uint8_t> call(std::uint32_t opcode, std::span<const std::span<const std::uint8_t>> parts);
+  // Sends one request (opcode and payload parts) with the helper's deadline for it (seconds, 0: none) and
+  // returns the reply's payload; sending and the reply are each bounded by the request timeout. Throws
+  // HelperError with the helper's message for a refused request, and kills the helper (it cannot be trusted
+  // after) on a device error, a timeout, a missed deadline (named in the message) or a broken pipe.
+  std::vector<std::uint8_t> call(std::uint32_t opcode, std::span<const std::span<const std::uint8_t>> parts,
+                                 double deadlineSeconds = 0);
   // call() for a request without payload, or with one part.
-  std::vector<std::uint8_t> call(std::uint32_t opcode, std::span<const std::uint8_t> part = {});
+  std::vector<std::uint8_t> call(std::uint32_t opcode, std::span<const std::uint8_t> part = {},
+                                 double deadlineSeconds = 0);
   // The helper's process id (-1 once it has ended), for tests.
   int pid() const { return pid_; }
 
 private:
   // Ends the helper after a failure and closes the pipes: closes its request pipe and waits 30 s for it to
-  // exit on its own, then SIGTERM, then SIGKILL (10 s each).
+  // exit on its own, then SIGTERM, then SIGKILL (10 s each); the lifeline is closed last, once the helper has
+  // been reaped (closing it earlier would make the watcher SIGKILL a helper in the middle of tinygrad's exit,
+  // which left the card unbootable once: docs/tinygpu.md).
   void abandon();
+  // Closes the lifeline's write end (only once the helper has exited).
+  void closeLifeline();
   // Waits up to `seconds` for the helper to exit (end of file on its reply pipe, then the process) and reaps
   // it; false on a timeout (the helper still runs).
   bool awaitExit(double seconds);
@@ -93,6 +114,11 @@ private:
   void readExact(std::uint8_t* data, std::size_t size);
   int pid_ = -1;
   int toHelper_ = -1, fromHelper_ = -1;
+  int lifeline_ = -1; // the lifeline's write end (close-on-exec), held until the helper has exited
+  // The request in flight, for naming a missed deadline: its opcode, when it was sent, its deadline (s).
+  std::uint32_t requestOp_ = 0;
+  std::chrono::steady_clock::time_point requestStart_{};
+  double requestDeadline_ = 0;
   int lockFd_ = -1;
   bool ownsEgpuFlag_ = false; // this object set the one-eGPU-helper-per-process flag
   double timeoutSeconds_;

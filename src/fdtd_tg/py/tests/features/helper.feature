@@ -55,7 +55,7 @@ Feature: The TinyGPU helper runs the FDTD step for emfdtd over its protocol pipe
     And the helper has exited within 10 seconds
 
   @tinygpu
-  Scenario: A helper on the eGPU starts no compiler and no other process
+  Scenario: A helper on the eGPU starts no compiler and no process but its watcher
     Given a helper on the eGPU with the synthetic run
     When it runs one submission of 64 steps
-    Then the helper has no child process (tinygrad's Docker compile server is never started)
+    Then the helper's only child is its watcher (tinygrad's Docker compile server is never started)
