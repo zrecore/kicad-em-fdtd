@@ -56,7 +56,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   checkpoint format is now version 2 (it carries the pole state); a checkpoint of version 1 is refused with both
   version numbers.
 
-### Added (TinyGPU back end: the solver on an NVIDIA eGPU attached to a Mac, phases 1-3, 2026-12-26)
+### Added (TinyGPU back end: the solver on an NVIDIA eGPU attached to a Mac, phases 1-4, 2026-12-26)
 - An optional back end for macOS (`src/fdtd_tg/`): our step kernels in CUDA, compiled once at setup, launched through
   tinygrad 0.14.0's runtime and the TinyGPU driver extension in a helper process. `emfdtd --list-devices` lists the eGPU
   when the helper is configured, without opening it; `--device` picks it. Setup and traps: `docs/tinygpu.md`.
@@ -64,6 +64,12 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   resumed run byte-identical, the engine scenarios pass. Not yet compared: the field files (slice, volume, NTFF) against
   Vulkan. The shared GPU model (`fdtd_gpu::DeviceModel`) leaves the Vulkan path bit-identical. The farm does not use
   TinyGPU devices yet (planned).
+- Phase 4: the TinyGPU engine against the Vulkan engine on the Mac's own GPU (`ctest -L tg_cross`, in
+  `check.sh --gpu`): fields within 5.3e-8 of the run's peak, port voltage 9.3e-8, phasors 3.0e-7, S11 at 22 % of its
+  allowance, on both Apple drivers. On the 34 M-cell benchmark the card's S11 is within 4.3e-7 of the RTX's own Vulkan
+  run (the absolute gate chosen for it; 1.6e-6 relative at the dip). A SIGTERM to `emfdtd`'s process group now pauses
+  the run with a checkpoint (the helper has its own group) instead of killing the helper, and the GPU lock stays held
+  until an orphaned helper has released the card.
 
 ### Fixed (a fitted part or port over copper that reaches into its gap, 2026-12-26)
 - A fitted part's cells run from pad box to pad box, so where copper of one conductor reaches into the gap (a
