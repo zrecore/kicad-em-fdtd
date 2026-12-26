@@ -118,16 +118,37 @@ double planOhms(const board::PortPlan& p) {
   return 1.0 / g;
 }
 
+// The polygon of box {x0, y0, x1, y1} (metres) as JSON.
+std::string rectJson(const std::array<double, 4>& b) {
+  char buf[200];
+  std::snprintf(buf, sizeof buf, "[[%.17g,%.17g],[%.17g,%.17g],[%.17g,%.17g],[%.17g,%.17g]]", b[0], b[1],
+                b[2], b[1], b[2], b[3], b[0], b[3]);
+  return buf;
+}
+
+// One F.Cu copper item of net `net` owned by `owner` ("" for none) covering box `b`, as JSON.
+std::string copperJson(const std::string& net, const std::string& owner, const std::array<double, 4>& b) {
+  return R"({"layer":"F.Cu","owner":")" + owner + R"(","net":")" + net + R"(","polygon":)" + rectJson(b) +
+         "}";
+}
+
+// The big-pad box with the fitted part R1 (value `value`) on its pads (owned by R1): pad 1's corners cut when
+// `cut`, pad 2's copper box `pad2`, and the extra copper items `extra` (JSON, each with a leading comma, or
+// ""). `port` is the driven port as JSON (kGapPort by default).
+board::Snapshot bigPadsWith(bool cut, const std::array<double, 4>& pad2, const std::string& extra,
+                            const std::string& value = "100", const std::string& port = kGapPort) {
+  return boxSnapshot("bigpads",
+                     kBigPadNets + R"(,{"layer":"F.Cu","owner":"R1","net":"A","polygon":)" + bigPad1(cut) +
+                         "}," + copperJson("B", "R1", pad2) + extra,
+                     R"({"ref":"R1","value":")" + value + R"(","layer":"F.Cu","x":0.004,"y":0.007,
+          "pads":[{"number":"1","net":"A","x":0.0025,"y":0.007},{"number":"2","net":"B","x":0.0055,"y":0.007}]})",
+                     port);
+}
+
 // The bigger-pad box of the regression below, coarser so a solve is cheap: the big pads (owned by R1), pad
 // 1's corners cut when `cut`; its track covers only its lower-left part.
 board::Snapshot bigPads(bool cut) {
-  return boxSnapshot(
-      "bigpads",
-      kBigPadNets + R"(,{"layer":"F.Cu","owner":"R1","net":"A","polygon":)" + bigPad1(cut) +
-          R"(},{"layer":"F.Cu","owner":"R1","net":"B","polygon":[[0.0051,0.0062],[0.0059,0.0062],[0.0059,0.0078],[0.0051,0.0078]]})",
-      R"({"ref":"R1","value":"100","layer":"F.Cu","x":0.004,"y":0.007,
-          "pads":[{"number":"1","net":"A","x":0.0025,"y":0.007},{"number":"2","net":"B","x":0.0055,"y":0.007}]})",
-      kGapPort);
+  return bigPadsWith(cut, kBigPad2, "");
 }
 
 // The port the plugin's two-pad flow makes between pad boxes `a` and `b` ({x0, y0, x1, y1}, metres), as JSON:
@@ -149,14 +170,15 @@ std::string portBetween(const std::array<double, 4>& a, const std::array<double,
 }
 
 // The small-pad box with no part: the pads are plain copper (no owner), pad 1's polygon `pad1` (JSON, within
-// kSmallPad1's box), and the driven 50 ohm port P1 spans them as the plugin's two-pad flow makes it
-// (portBetween).
-board::Snapshot portOnPadsWith(const std::string& pad1) {
-  return boxSnapshot(
-      "portstrips",
-      kSmallPadNets + R"(,{"layer":"F.Cu","owner":"","net":"A","polygon":)" + pad1 +
-          R"(},{"layer":"F.Cu","owner":"","net":"B","polygon":[[0.0051,0.0066],[0.0055,0.0066],[0.0055,0.0074],[0.0051,0.0074]]})",
-      "", portBetween(kSmallPad1, kSmallPad2));
+// kSmallPad1's box), pad 2's box `pad2`, the extra copper items `extra` (JSON, each with a leading comma, or
+// ""), and the driven port `port` (JSON; by default the 50 ohm P1 across the two pads as the plugin's two-pad
+// flow makes it, portBetween).
+board::Snapshot portOnPadsWith(const std::string& pad1, const std::array<double, 4>& pad2 = kSmallPad2,
+                               const std::string& extra = "", const std::string& port = "") {
+  return boxSnapshot("portstrips",
+                     kSmallPadNets + R"(,{"layer":"F.Cu","owner":"","net":"A","polygon":)" + pad1 + "}," +
+                         copperJson("B", "", pad2) + extra,
+                     "", port.empty() ? portBetween(kSmallPad1, pad2) : port);
 }
 
 // portOnPadsWith with small pad 1, its corners cut when `cut`.
@@ -188,6 +210,74 @@ std::vector<double> stripShares(const board::PortPlan& p) {
     sum.at(e.strip) += e.share;
   return sum;
 }
+
+// How many edges of plan `p` have their two nodes in one conductor of model `m`: a union-find over every PEC
+// edge of the whole grid (all planes), independent of the voxelizer's own windowed check. For boxes whose
+// pads are not joined anywhere, so a far loop cannot count.
+std::size_t shortedEdges(const board::Model& m, const board::PortPlan& p) {
+  const auto& g = m.grid;
+  const std::size_t nx = g.nodes(fdtd::X), ny = g.nodes(fdtd::Y), n = nx * ny * g.nodes(fdtd::Z);
+  std::vector<std::size_t> parent(n);
+  for (std::size_t i = 0; i < n; ++i)
+    parent[i] = i;
+  auto find = [&](std::size_t a) {
+    while (parent[a] != a)
+      a = parent[a] = parent[parent[a]];
+    return a;
+  };
+  auto stride = [&](fdtd::Axis a) { return a == fdtd::X ? std::size_t{1} : a == fdtd::Y ? nx : nx * ny; };
+  for (const auto& e : m.pecEdges)
+    parent[find(e.node)] = find(e.node + stride(e.axis));
+  std::size_t count = 0;
+  for (const auto& e : p.edges) {
+    const std::size_t a = g.nodeIndex(e.edge.i, e.edge.j, e.edge.k);
+    count += find(a) == find(a + stride(e.edge.component)) ? 1 : 0;
+  }
+  return count;
+}
+
+// The length (metres) of each strip of plan `p` in model `m`: its edges' cell sizes summed.
+std::vector<double> stripLengths(const board::Model& m, const board::PortPlan& p) {
+  std::vector<double> len(p.parallel, 0.0);
+  for (const auto& e : p.edges) {
+    const auto ax = e.edge.component;
+    len.at(e.strip) += m.grid.cellSize(ax, ax == fdtd::X ? e.edge.i : ax == fdtd::Y ? e.edge.j : e.edge.k);
+  }
+  return len;
+}
+
+// Whether two models hold the same conductors and the same plan for `ref`: equal PEC edge lists, and the
+// plans' edges in the same order at the same places with the same strip, sign, share and R, L, C (relative
+// 1e-12). Returns the first difference in words, or "" when they are the same.
+std::string planDiff(const board::Model& a, const board::Model& b, const std::string& ref) {
+  if (a.pecEdges.size() != b.pecEdges.size())
+    return "PEC edges " + std::to_string(a.pecEdges.size()) + " vs " + std::to_string(b.pecEdges.size());
+  for (std::size_t i = 0; i < a.pecEdges.size(); ++i)
+    if (a.pecEdges[i].axis != b.pecEdges[i].axis || a.pecEdges[i].node != b.pecEdges[i].node)
+      return "PEC edge " + std::to_string(i) + " differs";
+  const auto &p = planOf(a, ref), &q = planOf(b, ref);
+  if (p.parallel != q.parallel || p.edges.size() != q.edges.size())
+    return "plan " + std::to_string(p.parallel) + " strips / " + std::to_string(p.edges.size()) +
+           " edges vs " + std::to_string(q.parallel) + " / " + std::to_string(q.edges.size());
+  auto close = [](double x, double y) { return x == y || std::abs(x - y) <= 1e-12 * std::abs(y); };
+  for (std::size_t i = 0; i < p.edges.size(); ++i) {
+    const auto &e = p.edges[i], &f = q.edges[i];
+    if (e.edge.i != f.edge.i || e.edge.j != f.edge.j || e.edge.k != f.edge.k ||
+        e.edge.component != f.edge.component || e.strip != f.strip || e.sign != f.sign)
+      return "edge " + std::to_string(i) + " at another place";
+    if (!close(e.share, f.share) || !close(e.edge.resistance, f.edge.resistance) ||
+        !close(e.edge.inductance, f.edge.inductance) || !close(e.edge.capacitance, f.edge.capacitance))
+      return "edge " + std::to_string(i) + " holds another value";
+  }
+  return {};
+}
+
+// Net B copper reaching into the big-pad part's gap from pad 2's side: x 3.6-5.1 mm, wider than the pads
+// (y 5.8-8.2 mm), so 1.5 of the 2.2 mm gap lies over copper that holds pad 2.
+const std::array<double, 4> kPourIntoGap{0.0036, 0.0058, 0.0051, 0.0082};
+// Pad 2's box for the control of the pour: pad 2 drawn out to where the pour starts (x 3.6-5.9 mm), so the
+// copper is the same and the part's gap is only the open 0.7 mm.
+const std::array<double, 4> kBigPad2ToPour{0.0036, 0.0062, 0.0059, 0.0078};
 
 } // namespace
 
@@ -411,6 +501,242 @@ SCENARIO("A port on cut-corner pads reads what the same port on square pads read
           CHECK(std::abs(a[k] - b[k]) < 0.02);
         }
       }
+    }
+  }
+}
+
+// A part whose pad sits in copper of its own conductor that reaches into the gap between its pads (a shunt
+// part's ground pad in a pour, 2026-12-25): expandGap lays the series cells from pad box to pad box, so those
+// over that copper had both ends in one conductor and carried no voltage, and the part read its value times
+// the fraction of the gap not over copper (docs/trust.md). The voxelizer now leaves those cells out (copper
+// again), spreads the part over the open length of each strip, and says so.
+SCENARIO("A fitted part over copper that reaches into its gap holds its value over the open length") {
+  const board::GridPlan plan{
+      .lateralCell = 0.1e-3, .maxDielectricCell = 0.4e-3, .airMargin = 2e-3, .airCell = 1e-3};
+  const std::string pour = "," + copperJson("B", "", kPourIntoGap);
+  GIVEN(
+      "a 100 ohm part whose pad 2 sits in net B copper that covers 1.5 of its 2.2 mm gap, on 0.1 mm cells") {
+    const auto m = board::voxelize(bigPadsWith(false, kBigPad2, pour), board::Selection{}, plan, 1e9);
+    const auto& p = planOf(m, "R1");
+    THEN("no edge of the plan has its two nodes in one conductor") {
+      REQUIRE(shortedEdges(m, p) == 0);
+    }
+    THEN("each strip keeps only the open 0.7 mm, holds R n over it, and the plan presents 100 ohm, to 1e-9") {
+      const auto len = stripLengths(m, p);
+      const double n = static_cast<double>(p.parallel);
+      for (const double l : len) {
+        INFO("strip length " << l * 1e3 << " mm");
+        REQUIRE(std::abs(l - 0.7e-3) < 1e-9);
+      }
+      for (const auto& e : p.edges) {
+        const double dl = m.grid.cellSize(fdtd::X, e.edge.i);
+        REQUIRE(std::abs(e.edge.resistance - 100.0 * n * dl / len[e.strip]) < 1e-9);
+      }
+      REQUIRE(std::abs(planOhms(p) - 100.0) < 1e-9);
+      for (double s : stripShares(p))
+        REQUIRE(std::abs(s - 1.0) < 1e-12);
+    }
+    THEN("its conductors and plan are those of the same copper with pad 2 drawn out to where the pour "
+         "starts") {
+      const auto c = board::voxelize(bigPadsWith(false, kBigPad2ToPour, pour), board::Selection{}, plan, 1e9);
+      REQUIRE(shortedEdges(c, planOf(c, "R1")) == 0);
+      const std::string diff = planDiff(m, c, "R1");
+      INFO(diff);
+      REQUIRE(diff.empty());
+    }
+    THEN(
+        "a note (not a warning) says how much of the gap lay over copper, and the part's note gives the open "
+        "cells") {
+      const std::string note = noteFor(m, "CHECK part strips: R1: ");
+      INFO(note);
+      REQUIRE(note.rfind("CHECK part strips: R1: ", 0) == 0);
+      REQUIRE(note.find("1.5 of the gap's 2.2 mm") != std::string::npos);
+      REQUIRE(note.find("the open 0.7 mm") != std::string::npos);
+      INFO(noteFor(m, "component R1: "));
+      REQUIRE(noteFor(m, "component R1: ").find(", 7 cell(s) across the gap") != std::string::npos);
+    }
+  }
+  GIVEN("the same part and copper with R, L and C set by the user: 100 ohm || 10 nH || 1 pF") {
+    board::Selection sel;
+    sel.parts["R1"] = {board::PartTreatment::State::Values, false, 100.0, 10e-9, 1e-12};
+    const auto m = board::voxelize(bigPadsWith(false, kBigPad2, pour), sel, plan, 1e9);
+    const auto& p = planOf(m, "R1");
+    THEN("each strip holds L n and C / n over its open cells, so the part is 10 nH and 1 pF, to 1e-9") {
+      REQUIRE(shortedEdges(m, p) == 0);
+      const double n = static_cast<double>(p.parallel);
+      std::vector<double> l(p.parallel, 0.0), invC(p.parallel, 0.0);
+      for (const auto& e : p.edges) {
+        l[e.strip] += e.edge.inductance;
+        invC[e.strip] += 1.0 / e.edge.capacitance;
+      }
+      for (std::size_t st = 0; st < p.parallel; ++st) {
+        INFO("strip " << st << ": L " << l[st] << " H, 1/C " << invC[st] << " 1/F");
+        REQUIRE(std::abs(l[st] / (10e-9 * n) - 1.0) < 1e-9);
+        REQUIRE(std::abs(invC[st] * 1e-12 / n - 1.0) < 1e-9);
+      }
+    }
+  }
+  GIVEN("the box without the pour") {
+    const auto m = board::voxelize(bigPads(false), board::Selection{}, plan, 1e9);
+    const auto& p = planOf(m, "R1");
+    THEN("every cell of the gap is kept, each edge holds R n share as before, and there is no part-strips "
+         "note") {
+      REQUIRE(p.edges.size() == p.series * p.parallel);
+      for (const auto& e : p.edges)
+        REQUIRE(std::abs(e.edge.resistance - 100.0 * static_cast<double>(p.parallel) * e.share) < 1e-9);
+      REQUIRE(noteFor(m, "CHECK part strips: R1: ").empty());
+    }
+  }
+}
+
+SCENARIO("A part over a pour reads what the same part on a pad drawn out to the pour reads", "[slow]") {
+  // The two models have the same copper; before the fix the pour's part held 100 x 0.7 / 2.2 = 32 ohm in the
+  // model. After it the plans are equal by construction (the fast scenario above), so this guards the solve
+  // path of a plan whose strips were shortened; the reading of a real box is in docs/trust.md.
+  GIVEN("a 50 ohm port that reaches nets A and B (x 2.9-5.1 mm at y 4 mm) and the 100 ohm part, on 0.2 mm "
+        "cells, 1-3 GHz, pad 2 in a pour or drawn out to it") {
+    const board::GridPlan plan{
+        .lateralCell = 0.2e-3, .maxDielectricCell = 0.4e-3, .airMargin = 8e-3, .airCell = 1e-3};
+    sim::RunOptions opt;
+    opt.fMinHz = 1e9;
+    opt.fMaxHz = 3e9;
+    opt.points = 5;
+    opt.cpmlCells = 6;
+    const std::string port =
+        R"({"name":"P1","layer":"F.Cu","a":[0.0029,0.004],"b":[0.0051,0.004],"width":0.0022,"impedance":50})";
+    const std::string pour = "," + copperJson("B", "", kPourIntoGap);
+    const auto inPour =
+        board::voxelize(bigPadsWith(false, kBigPad2, pour, "100", port), board::Selection{}, plan, 2e9);
+    const auto drawnOut =
+        board::voxelize(bigPadsWith(false, kBigPad2ToPour, pour, "100", port), board::Selection{}, plan, 2e9);
+    WHEN("both are solved") {
+      const auto a = sim::runOnePort(inPour, opt, sim::makeCpuEngine).s.s11;
+      const auto b = sim::runOnePort(drawnOut, opt, sim::makeCpuEngine).s.s11;
+      THEN("S11 agrees within 0.02 at every frequency") {
+        for (std::size_t k = 0; k < a.size(); ++k) {
+          INFO("k " << k << ": pour " << a[k] << ", drawn out " << b[k] << ", |diff| "
+                    << std::abs(a[k] - b[k]));
+          CHECK(std::abs(a[k] - b[k]) < 0.02);
+        }
+      }
+    }
+  }
+}
+
+SCENARIO("A fitted part whose pads copper joins is called shorted, and copper away from its gap is not") {
+  const board::GridPlan plan{
+      .lateralCell = 0.1e-3, .maxDielectricCell = 0.4e-3, .airMargin = 2e-3, .airCell = 1e-3};
+  GIVEN("net B copper that fills the whole gap up to pad 1 (x 2.9-5.1 mm), so every cell of it is shorted") {
+    const auto m = board::voxelize(
+        bigPadsWith(false, kBigPad2, "," + copperJson("B", "", {0.0029, 0.0058, 0.0051, 0.0082})),
+        board::Selection{}, plan, 1e9);
+    const auto& p = planOf(m, "R1");
+    THEN("a WARNING says the part is shorted in the model, and the plan is left as it was laid") {
+      const std::string note = noteFor(m, "CHECK part strips: R1: ");
+      INFO(note);
+      REQUIRE(note.rfind("WARNING: CHECK part strips: R1: ", 0) == 0);
+      REQUIRE(note.find("the part is shorted in the model") != std::string::npos);
+      REQUIRE(p.edges.size() == p.series * p.parallel);
+      for (const auto& e : p.edges)
+        REQUIRE(std::abs(e.edge.resistance - 100.0 * static_cast<double>(p.parallel) * e.share) < 1e-9);
+    }
+  }
+  GIVEN("the pads joined only by copper far from the part (a bridge between nets A and B at y 1.3-1.6 mm)") {
+    const auto m = board::voxelize(
+        bigPadsWith(false, kBigPad2, "," + copperJson("A", "", {0.0028, 0.0013, 0.0052, 0.0016})),
+        board::Selection{}, plan, 1e9);
+    const auto& p = planOf(m, "R1");
+    THEN("the plan is left as it was laid and there is no part-strips note (a loop is not a short)") {
+      INFO(noteFor(m, "CHECK part strips: R1: "));
+      REQUIRE(noteFor(m, "CHECK part strips: R1: ").empty());
+      REQUIRE(p.edges.size() == p.series * p.parallel);
+      for (const auto& e : p.edges)
+        REQUIRE(std::abs(e.edge.resistance - 100.0 * static_cast<double>(p.parallel) * e.share) < 1e-9);
+    }
+  }
+  GIVEN("an island of another net in the middle of the gap (x 3.5-4.5 mm, wider than the pads)") {
+    const auto m = board::voxelize(
+        bigPadsWith(false, kBigPad2, "," + copperJson("C", "", {0.0035, 0.0058, 0.0045, 0.0082})),
+        board::Selection{}, plan, 1e9);
+    const auto& p = planOf(m, "R1");
+    THEN(
+        "the island's cells are left out, the part presents 100 ohm, and a WARNING says it touches copper of "
+        "neither pad") {
+      REQUIRE(shortedEdges(m, p) == 0);
+      REQUIRE(std::abs(planOhms(p) - 100.0) < 1e-9);
+      const std::string note = noteFor(m, "CHECK part strips: R1: ");
+      INFO(note);
+      REQUIRE(note.rfind("WARNING: CHECK part strips: R1: ", 0) == 0);
+      REQUIRE(note.find("neither pad") != std::string::npos);
+    }
+  }
+}
+
+SCENARIO("Slab copper under a part's gap is found through the slab, even when it is no wider than the part") {
+  // Net B copper exactly as wide as the pads (y 6.2-7.8 mm): on the part's own plane no row beside the strips
+  // is copper, so the plane alone does not join the ends of a cell; the slab's other face and its z edges do.
+  board::GridPlan plan{
+      .lateralCell = 0.1e-3, .maxDielectricCell = 0.4e-3, .airMargin = 2e-3, .airCell = 1e-3};
+  plan.copperSlab = true;
+  GIVEN("35 um slab copper, net B x 3.6-5.1 mm and y 6.2-7.8 mm under the 100 ohm part's gap") {
+    auto snap = bigPadsWith(false, kBigPad2, "," + copperJson("B", "", {0.0036, 0.0062, 0.0051, 0.0078}));
+    snap.stackup.front().thickness = 35e-6;
+    const auto m = board::voxelize(snap, board::Selection{}, plan, 1e9);
+    const auto& p = planOf(m, "R1");
+    THEN("no edge of the plan has its two nodes in one conductor and the part presents 100 ohm, to 1e-9") {
+      INFO(noteFor(m, "CHECK part strips: R1: "));
+      REQUIRE(shortedEdges(m, p) == 0);
+      REQUIRE(std::abs(planOhms(p) - 100.0) < 1e-9);
+    }
+  }
+}
+
+SCENARIO("A driven port over copper that reaches into its gap spreads its source and impedance over the open "
+         "length") {
+  const board::GridPlan plan{
+      .lateralCell = 0.1e-3, .maxDielectricCell = 0.4e-3, .airMargin = 2e-3, .airCell = 1e-3};
+  // net B copper from pad 2 into the gap: x 4.0-5.1 mm, wider than the pads (y 6.3-7.7 mm)
+  const std::string pour = "," + copperJson("B", "", {0.004, 0.0063, 0.0051, 0.0077});
+  GIVEN("the plugin's 50 ohm port across the small pads, net B copper over 1.1 of its 2.2 mm") {
+    const auto m =
+        board::voxelize(portOnPadsWith(smallPad1(false), kSmallPad2, pour), board::Selection{}, plan, 1e9);
+    const auto& p = planOf(m, "P1");
+    THEN("no edge has its two nodes in one conductor, the plan presents 50 ohm, and every strip carries the "
+         "whole source") {
+      REQUIRE(shortedEdges(m, p) == 0);
+      REQUIRE(std::abs(planOhms(p) - 50.0) < 1e-9);
+      for (double s : stripShares(p))
+        REQUIRE(std::abs(s - 1.0) < 1e-12);
+    }
+    THEN("its plan is that of the same copper with pad 2 drawn out to where the pour starts") {
+      const auto c = board::voxelize(portOnPadsWith(smallPad1(false), {0.004, 0.0066, 0.0055, 0.0074}, pour),
+                                     board::Selection{}, plan, 1e9);
+      const std::string diff = planDiff(m, c, "P1");
+      INFO(diff);
+      REQUIRE(diff.empty());
+    }
+    THEN("a note (not a warning) says how much of the gap lay over copper") {
+      const std::string note = noteFor(m, "CHECK port strips: P1: ");
+      INFO(note);
+      REQUIRE(note.rfind("CHECK port strips: P1: ", 0) == 0);
+      REQUIRE(note.find("1.1 of the gap's 2.2 mm") != std::string::npos);
+    }
+  }
+  GIVEN("a single-strip port (no width) across the same gap and copper") {
+    const auto m = board::voxelize(
+        portOnPadsWith(
+            smallPad1(false), kSmallPad2, pour,
+            R"({"name":"P1","layer":"F.Cu","a":[0.0029,0.007],"b":[0.0051,0.007],"impedance":50})"),
+        board::Selection{}, plan, 1e9);
+    const auto& p = planOf(m, "P1");
+    THEN("its shorted cells are left out too, it presents 50 ohm with the whole source, and the strip check "
+         "of "
+         "wide ports does not run on it") {
+      REQUIRE(p.parallel == 1);
+      REQUIRE(shortedEdges(m, p) == 0);
+      REQUIRE(std::abs(planOhms(p) - 50.0) < 1e-9);
+      REQUIRE(std::abs(stripShares(p).at(0) - 1.0) < 1e-12);
+      REQUIRE(m.portStrips.count("P1") == 0);
     }
   }
 }

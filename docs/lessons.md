@@ -471,3 +471,12 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     process" checks `pgrep -P` on the helper. Related in the same change: `ctest -L gpu` matched the first label
     names `tinygpu_ref` and `tinygpu` (a label is a regex), so they became `tg_ref` and `tg_card` and `check.sh`
     anchors `^gpu$`.
+58. **A known-load control was a 16 ohm load for a month, and the check built for parts said nothing (found
+    2026-12-25, fixed 2026-12-26).** A stored 49.9 ohm load run was read as a 49.9 ohm control while most of
+    its part's cells lay over the ground pour that holds one pad: those cells had both ends in one conductor, so
+    the model held about 16 ohm; a joint fit of the controls found ~16 ohm before anyone counted the cells. The 12-05 part-strips check tested only each strip's two end nodes, both on copper here,
+    so it passed. *Rule:* a check of a lumped element tests every element of it, not its ends: a series edge
+    whose two nodes are one conductor is shorted, wherever it sits; and a control's expected value is computed
+    from the model's own plan before it is trusted as a control. *Enforced:* the voxelizer's strip check labels
+    the conductor pieces of its window and drops and reports shorted cells (`CHECK part strips: ... cells across
+    the gap lie on copper ...`; scenarios in `tests/cpu/part_strips_test.cpp`, docs/sanity-checks.md).

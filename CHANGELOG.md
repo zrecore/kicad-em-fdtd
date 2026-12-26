@@ -56,6 +56,18 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   Vulkan. The shared GPU model (`fdtd_gpu::DeviceModel`) leaves the Vulkan path bit-identical. The farm does not use
   TinyGPU devices yet (planned).
 
+### Fixed (a fitted part or port over copper that reaches into its gap, 2026-12-26)
+- A fitted part's cells run from pad box to pad box, so where copper of one conductor reaches into the gap (a
+  shunt part's ground pad in a pour that fills up to the clearance from the other pad) the cells over it had both
+  ends in that conductor and carried no voltage: the part held its value times the fraction of the gap not over
+  copper (L the same, C the inverse), and nothing warned. A 50 ohm test box with two thirds of its gap over the
+  pour read 16.73 ohm; it now reads 49.94 ohm at 0.5 GHz (50.00 fitted to f = 0). Those cells now go back to
+  copper, the part is spread over each strip's open length, and a `CHECK part strips` note says how much of the
+  gap lay over copper (a `WARNING:` when the copper belongs to neither pad, or when copper joins the two pads:
+  the part is shorted in the model; `emfdtd-farm submit --strict` does not refuse these warnings yet). Driven ports, single-strip ones included, get the same: their source and impedance are spread
+  over the open length (`CHECK port strips`). Models of boards with such a part or port change; every other run
+  is bit-identical (`scripts/bit_identical.sh`, and the dry runs of every tracked snapshot).
+
 ### Fixed (build against LunarG's macOS SDK, 2026-12-26)
 - Binaries built against the SDK's `vulkan.framework` had no rpath to it and aborted at launch ("Library not loaded");
   CMake now adds the framework's folder to the build and install rpath. Homebrew's loader is unaffected.

@@ -95,17 +95,18 @@ std::vector<RefineBox> refineAroundPorts(const Snapshot& s, double cell, double 
 // One port, expanded into primitive lumped edges: `series` cells in a row, `parallel` such strips side by
 // side. Strip resistance is R * parallel so the strips together present R; within a strip each edge takes the
 // share dl/L of the resistance and of the source voltage. V = sum over one strip of sign * E * dl; I = sum
-// over strips.
+// over strips. A strip may keep fewer than `series` cells: the cells over copper that already joins their two
+// ends are left out (the shorted-cell check, 2026-12-26), and L is then the strip's open length.
 struct PortEdge {
   fdtd::LumpedPort edge; // voltage waveform left empty: the runner fills it with sign * share * Vs(t)
   std::size_t strip;
-  double share; // dl / L
+  double share; // dl / L, L the strip's length (its open length when shorted cells were left out)
   double sign;  // +1 if the positive terminal is at the lower coordinate
 };
 struct PortPlan {
   std::string name;
   double impedance;
-  std::size_t series = 0, parallel = 0;
+  std::size_t series = 0, parallel = 0; // series: the cells laid across the gap (a strip may keep fewer)
   std::vector<PortEdge> edges;
   bool lumped = false; // a resistor or capacitor part across a gap: a passive load, never the driven port
 };

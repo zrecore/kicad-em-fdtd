@@ -678,9 +678,11 @@ void part(board::Snapshot& s, const std::string& ref, const std::string& value, 
 }
 
 // A feed strip, a 0 ohm link (R1) at its end and a 15 mm strip behind it, the antenna: net ANT behind a part.
+// The feed ends at pad 1's inner edge (x 14.5 mm): until 2026-12-26 it ran on to 15 mm, half a millimetre
+// into the part's gap, which the shorted-cell check now reports (CHECK part strips).
 board::Snapshot behindPart(const std::string& value, const std::string& ref = "R1") {
   auto s = fedStrip();
-  s.copper[0].outer = rect(5, 20, 15, 22);
+  s.copper[0].outer = rect(5, 20, 14.5, 22);
   s.copper[0].net = "FEED";
   part(s, ref, value, "FEED", "ANT", 14, 21, 18, 21); // pads on the two strips, 4 mm apart
   s.copper[add(s, "F.Cu", 17.5, 20.3, 35, 21.7)].net = "ANT";
