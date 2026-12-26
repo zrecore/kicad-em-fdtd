@@ -103,6 +103,10 @@ std::size_t recordInterval(const std::array<double, 2>& ex, double dt, std::size
   // 1e6 / ln 20)
   const double f0 = 0.5 * (ex[0] + ex[1]), half = 0.5 * (ex[1] - ex[0]);
   const double top = f0 + half * std::sqrt(std::log(1e6) / std::log(20.0));
+  // a band at 0 Hz (a recorder never given one) would make the step count infinite, and casting that to an
+  // integer is undefined: x86 gave 0 and a later division trapped (Windows CI, 2026-12-26)
+  if (!(top > 0) || !(dt > 0))
+    throw std::invalid_argument("recordInterval: the excitation band and the time step must be positive");
   const double steps = 1.0 / (2.5 * top * dt);
   const auto chunks = static_cast<std::size_t>(steps / static_cast<double>(sampleEvery));
   if (chunks == 0)

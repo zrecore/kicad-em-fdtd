@@ -22,6 +22,8 @@ namespace app {
 // Steps between samples: the largest multiple of `sampleEvery` whose rate is at least 2.5 times the frequency
 // at which the source's Gaussian (sim::bandPulse, 5 % at the edges of the excited band) is 1e-6 of its peak,
 // so aliasing is a 1e-6 effect. `slower` multiplies the interval (a test shows that a slow rate fails).
+// Throws std::invalid_argument for a band or time step that is not positive, std::runtime_error when
+// `sampleEvery` is too coarse for the band.
 std::size_t recordInterval(const std::array<double, 2>& excitationHz, double dt, std::size_t sampleEvery,
                            std::size_t slower = 1);
 

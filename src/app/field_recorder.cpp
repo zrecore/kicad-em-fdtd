@@ -250,6 +250,8 @@ void FieldRecorder::resolveFar(const Prepared& prepared, const fdtd::SParam1& s1
 // The size of a recording of `steps` steps. The time step is computed as the solver computes it, so the
 // interval shown by a dry run is the one the run uses.
 std::uint64_t FieldRecorder::recordBound(const Prepared& prepared, std::size_t steps) const {
+  if (!hasNtff) // no far-field box (no room, or none asked): nothing is recorded, and no band was kept
+    return 0;
   const double dt = prepared.options.courant * fdtd::maxStableDt(prepared.model.grid);
   return recordBytes(ntffChannels_, steps, recordInterval(excitation_, dt, prepared.options.sampleEvery),
                      prepared.model.ports.empty() ? 0 : prepared.model.ports[0].parallel);

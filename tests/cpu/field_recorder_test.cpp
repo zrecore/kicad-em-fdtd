@@ -360,6 +360,11 @@ SCENARIO("The far-field recording samples fast enough, keeps the leapfrog half s
       REQUIRE(app::recordInterval({3.5e9, 5.5e9}, dt, 7) % 7 == 0);
       REQUIRE_THROWS_AS(app::recordInterval({3.5e9, 5.5e9}, dt, 64), std::runtime_error);
     }
+    THEN("a band of no width at 0 Hz (a recorder never given one) is refused, not turned into an interval") {
+      // 2026-12-26: 1 / 0 Hz cast to an integer is undefined; on x86 it made the interval 0 and a later
+      // division trapped on Windows CI, on ARM it saturated and passed
+      REQUIRE_THROWS_AS(app::recordInterval({0.0, 0.0}, dt, 1), std::invalid_argument);
+    }
   }
   GIVEN("a run in any other mode, with a limit of 1 MB") {
     for (const std::string mode : {"channels", "even", "list", "resonance"}) {
@@ -647,6 +652,8 @@ SCENARIO("A size estimate counts the far-field and current channels without buil
           REQUIRE(sizes.farPending == full.farPending);
           REQUIRE(sizes.farNotes == full.farNotes);
           REQUIRE(sizes.recordBound(b.p, 1000) == full.recordBound(b.p, 1000));
+          if (!full.hasNtff) // a recorder with no far-field box records nothing
+            REQUIRE(full.recordBound(b.p, 1000) == 0);
           REQUIRE(sizes.recordStepLimit(b.p) == full.recordStepLimit(b.p));
           REQUIRE(sizes.recordRefusal(b.p) == full.recordRefusal(b.p));
           REQUIRE(sizes.currentList.channels.empty());
