@@ -21,14 +21,16 @@ constexpr std::uint32_t kVersion = 1;
 
 // Appends `v` to `out` as 4 little-endian bytes.
 void putU32(std::string& out, std::uint32_t v) {
-  for (int i = 0; i < 4; ++i)
-    out.push_back(static_cast<char>((v >> (8 * i)) & 0xFF));
+  for (unsigned i = 0; i < 4; ++i)
+    out.push_back(static_cast<char>((v >> (8U * i)) & 0xFFU));
 }
 
 // The little-endian uint32 at `p`.
 std::uint32_t getU32(const unsigned char* p) {
-  return static_cast<std::uint32_t>(p[0]) | static_cast<std::uint32_t>(p[1]) << 8 |
-         static_cast<std::uint32_t>(p[2]) << 16 | static_cast<std::uint32_t>(p[3]) << 24;
+  std::uint32_t v = 0;
+  for (unsigned i = 0; i < 4; ++i)
+    v |= static_cast<std::uint32_t>(p[i]) << (8U * i);
+  return v;
 }
 
 // Writes `v` as little-endian float64 values; byte-swaps on a big-endian host (none is built for today).
@@ -40,8 +42,8 @@ void writeColumn(std::ofstream& out, const std::vector<double>& v) {
     for (const double x : v) {
       const auto u = std::bit_cast<std::uint64_t>(x);
       char b[8];
-      for (int i = 0; i < 8; ++i)
-        b[i] = static_cast<char>((u >> (8 * i)) & 0xFF);
+      for (unsigned i = 0; i < 8; ++i)
+        b[i] = static_cast<char>((u >> (8U * i)) & 0xFFU);
       out.write(b, 8);
     }
   }
@@ -52,8 +54,8 @@ std::vector<double> readColumn(const unsigned char* p, std::size_t n) {
   std::vector<double> v(n);
   for (std::size_t k = 0; k < n; ++k) {
     std::uint64_t u = 0;
-    for (int i = 0; i < 8; ++i)
-      u |= static_cast<std::uint64_t>(p[8 * k + static_cast<std::size_t>(i)]) << (8 * i);
+    for (unsigned i = 0; i < 8; ++i)
+      u |= static_cast<std::uint64_t>(p[8 * k + i]) << (8U * i);
     v[k] = std::bit_cast<double>(u);
   }
   return v;
