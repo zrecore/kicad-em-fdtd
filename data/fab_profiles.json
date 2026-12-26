@@ -308,6 +308,12 @@
       "min_copper_to_edge_mm": 0.3
     }
   },
+  "wideband_dielectric": {
+    "ds_low_hz": 1000.0,
+    "ds_high_hz": 1000000000000.0,
+    "assumed": ["ds_low_hz", "ds_high_hz"],
+    "source": "assumed: the corner frequencies of the Djordjevic-Sarkar permittivity used by the setting dielectric_model = wideband (Djordjevic et al., IEEE Trans. EMC 43(4):662-667, 2001, doi:10.1109/15.974647: DOI verified, paper not read). Our choice, not measured: 1 kHz and 1 THz lie far outside any PCB band, so tan d is nearly flat over it (with 1 THz it droops 0.6 % at 10 GHz and 1.3 % at 20 GHz, the curve's own shape); out/dispersion-plan-20261225/PLAN.md, section 2"
+  },
   "defaults": {
     "profile": "common_denominator",
     "boundary_distance_wavelengths": 0.25,

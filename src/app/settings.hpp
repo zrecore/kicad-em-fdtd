@@ -62,6 +62,13 @@ struct FabProfile {
 };
 inline constexpr std::size_t kMaxDielectrics = 7; // settings slots: up to an 8-layer board
 
+// The corner frequencies of the Djordjevic-Sarkar permittivity that the wideband dielectric model fits
+// (data/fab_profiles.json, "wideband_dielectric"; assumed values, the file says why). Hz.
+struct WidebandDielectric {
+  double lowHz = 0, highHz = 0;
+  std::string source;
+};
+
 class Catalog {
 public:
   static Catalog load(const std::string& path);
@@ -76,6 +83,9 @@ public:
   const Meshing& meshing() const { return meshing_; }
   const std::vector<FabProfile>& fabProfiles() const { return fab_; }
   const FabProfile& fabProfile(const std::string& id) const; // throws SettingsError if unknown
+  // The wideband dielectric model's constants; empty when the data file has none (a wideband run then
+  // refuses).
+  const std::optional<WidebandDielectric>& widebandDielectric() const { return wideband_; }
   // Fitted parts' tolerance fields and defaults (data/part_tolerances.json next to the radio profiles; empty
   // if absent: every part's tolerance is then 'no default').
   const board::ToleranceRules& toleranceRules() const { return tolerance_; }
@@ -106,6 +116,7 @@ private:
   std::vector<Profile> profiles_;
   std::vector<FabProfile> fab_;     // from fab_profiles.json next to the radio profiles; empty if absent
   board::ToleranceRules tolerance_; // from part_tolerances.json; empty if absent
+  std::optional<WidebandDielectric> wideband_; // fab_profiles.json's wideband_dielectric block, if present
 };
 
 enum class Tier { Essential, Common, Advanced, Expert };

@@ -135,6 +135,14 @@ Catalog Catalog::load(const std::string& path) {
                               " dielectrics");
         c.fab_.push_back(std::move(fp));
       }
+      if (j.contains("wideband_dielectric")) { // the wideband dielectric model's corners (assumed values)
+        const Json& w = j.at("wideband_dielectric");
+        WidebandDielectric wd{w.at("ds_low_hz").get<double>(), w.at("ds_high_hz").get<double>(),
+                              w.value("source", "")};
+        if (!(wd.lowHz > 0) || !(wd.highHz > wd.lowHz))
+          throw SettingsError("wideband_dielectric: ds_low_hz must be above 0 and below ds_high_hz");
+        c.wideband_ = std::move(wd);
+      }
     } catch (const std::exception& e) {
       throw SettingsError("fab_profiles.json: " + std::string(e.what()));
     }
