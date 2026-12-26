@@ -11,6 +11,13 @@ install(DIRECTORY ${CMAKE_SOURCE_DIR}/plugin/ DESTINATION share/emfdtd/plugin
         PATTERN ".venv" EXCLUDE PATTERN "__pycache__" EXCLUDE PATTERN ".pytest_cache" EXCLUDE
         PATTERN ".ruff_cache" EXCLUDE PATTERN "tests" EXCLUDE PATTERN "probe" EXCLUDE
         PATTERN "*.egg-info" EXCLUDE)
+if(APPLE) # the TinyGPU back end's helper and its kernel source (docs/tinygpu.md), found through resourceDir("tinygpu")
+  install(DIRECTORY ${CMAKE_SOURCE_DIR}/src/fdtd_tg/py/tinygpu_helper DESTINATION share/emfdtd/tinygpu
+          PATTERN "__pycache__" EXCLUDE)
+  install(FILES ${CMAKE_SOURCE_DIR}/src/fdtd_tg/py/requirements.txt DESTINATION share/emfdtd/tinygpu)
+  install(FILES ${CMAKE_SOURCE_DIR}/src/fdtd_tg/kernels/fdtd_step.cu DESTINATION share/emfdtd/tinygpu/kernels)
+  install(FILES ${CMAKE_SOURCE_DIR}/src/shared/fdtd_params.h DESTINATION share/emfdtd/tinygpu/shared)
+endif()
 install(FILES ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/README.md ${CMAKE_SOURCE_DIR}/CHANGELOG.md
               ${CMAKE_SOURCE_DIR}/CREDITS.md
         DESTINATION share/doc/emfdtd)

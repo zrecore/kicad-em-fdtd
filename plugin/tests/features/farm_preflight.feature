@@ -21,6 +21,14 @@ Feature: Before a job runs, its model is checked: by the submitter's dry run, an
     When its notes are judged
     Then the strict findings name a part open in the model
 
+  Scenario: A port that reaches the copper at neither end is a strict finding
+    # 2026-12-25: a driven port's strips are checked like a part's; this one stops a cell short of the copper at
+    # both ends, so none of its strips reaches it and the port drives only its own gap
+    Given the real dry run of the board with a port short of the copper
+    When its notes are judged
+    Then its notes include "WARNING: CHECK port strips: P1: none of its "
+    And the strict findings name a port that drives only its own gap
+
   Scenario: Slab copper asked for on a layer with no thickness is a strict finding
     # 2026-12-08: four runs of a slab known-answer test were void; their line snapshots had no copper thickness, so
     # "slab" stayed sheet copper and the files came out bit-identical to the sheet runs (docs/lessons.md 45)

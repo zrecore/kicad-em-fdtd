@@ -213,6 +213,7 @@ std::string devicesList(const std::string& version, const std::vector<DeviceRow>
     row["driver"] = d.driver;
     row["discrete"] = d.discrete;
     row["usable"] = d.usable;
+    row["backend"] = d.backend;
     list.push_back(row);
   }
   j["devices"] = list;

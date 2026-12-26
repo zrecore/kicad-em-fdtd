@@ -1,6 +1,5 @@
 // Phasor accumulation on the GPU: see GpuSolver::addPhasorList.
-#include <cmath>
-#include <numbers>
+#include <algorithm>
 #include <stdexcept>
 
 #include "core/resources.hpp"
@@ -8,7 +7,8 @@
 
 namespace fdtd_vk {
 
-std::size_t GpuSolver::addPhasorList(std::vector<PhasorChannel> channels, std::vector<double> frequenciesHz) {
+std::size_t GpuSolver::addPhasorList(const std::vector<PhasorChannel>& channels,
+                                     std::vector<double> frequenciesHz) {
   if (channels.empty() || frequenciesHz.empty())
     throw std::invalid_argument("a phasor list needs channels and frequencies");
   auto l = std::make_unique<PhasorList>();
@@ -17,14 +17,8 @@ std::size_t GpuSolver::addPhasorList(std::vector<PhasorChannel> channels, std::v
   const std::size_t n = l->frequencies.size();
   l->list = std::make_unique<vkcore::Buffer>(ctx_, channels.size() * 2 * sizeof(std::uint32_t),
                                              vkcore::Residency::Device);
-  auto words = l->list->as<std::uint32_t>();
-  for (std::size_t c = 0; c < channels.size(); ++c) {
-    if (channels[c].node >= nodeCount_)
-      throw std::out_of_range("phasor channel outside the grid");
-    words[2 * c] =
-        static_cast<std::uint32_t>((channels[c].kind == fdtd::Kind::E ? 0 : 3) + channels[c].component);
-    words[2 * c + 1] = channels[c].node;
-  }
+  const auto listWords = fdtd_gpu::phasorListWords(channels, nodeCount_);
+  std::ranges::copy(listWords, l->list->as<std::uint32_t>().begin());
   l->list->upload();
   // re, im and their Kahan compensations, each N * channels floats
   l->acc = std::make_unique<vkcore::Buffer>(ctx_, 4 * n * channels.size() * sizeof(float),
@@ -53,15 +47,7 @@ void GpuSolver::accumulate(std::size_t list, double weight) {
   PhasorList& l = *lists_.at(list);
   if (l.queued) // two samples before a step: run the first before its trig table is overwritten
     runQueued();
-  const std::size_t n = l.frequencies.size();
-  auto trig = l.trig->as<float>();
-  const double tE = static_cast<double>(stepsDone_) * dt_;
-  for (std::size_t k = 0; k < n; ++k)
-    for (int kind = 0; kind < 2; ++kind) {
-      const double w = 2 * std::numbers::pi * l.frequencies[k] * (kind == 0 ? tE : tE - 0.5 * dt_);
-      trig[2 * (kind * n + k)] = static_cast<float>(std::cos(w) * weight);
-      trig[2 * (kind * n + k) + 1] = static_cast<float>(std::sin(w) * weight);
-    }
+  fdtd_gpu::phasorTrig(l.frequencies, stepsDone_, dt_, weight, l.trig->as<float>());
   l.stale = true;
   l.queued = true; // the table goes to the device with the dispatch (Prelude::upload)
 }

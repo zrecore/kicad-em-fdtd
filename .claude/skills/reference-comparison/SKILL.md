@@ -5,7 +5,7 @@ description: Compare this project's solver with another solver (openEMS) or with
 
 # Comparing against a reference
 
-**When openEMS is worth a run (the user, 2026-12-16):** the coupon bench, not another solver, judges the model's absolute frequency, and the old 2 to 3 % gap to openEMS is no longer chased (`docs/trust.md`, Open). Run openEMS only to explain a coupon miss: on the coupon's own snapshot with the same inputs (permittivity, core thickness, copper model), so that if openEMS agrees with us and not the bench the inputs are suspect, and if it agrees with the bench our solver is (two solvers that share an input do not check it: `docs/lessons.md`). Exact-answer cases (closed cavity) stay the solver's own check.
+**When openEMS is worth a run (the user, 2026-12-16):** the coupon bench, not another solver, judges the model's absolute frequency, and the old 2 to 3 % gap to openEMS is no longer chased (`docs/trust.md`, History: retired 2026-12-16). Run openEMS only to explain a coupon miss: on the coupon's own snapshot with the same inputs (permittivity, core thickness, copper model), so that if openEMS agrees with us and not the bench the inputs are suspect, and if it agrees with the bench our solver is (two solvers that share an input do not check it: `docs/lessons.md`). Exact-answer cases (closed cavity) stay the solver's own check.
 
 Read `docs/lessons.md` entries 1 to 4 first. The rules:
 

@@ -1,0 +1,114 @@
+# Running the solver on an eGPU attached to a Mac (TinyGPU)
+
+On an Apple silicon Mac, macOS has no driver that lets Vulkan or Metal use an external NVIDIA or AMD card. The one
+way in is **TinyGPU**, tinygrad's Apple-approved DriverKit extension: it hands the card to tinygrad's Python runtime
+and nothing else. This project's optional **TinyGPU back end** runs the same FDTD step as the Vulkan solver as CUDA
+kernels launched through tinygrad, from a helper process the solver starts. The plan, the measurements behind it and
+the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
+
+**Status (2026-12-25): being built; usable from the command line.** What works today is marked *built*; the rest is *planned*.
+
+| Piece | Status |
+|---|---|
+| TinyGPU driver, tinygrad 0.14.0, the card answering on this Mac | built: verified on an RTX 4060 Ti in a Sonnet Breakaway Box 650 OC over Thunderbolt 4 |
+| Hand-written FDTD kernels through tinygrad's runtime | built as a prototype: 3365 to 3417 Mcells/s, bit-identical to a NumPy reference (`out/tinygpu-20261225/PROTOTYPE.md`, private) |
+| The helper (`src/fdtd_tg/py/tinygpu_helper`) and the kernels (`src/fdtd_tg/kernels/fdtd_step.cu`, compiled with `--fmad=false`) | built: bit-identical to their C++ build on the eGPU over 3 x 64 steps with CPML, ports and phasor samples |
+| The back end in `emfdtd` on the command line: `--list-devices`, `--device <uuid>`, S11, kept fields, far field, checkpoints | built (macOS only): the patch test board gives the Vulkan back end's S11 within 4e-9, and a paused and resumed run the same S11 file |
+| Hardware differential tests against the CPU and Vulkan | planned (phase 4) |
+| The window's device picker | planned: `--ui` with a TinyGPU card is refused for now |
+| A setup script (`scripts/tinygpu/setup.sh`) | planned |
+| The eGPU as a farm device | planned: the farm does not see TinyGPU rows yet (its parser skips lines without a Vulkan version) |
+
+## What you need
+
+- An Apple silicon Mac with a Thunderbolt 4/5 or USB4 port, macOS 13 or later.
+- An NVIDIA card of the Ampere generation or newer (RTX 30, 40, 50) in a Thunderbolt eGPU enclosure with its own
+  power supply. AMD RDNA3/4 cards work in tinygrad but are not part of this back end yet.
+- Docker Desktop (it runs NVIDIA's compiler once, at setup) and Homebrew's Python 3.12.
+
+## Setup (built; done by hand today)
+
+1. **Install TinyGPU.app and approve its driver.**
+   - Download tinygrad's signed build (the one tinygrad 0.14.0 pins):
+     `https://github.com/tinygrad/tinygpu_releases/raw/c0d024f9ff0e1dc8fdf217f255da7101d91e8323/TinyGPU.zip`
+     (sha256 `0c47285e2232643210555cf30ce08289b9e55da261c300e0c82e8448a359a21f`).
+   - Unpack it and check it before running it:
+     `codesign --verify --deep --strict TinyGPU.app` and `spctl -a -vv -t exec TinyGPU.app` (must say "Notarized
+     Developer ID", "tinygrad, Corp.").
+   - Copy it to `/Applications` and run `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU install`.
+   - In System Settings > General > Login Items & Extensions, click the ⓘ next to **Driver Extensions** and turn
+     **TinyGPU** on (your password or Touch ID).
+   - Check: `systemextensionsctl list | grep -i tiny` shows `[activated enabled]`.
+   - TinyGPU.app has no license stated by its publisher; this project never redistributes it.
+2. **A Python for tinygrad.** tinygrad's development branch removed the macOS TinyGPU path in September 2026 and its
+   maintainers point users to the released version, so the back end pins **tinygrad 0.14.0** from PyPI by hash
+   (0.15.0 no longer has TinyGPU):
+   ```
+   /opt/homebrew/opt/python@3.12/bin/python3.12 -m venv ~/emfdtd-tinygpu-venv
+   ~/emfdtd-tinygpu-venv/bin/pip install --require-hashes -r src/fdtd_tg/py/requirements.txt
+   ```
+3. **NVIDIA's compiler, once.** tinygrad compiles CUDA with `nvcc` inside Docker (`extra/setup_nvcc_osx.sh` in
+   tinygrad puts an `nvcc` shim in `~/.local/bin`). The back end compiles its kernels at setup, never during a run.
+4. **Plug the eGPU in and switch it on.** System Information > Thunderbolt/USB should list the enclosure, and
+   System Information > PCI the card with "Driver Installed: Yes".
+
+5. **Tell `emfdtd` where the Python is, and compile the kernels.** Write `tinygpu.json` in the user configuration
+   folder (`~/Library/Application Support/kicad-em-fdtd/` on macOS) or set the variables instead:
+   ```
+   {"python": "/Users/you/emfdtd-tinygpu-venv/bin/python", "cache": "/Users/you/Library/Caches/emfdtd/tinygpu"}
+   ```
+   (`EMFDTD_TINYGPU_PYTHON` and `EMFDTD_TINYGPU_CACHE` override the file; the cache defaults to the path shown.)
+   Then compile the kernels for the card, once (this is the only step that runs `nvcc`):
+   ```
+   PATH=$HOME/.local/bin:$PATH PYTHONPATH=<emfdtd>/share/emfdtd/tinygpu \
+     ~/emfdtd-tinygpu-venv/bin/python -m tinygpu_helper --setup --cache ~/Library/Caches/emfdtd/tinygpu
+   ```
+   (from a source tree, `PYTHONPATH=src/fdtd_tg/py`). A run never compiles: without the cubins it stops and says to
+   run the setup.
+
+A setup script (`scripts/tinygpu/setup.sh`) that does steps 2, 3 and 5 and pre-seeds tinygrad's caches is *planned*.
+
+## Running (built: command line, macOS)
+
+- `emfdtd --list-devices` adds one row per card the helper finds, without opening it (an IOKit scan), for example
+  `-  NVIDIA AD106 (TinyGPU)  uuid 746710de28030000  discrete  16.0 GiB  backend tinygpu  driver tinygrad TinyGPU`.
+  The uuid is `7467` (ASCII "tg"), the PCI vendor and device ids, and `0000`; `--list-devices --json` gives the same
+  row with `"backend": "tinygpu"` (docs/cli-json.md).
+- `emfdtd BOARD.json --gpu --device 7467` runs on the card. Checked on the patch test board
+  (`tests/data/bit_identical/`): S11 within 4e-9 of the Vulkan back end's with `--keep-fields --far-field record`,
+  and a run paused by `DIR/stop` and resumed with `--checkpoint-dir DIR --resume` writes the same S11 file, byte for
+  byte, as an uninterrupted one (a resume only on the same card). A two-point `--sweep` runs its points one
+  after the other on the card. The summary says `backend: TinyGPU (<card>, <arch>)`.
+- The first submission of a run takes several seconds: tinygrad boots the card's GSP firmware when the helper opens
+  it. A run's speed line includes that time.
+- One run at a time uses the card. A second `emfdtd` waits for the first (a machine-wide lock in the per-user
+  temporary folder) and prints who holds it.
+- The window (`--ui`) does not offer the card yet.
+
+## Things that bite
+
+- **Do not run Python from a folder that contains a folder named `tinygrad`**: Python imports that folder instead of
+  the installed package and `from tinygrad import Tensor` fails.
+- **tinygrad reinstalls TinyGPU.app if its own download cache lacks the zip** (`~/Library/Caches/tinygrad/downloads/`),
+  and on the way it stops a running TinyGPU server. Keep the zip there.
+- **One process at a time owns the card.** A second process fails at once instead of waiting (`emfdtd` waits on
+  its own lock first, but a hand-run tinygrad script does not take it).
+- **tinygrad 0.14.0 starts a Docker container whenever a program is loaded on macOS**, even one compiled
+  beforehand: loading reads the device's renderer, and building the CUDA renderer starts NVRTC's compile server
+  in Docker. The helper gives the device a renderer without a compiler, so a run needs no Docker (only setup does);
+  a scenario checks that the helper has no child process.
+- **Never kill a process that has the card open while it exits.** tinygrad gives the card back in its exit
+  handlers; a helper stopped by SIGTERM in the middle (an early `emfdtd` build did that after every run) left the
+  card failing to boot ("Booter failed to execute, mailbox is ffffffff") until the TinyGPU driver extension
+  restarted and reset it (on its own, within a few minutes, the one time it happened). `emfdtd` now waits for the helper to exit, and the helper turns a
+  SIGTERM into an ordinary exit.
+- **In hand-written CUDA kernels, `blockDim` and `gridDim` read 0** under tinygrad's runtime: the block size is
+  written into the kernels.
+- **The first run downloads NVIDIA's GSP firmware** (once); an offline first run fails.
+- **There is no `nvidia-smi` on macOS**, so no power limit. Mind the 16-pin power connector of high-power cards on
+  long unattended runs (docs/PLAN.md, section I of the hardware notes).
+
+## Removing it
+
+Turn TinyGPU off in System Settings > General > Login Items & Extensions > Driver Extensions, delete
+`/Applications/TinyGPU.app` (macOS removes its driver with it), and delete the venv.
