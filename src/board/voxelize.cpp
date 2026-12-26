@@ -7,10 +7,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <numbers>
 #include <stdexcept>
+#include <string_view>
 
 #include "board/mesh.hpp"
 #include "core/units.hpp"
@@ -1317,24 +1319,37 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     const auto [live, all] = *counts;
     const std::string n = std::to_string(all), nLive = std::to_string(live),
                       dead = std::to_string(all - live);
+    // the note's pieces joined in one string (no temporaries per piece)
+    auto joined = [](std::initializer_list<std::string_view> parts) {
+      std::string text;
+      for (const std::string_view p : parts)
+        text += p;
+      return text;
+    };
+    // the fixed text of each note, after the counts
+    constexpr std::string_view portNone = " strips reaches the copper at both of its ends in the mesh, so "
+                                          "the port drives only its own gap: put "
+                                          "its ends on the facing edges of the copper it feeds";
+    constexpr std::string_view portSome =
+        " strips start or end off the copper at its ends (a rounded pad corner, as the mesh resolves it) and "
+        "were left out; its source and its impedance are spread over the ";
+    constexpr std::string_view partNone =
+        " strips reaches both of its pads in the mesh: the part is open in the model";
+    constexpr std::string_view partSome =
+        " strips start or end off its pads' copper (a rounded pad corner, as the mesh resolves it) and were "
+        "left out; its value is spread over the ";
     if (ck.driven) {
       m.portStrips[ck.ref] = {live, all};
       if (live == 0)
-        m.notes.push_back("WARNING: CHECK port strips: " + ck.ref + ": none of its " + n +
-                          " strips reaches the copper at both of its ends in the mesh, so the port drives "
-                          "only its own gap: put its ends on the facing edges of the copper it feeds");
+        m.notes.push_back(joined({"WARNING: CHECK port strips: ", ck.ref, ": none of its ", n, portNone}));
       else if (live < all)
-        m.notes.push_back(
-            "CHECK port strips: " + ck.ref + ": " + dead + " of its " + n +
-            " strips start or end off the copper at its ends (a rounded pad corner, as the mesh "
-            "resolves it) and were left out; its source and its impedance are spread over the " +
-            nLive + " that reach both ends");
+        m.notes.push_back(joined({"CHECK port strips: ", ck.ref, ": ", dead, " of its ", n, portSome, nLive,
+                                  " that reach both ends"}));
       continue;
     }
     m.partStrips[ck.ref] = {live, all};
     if (live == 0) {
-      m.notes.push_back("WARNING: CHECK part strips: " + ck.ref + ": none of its " + n +
-                        " strips reaches both of its pads in the mesh: the part is open in the model");
+      m.notes.push_back(joined({"WARNING: CHECK part strips: ", ck.ref, ": none of its ", n, partNone}));
       continue;
     }
     if (live == all)
@@ -1346,10 +1361,8 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
         note.replace(note.find(was), was.size(), ", " + nLive + " strip(s);");
         break;
       }
-    m.notes.push_back("CHECK part strips: " + ck.ref + ": " + dead + " of its " + n +
-                      " strips start or end off its pads' copper (a rounded pad corner, as the mesh resolves "
-                      "it) and were left out; its value is spread over the " +
-                      nLive + " that reach both pads");
+    m.notes.push_back(joined({"CHECK part strips: ", ck.ref, ": ", dead, " of its ", n, partSome, nLive,
+                              " that reach both pads"}));
   }
 
   for (const std::string& n : sel.netNotes)
