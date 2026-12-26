@@ -31,6 +31,10 @@ Start from what you see; each row lists causes in the order to check them. Tools
 - A chip antenna's internals are usually unknown: simulated S11 is not predictive, only the rule checks and the feed are (see `antenna-reference-compare`).
 - Convergence: halve the cell, widen the boundary, lengthen the decay before quoting a number.
 - Ports: place the control port where the line ends; a port in a line sees both directions.
+- A matching part or port that reads low, or a match that does nothing: read the `CHECK part strips` / `CHECK port
+  strips` notes. A pad in a pour that reaches into the part's gap used to put the part's cells over copper, so it held
+  a fraction of its value (a 49.9 ohm part read 16.7 ohm; fixed 2026-12-26: those cells are now left out and noted). A
+  `WARNING: ... shorted in the model` means copper joins both pads in the mesh: keep pours out of the gap.
 
 ## Report
 State the symptom, the evidence (S11 summary, impedance reading), the single most likely cause, the test that would confirm it (one change, one measurement), and what you assumed. Do not hand back a list of ten possibilities without ranking them.

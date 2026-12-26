@@ -480,3 +480,14 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     from the model's own plan before it is trusted as a control. *Enforced:* the voxelizer's strip check labels
     the conductor pieces of its window and drops and reports shorted cells (`CHECK part strips: ... cells across
     the gap lie on copper ...`; scenarios in `tests/cpu/part_strips_test.cpp`, docs/sanity-checks.md).
+
+59. **Four CI runs in a day "failed" without running a test, and I read the first as a timeout (2026-12-26).** The
+    macOS jobs (native, ThreadSanitizer) were cancelled at about 15 minutes with no steps and an empty runner name;
+    I first suspected a 15-minute step limit in `ci.yml` and pushed main after a cancelled run (main was green on its
+    own run). GitHub's annotation on every cancelled job said why: "The job was not acquired by Runner of type hosted
+    even after multiple attempts", with the notice "Due to capacity constraints, jobs targeting macOS arm64 runners may
+    experience longer queue times". Re-runs sometimes got a runner, sometimes not; the user paused CI over the
+    holidays (docs/PLAN.md, Decisions). *Rule:* a cancelled job is not a test result: read its annotations
+    (`gh api repos/OWNER/REPO/check-runs/JOB_ID/annotations`) before touching timeouts or code, and gate a push on
+    the run's conclusion being success, never on a run that was cancelled. *Enforced:* by this entry and
+    out/merge-20261226/CI-NOTE.md; while CI is paused, the local checks in docs/PLAN.md gate pushes.

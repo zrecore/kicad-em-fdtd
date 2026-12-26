@@ -17,6 +17,14 @@ Read `docs/lessons.md` entries 1 to 4 first. The rules:
 6. **Use a second pair of eyes.** An independent session (the `powershell` agent running the case cold) found the unrefined z axis by reading the mesh line; ask for the cell counts before a long run.
 7. **Where to run:** CPU openEMS runs go through `emfdtd-farm lock cpu:MACHINE --max-minutes N -- COMMAND` (Mac: `scripts/with_cpu_lock.sh`); our solver on the farm GPUs (`docs/farm.md`), and use both machines at once.
 8. **Record the result** in `docs/trust.md` with its status (established, provisional, open) the same day.
+9. **A gate stays as written.** If a tolerance or gate is changed after the result is seen (the TinyGPU benchmark's S11
+   gate went from 1e-6 relative to 1e-6 absolute, the user's decision, 2026-12-26), keep the original gate and its
+   miss on record next to the new one, and say the change came after the data.
+10. **Judge a model change on each run's own recipe.** A voxelizer or mesher fix changes a model only as run: its
+   flags (`--refine`, `--nets`, `--part`, fixed lines, settings) decide the grid and the notes. A dry-run sweep at
+   default settings said 190 of 228 saved models were unchanged and proved nothing for recipe runs (the coupon models
+   had to be rerun on their frozen recipes, 2026-12-26). Dry-run old against new with the recorded flags, compare the
+   JSON with the notes removed, and solve only what differs.
 
 ## How to run a long openEMS run
 
