@@ -22,7 +22,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import autostart, config, enroll, jobs, pki, solver_rev
+from . import autostart, config, enroll, jobs, netdiag, pki, solver_rev
 
 TOOL = Path(__file__).resolve().parents[3] / "tools" / "emfdtd_farm.py"
 STATUS_FRESH_S = 45.0  # a worker that has not touched its status file for this long is hung or gone
@@ -538,13 +538,37 @@ def _rotate(path):
             os.replace(str(path), str(path) + ".1")
 
 
-def start(wait_s=10.0):
-    """Check everything, then start the agent detached. Returns the status. AgentError says why not."""
+# The checks a start with wait_for_coordinator may pass over: the coordinator was probed and did not answer,
+# and so the certificate could not be checked. Anything else (no address, a rejected certificate, the solver,
+# the settings) does not fix itself by waiting.
+WAITABLE_CHECKS = {"coordinator", "certificate"}
+
+
+def start(wait_s=10.0, wait_for_coordinator=False, notes=None):
+    """Check everything, then start the agent detached. Returns the status. AgentError says why not.
+
+    wait_for_coordinator (`agent start --wait-for-coordinator`, what every autostart entry runs): a
+    coordinator that is only not reachable now (the probe ran and failed: Wi-Fi not up yet at login, the
+    coordinator off) does not stop the start; the worker starts and keeps trying by itself (worker.Backoff),
+    and a line saying so is appended to `notes`. Without it (a start from a terminal) that refuses at once, as
+    before. Why: a start at login on mbp-intel (2026-12-26) exited 1 when the coordinator was not reachable
+    at that moment, and nothing tried again, so the worker stayed offline until someone started it by hand."""
     st = status()
     if st["running"]:
         raise AgentError(f"the agent is already running (pid {st['pid']}); stop it first or use restart")
-    report = doctor()
+    report, reach = _doctor()
     failed = [c for c in report["checks"] if not c["ok"]]
+    if wait_for_coordinator and reach == "unreachable" and {c["id"] for c in failed} <= WAITABLE_CHECKS:
+        from .worker import RECONNECT_CAP_S, RECONNECT_FIRST_S
+
+        coord = next(c for c in failed if c["id"] == "coordinator")
+        if notes is not None:
+            notes.append(
+                f"the coordinator is not reachable yet ({coord['detail']}): starting the agent anyway; it "
+                f"keeps trying, with pauses growing from {RECONNECT_FIRST_S:g} s to {RECONNECT_CAP_S:g} s, "
+                f"one log line per try. If it never connects: {coord['fix']}"
+            )
+        failed = []
     if failed:
         first = failed[0]
         more = f" (and {len(failed) - 1} more: run `agent doctor`)" if len(failed) > 1 else ""
@@ -731,32 +755,36 @@ def _cert_days_left(pem):
 
 
 async def _probe(host, port, bundle, timeout=5.0):
-    """("ok"|"unreachable"|"rejected", detail): can we connect, and does the coordinator take our
-    certificate?"""
+    """("ok"|"unreachable"|"rejected", detail, errno): can we connect, and does the coordinator take our
+    certificate? errno is the failed connection's (netdiag.errno_of; None for a timeout or when the connect
+    worked): the doctor's fix depends on it (macOS Local Network permission, netdiag)."""
     try:
         ctx = pki.client_context(bundle)
         reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port, ssl=ctx), timeout)
     except ssl.SSLError as e:
-        return "rejected", (
+        return (
+            "rejected",
             "rejected: the TLS handshake failed (this machine's certificate authority does not match the "
-            f"coordinator's, or our certificate was refused): {e}"
+            f"coordinator's, or our certificate was refused): {e}",
+            None,
         )
     except (OSError, asyncio.TimeoutError) as e:
-        return "unreachable", f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+        detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+        return "unreachable", detail, netdiag.errno_of(e)
     try:
         ident = pki.peer_identity(writer.get_extra_info("ssl_object"))
         if ident is None or ident[0] != "coordinator":
-            return "rejected", "rejected: the server is not a coordinator of this farm"
+            return "rejected", "rejected: the server is not a coordinator of this farm", None
         # TLS 1.3 reports a rejected client certificate when we first read: wait briefly for an alert
         with contextlib.suppress(asyncio.TimeoutError):
             data = await asyncio.wait_for(reader.read(1), 0.5)
             if data == b"":
-                return "rejected", "rejected: the coordinator closed the connection after the handshake"
-        return "ok", f"connected to the coordinator as {ident[0]}:{ident[1]}"
+                return "rejected", "rejected: the coordinator closed the connection after the handshake", None
+        return "ok", f"connected to the coordinator as {ident[0]}:{ident[1]}", None
     except ssl.SSLError as e:
-        return "rejected", f"rejected: the coordinator refused our certificate: {e}"
+        return "rejected", f"rejected: the coordinator refused our certificate: {e}", None
     except ConnectionError as e:
-        return "rejected", f"rejected: the coordinator dropped the connection: {e}"
+        return "rejected", f"rejected: the coordinator dropped the connection: {e}", None
     finally:
         writer.close()
 
@@ -822,6 +850,13 @@ def _python_check(py):
 
 def doctor():
     """Every check, in the shape `agent doctor --json` prints: {"ok": bool, "checks": [...]}."""
+    return _doctor()[0]
+
+
+def _doctor():
+    """(the doctor's report, how the coordinator probe went: "ok", "unreachable", "rejected", or None when it
+    could not run). start() tells a coordinator that is only not reachable yet from every other failure by
+    it."""
     checks = []
     tls = pki.tls13_available()
     checks.append(
@@ -867,13 +902,14 @@ def doctor():
         )
     else:
         host, _, port = addr.rpartition(":")
-        reach, detail = asyncio.run(_probe(host, int(port), bundle))
+        reach, detail, err = asyncio.run(_probe(host, int(port), bundle))
+        pythons = [worker_python(load()), sys.executable]  # the worker's, then the one running this check
         checks.append(
             _check(
                 "coordinator",
                 reach != "unreachable",
                 f"{addr}: {'reachable' if reach != 'unreachable' else detail}",
-                "check the address, that the coordinator is running, and the firewall",
+                netdiag.unreachable_fix(err, pythons),
             )
         )
     if reach is None or reach == "unreachable":
@@ -911,7 +947,7 @@ def doctor():
         for cid in ("solver", "build", "settings", "devices", "workdir"):
             checks.append(_check(cid, False, f"not checked: {cfg_error}", fix_cfg))
         checks.append(_check("config", False, cfg_error, fix_cfg))
-        return {"ok": False, "checks": checks}
+        return {"ok": False, "checks": checks}, reach
     code, out = _solver_check(cfg["solver"], "--version")
     checks.append(
         _check(
@@ -966,7 +1002,7 @@ def doctor():
     )
     order = list(CHECK_TITLES)
     checks.sort(key=lambda c: order.index(c["id"]))
-    return {"ok": all(c["ok"] for c in checks), "checks": checks}
+    return {"ok": all(c["ok"] for c in checks), "checks": checks}, reach
 
 
 def _read_json_list(path):
@@ -1090,6 +1126,13 @@ def add_parsers(sub):
     for name in ("start", "restart"):
         s = a.add_parser(name)
         s.add_argument("--json", action="store_true")
+        if name == "start":
+            s.add_argument(
+                "--wait-for-coordinator",
+                action="store_true",
+                help="start even if the coordinator is not reachable yet; the worker keeps trying "
+                "(what autostart runs at login)",
+            )
     s = a.add_parser("stop")
     s.add_argument("--timeout", type=float, default=90.0)
     s.add_argument("--json", action="store_true")
@@ -1212,8 +1255,9 @@ def _agent(args, out, stdin):
         logs(args.n, args.follow, out)
         return 0
     if cmd == "start":
-        st = start()
-        _emit(args, out, st, f"agent started (pid {st['pid']}); log: {st['log']}")
+        notes = []
+        st = start(wait_for_coordinator=getattr(args, "wait_for_coordinator", False), notes=notes)
+        _emit(args, out, st, "\n".join(notes + [f"agent started (pid {st['pid']}); log: {st['log']}"]))
         return 0
     if cmd == "stop":
         r = stop(args.timeout)

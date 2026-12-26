@@ -291,13 +291,13 @@ def _generators(platform, mechanism, what):
         assert "<key>Label</key>\n  <string>org.kicad-em-fdtd.farm-agent</string>" in plist
         assert "<key>RunAtLoad</key>\n  <true/>" in plist
         assert "<key>KeepAlive</key>\n  <false/>" in plist  # a stop is a stop
-        order = ["/usr/bin/python3", "/opt/f/emfdtd_farm.py", "agent", "start"]
+        order = ["/usr/bin/python3", "/opt/f/emfdtd_farm.py", "agent", "start", "--wait-for-coordinator"]
         positions = [plist.index(f"<string>{a}</string>") for a in order]
         assert positions == sorted(positions)
     elif platform == "linux":
         unit = autostart.systemd_unit("/usr/bin/python3", "/opt/f/emfdtd_farm.py")
         assert "Type=oneshot" in unit and "RemainAfterExit=yes" in unit
-        assert "ExecStart=/usr/bin/python3 /opt/f/emfdtd_farm.py agent start" in unit
+        assert "ExecStart=/usr/bin/python3 /opt/f/emfdtd_farm.py agent start --wait-for-coordinator" in unit
         assert "ExecStop=/usr/bin/python3 /opt/f/emfdtd_farm.py agent stop" in unit
         assert "WantedBy=default.target" in unit
     else:
@@ -309,11 +309,36 @@ def _generators(platform, mechanism, what):
             "/TN",
             "EmfdtdFarmAgent",
             "/TR",
-            '"C:\\py\\python.exe" "C:\\f\\emfdtd_farm.py" "agent" "start"',
+            '"C:\\py\\python.exe" "C:\\f\\emfdtd_farm.py" "agent" "start" "--wait-for-coordinator"',
             "/RL",
             "LIMITED",
             "/F",
         ]
+
+
+@then(
+    parsers.parse(
+        "the autostart for {platform} starts the agent with --wait-for-coordinator, so a coordinator that is "
+        "not reachable at login does not keep it offline"
+    )
+)
+def _autostart_waits(platform):
+    """Every mechanism runs `agent start --wait-for-coordinator`, and the launchd entry still does not bring a
+    stopped agent back (KeepAlive false: the job launchd sees is `agent start`, which exits once the worker is
+    detached)."""
+    argv = autostart.start_argv("/usr/bin/python3", "/opt/f/emfdtd_farm.py")
+    assert argv[-3:] == ["agent", "start", "--wait-for-coordinator"]
+    args = cli._parser().parse_args(argv[2:])
+    assert args.wait_for_coordinator is True
+    if platform == "darwin":
+        plist = autostart.launchd_plist("/usr/bin/python3", "/opt/f/emfdtd_farm.py", "/tmp/a.log")
+        assert "<string>--wait-for-coordinator</string>" in plist
+        assert "<key>KeepAlive</key>\n  <false/>" in plist
+    elif platform == "linux":
+        unit = autostart.systemd_unit("/usr/bin/python3", "/opt/f/emfdtd_farm.py")
+        assert "agent start --wait-for-coordinator" in unit
+    else:
+        assert autostart.schtasks_create_argv("py", "f")[7].endswith('"start" "--wait-for-coordinator"')
 
 
 @then(
@@ -493,6 +518,49 @@ def _not_running():
 @then(parsers.parse('the start fails saying "{text}"'))
 def _start_fails(ctx, text):
     assert text in ctx["error"], ctx.get("error")
+
+
+@when("the agent is started as autostart does")
+def _start_at_login(ctx):
+    """`agent start --wait-for-coordinator` through the command line, as every autostart entry runs it."""
+    ctx.pop("error", None)
+    if _cli(ctx, "agent start --wait-for-coordinator") != 0:
+        ctx["error"] = ctx["err"]
+    else:
+        ctx["pids"].append(agent.status()["pid"])
+
+
+@then("the start says the coordinator is not reachable yet and that the agent keeps trying")
+def _start_tolerant(ctx):
+    assert ctx["code"] == 0, ctx
+    assert "not reachable" in ctx["out"] and "keeps trying" in ctx["out"], ctx["out"]
+    assert "agent started" in ctx["out"], ctx["out"]
+
+
+@then("the agent status says running and not connected, with the last error")
+def _running_unconnected(ctx):
+    st = _wait(
+        lambda: (lambda s: s if s["running"] and s["last_error"] else None)(agent.status()),
+        20,
+        "the worker to report its first failed try",
+    )
+    assert st["connected"] is False, st
+
+
+@when("the coordinator is started again on its port")
+def _coordinator_again(farm):
+    """A new coordinator on the stopped one's port and farm folder, as `serve` run again would."""
+    from emfdtd_plugin.farm.coordinator import Coordinator
+
+    port = farm.coord.port
+    farm.coord = Coordinator(farm.bundle, "127.0.0.1", port, check_every=0.2, **farm.coord_args)
+    farm.run(farm.coord.start())
+
+
+@then("the log has a line for a failed try that names the next pause")
+def _log_names_pause():
+    text = agent.log_path().read_text(errors="replace")
+    assert "cannot reach the coordinator" in text and "next try in" in text, text[-2000:]
 
 
 @then("no agent process was started")

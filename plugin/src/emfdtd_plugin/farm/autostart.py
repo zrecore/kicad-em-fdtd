@@ -22,8 +22,11 @@ def mechanism(platform=None):
 
 
 def start_argv(python, tool):
-    """What every mechanism runs: the same `agent start` a person would type."""
-    return [str(python), str(tool), "agent", "start"]
+    """What every mechanism runs: the `agent start` a person would type, with --wait-for-coordinator so
+    that a coordinator not reachable at login (Wi-Fi not up yet, the coordinator off) does not keep the worker
+    offline: the worker starts and keeps trying by itself (agent.start). Any other failed check still refuses.
+    Entries installed before 2026-12-26 lack the flag until `agent autostart on` is run again."""
+    return [str(python), str(tool), "agent", "start", "--wait-for-coordinator"]
 
 
 def stop_argv(python, tool):
@@ -35,8 +38,11 @@ def _xml(text):
 
 
 def launchd_plist(python, tool, log):
-    """A launchd user agent: runs `agent start` at login, once. KeepAlive is false so that stopping the agent
-    is a stop: launchd does not bring it back."""
+    """A launchd user agent: runs `agent start --wait-for-coordinator` at login, once. KeepAlive is false so
+    that stopping the agent is a stop: launchd does not bring it back. Retrying is the worker's job, not
+    launchd's: the job launchd sees is `agent start`, which exits 0 once the worker is detached, and a
+    KeepAlive on a failed exit would re-run it every ThrottleInterval forever for failures waiting cannot fix
+    (no backoff), including "already running" when `autostart on` is run with the agent up (2026-12-26)."""
     args = "\n".join(f"    <string>{_xml(a)}</string>" for a in start_argv(python, tool))
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -62,7 +68,10 @@ def launchd_plist(python, tool, log):
 
 
 def systemd_unit(python, tool):
-    """A systemd user unit: `agent start` at login (it detaches), `agent stop` at logout or disable."""
+    """A systemd user unit: `agent start --wait-for-coordinator` at login (it detaches), `agent stop` at
+    logout or disable. No Restart=: as for launchd the worker does the retrying, and
+    `After=network-online.target` orders nothing in a user manager, so waiting for the network is the
+    worker's job too."""
     start = " ".join(_quote(a) for a in start_argv(python, tool))
     stop = " ".join(_quote(a) for a in stop_argv(python, tool))
     return f"""[Unit]
@@ -85,7 +94,8 @@ def _quote(arg):
 
 
 def schtasks_create_argv(python, tool):
-    """A per-user task at logon, limited rights (no elevation)."""
+    """A per-user task at logon, limited rights (no elevation); the start waits for the coordinator as above
+    (schtasks /Create has no restart-on-failure without an XML task definition, and none is needed)."""
     run = " ".join('"' + a + '"' for a in start_argv(python, tool))
     return ["schtasks", "/Create", "/SC", "ONLOGON", "/TN", TASK, "/TR", run, "/RL", "LIMITED", "/F"]
 

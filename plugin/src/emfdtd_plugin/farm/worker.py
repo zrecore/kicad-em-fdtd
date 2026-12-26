@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import os
+import random
 import re
 import shutil
 import ssl
@@ -18,7 +19,20 @@ import sys
 import time
 from pathlib import Path
 
-from . import hostmem, jobs, memguard, pki, policy, preflight, procs, protocol, solver_rev, store, tasks
+from . import (
+    hostmem,
+    jobs,
+    memguard,
+    netdiag,
+    pki,
+    policy,
+    preflight,
+    procs,
+    protocol,
+    solver_rev,
+    store,
+    tasks,
+)
 
 DEVICE_LINE = re.compile(
     r"^(?P<index>\d+|-)\s{2}(?P<name>.+?)\s{2}uuid (?P<uuid>[0-9a-f]*)\s{2}(?P<kind>\S+)\s{2}"
@@ -164,6 +178,40 @@ def choose(devices, allow):
     return keep + list(best.values())
 
 
+# Pauses between tries to reach the coordinator: 1 s doubling to 30 s. The cap stays at 30 s, not minutes:
+# the status file is rewritten once per try and `agent status` calls a worker whose file is older than
+# agent.STATUS_FRESH_S (45 s) hung, and coordinator restarts are routine (a worker should be back within half
+# a minute of one, with checkpointed jobs waiting for it).
+RECONNECT_FIRST_S = 1.0
+RECONNECT_CAP_S = 30.0
+RECONNECT_JITTER = 0.2  # each pause is shortened by up to this fraction, at random
+
+
+class Backoff:
+    """The pause before the next try to reach the coordinator, in seconds: `first` doubling to `cap`, each
+    shortened by a random fraction of up to `jitter` (`rng` returns a number in [0, 1)) so that workers that
+    lost the same coordinator do not all knock at the same moment. Never longer than `cap`."""
+
+    def __init__(self, first=RECONNECT_FIRST_S, cap=RECONNECT_CAP_S, jitter=RECONNECT_JITTER, rng=None):
+        self.first, self.cap, self.jitter = float(first), float(cap), float(jitter)
+        self.rng = rng or random.random
+        self._step = self.first
+
+    def reset(self):
+        """Back to the shortest pause (after a session that had connected)."""
+        self._step = self.first
+
+    def longest(self):
+        """Jump to the longest pause (the coordinator refused this worker: trying again soon cannot help)."""
+        self._step = self.cap
+
+    def next(self):
+        """The pause to take now; the one after it is twice as long, up to the cap."""
+        step = self._step
+        self._step = min(self.cap, self._step * 2)
+        return step * (1.0 - self.jitter * self.rng())
+
+
 class Worker:
     def __init__(
         self,
@@ -302,6 +350,11 @@ class Worker:
         if problem:
             raise ValueError(problem)
         self._build_locks = {}  # build name -> asyncio.Lock: one job at a time in a build's tree
+        # Reconnecting (run_forever): the pauses, how to wait (a test gives a fake clock) and the platform the
+        # connection-error hints are judged for (None: this one; netdiag)
+        self.backoff = Backoff()
+        self._sleep = asyncio.sleep
+        self.platform = None
 
     @property
     def connected(self):
@@ -581,14 +634,17 @@ class Worker:
         self._jobs.clear()
         self._job_devices.clear()
         self._status(connected=False, last_error=None, job=None, jobs=[], job_devices={}, solver_pids=[])
-        delay = 1.0
         while not self._stop:
+            why = "closed by the coordinator"
+            refused = False
             try:
                 await self._session(data_hash, solver_version)
-                delay = 1.0
+                self.backoff.reset()
             except WorkerRefused as e:
-                delay = 30.0
-                self._status(last_error=f"the coordinator refused this worker: {e}")
+                refused = True  # it comes after the hello: not a session that worked
+                self.backoff.longest()
+                why = f"the coordinator refused this worker: {e}"
+                self._status(last_error=why)
             except (
                 OSError,
                 ssl.SSLError,
@@ -596,13 +652,36 @@ class Worker:
                 asyncio.TimeoutError,
                 ConnectionError,
             ) as e:
-                self._status(last_error=f"{type(e).__name__}: {e}"[:300])
+                why = self._connection_error(e)
+                self._status(last_error=why)
+            had_connected = self.connected.is_set()
+            if had_connected and not refused:
+                # a session that had connected: start again from the shortest pause (before 2026-12-26 only a
+                # session that ended without an error did, so a drop after a slow first connect waited long)
+                self.backoff.reset()
             self.connected.clear()
             self._jobs.clear()
             self._job_devices.clear()
             self._status(connected=False, job=None, jobs=[], job_devices={}, solver_pids=[])
-            await asyncio.sleep(delay)
-            delay = min(30.0, delay * 2)
+            if self._stop:
+                break
+            delay = self.backoff.next()
+            # one line per try in the agent's log (2026-12-26: a worker that never connected said nothing)
+            what = "the connection to" if had_connected else "cannot reach"
+            print(
+                f"{time.strftime('%Y-%m-%d %H:%M:%S')} {what} the coordinator {self.host}:{self.port}"
+                f"{' ended' if had_connected else ''}: {why}; next try in {delay:.1f} s",
+                flush=True,
+            )
+            await self._sleep(delay)
+
+    def _connection_error(self, e):
+        """The last error for a failed connection or session, cut to 300 characters; on macOS, for the errnos
+        its Local Network permission gives, the error cut to 120 and the whole short hint naming this worker's
+        Python after it (netdiag), so a long path never cuts the hint off."""
+        text = f"{type(e).__name__}: {e}"
+        hint = netdiag.short_hint(netdiag.errno_of(e), sys.executable, self.platform)
+        return f"{text[:120]} ({hint})" if hint else text[:300]
 
     def stop(self):
         """Stops the worker: every running solver is killed, and the memory watch is stopped so it cannot call

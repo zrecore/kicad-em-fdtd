@@ -31,6 +31,12 @@ the commands still work.
 macOS note: the Python that comes with Xcode and the command-line tools does **not** have TLS 1.3. Install one with
 `brew install python` or from python.org.
 
+macOS note: macOS 15 asks before a program reaches other machines on your network (System Settings > Privacy &
+Security > Local Network). If it asks about Python when the worker first connects, allow it. A worker started at
+login (`agent autostart on`) needs that permission for the Python that runs it, even when Terminal has it: until it is
+allowed, the agent's log shows `cannot reach the coordinator ...: OSError: [Errno 65] No route to host` while a start
+from a Terminal works. `agent doctor` names the Python to allow.
+
 ## 2. Install the bundle
 
 1. Unpack the archive anywhere you like (for example `C:\emfdtd-farm-agent` or `~/emfdtd-farm-agent`). Everything
@@ -209,7 +215,8 @@ emfdtd-farm worker --solver /path/to/emfdtd --device "RTX 4060 Ti" --no-lock --m
 ```
 
 It prints `worker connecting out to HOST:PORT (Ctrl-C to stop)` and then stays quiet while it waits for jobs.
-If the coordinator cannot be reached it keeps retrying with growing pauses (1 s up to 30 s) and prints nothing more.
+If the coordinator cannot be reached it keeps retrying with growing pauses (1 s up to 30 s) and prints one line per try
+(`cannot reach the coordinator HOST:PORT: ...; next try in N s`).
 
 - **Leave it running** in a terminal window, or run it in the background:
   macOS and Linux: `nohup emfdtd-farm worker ... > worker.log 2>&1 &` (stop it with `kill PID`);
@@ -234,8 +241,13 @@ emfdtd-farm agent restart      stop, then start
 emfdtd-farm agent configure --show     what is saved (add --json for a program to read)
 emfdtd-farm agent configure --python PATH   the Python the worker runs on (section 6d; kept until you change it)
 emfdtd-farm agent autostart on|off    start it when you log in (off by default; your choice; uses launchd on macOS, a systemd
-                                      user service on Linux, Task Scheduler on Windows, and runs the same `agent start`)
+                                      user service on Linux, Task Scheduler on Windows, and runs `agent start
+                                      --wait-for-coordinator`)
 ```
+
+At login the network may not be up yet, or the coordinator may be off: the start at login then starts the worker
+anyway and it keeps trying by itself (one log line per try). A start you type, `agent start`, still stops at once and
+says why. An autostart entry made before 2026-12-26 does not have this: run `agent autostart on` again to update it.
 
 ## 8. If something goes wrong
 
@@ -246,6 +258,9 @@ The exact messages the tool prints, and what to do:
 | `error: externally-managed-environment` when installing a package for task jobs | That Python is managed by uv, Homebrew or your distribution and refuses changes. Give the agent a venv of its own (section 6d); do not use `--break-system-packages`. |
 | `agent doctor` fails the check "The agent's Python runs and has TLS 1.3" | The `python` in `agent.json` is missing, older than 3.9 or has no TLS 1.3 (the detail says which). Point it at a good one (`agent configure --python PATH`) or clear it with `--python ""`. `agent start` refuses until it passes. |
 | `agent status` says "not connected" while the coordinator lists the worker online, and `agent start` takes 10 s to return | An agent bundle from before 2026-12-07 started through a launcher (a venv's `python.exe` on Windows runs the real Python as a child), so it matched the wrong pid. Update the bundle; until then trust `agent.status.json` or the coordinator's `queue`, and after `agent stop` check that no `emfdtd_farm.py worker` process is left. |
+| `cannot reach the coordinator HOST:PORT: OSError: [Errno 65] No route to host (macOS: allow ... under System Settings > Privacy & Security > Local Network ...)` in the log of an agent started at login, while `agent start` from a Terminal works (macOS) | The Python that runs the agent does not have the Local Network permission (section 1, macOS note). Turn it on for that Python in System Settings > Privacy & Security > Local Network (`agent doctor` names it; it may be listed as "Python"), then `emfdtd-farm agent restart`. |
+| `agent start` fails with `The coordinator is reachable: ...` and a fix that names the Local Network permission (macOS) | Same cause when the error is `[Errno 65] No route to host`, `[Errno 51]` or `[Errno 64]`; otherwise check the address, that the coordinator is running, and the firewall. |
+| `the coordinator is not reachable yet (...): starting the agent anyway; it keeps trying ...` | Printed by the start at login (`--wait-for-coordinator`) when the network or the coordinator is not there yet. Nothing to do unless it never connects: then follow the fix at the end of the line (`agent status` shows the last error). |
 | `emfdtd-farm: no suitable Python found.` | No Python 3.9+ with TLS 1.3 on this machine. Install one (python.org, `brew install python`, your distribution's python3) or set `EMFDTD_PYTHON` to the full path of one. |
 | `cannot enable: this Python has no TLS 1.3 (... ); the farm requires it. Use a Python built with OpenSSL 1.1.1 or newer.` | The Python in use is too old or built with LibreSSL. Same fix; run `emfdtd-farm --which-python` to see which one the launcher picked. |
 | `the farm worker is off. Turn it on in the Farm screen or with: emfdtd-farm enable worker` | You skipped section 4. Run `emfdtd-farm enable worker`. |
