@@ -1,6 +1,6 @@
 # kicad-em-fdtd
 
-[![ci](https://github.com/zrecore/kicad-em-fdtd/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zrecore/kicad-em-fdtd/actions/workflows/ci.yml)
+[![ci](https://github.com/zrecore/kicad-em-fdtd/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zrecore/kicad-em-fdtd/actions/workflows/ci.yml) [![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-support%20the%20plugin-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/zrecore)
 
 Real-time 3D electromagnetic wave simulator for KiCAD boards: an FDTD solver of Maxwell's equations (Vulkan GPU, on macOS through a Vulkan-on-Metal driver: KosmicKrisp, with MoltenVK as the fallback; plus a CPU reference) with an animated field viewer, packaged as a cross-platform (macOS, Windows, Linux) KiCAD IPC plugin.
 
