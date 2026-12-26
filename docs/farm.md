@@ -24,8 +24,11 @@ machines are workers).
   `python3 -c "import ssl; print(ssl.HAS_TLSv1_3)"`: it must print `True`.
 - The coordinator needs the `openssl` command-line tool (macOS and Linux have it; it only issues
   certificates, workers do not need it).
-- Workers need the `emfdtd` solver built for their platform (macOS arm64 and Windows x64 work today) and a
-  Vulkan 1.2 GPU.
+- Workers need the `emfdtd` solver built for their platform (macOS arm64, macOS x86_64 on an Intel Mac and Windows x64
+  work today) and a Vulkan 1.2 GPU. A worker offers only Vulkan devices: an NVIDIA eGPU on a Mac that runs through the
+  TinyGPU back end (docs/tinygpu.md) is listed by `emfdtd --list-devices` but ignored by the farm until farm support lands
+  (planned: docs/PLAN.md "TinyGPU back end", phase 6). On macOS, a background (launchd) agent needs the Local Network
+  permission for its Python (System Settings > Privacy & Security > Local Network).
 - No other packages: the farm uses only the Python standard library.
 
 Run the tool as `python3 plugin/tools/emfdtd_farm.py ...` (in a packaged build:
@@ -742,7 +745,8 @@ sending nothing, when there is such a finding or such a solver. The findings it 
 `STRICT` in `plugin/src/emfdtd_plugin/farm/preflight.py`: a body that covers no cell, copper of two nets the grid
 joins, a via that lands on another net, `CHECK bridge`, `CHECK break`, `CHECK floating`, `WARNING: CHECK layout
 break`, a port whose terminals are joined by copper, a fitted part none of whose strips reaches both pads (open in
-the model), and slab copper asked for on a layer with no thickness (`WARNING: copper layer ... has no thickness`:
+the model), a driven port none of whose strips reaches the copper at both ends (`WARNING: CHECK port strips: ...
+none of its`: it drives only its own gap; 2026-12-25), and slab copper asked for on a layer with no thickness (`WARNING: copper layer ... has no thickness`:
 the run would be the sheet model under another name, docs/lessons.md 45). Not on it: `WARNING: CHECK antenna not in the model`
 (every board fed through a connector gets it, since the connector stands across the port), `CHECK not done`, and
 refinement notes. The list is tested on the real solver's dry runs of two generic boards

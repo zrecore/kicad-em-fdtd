@@ -23,7 +23,7 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
    (statuses), review.
 5. **An estimate was used without ever being checked against reality (2026-11-27).** The farm's memory check uses
    the solver's estimate (fields, materials, CPML only) with a guessed 1.5 margin. *Rule:* a number that gates
-   behavior is a ledger item until measured. *Enforced:* `docs/trust.md` Open row; the allocation counter is the fix.
+   behavior is a ledger item until measured. *Enforced:* `docs/trust.md` Established row on the memory estimates; the allocation counter is the fix.
 
 ## Farm, CLI and CI
 

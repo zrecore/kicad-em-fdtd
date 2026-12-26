@@ -54,6 +54,18 @@ def _cut_pad(ctx):
     ctx["doc"] = _dry("cut_pad")
 
 
+@given("the real dry run of the board with a port short of the copper")
+def _gap_port(ctx):
+    """The cut-pad board with its port a cell short of the copper at both ends."""
+    ctx["doc"] = _dry("gap_port")
+
+
+@then("the strict findings name a port that drives only its own gap")
+def _gap_port_named(ctx):
+    """The port none of whose strips reaches the copper is refused, named as such."""
+    assert "a port that drives only its own gap" in {w for w, _ in ctx["found"]}, (ctx["found"], ctx["notes"])
+
+
 @given("the real dry run of the clean board with the slab model")
 def _slab_sheet(ctx):
     ctx["doc"] = _dry("slab_sheet")

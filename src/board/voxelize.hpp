@@ -142,6 +142,10 @@ struct Model {
   // The part-strips check: per lumped part (in-plane), its strips that reach both pads and all that the gap
   // spans; the plan keeps only the live ones and holds the part's value over them (docs/sanity-checks.md).
   std::map<std::string, std::pair<std::size_t, std::size_t>> partStrips;
+  // The same for each in-plane driven port with more than one strip (2026-12-25): its strips that reach the
+  // copper at both ends and all that its width spans; the plan keeps only the live ones, with the port's
+  // impedance and source spread over them, unless none is live (then the plan is left as it was).
+  std::map<std::string, std::pair<std::size_t, std::size_t>> portStrips;
 };
 
 // centreFrequencyHz sets the conductivity that represents dielectric loss tangent.

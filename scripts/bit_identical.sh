@@ -33,6 +33,7 @@ CASES=(
   "patch|patch_2g45.json|"
   "parts_slab|parts_demo.json|--set copper_model=slab --set copper_outer_um=35"
   "two_port_wide|microstrip_matched.json|"
+  "port_pads|port_pads.json|" # the only in-plane driven port (the port strip check runs on it, 2026-12-25)
 )
 
 # run_case BIN TAG NAME SAMPLE BACKEND FLAGS...: one run into OUT/TAG/NAME-BACKEND; prints the run folder.
