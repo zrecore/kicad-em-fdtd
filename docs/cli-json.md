@@ -36,6 +36,25 @@ Every document starts with:
 
 `index` is the number `--device` accepts: usable devices only, in enumeration order; it is `null` for a device below Vulkan 1.2 (`usable: false`). `--device` also takes a UUID prefix. `backend` (added 2026-12-25) is `vulkan`, or `tinygpu` for an NVIDIA eGPU on a Mac reached through TinyGPU (docs/tinygpu.md): such a row has `index` null and `vulkan` [0, 0], its uuid starts with `7467`, and `--device` selects it by that uuid. It is listed only when the TinyGPU helper is configured, and listing never opens the card. On a machine with no Vulkan loader the answer is an error document.
 
+`--list-devices --backend vulkan|tinygpu` (added 2026-12-26) lists only that kind; `tinygpu` makes no Vulkan call at
+all (the farm's device check for an eGPU job, which must not touch the Apple GPU: docs/farm.md, "An eGPU on a Mac").
+
+## `emfdtd --tinygpu-check --json` (added 2026-12-26)
+
+```json
+{ "schema": 1, "tool": "emfdtd", "version": "0.1.0",
+  "tinygpu": { "configured": true, "ok": true, "python": "/Users/you/emfdtd-tinygpu-venv/bin/python",
+    "cache": "/Users/you/Library/Caches/emfdtd/tinygpu", "package": ".../share/emfdtd/tinygpu",
+    "checks": [ { "id": "config", "ok": true, "detail": "python ..., kernel cache ...", "fix": "" },
+                { "id": "python", ... }, { "id": "tinygrad", ... }, { "id": "app", ... }, { "id": "driver", ... },
+                { "id": "app_zip", ... }, { "id": "kernels", ... }, { "id": "card", ... } ] } }
+```
+
+Whether the TinyGPU helper is ready, found as a run finds it (docs/tinygpu.md, "Is it ready?"). The rows after
+`config` come from the helper's own `python -m tinygpu_helper --check`, which opens no card. `fix` is empty on a row
+that passed. Exit status 0 when `ok`, else 1; a build without the TinyGPU back end (not macOS) answers with an error
+document. The farm agent's doctor reads it.
+
 ## `emfdtd SNAPSHOT.json [options] --dry-run --json`
 
 The plan and the estimate, no solve (no GPU time beyond opening the device to read its memory).

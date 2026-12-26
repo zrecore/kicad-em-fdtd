@@ -163,6 +163,7 @@ def enable(solver=None, lock_command=None, max_minutes=None, start=True):
         "turn": turn,
         "max_minutes": max_minutes or cfg.get("max_minutes") or DEFAULT_MAX_MINUTES,
     }
+    new, _ = agent.egpu_turns(new, chosen)  # an eGPU takes its own turn, not this GPU's lock (docs/farm.md)
     new = agent.validate(new)
     agent.save(new)
     if start and not agent.status()["running"]:

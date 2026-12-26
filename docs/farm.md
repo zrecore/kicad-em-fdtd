@@ -25,10 +25,9 @@ machines are workers).
 - The coordinator needs the `openssl` command-line tool (macOS and Linux have it; it only issues
   certificates, workers do not need it).
 - Workers need the `emfdtd` solver built for their platform (macOS arm64, macOS x86_64 on an Intel Mac and Windows x64
-  work today) and a Vulkan 1.2 GPU. A worker offers only Vulkan devices: an NVIDIA eGPU on a Mac that runs through the
-  TinyGPU back end (docs/tinygpu.md) is listed by `emfdtd --list-devices` but ignored by the farm until farm support lands
-  (planned: docs/PLAN.md "TinyGPU back end", phase 6). On macOS, a background (launchd) agent needs the Local Network
-  permission for its Python ("macOS: the Local Network permission" below).
+  work today) and a Vulkan 1.2 GPU, or an NVIDIA eGPU on a Mac through the TinyGPU back end (docs/tinygpu.md; "An eGPU
+  on a Mac" below). On macOS, a background (launchd) agent needs the Local Network permission for its Python ("macOS:
+  the Local Network permission" below).
 - No other packages: the farm uses only the Python standard library.
 
 Run the tool as `python3 plugin/tools/emfdtd_farm.py ...` (in a packaged build:
@@ -254,6 +253,44 @@ tested headless in `plugin/tests/test_farm_gui_controller.py`; the window itself
 and with the variable set any failure to build the window fails the test; `EMFDTD_GUI_PYTHON` picks the Python,
 `EMFDTD_GUI_SHOTS=<folder>` saves a screenshot of each tab on macOS).
 
+## An eGPU on a Mac (TinyGPU, built 2026-12-26)
+
+A Mac with an NVIDIA eGPU reached through TinyGPU (docs/tinygpu.md) offers it as a farm device of its own beside its Apple
+GPU, with its own measured speed, memory fit, checkpoints and turn. Nothing changes in the protocol or the scheduler: pin a
+job to it like any device (`--pin WORKER:7467`).
+
+- **Discovery.** The worker reads `emfdtd --list-devices --json` (docs/cli-json.md), stdout alone, after any lines the lock
+  command prints there. Each device carries its `backend` (`vulkan`, `tinygpu`, or `cpu` for the CPU slot) to the
+  coordinator; `queue` prints it and the Farm tab shows it. `devices.json` keeps it (a file recorded before has none and
+  reads as Vulkan).
+- **Its own turn: `device_locks`.** `emfdtd-farm agent configure --device-lock 7467=none` (or `setup`, which adds it for a
+  recorded eGPU). For a device whose uuid starts with a listed prefix, that command replaces the worker's turn: its jobs and
+  their device checks go through it and never through `--lock-command`, and on a worker that takes the coordinator's turn
+  they need none. `none` means no outside command: **the eGPU's turn is emfdtd's own TinyGPU lock**
+  (`$TMPDIR/emfdtd_tinygpu.lock`; emfdtd takes the folder from macOS's confstr, whatever TMPDIR the agent was started with,
+  so a launchd agent and a shell share it), which every emfdtd that opens the card takes and waits on, the farm's and a
+  person's alike. A lock command that took that same file would deadlock the solver it starts (a flock belongs to the open
+  file: docs/lessons.md 57). The Apple GPU keeps the worker's lock command (on this Mac the shared `with_gpu_lock.sh`, which
+  the pg-strom agent also uses), so an eGPU job never queues behind it and an Apple-GPU job never behind the eGPU. An eGPU
+  job's device check is `--list-devices --backend tinygpu`, which makes no Vulkan call.
+- **Finding the helper.** A job's solver gets a scrubbed environment: it finds the helper through `tinygpu.json` in
+  `~/Library/Application Support/kicad-em-fdtd/` (written by `scripts/tinygpu/setup.sh`; the only way for an agent started
+  at login) or through `EMFDTD_TINYGPU_PYTHON` and `EMFDTD_TINYGPU_CACHE`, which the worker passes on. The doctor's `tinygpu`
+  check runs in that same environment.
+- **Stopping an eGPU job.** Every way the worker stops a solve on an eGPU (cancel, the time limit, a lost coordinator,
+  critical memory, the worker or agent stopping) sends SIGTERM to its process group, waits the checkpoint grace
+  (`checkpoint_wait_s`, 60 s), then SIGKILLs. A cancel writes the checkpoint stop file first. emfdtd stops a TinyGPU run at
+  the next chunk on SIGTERM (with a checkpoint folder: a checkpoint and exit 75; without: exit 143) and its helper gives the
+  card back as it exits; the helper is in a process group of its own, so the signal never reaches it. If emfdtd dies anyway,
+  the helper's watcher waits 30 s for it to exit by itself. Why: a helper killed mid-kernel left the card unopenable for
+  minutes (docs/tinygpu.md, "Recovering a card that will not open").
+- **A card that will not open.** The device check (an IOKit scan) cannot see it; the run fails at once with "No interface for
+  NV:0 is available". The worker then reports the eGPU not ok, offers it again after 15 minutes, and puts the job back in the
+  queue (its attempt counts).
+- **Setting one up:** on the Mac, run `scripts/tinygpu/setup.sh` (after installing TinyGPU.app and approving its driver),
+  then `emfdtd-farm setup ... --device <Apple GPU> --device 7467` or, on an enrolled worker, `devices --save` with both and
+  `agent configure --device 7467 --device <Apple GPU> --device-lock 7467=none`; `agent doctor` checks the helper.
+
 ## Using the coordinator's own GPU
 
 The coordinator machine does not offer its own GPU until you ask. One command (or the button in the Farm tab) does what you would do by hand on another machine, without the network step because the certificate authority is on the same computer:
@@ -275,6 +312,7 @@ shape, which the agent window uses.
 | Command | What it does |
 |---|---|
 | `agent configure --solver PATH --device NAME [--device ...] (--no-lock \| --lock-command "CMD" \| --turn-from-coordinator) [--max-minutes N --max-steps N --max-input-mb N --max-tier T --watchdog S --work DIR --log FILE --python PATH]` | Validate and save the worker's settings in `agent.json` in the farm folder (private to you; no keys or tokens in it). The first time: a solver, a device and exactly one turn mode. **Once saved, only the flags you give change** (`agent configure --python PATH` alone changes just the Python; `--device` replaces the whole list); `--no-cpu-slot` and `--no-task-jobs` switch those off. Leaving a flag out never clears a setting: to remove a limit (`--max-minutes` and the like) or the work folder, edit the settings in the Farm window or replace them with `--json-in`. An agent has this if `agent configure --help` lists `--no-cpu-slot`; an older one needs every setting given again. The solver must exist. `--lock-command` takes one quoted string. |
+| `agent configure --device-lock PREFIX=COMMAND [--device-lock ...]` / `--no-device-locks` | A turn of its own for the GPU whose uuid starts with PREFIX (4 to 32 hex digits): its lock command as one quoted string, or `none` for no outside command (an eGPU: emfdtd takes its own TinyGPU lock). When given, the whole map is replaced; `--no-device-locks` removes it. Saved as `device_locks` ("An eGPU on a Mac" below); `setup` and `local-worker enable` add `none` for a recorded eGPU. |
 | `agent configure --show [--json]` / `--json-in [--json]` | Print the saved settings / replace them from a JSON object on stdin (same checks). |
 | `agent doctor [--json]` | Run every check (below), each with a one-line fix. Exit 0 only if all pass. |
 | `agent start [--wait-for-coordinator]` | Run the doctor, then start `worker --from-agent` detached from the terminal, logging to `agent.log` (rotated at 10 MB at each start). Refuses to start a second copy and says why it cannot start. With `--wait-for-coordinator` (what autostart runs) a coordinator that is only not reachable now (the doctor's probe ran and got no answer, so the certificate could not be checked either) does not stop it: it prints `the coordinator is not reachable yet (...): starting the agent anyway; it keeps trying ...` with the fix, and the worker keeps trying by itself (below). Every other failed check still refuses, with or without the flag; without it an unreachable coordinator refuses at once, as before. |
@@ -303,7 +341,10 @@ port answers; on macOS, when the connection fails with `EHOSTUNREACH` (errno 65,
 `EHOSTDOWN` (64), the fix, which the window shows as "What to do", also names the Local Network permission: below), `certificate` (the TLS handshake completes and the coordinator takes our certificate: "rejected" otherwise),
 `solver` (`--version` runs; not a GPU call), `settings` (`--list-settings` lists settings), `devices` (the GPUs to offer were
 recorded with `devices --save` and the configured names match them), `workdir` (writable, at least 2 GiB free), `config`
-(saved and valid).
+(saved and valid), `tinygpu` (last; when a recorded eGPU is offered: `emfdtd --tinygpu-check --json`, run in the
+environment a job's solver gets, passes: the helper's Python, tinygrad 0.14.0, TinyGPU.app, its driver extension enabled,
+tinygrad's app zip, the kernels compiled for this solver, the card visible; the first failure and its fix are shown. With no
+eGPU offered it passes as "no eGPU is offered", so Linux and Windows workers are not affected).
 
 **Autostart and a coordinator that is not there yet (2026-12-26).** On the macOS worker mbp-intel the start at login
 exited 1 whenever the coordinator was not reachable at that moment (Wi-Fi not up yet, the coordinator off), and nothing tried
@@ -341,6 +382,7 @@ the worker runs on, null when nothing runs).
 `agent doctor --json`: `{"ok": bool, "checks": [{"id", "title", "ok", "detail", "fix"}]}`.
 `agent configure --show --json`: `{"solver", "devices": [..], "turn": {"mode": "lock"|"coordinator"|"none", "lock_command": [..]},
 "max_minutes", "max_steps", "max_input_mb", "max_tier", "watchdog", "work", "log"}` (unset limits are null), plus
+`"device_locks": {prefix: [words]}` only when set ([] is `none`), plus
 `"cpu_slot": true, "cpu_lock_command": [..]` only when the CPU slot is on ("CPU jobs" below), and
 `"task_jobs": true, "task_commands": [..], "task_capabilities": [..], "task_wrapper": [..], "task_env": {..}` only
 when task jobs are on ("Task jobs" below), and `"python": path` only when the agent's Python is set (below).

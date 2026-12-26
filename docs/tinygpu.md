@@ -6,7 +6,7 @@ and nothing else. This project's optional **TinyGPU back end** runs the same FDT
 kernels launched through tinygrad, from a helper process the solver starts. The plan, the measurements behind it and
 the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 
-**Status (2026-12-25): being built; usable from the command line.** What works today is marked *built*; the rest is *planned*.
+**Status (2026-12-26): usable from the command line and as a farm device.** What works today is marked *built*; the rest is *planned*.
 
 | Piece | Status |
 |---|---|
@@ -17,8 +17,8 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | Hardware differential tests against the CPU and Vulkan | built (phase 4): pass on small boards; the benchmark case meets the absolute S11 gate (1e-6), chosen after it missed the relative one at its dip (see Tests) |
 | The helper watchdog: a helper stuck in tinygrad never outlives `emfdtd`, and a hung request fails the run with its name | built (2026-12-26), but its card gate failed: a killed helper leaves the card unopenable for a while (see "When the helper hangs") |
 | The window's device picker | planned: `--ui` with a TinyGPU card is refused for now |
-| A setup script (`scripts/tinygpu/setup.sh`) | planned |
-| The eGPU as a farm device | planned: the farm does not see TinyGPU rows yet (its parser skips lines without a Vulkan version) |
+| A setup script (`scripts/tinygpu/setup.sh`) and the readiness check (`emfdtd --tinygpu-check`) | built (2026-12-26): checked on this Mac into a scratch venv (`--skip-compile`, against kernels compiled before); the compile step is the helper's `--setup`, used since phase 2 |
+| The eGPU as a farm device, with its own turn | built (2026-12-26): a farm job on the eGPU while the Apple GPU's lock was held, and one on each GPU at the same time, both S11 files byte-identical to direct runs (see "The eGPU on the farm") |
 
 ## What you need
 
@@ -72,7 +72,24 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
    (from a source tree, `PYTHONPATH=src/fdtd_tg/py`). A run never compiles: without the cubins it stops and says to
    run the setup.
 
-A setup script (`scripts/tinygpu/setup.sh`) that does steps 2, 3 and 5 and pre-seeds tinygrad's caches is *planned*.
+**Or run the setup script (built 2026-12-26)**, which does steps 2, 3 and 5 after you have done step 1 (and has
+tinygrad's nvcc shim from step 3 for the compile):
+```
+scripts/tinygpu/setup.sh [--venv DIR] [--cache DIR] [--config FILE | --no-config] [--arch sm_89] [--skip-compile]
+```
+It checks TinyGPU.app and its driver (exit 3 with the step to do by hand when one is missing; it never installs or
+ships the app), makes the Python 3.12 venv and installs `requirements.txt` by hash, puts tinygrad's TinyGPU.app zip
+in tinygrad's download cache through tinygrad's own fetch (checked against the pinned SHA-256; without it tinygrad
+stops a running TinyGPU server to reinstall the app), compiles the kernels (this opens the card, under emfdtd's
+TinyGPU lock, which also fetches the card's GSP firmware into tinygrad's cache, so later runs work offline), writes
+`tinygpu.json`, and ends with the helper's checks. Run it again at any time: each step skips what is done. A new
+emfdtd whose kernels changed needs the compile again (the cubins are named by the kernel source's hash).
+
+**Is it ready?** `emfdtd --tinygpu-check [--json]` finds the helper as a run would (`tinygpu.json` or the
+variables), then asks the helper's Python (`python -m tinygpu_helper --check`, which opens no card): python,
+tinygrad (0.14.0), app (TinyGPU.app in /Applications), driver (`systemextensionsctl` says `[activated enabled]`),
+app_zip (in tinygrad's cache), kernels (compiled for the recorded card from this emfdtd's kernel source) and card
+(the IOKit scan sees it). Exit 0 only when all pass; each failure has a fix. The farm agent's doctor runs it.
 
 ## Running (built: command line, macOS)
 
@@ -90,6 +107,58 @@ A setup script (`scripts/tinygpu/setup.sh`) that does steps 2, 3 and 5 and pre-s
 - One run at a time uses the card. A second `emfdtd` waits for the first (a machine-wide lock in the per-user
   temporary folder) and prints who holds it.
 - The window (`--ui`) does not offer the card yet.
+
+## The eGPU on the farm (built 2026-12-26)
+
+A Mac worker offers its eGPU as a device of its own beside its Apple GPU, with its own speed, memory and turn
+(docs/farm.md, "An eGPU on a Mac"). In short:
+- The worker reads `emfdtd --list-devices --json`, so the TinyGPU row (backend `tinygpu`) reaches the
+  coordinator; `queue` and the Farm tab show each device's backend.
+- **Its own turn.** The agent setting `device_locks` gives a device a turn of its own: `agent configure
+  --device-lock 7467=none`. `none` means no outside lock command: emfdtd's own TinyGPU lock
+  (`$TMPDIR/emfdtd_tinygpu.lock`, the folder from macOS's confstr, whatever TMPDIR the caller has) is the turn.
+  A wrapper that took that same file would deadlock the emfdtd it starts (a flock belongs to the open file:
+  lesson 57). An eGPU job then never waits for the Apple GPU's shared lock, its device check is `--list-devices
+  --backend tinygpu` (no Vulkan call at all), and an Apple-GPU job never waits for the eGPU. `setup` gives a
+  recorded eGPU this entry by itself.
+- A job finds the helper through `tinygpu.json` (written by the setup script; a launchd-started agent has nothing
+  else) or `EMFDTD_TINYGPU_PYTHON` and `EMFDTD_TINYGPU_CACHE`, which the worker passes to the solver (the helper's
+  test-hook variables are not passed).
+- **Stopping an eGPU job never kills the helper mid-kernel**: every farm stop (cancel, time limit, lost
+  coordinator, critical memory, worker shutdown) sends SIGTERM first, waits the checkpoint grace (60 s by
+  default), then SIGKILL. A cancel writes the checkpoint stop file first (exit 75); emfdtd stops a TinyGPU run
+  without a checkpoint folder cleanly on SIGTERM (exit 143). If emfdtd dies anyway, the watcher's 30 s grace
+  lets the helper exit by itself (below).
+- **A card that will not open** (the next section): the run fails with "No interface for NV:0 is available"; the
+  worker takes the eGPU offline for 15 minutes and puts the job back in the queue.
+
+## Recovering a card that will not open (measured 2026-12-26)
+
+**Never kill a helper while it has the card open, least of all mid-kernel.** Each time a helper was SIGKILLed
+mid-kernel on 2026-12-26 (twice by the watchdog's card tests, once by a farm cancel before the grace existed) the
+card could not be opened afterwards: tinygrad says "No interface for NV:0 is available" (2 sub-exceptions), and
+emfdtd's TinyGPU lock reads free over the unusable card.
+
+*Why (measured, from the kernel log):* in the same millisecond as the kill (12:41:02.253) the kernel logged a DART
+(the IOMMU) fault on the eGPU's PCIe port, "InvalidPTE caused by read from address 0x80001000": the card was still
+reading host memory whose mapping the killed process's death had just removed. AER errors and a reset of the device
+(0x10de:0x2803) followed, the next open at 12:41:04 got a completion timeout, and AER errors went on until about
+12:44 (`out/tinygpu-phase6-20261226/kernel-pcie-1241-1248.txt`). A fresh TinyGPU server, already running at 12:44,
+did not help: an open at 12:45:20 still failed. It is the card and its DMA state, not the server.
+
+*How long (measured):* it recovered by itself each time, with no replug: 4.3 to 6.3 minutes after the farm
+cancel (failed at 12:45:20, opened at 12:47:17), and up to 656 s and about 40 min (sparse probes) after the
+watchdog's tests (`out/tinygpu-watchdog-20261226/recovery.log`). The farm's offline time (15 min) covers the
+measured cases.
+
+*What to do, least invasive first:*
+1. Wait, and probe with one small run every few minutes: `emfdtd BOARD.json --gpu --device 7467 --set
+   max_steps=3000` (or the helper's `--check`, which only says the card is visible, not that it opens). Do not
+   reinstall anything: tinygrad's `ensure_app()` stops the TinyGPU server and reinstalls the app.
+2. Only after 20 minutes: restart the TinyGPU server, by a pid you have checked is
+   `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU server ...` (`lsof $TMPDIR/tinygpu.sock`); the next open
+   starts a new one. Untested as a cure (the fresh server at 12:44 did not cure it).
+3. Then unplug and replug the eGPU (untested).
 
 ## When the helper hangs (built 2026-12-26)
 
