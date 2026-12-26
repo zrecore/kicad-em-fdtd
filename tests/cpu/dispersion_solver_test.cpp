@@ -417,10 +417,11 @@ SCENARIO("A dispersive capacitor's admittance reads the D-S loss tangent across 
       };
       // one THEN: Catch2 reruns the WHEN for every THEN under it, and each pass is two solves
       // The structure has a frequency dependence of its own, the same in both runs: the constant run's ratio
-      // departs from its exact f0/f by +6.5 % at 5 GHz and the raw wideband ratio from D-S by +6.7 %
-      // (measured 2026-12-25; Re Y / Im Y of a capacitor with a small series inductance grows as 1 + w^2 L
-      // C). So the ratio is judged raw up to 2 GHz, and at every frequency after dividing out that departure,
-      // s(f) = [ratio_c(f) / ratio_c(f0)] / (f0 / f), measured on the constant run of the same structure.
+      // departs from its exact f0/f by +6.4 % at 5 GHz and the raw wideband ratio from D-S by +6.7 %
+      // (measured 2026-12-25; a guess, not tested: Re Y / Im Y of a capacitor with a small series inductance
+      // grows as 1 + w^2 L C). So the ratio is judged raw up to 2 GHz, and at every frequency after dividing
+      // out that departure, s(f) = [ratio_c(f) / ratio_c(f0)] / (f0 / f), measured on the constant run of the
+      // same structure.
       THEN("wideband: (Re Y / Im Y)(f) / (Re Y / Im Y)(f0) is within 5 % of tan d_DS(f) / tan d_DS(f0) at "
            "0.5, 1 "
            "and 2 GHz, and so is that ratio over the structure's own departure s(f) at 0.5, 1, 2 and 5 GHz; "
@@ -457,9 +458,10 @@ SCENARIO("A closed dispersive cavity never gains energy", "[dispersion][slow]") 
     s.setMaterials({toMaterial(core::poleMaterial(shape, 4.5, 0.02))},
                    std::vector<std::uint8_t>(grid.cellCount(), 0));
     // The pulse drives a loop of four E edges around one face (+Ex, +Ey, -Ex, -Ey): a curl, so it deposits no
-    // charge. A single soft edge did (2026-12-25): the pulse's first moment against the slow Debye relaxation
-    // left a static field that only the fitted sigma drains (8.8e5 / s, 1.6 % per window, measured), which is
-    // no instability but fails the 1e-3 check; the tolerance stays.
+    // charge. A single soft edge left (2026-12-25, measured) a field falling at the fitted sigma's rate
+    // (8.8e5 / s, 1.6 % per window), which fails the 1e-3 check; the cause given, a static field from the
+    // pulse's first moment against the slow Debye relaxation, is our reading, not tested. The tolerance
+    // stays.
     const auto pulse = [](double t) {
       const double tau = 55e-12, u = (t - 4 * tau) / tau;
       return t < 3e-9 ? std::exp(-u * u) * std::sin(kTwoPi * 10e9 * (t - 4 * tau)) : 0.0;
@@ -496,8 +498,9 @@ SCENARIO("A closed dispersive cavity never gains energy", "[dispersion][slow]") 
           current = 0;
         }
       }
-      // What is left at the end is a static field of about 4e-8 of the drive (measured 2026-12-25), draining
-      // at sigma's 1.6 % per window: float rounding of the four sources leaves a little charge.
+      // What is left at the end is a field of about 4e-8 of the drive (measured 2026-12-25) that falls at
+      // sigma's 1.6 % per window; our guess, not tested, is a little charge left by float rounding of the
+      // four sources.
       THEN(
           "after the pulse, each 10 000-step window's max |E| is <= the previous window's, and the last is < "
           "1e-3 of the first") {
