@@ -76,13 +76,13 @@ SCENARIO("The TinyGPU and Vulkan engines agree to rounding on a CPML box with a 
         const auto& y = tg.edgeVoltage(0);
         REQUIRE(x.size() == 400);
         REQUIRE(y.size() == 400);
-        double peak = 0, worst = 0;
+        double vPeak = 0, vWorst = 0;
         for (std::size_t i = 0; i < x.size(); ++i) {
-          peak = std::max(peak, std::abs(x[i]));
-          worst = std::max(worst, std::abs(x[i] - y[i]));
+          vPeak = std::max(vPeak, std::abs(x[i]));
+          vWorst = std::max(vWorst, std::abs(x[i] - y[i]));
         }
-        REQUIRE(peak > 0);
-        REQUIRE(worst / peak < 1e-5);
+        REQUIRE(vPeak > 0);
+        REQUIRE(vWorst / vPeak < 1e-5);
       }
     }
   }
