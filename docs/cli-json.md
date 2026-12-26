@@ -31,10 +31,10 @@ Every document starts with:
 ```json
 { "devices": [
   { "index": 0, "name": "Apple M1 Pro", "uuid": "0000106b...", "memory_bytes": 17179869184,
-    "vulkan": [1, 2], "driver": "MoltenVK 1.4.2", "discrete": false, "usable": true } ] }
+    "vulkan": [1, 2], "driver": "MoltenVK 1.4.2", "discrete": false, "usable": true, "backend": "vulkan" } ] }
 ```
 
-`index` is the number `--device` accepts: usable devices only, in enumeration order; it is `null` for a device below Vulkan 1.2 (`usable: false`). `--device` also takes a UUID prefix. On a machine with no Vulkan loader the answer is an error document.
+`index` is the number `--device` accepts: usable devices only, in enumeration order; it is `null` for a device below Vulkan 1.2 (`usable: false`). `--device` also takes a UUID prefix. `backend` (added 2026-12-25) is `vulkan`, or `tinygpu` for an NVIDIA eGPU on a Mac reached through TinyGPU (docs/tinygpu.md): such a row has `index` null and `vulkan` [0, 0], its uuid starts with `7467`, and `--device` selects it by that uuid. It is listed only when the TinyGPU helper is configured, and listing never opens the card. On a machine with no Vulkan loader the answer is an error document.
 
 ## `emfdtd SNAPSHOT.json [options] --dry-run --json`
 

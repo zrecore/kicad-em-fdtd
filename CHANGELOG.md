@@ -14,13 +14,43 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   the constant model's is f0/f times too large or small (5.5 times at the bottom of a 0.5-5 GHz run); the
   permittivity falls by about 1.5 x er x tan d per decade, as causality requires. At the band center both models
   are the same.
-- The CPU solver only for now: a wideband run on a GPU is refused with a message saying to run it with `--cpu`.
+- The CPU solver only for now: a wideband run on a GPU (Vulkan or TinyGPU) is refused with a message saying to run it with `--cpu`.
   The run notes list the poles, the fit's worst error over the sweep and the memory the dispersive region adds;
   a sweep of about three decades gets a WARNING (the fit is then more than 5 % off). The corner frequencies of the
   Djordjevic-Sarkar curve (1 kHz, 1 THz, assumed) are in `data/fab_profiles.json`.
 - With `constant` every result is bit-identical to the build before (`scripts/bit_identical.sh`). The CPU
   checkpoint format is now version 2 (it carries the pole state); a checkpoint of version 1 is refused with both
   version numbers.
+
+### Added (TinyGPU back end: the solver on an NVIDIA eGPU attached to a Mac, phases 1-3, 2026-12-26)
+- An optional back end for macOS (`src/fdtd_tg/`): our step kernels in CUDA, compiled once at setup, launched through
+  tinygrad 0.14.0's runtime and the TinyGPU driver extension in a helper process. `emfdtd --list-devices` lists the eGPU
+  when the helper is configured, without opening it; `--device` picks it. Setup and traps: `docs/tinygpu.md`.
+- Checked on an RTX 4060 Ti over Thunderbolt 4: S11 within 4e-9 of the Vulkan solver on the patch board, a paused and
+  resumed run byte-identical, the engine scenarios pass. Not yet compared: the field files (slice, volume, NTFF) against
+  Vulkan. The shared GPU model (`fdtd_gpu::DeviceModel`) leaves the Vulkan path bit-identical. The farm does not use
+  TinyGPU devices yet (planned).
+
+### Fixed (build against LunarG's macOS SDK, 2026-12-26)
+- Binaries built against the SDK's `vulkan.framework` had no rpath to it and aborted at launch ("Library not loaded");
+  CMake now adds the framework's folder to the build and install rpath. Homebrew's loader is unaffected.
+
+### Fixed (a port across two rounded pads, 2026-12-25)
+- A driven port that spans two pads, as the plugin's "select two pads" flow makes it (as wide as the pads
+  overlap), now gets the strip check fitted parts have had since 2026-12-05. On rounded or cut pad corners the
+  outer strips start off the copper. They used to count in the port's impedance, so its reference read
+  Z n / n_live, and part of the source drove strips that lead nowhere. In a test box with 7 of 8 strips live,
+  S11 into a 100 ohm load differed from square pads by 0.022 to 0.029 over 1 to 3 GHz; it now differs by 0.006
+  to 0.016. The dead strips are left out, the port's impedance and source are spread over the live ones, and a
+  `CHECK port strips` note says so. A port none of whose strips reaches the copper at both ends (its ends
+  placed short of the copper) is left as it was, with a `WARNING: CHECK port strips` that `emfdtd-farm submit
+  --strict` refuses. Parts and driven ports share one function for this. Models of boards fed through such a
+  port change; runs with vertical ports, single-strip ports or no dead strips are bit-identical
+  (`scripts/bit_identical.sh`, which now has an in-plane port case).
+- The wide-port note no longer says the radiation efficiency is overstated: an overstatement is not shown,
+  since the efficiency divides by the accepted power summed strip by strip, not by (1 - |S11|^2)
+  (docs/trust.md keeps what was measured). The |S11| apparent-loss warning stays. Text only: S11 and
+  mesh.json are unchanged.
 
 ### Added (troubleshooting tools, 2026-12-25)
 - `scripts/mesh_sensitivity.py`: which mesh features move with a run's resonance, over many meshes of one board.

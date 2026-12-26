@@ -46,6 +46,9 @@
 #include "app/sweep.hpp"
 #include "board/dielectric.hpp"
 #include "board/geometry_override.hpp"
+#ifdef FDTD_HAVE_TINYGPU
+#include "fdtd_tg/tinygpu_engine.hpp"
+#endif
 #include "board/netwalk.hpp"
 #include "board/parts.hpp"
 #include "board/refine_suggest.hpp"
@@ -303,6 +306,15 @@ void listDevices() {
   }
   if (devices.empty())
     std::printf("no Vulkan devices found\n");
+#ifdef FDTD_HAVE_TINYGPU
+  // eGPUs through TinyGPU (docs/tinygpu.md), listed from an IOKit scan without opening them; --device takes
+  // the uuid. "backend tinygpu" in place of a Vulkan version (the farm reads these lines too).
+  if (const auto cfg = fdtd_tg::loadHelperConfig())
+    for (const auto& c : fdtd_tg::listCards(*cfg))
+      std::printf("-  %s  uuid %s  discrete  %.1f GiB  backend tinygpu  driver tinygrad TinyGPU%s\n",
+                  c.name.c_str(), c.uuid.c_str(), c.vramBytes / (1024.0 * 1024.0 * 1024.0),
+                  c.arch.empty() ? "  (run the TinyGPU setup first)" : "");
+#endif
 }
 
 // --json: stdout carries exactly one JSON document. The human text of a run (printf all over this file) is
@@ -347,6 +359,20 @@ std::string devicesJson() {
   int usableIndex = 0;
   for (const auto& d : vkcore::listDevices())
     rows.push_back(deviceRow(d, vkcore::usable(d) ? std::optional<int>(usableIndex++) : std::nullopt));
+#ifdef FDTD_HAVE_TINYGPU
+  if (const auto cfg = fdtd_tg::loadHelperConfig())
+    for (const auto& c : fdtd_tg::listCards(*cfg)) {
+      app::clijson::DeviceRow r;
+      r.name = c.name;
+      r.uuid = c.uuid;
+      r.driver = "tinygrad TinyGPU";
+      r.memoryBytes = static_cast<std::uint64_t>(c.vramBytes);
+      r.discrete = true;
+      r.usable = !c.arch.empty(); // its kernels are compiled (setup ran)
+      r.backend = "tinygpu";
+      rows.push_back(r);
+    }
+#endif
   return app::clijson::devicesList(FDTD_VERSION, rows);
 }
 
@@ -805,6 +831,13 @@ int main(int argc, char** argv) {
       }
     }
     if (uiMode || !shotFile.empty()) {
+#ifdef FDTD_HAVE_TINYGPU
+      // The window's device picker does not list TinyGPU cards yet (docs/PLAN.md "TinyGPU back end", phase
+      // 8).
+      if (fdtd_tg::isCardSelector(deviceSel))
+        throw std::runtime_error(
+            "the window cannot run on a TinyGPU card yet; run without --ui (docs/tinygpu.md)");
+#endif
       std::shared_ptr<vkcore::Context> ctxHolder;
       auto chooseBackend = [&](const std::string& requested) {
         ui::Backend b;
@@ -1148,7 +1181,32 @@ int main(int argc, char** argv) {
 
     std::unique_ptr<vkcore::Context> ctx;
     bool gpu = plan.backend != "cpu";
-    if (gpu) {
+#ifdef FDTD_HAVE_TINYGPU
+    // --device naming a TinyGPU card (docs/tinygpu.md): no Vulkan context; the engine starts the helper.
+    std::optional<fdtd_tg::HelperConfig> tgConfig;
+    std::optional<fdtd_tg::Card> tgCard;
+    if (fdtd_tg::isCardSelector(deviceSel)) {
+      if (!gpu)
+        throw std::runtime_error("--device names a TinyGPU card, but the backend is the CPU");
+      tgConfig = fdtd_tg::loadHelperConfig();
+      if (!tgConfig)
+        throw std::runtime_error(
+            "--device " + deviceSel +
+            " names a TinyGPU card, but no TinyGPU helper is configured (docs/tinygpu.md)");
+      for (const auto& c : fdtd_tg::listCards(*tgConfig))
+        if (c.uuid.starts_with(deviceSel))
+          tgCard = c;
+      if (!tgCard)
+        throw std::runtime_error("no TinyGPU card with uuid " + deviceSel + " (emfdtd --list-devices)");
+      if (tgCard->arch.empty())
+        throw std::runtime_error("the TinyGPU card " + tgCard->uuid +
+                                 " has no compiled kernels: run the setup");
+    }
+    const bool tinygpu = tgCard.has_value();
+#else
+    const bool tinygpu = false;
+#endif
+    if (gpu && !tinygpu) {
       try {
         ctx = std::make_unique<vkcore::Context>(vkcore::ContextOptions{.device = deviceSel});
       } catch (const std::exception& e) {
@@ -1158,10 +1216,19 @@ int main(int argc, char** argv) {
         gpu = false;
       }
     }
-    auto est = app::estimate(prepared, gpu, ctx ? static_cast<double>(ctx->deviceLocalBytes()) : 0.0);
-    // a model the chosen backend cannot run (wideband dielectric on a GPU): a dry run shows it, a run is
-    // refused below; judged on the backend actually chosen, so auto that lands on a GPU counts
-    const std::string backendRefusal(sim::engineRefusal(prepared.model, !gpu));
+#ifdef FDTD_HAVE_TINYGPU
+    const double deviceBytes =
+        tinygpu ? tgCard->vramBytes : (ctx ? static_cast<double>(ctx->deviceLocalBytes()) : 0.0);
+    const std::string backendName = tinygpu ? "TinyGPU" : (gpu ? "GPU" : "CPU reference");
+#else
+    const double deviceBytes = ctx ? static_cast<double>(ctx->deviceLocalBytes()) : 0.0;
+    const std::string backendName = gpu ? "GPU" : "CPU reference";
+#endif
+    auto est = app::estimate(prepared, gpu, deviceBytes);
+    // a model the chosen backend cannot run (wideband dielectric on a GPU, Vulkan or TinyGPU: gpu stays true
+    // for both): a dry run shows it, a run is refused below; judged on the backend actually chosen, so auto
+    // that lands on a GPU counts
+    const std::string backendRefusal(sim::engineRefusal(prepared.model, !gpu && !tinygpu));
     if (!backendRefusal.empty())
       prepared.model.notes.push_back("WARNING: " + backendRefusal);
     if (keepFields && plan.farField.mode == "resonance") { // two solves
@@ -1191,7 +1258,11 @@ int main(int argc, char** argv) {
       std::printf("note: %s\n", n.c_str());
     for (const auto& n : refineNotes)
       std::printf("note: %s\n", n.c_str());
+#ifdef FDTD_HAVE_TINYGPU
+    const std::string deviceName = tinygpu ? tgCard->name : (ctx ? ctx->properties().deviceName : "");
+#else
     const std::string deviceName = ctx ? ctx->properties().deviceName : "";
+#endif
     auto facts = app::clijson::runFacts(settings, prepared, est, gpu, deviceName, refineNotes);
     try {
       facts.fieldBytes = app::estimateFieldBytes(snap, prepared);
@@ -1240,7 +1311,15 @@ int main(int argc, char** argv) {
       std::printf("%s\n", w.c_str());
 
     sim::EngineFactory factory = sim::makeCpuEngine;
-    if (gpu) {
+#ifdef FDTD_HAVE_TINYGPU
+    if (tinygpu) {
+      factory = [&](fdtd::Solver<float>& s) {
+        return std::make_unique<fdtd_tg::TinyGpuEngine>(*tgConfig, s);
+      };
+      std::printf("backend: TinyGPU (%s, %s)\n", tgCard->name.c_str(), tgCard->arch.c_str());
+    } else
+#endif
+        if (gpu) {
       factory = [&](fdtd::Solver<float>& s) { return std::make_unique<fdtd_vk::GpuEngine>(*ctx, s); };
       std::printf("backend: GPU (%s)\n", ctx->properties().deviceName);
       if (!ctx->floatControls().empty())
@@ -1251,11 +1330,10 @@ int main(int argc, char** argv) {
 
     if (!sweepSpec.key
              .empty()) { // one run per value, then a table; S11 curves are in <results>/sweep-*/sweep.json
-      app::SweepEnv senv{
-          snap, snapshotText, catalog, paths, selection, factory, gpu ? "GPU" : "CPU reference"};
+      app::SweepEnv senv{snap, snapshotText, catalog, paths, selection, factory, backendName};
       senv.notes = geomNotes;
       senv.gpu = gpu;
-      senv.deviceBytes = ctx ? static_cast<double>(ctx->deviceLocalBytes()) : 0.0;
+      senv.deviceBytes = deviceBytes;
       senv.stamp = app::timestamp();
       senv.progress = [&](std::size_t i, std::size_t n, const app::SweepPoint* done) {
         if (!done)
@@ -1282,7 +1360,14 @@ int main(int argc, char** argv) {
     if (!checkpointDir.empty()) {
       store.emplace(checkpointDir);
       ckptId.runHash = app::checkpoint::hashRun(model, opt);
-      ckptId.backend = gpu ? "gpu" : "cpu";
+      ckptId.backend = tinygpu ? "tinygpu" : (gpu ? "gpu" : "cpu");
+#ifdef FDTD_HAVE_TINYGPU
+      if (tinygpu) {
+        ckptId.deviceUuid = tgCard->uuid;
+        ckptId.deviceName = tgCard->name;
+        ckptId.driver = "tinygrad TinyGPU " + tgCard->arch;
+      }
+#endif
       if (ctx) {
         ckptId.deviceUuid = ctx->deviceInfo().uuid;
         ckptId.deviceName = ctx->deviceInfo().name;
@@ -1521,7 +1606,7 @@ int main(int argc, char** argv) {
           << g.cells(fdtd::Y) << " x " << g.cells(fdtd::Z) << " cells, smallest cell "
           << est.smallestCell * 1e3 << " mm\nsolver build: " << app::buildInfoLine()
           << "\nCPU threads: " << core::threadBudgetText() << "\nsteps: " << r.steps << ", dt " << r.dt * 1e12
-          << " ps, backend " << (gpu ? "GPU" : "CPU") << "\n";
+          << " ps, backend " << (tinygpu ? "TinyGPU" : (gpu ? "GPU" : "CPU")) << "\n";
       sum << app::hostMemoryLine(hostPeak) << "\n";
       if (r.resumedFromStep)
         sum << "resumed at step " << r.resumedFromStep
@@ -1584,7 +1669,7 @@ int main(int argc, char** argv) {
       man.id = runDir.filename().string();
       man.board = snap.boardName;
       man.profile = settings.text("profile");
-      man.backend = gpu ? "GPU" : "CPU reference";
+      man.backend = backendName;
       man.steps = r.steps;
       man.wallSeconds = secs;
       if (!r.s.s11.empty()) {

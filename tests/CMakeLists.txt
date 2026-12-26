@@ -3,7 +3,7 @@ FetchContent_Declare(Catch2 GIT_REPOSITORY https://github.com/catchorg/Catch2.gi
 FetchContent_MakeAvailable(Catch2)
 
 # Labels: `ctest -L cpu` runs anywhere; `ctest -L gpu` needs a GPU and runs under the GPU lock.
-add_executable(tests_cpu cpu/units_test.cpp cpu/solver_test.cpp cpu/boundary_test.cpp cpu/board_test.cpp cpu/sim_test.cpp cpu/mesh_test.cpp cpu/viz_test.cpp cpu/settings_test.cpp cpu/volume_test.cpp cpu/phasor_test.cpp cpu/view_axes_test.cpp cpu/surface_current_test.cpp cpu/parts_test.cpp cpu/netwalk_test.cpp cpu/ntff_test.cpp cpu/sweep_test.cpp cpu/geometry_override_test.cpp cpu/vtk_test.cpp cpu/isosurface_test.cpp cpu/probes_test.cpp cpu/dft_known_test.cpp cpu/volume_renderer_test.cpp cpu/run_archive_test.cpp cpu/antenna_test.cpp cpu/line_impedance_test.cpp cpu/refine_test.cpp cpu/build_info_test.cpp cpu/line2d_test.cpp cpu/feed_solve_test.cpp cpu/device_select_test.cpp cpu/farm_client_test.cpp cpu/cli_json_test.cpp cpu/checkpoint_test.cpp cpu/checkpoint_file_test.cpp cpu/field_recorder_test.cpp cpu/far_field_test.cpp cpu/voxelize_bounds_test.cpp cpu/fixed_lines_test.cpp cpu/continuity_test.cpp cpu/drc_gate_test.cpp cpu/ring_down_test.cpp cpu/run_end_test.cpp cpu/tolerance_test.cpp cpu/part_sensitivity_test.cpp cpu/part_strips_test.cpp cpu/dielectric_loss_note_test.cpp cpu/host_memory_test.cpp cpu/solver_memory_test.cpp cpu/dispatch_test.cpp cpu/ui_fonts_test.cpp cpu/kicad_text_test.cpp cpu/parallel_test.cpp)
+add_executable(tests_cpu cpu/units_test.cpp cpu/solver_test.cpp cpu/boundary_test.cpp cpu/board_test.cpp cpu/sim_test.cpp cpu/mesh_test.cpp cpu/viz_test.cpp cpu/settings_test.cpp cpu/volume_test.cpp cpu/phasor_test.cpp cpu/view_axes_test.cpp cpu/surface_current_test.cpp cpu/parts_test.cpp cpu/netwalk_test.cpp cpu/ntff_test.cpp cpu/sweep_test.cpp cpu/geometry_override_test.cpp cpu/vtk_test.cpp cpu/isosurface_test.cpp cpu/probes_test.cpp cpu/dft_known_test.cpp cpu/volume_renderer_test.cpp cpu/run_archive_test.cpp cpu/antenna_test.cpp cpu/line_impedance_test.cpp cpu/refine_test.cpp cpu/build_info_test.cpp cpu/line2d_test.cpp cpu/feed_solve_test.cpp cpu/device_select_test.cpp cpu/farm_client_test.cpp cpu/cli_json_test.cpp cpu/checkpoint_test.cpp cpu/checkpoint_file_test.cpp cpu/field_recorder_test.cpp cpu/far_field_test.cpp cpu/voxelize_bounds_test.cpp cpu/fixed_lines_test.cpp cpu/continuity_test.cpp cpu/drc_gate_test.cpp cpu/ring_down_test.cpp cpu/run_end_test.cpp cpu/tolerance_test.cpp cpu/part_sensitivity_test.cpp cpu/part_strips_test.cpp cpu/dielectric_loss_note_test.cpp cpu/host_memory_test.cpp cpu/solver_memory_test.cpp cpu/dispatch_test.cpp cpu/ui_fonts_test.cpp cpu/kicad_text_test.cpp cpu/parallel_test.cpp cpu/device_model_test.cpp)
 # the wideband dielectric model: the fit (core) and the solver, voxelizer and app parts
 target_sources(tests_cpu PRIVATE cpu/dispersion_test.cpp cpu/dispersion_solver_test.cpp)
 # Test scratch files live in the build tree, not in the system temp folder (which is ephemeral).
@@ -62,6 +62,31 @@ set_tests_properties(gpu PROPERTIES LABELS gpu)
 target_compile_definitions(tests_cpu PRIVATE FDTD_TEST_TMP="${CMAKE_BINARY_DIR}/test-tmp"
                            FDTD_FARM_STUB="${CMAKE_SOURCE_DIR}/tests/farm_stub/farm_ui_stub.sh")
 target_compile_definitions(tests_gpu PRIVATE FDTD_TEST_TMP="${CMAKE_BINARY_DIR}/test-tmp")
+
+# The TinyGPU back end (docs/tinygpu.md; Apple only). Label tg_ref: its engine on the reference device (the
+# kernels' C++ build through the helper; needs python3 and a C++ compiler, no GPU), run by check.sh and CI. Label
+# tg_card: the same scenarios on an eGPU (EMFDTD_TINYGPU_BACKEND=tinygpu; EMFDTD_TINYGPU_PYTHON and
+# EMFDTD_TINYGPU_CACHE as after setup, else every scenario is skipped), run by hand. Neither label contains "gpu":
+# ctest -L is a regex, and `-L gpu` (the Apple GPU suite, under the GPU lock) matched the first names, tinygpu_ref
+# and tinygpu (2026-12-25).
+if(APPLE)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  set(FDTD_TINYGPU_TEST_PYTHON "${Python3_EXECUTABLE}" CACHE STRING
+      "Python that runs the TinyGPU helper's reference device in the tests (EMFDTD_TINYGPU_TEST_PYTHON overrides)")
+  add_executable(tests_tinygpu tinygpu/tinygpu_engine_test.cpp)
+  target_link_libraries(tests_tinygpu PRIVATE fdtd_tg sim appcore fdtd_options Catch2::Catch2WithMain)
+  target_compile_definitions(tests_tinygpu PRIVATE FDTD_TEST_TMP="${CMAKE_BINARY_DIR}/test-tmp"
+                             FDTD_TINYGPU_TEST_PYTHON="${FDTD_TINYGPU_TEST_PYTHON}"
+                             FDTD_TINYGPU_PACKAGE="${CMAKE_SOURCE_DIR}/src/fdtd_tg/py")
+  # Timeouts about 7 times the measured runs (tg_ref: 11 s release, 83 s under the ci sanitizers; tg_card: about
+  # 90 s, mostly the card's GSP boot per engine), so a hung helper fails the test instead of holding the queue.
+  add_test(NAME tg_ref COMMAND tests_tinygpu)
+  set_tests_properties(tg_ref PROPERTIES LABELS tg_ref TIMEOUT 600 ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=reference")
+  add_test(NAME tg_card COMMAND tests_tinygpu)
+  # Catch2 exits with 4 when every test case was skipped (no eGPU configured): ctest shows that as skipped
+  set_tests_properties(tg_card PROPERTIES LABELS tg_card TIMEOUT 900 SKIP_RETURN_CODE 4
+                       ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=tinygpu")
+endif()
 
 # ThreadSanitizer's canary: a deliberate race the sanitizer must report (tests/tsan_canary.cpp). Built in every
 # configuration (so the comment check sees it) but run only by the ThreadSanitizer job.

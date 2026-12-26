@@ -391,9 +391,9 @@ void Settings::build() {
       "How fast the cells along the board (both horizontal axes, x and y) grow from a refined box (the "
       "antenna, a port) out to the coarse size: each cell is at most this much larger than the one before. "
       "Smaller is smoother and slower. "
-      "Measured on the TI antenna board: 1.1 gave 0.2 percent scatter in the resonance between 0.2 and 0.1 "
-      "mm "
-      "cells, 1.3 about 1.3 percent.",
+      "Measured on the TI antenna board (eight meshes each, 2026-11-30): the resonance scatters from mesh to "
+      "mesh about as much at 1.1 as at 1.3 (0.51 and 0.59 percent std), and the mean is not shown to "
+      "move; the scatter comes from where the grid lines fall (docs/trust.md).",
       "Mesh", "", Tier::Advanced, 1, 2, {"grading", "smooth", "lateral", "ratio", "refine"});
   choice(
       "hard_cell_limit", "Hard limit on cell size",
