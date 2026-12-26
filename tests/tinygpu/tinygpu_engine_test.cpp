@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "core/bytes.hpp"
@@ -244,6 +245,21 @@ SCENARIO("A second eGPU engine in the same process is refused at once instead of
         first.advance(3);
         REQUIRE(first.time() > 0);
       }
+    }
+  }
+}
+
+SCENARIO("The helper runs in a process group of its own, so a signal to emfdtd's group reaches emfdtd only",
+         "[tinygpu]") {
+  GIVEN("a TinyGPU engine") {
+    const auto cfg = testConfig();
+    fdtd::Solver<float> s(fdtd::Grid(gradedEdges(10, 1.0)), 0.95);
+    fdtd_tg::TinyGpuEngine eng(cfg, s);
+    THEN("the helper leads its own process group, which is not this process's") {
+      const int pid = eng.helperPid();
+      REQUIRE(pid > 0);
+      REQUIRE(getpgid(pid) == pid);
+      REQUIRE(getpgid(pid) != getpgrp());
     }
   }
 }

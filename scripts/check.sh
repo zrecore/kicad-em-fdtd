@@ -54,7 +54,8 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" $GUARD --stop-only 
 '
 if [ "$GPU" = 1 ]; then
   $GUARD --wait --label "check.sh: GPU tests" -- true
-  "$LOCK" nice -n 10 $GUARD --stop-only --label "check.sh: GPU tests" -- ctest --preset ci -L "^gpu$"
+  # tg_cross: the TinyGPU engine on its reference device against the Vulkan engine (macOS; needs this GPU, no eGPU)
+  "$LOCK" nice -n 10 $GUARD --stop-only --label "check.sh: GPU tests" -- ctest --preset ci -L "^(gpu|tg_cross)$"
 fi
 
 # A binary built from older sources than the last solver change must not pass for a healthy tree (a stale pinned

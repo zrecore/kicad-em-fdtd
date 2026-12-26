@@ -71,14 +71,19 @@ std::vector<char*> cArray(std::vector<std::string>& v) {
 
 // Starts `argv` with the protocol pipes at fds 3 (requests) and 4 (replies) when given, stdin from /dev/null,
 // stdout (where tinygrad and Docker print) onto our stderr or onto `stdoutFd`, and no other descriptor
-// (POSIX_SPAWN_CLOEXEC_DEFAULT). Returns the pid; throws HelperError.
+// (POSIX_SPAWN_CLOEXEC_DEFAULT), in a process group of its own. Returns the pid; throws HelperError.
+// The own group: a signal to emfdtd's group (Ctrl-C, a supervisor's SIGTERM for a checkpoint) must reach
+// emfdtd alone, which then saves through the helper and ends it; in emfdtd's group a group SIGTERM ended the
+// helper first and the run failed without its checkpoint (2026-12-26, out/phase4/pgroup_test.py). A helper
+// whose emfdtd dies outright still ends: its request pipe reaches end of file.
 int spawnHelper(std::vector<std::string> argv, std::vector<std::string> env, int requestFd, int replyFd,
                 int stdoutFd) {
   posix_spawn_file_actions_t fa;
   posix_spawnattr_t attr;
   posix_spawn_file_actions_init(&fa);
   posix_spawnattr_init(&attr);
-  posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP);
+  posix_spawnattr_setpgroup(&attr, 0); // 0: a new group led by the helper
   posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
   posix_spawn_file_actions_adddup2(&fa, stdoutFd >= 0 ? stdoutFd : 2, 1);
   posix_spawn_file_actions_addinherit_np(&fa, 2);

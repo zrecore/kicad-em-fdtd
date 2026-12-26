@@ -1659,7 +1659,12 @@ columns of one color; the GPU pacing options; the multi-kernel options of E that
 | **5** | DRY (c): one step body for GLSL and CUDA. | SPIR-V identical; phase 4 still passes |
 | **6** | Farm (required): the backend column or JSON discovery, per-device locks, the doctor and setup, the Farm tab's backend; farm scenarios first (farm_turn, farm_lock, farm_cpu, farm_placement patterns); Linux container check. | plugin suite plus Linux container; on this Mac a farm job on the eGPU and one on the Apple GPU at the same time, each under its own lock, both results identical to direct runs |
 | **7** | Speed: the benchmark case (34.35 M cells, 418 272 steps) through the farm on the eGPU, against 2887 Mcells/s for the same card under Vulkan on the PC. Chunk size measured. | no more than 10 % below 2887, or the cause found |
-| **8** | Docs: docs/tinygpu.md, CLAUDE.md commands, docs/farm.md, a trust row, lessons if any. Then the window's device picker. | a11y and overflow checks for the window |
+| **8** | Docs: docs/tinygpu.md, CLAUDE.md commands, docs/farm.md, a trust row, lessons if any. Then the window's device picker. |
+
+*Phases 1 to 4 built (2026-12-25 and 26).* Phase 4's outcome:
+- **Pass:** the cross-backend scenarios (`tg_cross`: TinyGPU against the Vulkan engine on the M1, both on the card and on the reference device) and the carried-over engine scenarios on the card (`tg_card`). Checkpoint resume is identical, including after a SIGTERM to emfdtd's whole process group: the helper now runs in a process group of its own; before that, the group signal ended the helper and the run failed without a checkpoint.
+- **Gate missed:** on the benchmark case the card's S11 against the RTX's own Vulkan run is within 4.3e-7 absolute, but 1.6e-6 relative at the dip (7 points, |S11| 0.083 to 0.13), over the 1e-6 relative gate. It is left as measured, not loosened. The untested lead is fused multiply-adds in NVIDIA's Vulkan driver against the kernels' `--fmad=false`. What to do (accept an absolute tolerance, test the lead, or compile the kernels with fused multiply-adds) is open for the user and the advisor.
+- **Speed (phase 7's number, measured early):** 3075 Mcells/s end to end on the card, against 2887 for Vulkan on the same card under Windows. The run steps one step per submission (the Vulkan watchdog heuristic, `stepsPerSubmit` 1 at 34 M nodes), so there may be headroom. a11y and overflow checks for the window |
 
 ### Risks and limits (known before starting)
 - **Upstream:** tinygrad removed the macOS path from master during its hcq2 rewrite. We rest on 0.14.0 and the March TinyGPU.app build. Watch for a release that restores it.

@@ -45,6 +45,8 @@ public:
   void restoreState(core::ByteReader& r) override;
   // The device the helper opened.
   const DeviceInfo& device() const { return info_; }
+  // The helper's process id (for tests).
+  int helperPid() const { return helper_->pid(); }
   // Source voltage of port p at each step so far (for tests; GpuSolver::portSourceVoltage).
   const std::vector<double>& portSourceVoltage(std::size_t p) const { return portVs_.at(p); }
 
