@@ -314,6 +314,9 @@ private:
   void drawSliceTab(float w, float h);
   void drawVolumeTab(float w, float h);
   void drawStatusBar();
+  // The "Support this project" link and its one-line note, last in the Preview tab.
+  void drawSupportLink();
+  std::string supportMessage_; // what the last press of the support link did ("" before any press)
   // The field colours the user configured for the dark or the light theme.
   viz::Rgb fieldColour(bool light, bool positive) const;
   void refreshPrepared(double now);

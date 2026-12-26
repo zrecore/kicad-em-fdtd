@@ -14,9 +14,11 @@
 #include <span>
 #include <sstream>
 
+#include "app/open_url.hpp"
 #include "app/phasor_feed.hpp"
 #include "app/results.hpp"
 #include "app/selection_store.hpp"
+#include "app/support.hpp"
 #include "board/kicad_text.hpp"
 #include "board/netwalk.hpp"
 #include "core/parallel.hpp"
@@ -2547,6 +2549,59 @@ void Ui::drawPreviewTab(float w, float h) {
   drawRefinement();
   drawProbePanel();
   drawSweepPanel();
+  drawSupportLink();
+}
+
+// The "Support this project" link at the end of the Preview tab (docs/ux.md, "Support this project"; the
+// user's request of 2026-12-26): last in the tab, so it adds nothing above the fold and moves no other
+// control, and link-style (accent-coloured text, no fill until hovered) so it stays quiet. A press opens the
+// donation page in the browser; a screenshot run (headless) opens nothing unless EMFDTD_OPEN_URL_LOG asks for
+// the press to be recorded (scripts/ui_support_check.sh).
+void Ui::drawSupportLink() {
+  ImGui::Spacing();
+  ImGui::Separator();
+  const std::string url(app::kSupportUrl);
+  // Hover and press only tint it with the accent: the theme's solid button blue made the accent text
+  // unreadable (seen in the dark theme's screenshot, 2026-12-26).
+  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImColor(alpha(pal.accent, 40)).Value);
+  ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImColor(alpha(pal.accent, 70)).Value);
+  ImGui::PushStyleColor(ImGuiCol_Text, ImColor(pal.accent).Value);
+  const char* label = "Support this project (Ko-fi)";
+  const bool pressed = button(label);
+  ImGui::PopStyleColor(4);
+  { // underlined, as links are: at rest it is only coloured text, which "differentiate without colour" and a
+    // reader who cannot tell the accent from the text colour would not see as a control (2026-12-26
+    // screenshot)
+    const ImVec2 pad = ImGui::GetStyle().FramePadding, at = ImGui::GetItemRectMin();
+    const float y = at.y + pad.y + ImGui::GetFontSize();
+    ImGui::GetWindowDrawList()->AddLine({at.x + pad.x, y}, {at.x + pad.x + ImGui::CalcTextSize(label).x, y},
+                                        pal.accent, std::max(1.0f, px(1)));
+  }
+  if (gTree)
+    gTree->mutableBack().help = "Opens " + url + " in your web browser. " + std::string(app::kSupportNote);
+  ImGui::SetItemTooltip("%s", url.c_str()); // the pointer's view of the address the help above gives
+  if (pressed) {
+    const char* log = std::getenv("EMFDTD_OPEN_URL_LOG");
+    if (headless_ && !(log && *log)) {
+      supportMessage_ = "Not opened in a screenshot run: " + url;
+    } else {
+      const std::string error = app::openUrl(url);
+      supportMessage_ = error.empty() ? "Opened " + url + " in your browser."
+                                      : "Could not open the browser (" + error + "). The page is " + url;
+    }
+  }
+  // The result of a press goes beside the button when a fair part of it fits there (else on its own row), so
+  // it is in view right after the press: under the note it was cut off by the bottom of the pane.
+  if (!supportMessage_.empty()) { // announced when it changes, a failure at once
+    if (fitsOnLine(std::min(ImGui::CalcTextSize(supportMessage_.c_str()).x, px(200))))
+      ImGui::SameLine();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(supportMessage_.c_str());
+    ImGui::PopTextWrapPos();
+    noteStatus(supportMessage_, "support link", supportMessage_.starts_with("Could not"));
+  }
+  coloured(ImColor(pal.dim), std::string(app::kSupportNote));
 }
 
 viz::Rgb Ui::fieldColour(bool light, bool positive) const {
