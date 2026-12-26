@@ -6,6 +6,12 @@ requires-python = ">=3.9"
 license = { text = "MIT" }
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/zrecore/kicad-em-fdtd"
+Repository = "https://github.com/zrecore/kicad-em-fdtd"
+# donations help cover equipment, development tools and testing (the user, 2026-12-26)
+Funding = "https://ko-fi.com/zrecore"
+
 [project.optional-dependencies]
 dev = ["pytest", "pytest-bdd", "pytest-cov", "ruff"]
 

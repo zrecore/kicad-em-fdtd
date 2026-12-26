@@ -442,7 +442,7 @@ Cross-platform rules (design constraints now, verification later):
 ## KiCAD plugin and distribution (distribution is later)
 - Uses the IPC API through `kipy`. The API returns the live board, so no file export is needed; keep a file-based path (`kicad-cli`) for headless use.
 - Unverified: which stackup, zone-fill and footprint data the KiCAD 10 API exposes. First task is a read-only probe plugin that dumps stackup, zones and pads to a file.
-- Distribution is undecided: KiCAD's Plugin and Content Manager (PCM) store versus direct builds from GitHub releases. Nothing to decide until packaging. Per-platform binaries need code signing (Apple Developer ID, Windows certificate).
+- Distribution is undecided: KiCAD's Plugin and Content Manager (PCM) store versus direct builds from GitHub releases. Nothing to decide until packaging. Whichever is chosen, the listing carries the user's Ko-fi link (https://ko-fi.com/zrecore; the user, 2026-12-26: donations help cover equipment, development tools and testing): in a PCM package, as a link in metadata.json's optional `resources` (check the key against schema v2 then), beside the homepage; it is already in README.md, plugin/README.md, plugin/pyproject.toml (`Funding`) and .github/FUNDING.yml. Per-platform binaries need code signing (Apple Developer ID, Windows certificate).
 
 ## Open questions for the user
 **Proposed 2026-12-04, not decided (the shipped defaults are unchanged):** on a 50 ohm grounded coplanar line with

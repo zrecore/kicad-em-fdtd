@@ -1,5 +1,7 @@
 # KiCAD plugin (IPC API)
 
+**Support the plugin's development:** donations on [Ko-fi (ko-fi.com/zrecore)](https://ko-fi.com/zrecore) help cover the cost of equipment (GPUs for the solver, test boards, measurement gear), software development tools, and testing.
+
 Adds a **Simulate (EM FDTD)** button to the PCB editor. It exports the open board (read-only), defines the port from the two selected pads (first selected = positive), and starts the solver window (`emfdtd`) on its preview screen. Results go to `<project>/em-fdtd/results/run-<time>/`. The export follows the board outline as drawn on Edge.Cuts (arcs, cutouts, via spans); when the board sits inside a panel, the exporter also finds the board between the slots and breakaway tabs and writes it as `board_proper`, which the window models by default (setting "Board outline").
 
 Two more toolbar buttons: **EM FDTD window** opens the solver window on the preview without a run, and **EM FDTD farm** opens it on the Farm tab (GPU farm: off until you turn it on there; see `docs/farm.md`).
