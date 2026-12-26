@@ -5,8 +5,10 @@ and runs the step in the order the Vulkan back end does (GpuSolver::step): any q
 then per step H, E and, with ports, PORTS and COUNTER.
 """
 
+import contextlib
 import json
 import struct
+import sys
 
 from . import protocol as P
 from . import watchdog as W
@@ -245,7 +247,19 @@ class EngineServer:
         """Answers frames until QUIT or the client closes the pipe. A device error (the eGPU gone, a hang) is
         reported to the client and ends the helper: the run cannot continue on a broken device. Each request's
         deadline runs from when it has been read to when its reply is written; waiting for the next request
-        has none (an idle helper is not hung, and one whose emfdtd died is ended by the watcher)."""
+        has none (an idle helper is not hung). When emfdtd dies, the helper ends here by itself, within
+        the watcher's grace: at end of file on its request pipe when idle, or, with a request in flight, once
+        the request's kernels are done and its reply finds the pipe closed; it then exits normally, so
+        tinygrad gives the card back (a killed helper leaves the card unopenable for a while, docs/PLAN.md
+        "Helper watchdog")."""
+        try:
+            self._serve(fd_in, fd_out)
+        except BrokenPipeError:
+            with contextlib.suppress(OSError):  # emfdtd's stderr may be gone too
+                print("tinygpu_helper: emfdtd closed the reply pipe; exiting", file=sys.stderr)
+
+    def _serve(self, fd_in, fd_out):
+        """serve()'s loop; a reply to a closed pipe raises BrokenPipeError (Python ignores SIGPIPE)."""
         while True:
             try:
                 code, deadline_ms, payload = P.read_request(fd_in)

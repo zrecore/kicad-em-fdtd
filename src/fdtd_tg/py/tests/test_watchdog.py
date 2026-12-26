@@ -21,6 +21,7 @@ from support import Client, Run
 scenarios("features/watchdog.feature")
 
 HANG_FIRST_STEP = {W.HOOK_VARIABLE: "hang:STEP:1", W.TESTING_VARIABLE: "1"}
+SLOW_FIRST_STEP = {W.HOOK_VARIABLE: "slow:STEP:1", W.TESTING_VARIABLE: "1"}
 
 
 @pytest.fixture
@@ -40,9 +41,9 @@ def ctx():
         cl.proc.stderr.close()
 
 
-def _start(ctx, cache, env=None):
-    """A reference helper (stderr piped, read by the steps) with extra environment `env`."""
-    ctx["a"] = Client("reference", cache, env=env)
+def _start(ctx, cache, env=None, extra_args=()):
+    """A reference helper (stderr piped, read by the steps) with extra environment `env` and arguments."""
+    ctx["a"] = Client("reference", cache, env=env, extra_args=extra_args)
     ctx["stderr"] = b""
     return ctx["a"]
 
@@ -118,12 +119,34 @@ def _g_ref_run(ctx, kernel_cache):
 
 
 @given("a helper on the reference device with the hang hook at the first STEP")
-def _g_hang(ctx, kernel_cache):
+def _g_hang(ctx, kernel_cache, env=None, extra_args=()):
     """A reference helper with the synthetic run whose first STEP hangs holding the GIL."""
-    _start(ctx, kernel_cache, HANG_FIRST_STEP)
+    _start(ctx, kernel_cache, env or HANG_FIRST_STEP, extra_args)
     ctx["hello"] = json.loads(ctx["a"].ok(P.HELLO).decode())
     ctx["run"] = Run()
     ctx["a"].ok(P.INIT, ctx["run"].init_payload())
+
+
+@given("a helper on the reference device with the hang hook at the first STEP and a 1 second grace")
+def _g_hang_grace(ctx, kernel_cache):
+    """As above, with the watcher's orphan grace at 1 s (the default 30 s would only make the test slow)."""
+    _g_hang(ctx, kernel_cache, extra_args=("--orphan-grace", "1"))
+
+
+@given("a helper on the reference device with the slow hook at the first STEP")
+def _g_slow(ctx, kernel_cache):
+    """A reference helper with the synthetic run whose first STEP takes 3 s holding the GIL, then goes on (a
+    long kernel in flight); the default grace."""
+    _g_hang(ctx, kernel_cache, env=SLOW_FIRST_STEP)
+
+
+@given("the helper is in that slow STEP")
+def _g_in_slow(ctx):
+    """Sends the STEP without waiting for its reply, then waits for the hook's message."""
+    run = ctx["run"]
+    words = run.waveform(run.port_table(), 0, 4).tobytes()
+    P.write_request(ctx["a"].c2h_w, P.STEP, 0, struct.pack("<I", 4), words)
+    _read_stderr(ctx, until=b"test hook: slow STEP 1", timeout=10)
 
 
 @given("the helper is hung in that STEP")
@@ -156,11 +179,11 @@ def _w_fds(ctx):
     ctx["fds"] = _open_fds(ctx["hello"]["watcher"])
 
 
-@when("its lifeline is closed")
-def _w_cut(ctx):
-    """Closes the lifeline's write end, as the kernel does when emfdtd dies."""
+@when("emfdtd dies")
+def _w_die(ctx):
+    """Closes every pipe end emfdtd holds, as the kernel does when it dies."""
     ctx["t0"] = time.monotonic()
-    ctx["a"].cut_lifeline()
+    ctx["a"].die()
 
 
 @when("a STEP is sent with a deadline of 1 second")
@@ -223,20 +246,40 @@ def _t_no_protocol(ctx):
         assert int(args[args.index(opt) + 1]) not in ctx["fds"], (opt, ctx["fds"])
 
 
-@then("the helper is killed by SIGKILL within 5 seconds")
+@then("the helper is killed by SIGKILL between 1 and 6 seconds later")
 def _t_killed(ctx):
-    """The worker's status is SIGKILL, within 5 s of the lifeline closing."""
-    status = ctx["a"].proc.wait(timeout=5)
-    ctx["killed_after"] = time.monotonic() - ctx["t0"]
+    """The worker's status is SIGKILL, after the 1 s grace and within 5 s of it."""
+    status = ctx["a"].proc.wait(timeout=6)
+    after = time.monotonic() - ctx["t0"]
     assert status == -signal.SIGKILL
-    assert ctx["killed_after"] < 5.0
+    assert 1.0 <= after < 6.0, after
 
 
-@then("the helper has exited within 5 seconds")
+@then("the helper has exited with status 0 within 5 seconds")
 def _t_exited5(ctx):
-    """The worker process ended within 5 s of the lifeline closing (by itself or killed)."""
-    ctx["a"].proc.wait(timeout=5)
+    """The worker exited normally (by itself) within 5 s of emfdtd's death."""
+    assert ctx["a"].proc.wait(timeout=5) == 0
     assert time.monotonic() - ctx["t0"] < 5.0
+
+
+@then("the helper has exited with status 0 within 10 seconds")
+def _t_exited10_ok(ctx):
+    """The worker exited normally (by itself) within 10 s of emfdtd's death (3 s of kernel left at most)."""
+    assert ctx["a"].proc.wait(timeout=10) == 0
+    assert time.monotonic() - ctx["t0"] < 10.0
+
+
+@then("the watcher said it killed the helper")
+def _t_said_killed(ctx):
+    """Its message on stderr (read to end of file by the step before)."""
+    assert b"still runs after 1 s: killing it" in ctx["stderr"], ctx["stderr"]
+
+
+@then("the watcher said the helper exited by itself")
+def _t_said_itself(ctx):
+    """Its message on stderr, and no kill."""
+    assert b"exited by itself" in ctx["stderr"], ctx["stderr"]
+    assert b"killing it" not in ctx["stderr"], ctx["stderr"]
 
 
 @then("its watcher has exited within 5 seconds")

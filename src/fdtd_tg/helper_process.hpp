@@ -30,6 +30,10 @@ struct HelperConfig {
   double startDeadlineSeconds = 300;    // opening the card (GSP boot) and the long requests (INIT, readbacks)
   double stepDeadlineFloorSeconds = 60; // a step chunk at least: above tinygrad's ~30 s dead-card error
   double stepDeadlineFactor = 20;       // a step chunk: this many times its slowest measured time per step
+  // How long the helper's watcher lets a helper whose emfdtd died exit by itself before it SIGKILLs it: a
+  // killed helper leaves the card unopenable for a while, so only a really hung one may be killed (the
+  // reasons for 30 s: tinygpu_helper/watchdog.py, DEFAULT_GRACE_SECONDS).
+  double orphanGraceSeconds = 30;
 };
 
 // The configuration: the Python from $EMFDTD_TINYGPU_PYTHON, else from tinygpu.json in the user configuration

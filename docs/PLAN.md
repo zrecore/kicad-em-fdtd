@@ -1770,12 +1770,34 @@ out/tinygpu-watchdog-20261226/):
   that it lasts until the TinyGPU driver extension has reset the card is derived (as the SIGTERM-mid-exit case of
   2026-12-25), not measured. The watchdog does what it was built to do (the orphan and its lock are gone at once), and so it
   turns a held lock into one that reads free over an unusable card, the outcome this plan called worse.
-- *Consequences (derived, untested):* the watcher also SIGKILLs a healthy or idle helper the moment emfdtd dies;
-  before the watchdog such a helper exited by itself at end of file and the card survived (phase 4's kill test).
-  So a farm cancel or a crash of a healthy run would now cost the card for a while, with the lock reading free,
-  and a false deadline costs the card as well as the run. Not decided here: whether the watcher should give the
-  helper a chance to exit by itself first, whether the lock should be held until the card opens again, or whether
-  to keep the watchdog only for a helper that is really hung. These are the user's decisions.
+- *Consequences (derived when written, then seen):* the watcher also SIGKILLed a healthy or idle helper the
+  moment emfdtd died; before the watchdog such a helper exited by itself at end of file and the card survived
+  (phase 4's kill test). It happened the same day: the phase 6 agent cancelled a farm job on the card, the
+  watcher killed its working helper mid-kernel, and the next job and a direct run 4 minutes later failed with
+  "No interface for NV:0 is available" while the lock read free.
+- *Decided (the user, through the coordinator, 2026-12-26; advisor-reviewed): the watchdog stays, for a really
+  hung helper only.* **The watcher now gives the worker a grace period** (`HelperConfig::orphanGraceSeconds`,
+  default 30 s, passed as `--orphan-grace`): at end of file on the lifeline it waits for the worker's pipe to
+  close and SIGKILLs only a worker still running after the grace, saying on stderr which happened. A healthy
+  worker ends within it by itself: idle, at end of file on its request pipe; busy, once the kernel in flight
+  is done and its reply finds the pipe closed (a BrokenPipeError is now an ordinary exit, so tinygrad's exit
+  handlers give the card back). *Why 30 s:* above an idle worker's exit (0.19 to 0.24 s, measured by the phase
+  6 agent on the card) and a whole submission in flight on the largest grid run so far (64 steps of 81 M cells
+  at about 3000 Mcells/s: about 1.7 s; the benchmark case steps one step per submission, about 11 ms), with room
+  for tinygrad's exit; and the same 30 s emfdtd itself gives a helper after closing its pipe
+  (`HelperProcess::abandon`), so the helper is treated alike whether emfdtd lives or dies. The cost: a hung
+  helper keeps the card and the lock 30 s longer, while the lock truthfully reads held. *Deadlines, re-checked
+  against "a false one costs the card":* kept at a 60 s floor and 20 times the slowest measured time per step
+  for a step chunk, and 300 s for the long requests. A missed deadline is a hung helper by definition, so its
+  kill is expected; the floor is about 85 times a 64-step chunk on the benchmark grid and above tinygrad's own
+  30 s dead-card error, and the slowest-ever time per step (the first chunk included) only raises it.
+  *Scenarios (reference device, all pass):* a hung helper with a 2 s grace, emfdtd SIGKILLed: gone after
+  2.003 s (THEN: after the grace and within 5 s of it; the watcher says it killed it); an idle helper with the
+  default grace: exited by itself in 0.006 s (THEN < 5 s, no kill); a helper 3 s into a GIL-holding kernel
+  (test hook `slow:STEP:N`) when emfdtd is SIGKILLed: finished it and exited by itself after 3.025 s (THEN
+  < 10 s, no kill). The helper's pytest has the same three (Python 3.9 on macOS and in Linux python:3.9). With
+  the grace forced to 0 all three fail (mutation check). The card gate under the new watcher is the phase 6
+  agent's, once the card is healthy (it owns the card).
 - *Untested:* the deadlines on a benchmark-size run (INIT, SAVE and readbacks under 300 s, a slow chunk under 20x);
   a real dead card; a Mac that sleeps during a request (faulthandler's timer and the C++ timeout may count the
   sleep).

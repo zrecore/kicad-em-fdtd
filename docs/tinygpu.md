@@ -96,17 +96,21 @@ A setup script (`scripts/tinygpu/setup.sh`) that does steps 2, 3 and 5 and pre-s
 tinygrad has no timeout on the TinyGPU server's socket, and a dead card spins about 30 s before an error, so a
 helper can get stuck inside a tinygrad call, where it reads no pipe. Two guards (docs/PLAN.md, "Helper watchdog"):
 
-- **If `emfdtd` dies** (killed, crashed, or its farm job's process tree killed), the helper dies with it within
-  about a second. `emfdtd` holds the only write end of a *lifeline* pipe; the helper forks a small *watcher*
-  process before it imports anything, which kills the helper (SIGKILL) when the lifeline closes and exits when the
-  helper does. `pgrep -P <helper>` therefore shows one child: the watcher. Its pid is in the helper's HELLO.
-  `emfdtd`'s TinyGPU lock frees when the helper is gone, so the next run does not wait on an orphan.
-  **But the card does not survive it (measured 2026-12-26):** a helper killed while it has the card open leaves
-  the card unopenable ("No interface for NV:0 is available"), presumably until the TinyGPU driver extension has reset it (derived);
-  it opened again within about 40 and about 11 minutes the two times (upper bounds: the probes were sparse;
-  the real outage is not measured); a run started meanwhile fails at once. This also happens when the
-  deadline below stops a helper. Whether the watcher should let a healthy helper exit by itself first is open
-  (docs/PLAN.md, "Helper watchdog", status).
+- **If `emfdtd` dies** (killed, crashed, or its farm job's process tree killed), a healthy helper exits by
+  itself, and only a hung one is killed. `emfdtd` holds the only write end of a *lifeline* pipe; the helper
+  forks a small *watcher* process before it imports anything. When the lifeline closes, the watcher waits up
+  to 30 s (`HelperConfig::orphanGraceSeconds`) for the helper to exit by itself: an idle helper sees end of
+  file on its request pipe, a busy one finishes the kernel in flight and then finds its reply pipe closed;
+  either way tinygrad's exit gives the card back. Only a helper still running after the grace (a hung one) is
+  killed (SIGKILL). The watcher says on stderr which happened, and it exits when the helper does.
+  `pgrep -P <helper>` therefore shows one child: the watcher; its pid is in the helper's HELLO. `emfdtd`'s
+  TinyGPU lock frees when the helper is gone.
+  **Why the grace (measured 2026-12-26):** a helper killed while it has the card open leaves the card
+  unopenable ("No interface for NV:0 is available"), presumably until the TinyGPU driver extension has reset
+  it (derived); it opened again within about 40 and about 11 minutes the two times (upper bounds: the probes
+  were sparse), and a run started meanwhile fails at once, with the lock reading free. The first watcher killed
+  at once, and that wedged the card after a farm cancel. A really hung helper still costs the card this way,
+  and so does a helper stopped by the deadline below.
 - **If `emfdtd` lives**, every request carries a deadline: 300 s for opening the card and the long requests
   (setup of the run, readbacks, checkpoints), and for a step chunk 20 times its slowest measured time per step,
   at least 60 s (`HelperConfig` in `src/fdtd_tg/helper_process.hpp`). A helper past it prints where every thread

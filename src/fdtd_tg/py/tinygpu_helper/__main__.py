@@ -1,6 +1,6 @@
 """The TinyGPU helper's command line (docs/tinygpu.md):
 
-  python -m tinygpu_helper --serve --fd-in N --fd-out M [--fd-life L] [--start-deadline S]
+  python -m tinygpu_helper --serve --fd-in N --fd-out M [--fd-life L [--orphan-grace G]] [--start-deadline S]
                            [--backend tinygpu|reference] [--cache DIR]
   python -m tinygpu_helper --setup [--arch sm_89] [--cache DIR]   # compile the kernels once (Docker), record
   the card
@@ -78,6 +78,7 @@ def main(argv):
     ap.add_argument("--cache", default=str(K.default_cache_dir()))
     ap.add_argument("--arch")
     ap.add_argument("--fd-life", type=int)  # used by watchdog.start() before this parser runs
+    ap.add_argument("--orphan-grace", type=float)  # likewise (watchdog.DEFAULT_GRACE_SECONDS when absent)
     ap.add_argument("--start-deadline", type=float, default=0.0)
     a = ap.parse_args(argv)
     if a.probe:

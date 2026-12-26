@@ -152,9 +152,10 @@ class Run:
 class Client:
     """emfdtd's side, in Python: starts the helper with a protocol pipe pair and a lifeline; sends frames."""
 
-    def __init__(self, backend, cache, python=None, env=None):
+    def __init__(self, backend, cache, python=None, env=None, extra_args=()):
         """Starts `python -m tinygpu_helper --serve` on fresh pipes (protocol never on stdin/stdout), with the
-        read end of a lifeline whose write end this object keeps (as emfdtd does); `env` adds variables."""
+        read end of a lifeline whose write end this object keeps (as emfdtd does); `env` adds variables and
+        `extra_args` arguments (e.g. --orphan-grace)."""
         self.c2h_r, self.c2h_w = os.pipe()
         self.h2c_r, self.h2c_w = os.pipe()
         self.life_r, self.life_w = os.pipe()
@@ -175,6 +176,7 @@ class Client:
                 backend,
                 "--cache",
                 str(cache),
+                *extra_args,
             ],
             pass_fds=(self.c2h_r, self.h2c_w, self.life_r),
             env=env,
@@ -195,6 +197,15 @@ class Client:
         if self.life_w is not None:
             os.close(self.life_w)
             self.life_w = None
+
+    def die(self):
+        """Closes every pipe end emfdtd holds (requests, replies, lifeline), as its death does."""
+        for name in ("c2h_w", "h2c_r"):
+            fd = getattr(self, name)
+            if fd is not None:
+                os.close(fd)
+                setattr(self, name, None)
+        self.cut_lifeline()
 
     def ok(self, code, *parts):
         """Sends one request and returns its payload; fails the test with the helper's message on an error."""
