@@ -72,8 +72,14 @@ public:
   std::vector<std::uint8_t> call(std::uint32_t opcode, std::span<const std::uint8_t> part = {});
 
 private:
-  // Kills the helper process and closes the pipes (after a failure).
+  // Ends the helper after a failure and closes the pipes: closes its request pipe and waits 30 s for it to
+  // exit on its own, then SIGTERM, then SIGKILL (10 s each).
   void abandon();
+  // Waits up to `seconds` for the helper to exit (end of file on its reply pipe, then the process) and reaps
+  // it; false on a timeout (the helper still runs).
+  bool awaitExit(double seconds);
+  // Waits up to `seconds` for child `pid` to exit (kqueue, no polling) and reaps it; false on a timeout.
+  static bool waitChild(int pid, double seconds);
   // Gives the TinyGPU lock back and clears this process's eGPU flag (both only if taken).
   void releaseLock();
   // After QUIT: waits up to `seconds` for the helper to exit (its reply pipe reaching end of file), then

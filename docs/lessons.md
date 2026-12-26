@@ -455,3 +455,19 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     in the background right after `submit` or `resume`; never a `tail -F | grep | grep -m1` chain. A job longer than
     the worker's ceiling (`win-egpu`: 45 minutes) will pause: plan the resumes. *Enforced:* `scripts/farm_wait.py`
     and its selftest in CI; `docs/farm.md` (Daily use) names it. The same trap bit again the next day: `shasum ... | tee RULE.sha256 | head -2` let `head` exit after two lines and killed `tee`, so a pre-registration hash file held three of six inputs (out/strips-20261225/RESULT.md, integrity note); write the file with `>` and print it afterwards, never `tee | head`.
+
+57. **An eGPU test run sat deadlocked for 2 h 45 min, and every TinyGPU run started Docker (2026-12-25).** The
+    TinyGPU engine's checkpoint scenario held two engines in one process. Each eGPU helper takes a machine-wide
+    flock, and a flock belongs to the open file, so the second engine waited forever on a lock its own process held
+    (its message named its own pid). Nothing bounded the test, and the coordinator found it hours later. Beside
+    it sat a Docker container waiting on stdin, which looked like a forbidden run-time compile but was not one:
+    tinygrad 0.14.0 builds the CUDA renderer when a program is loaded (ops_nv.py reads `dev.renderer`), and on
+    macOS that starts NVRTC's compile server in Docker even when nothing is ever compiled. *Rules:* a lock that a
+    process can hold must refuse a second taker from the same process at once, not wait; every test that drives
+    hardware has a ctest `TIMEOUT`; a run of the TinyGPU back end never starts another process, so the helper gives
+    the device a renderer without a compiler. *Enforced:* `HelperProcess` throws on a second eGPU helper in one
+    process (scenario "A second eGPU engine in the same process is refused at once"); `tg_ref` and `tg_card`
+    carry `TIMEOUT 600` and `900` (`tests/CMakeLists.txt`); the eGPU scenario "starts no compiler and no other
+    process" checks `pgrep -P` on the helper. Related in the same change: `ctest -L gpu` matched the first label
+    names `tinygpu_ref` and `tinygpu` (a label is a regex), so they became `tg_ref` and `tg_card` and `check.sh`
+    anchors `^gpu$`.

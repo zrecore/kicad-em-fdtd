@@ -9,8 +9,9 @@ import subprocess
 import numpy as np
 import pytest
 from pytest_bdd import given, scenarios, then, when
-from support import Client, Run, fields, step
 from tinygpu_helper import protocol as P
+
+from support import Client, Run, fields, step
 
 scenarios("features/helper.feature")
 

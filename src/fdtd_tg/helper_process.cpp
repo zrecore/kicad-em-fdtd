@@ -13,6 +13,7 @@
 #include <poll.h>
 #include <spawn.h>
 #include <string_view>
+#include <sys/event.h>
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -268,7 +269,8 @@ HelperProcess::HelperProcess(const HelperConfig& config, void (*onWait)(const st
   fromHelper_ = rep[0];
   fcntl(toHelper_, F_SETNOSIGPIPE, 1); // a dead helper is an error, not a SIGPIPE that kills emfdtd
   // non-blocking, so writeAll can bound a write to a helper that stopped reading (a full pipe)
-  fcntl(toHelper_, F_SETFL, fcntl(toHelper_, F_GETFL) | O_NONBLOCK);
+  const auto flags = static_cast<unsigned>(fcntl(toHelper_, F_GETFL));
+  fcntl(toHelper_, F_SETFL, static_cast<int>(flags | static_cast<unsigned>(O_NONBLOCK)));
   fcntl(toHelper_, F_SETFD, FD_CLOEXEC);
   fcntl(fromHelper_, F_SETFD, FD_CLOEXEC);
 }
@@ -306,51 +308,81 @@ void HelperProcess::releaseLock() {
 
 // See the header.
 void HelperProcess::waitForExit(double seconds) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
-  std::uint8_t sink[256];
-  for (;;) { // the helper holds the only write end of the reply pipe: end of file means it has exited
-    const auto left =
-        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-    if (left.count() <= 0)
-      throw HelperError("the TinyGPU helper did not exit within " +
-                        std::to_string(static_cast<int>(seconds)) + " s of QUIT");
-    pollfd p{fromHelper_, POLLIN, 0};
-    const int r = poll(&p, 1, static_cast<int>(left.count()));
-    if (r < 0 && errno != EINTR)
-      throw HelperError("poll on the TinyGPU helper failed: " + std::string(std::strerror(errno)));
-    if (r <= 0)
-      continue;
-    const ssize_t n = read(fromHelper_, sink, sizeof sink);
-    if (n == 0)
-      break;
-    if (n < 0 && errno != EINTR)
-      break;
-  }
-  int status = 0;
-  waitpid(pid_, &status, 0); // already exiting: returns at once
-  pid_ = -1;
+  if (!awaitExit(seconds))
+    throw HelperError("the TinyGPU helper did not exit within " + std::to_string(static_cast<int>(seconds)) +
+                      " s of QUIT");
 }
 
 // See the header.
+bool HelperProcess::awaitExit(double seconds) {
+  if (pid_ <= 0)
+    return true;
+  if (fromHelper_ >= 0) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+    std::uint8_t sink[256];
+    for (;;) { // the helper holds the only write end of the reply pipe: end of file means it has exited
+      const auto left =
+          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+      if (left.count() <= 0)
+        return false;
+      pollfd p{fromHelper_, POLLIN, 0};
+      const int r = poll(&p, 1, static_cast<int>(left.count()));
+      if (r < 0 && errno != EINTR)
+        break; // cannot watch the pipe: fall back to waiting on the process itself
+      if (r <= 0)
+        continue;
+      const ssize_t n = read(fromHelper_, sink, sizeof sink);
+      if (n == 0 || (n < 0 && errno != EINTR))
+        break;
+    }
+  }
+  if (!waitChild(pid_, seconds))
+    return false;
+  pid_ = -1;
+  return true;
+}
+
+// See the header.
+bool HelperProcess::waitChild(int pid, double seconds) {
+  int status = 0;
+  if (waitpid(pid, &status, WNOHANG) == pid)
+    return true;
+  // kqueue's process filter wakes on the exit itself (no polling); the child cannot be reaped in between,
+  // since only this object waits for it
+  const int kq = kqueue();
+  if (kq >= 0) {
+    struct kevent change;
+    EV_SET(&change, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, nullptr);
+    struct kevent event;
+    const auto whole = static_cast<long>(seconds);
+    const timespec limit{whole, static_cast<long>((seconds - static_cast<double>(whole)) * 1e9)};
+    const int n = kevent(kq, &change, 1, &event, 1, &limit);
+    close(kq);
+    if (n == 0)
+      return false; // timed out
+    // n < 0 with ESRCH: the process had already exited; either way it can be reaped now
+  }
+  return waitpid(pid, &status, 0) == pid;
+}
+
+// See the header: close the request pipe first (the helper ends on end of file, through its own exit
+// handlers), give it 30 s, and only then signal it. A helper that reported a device error is already exiting;
+// a signal in the middle of tinygrad's exit left the card unbootable (2026-12-25).
 void HelperProcess::abandon() {
   if (toHelper_ >= 0)
     close(toHelper_);
-  if (fromHelper_ >= 0)
-    close(fromHelper_);
-  toHelper_ = fromHelper_ = -1;
-  if (pid_ > 0) {
-    int status = 0;
-    if (waitpid(pid_, &status, WNOHANG) == 0) {
-      kill(pid_, SIGTERM);
-      for (int i = 0; i < 50 && waitpid(pid_, &status, WNOHANG) == 0; ++i)
-        usleep(100'000);
-      if (waitpid(pid_, &status, WNOHANG) == 0) {
-        kill(pid_, SIGKILL);
-        waitpid(pid_, &status, 0);
-      }
+  toHelper_ = -1;
+  if (pid_ > 0 && !awaitExit(30)) {
+    kill(pid_, SIGTERM); // the helper turns it into an ordinary exit while it serves, and ignores it after
+    if (!waitChild(pid_, 10)) {
+      kill(pid_, SIGKILL);
+      waitChild(pid_, 10);
     }
     pid_ = -1;
   }
+  if (fromHelper_ >= 0)
+    close(fromHelper_);
+  fromHelper_ = -1;
 }
 
 // See the header.

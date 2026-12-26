@@ -77,8 +77,8 @@ A setup script (`scripts/tinygpu/setup.sh`) that does steps 2, 3 and 5 and pre-s
 - `emfdtd BOARD.json --gpu --device 7467` runs on the card. Checked on the patch test board
   (`tests/data/bit_identical/`): S11 within 4e-9 of the Vulkan back end's with `--keep-fields --far-field record`,
   and a run paused by `DIR/stop` and resumed with `--checkpoint-dir DIR --resume` writes the same S11 file, byte for
-  byte, as an uninterrupted one (a resume only on the same card). `--sweep` should work the same way but is
-  untested. The summary says `backend: TinyGPU (<card>, <arch>)`.
+  byte, as an uninterrupted one (a resume only on the same card). A two-point `--sweep` runs its points one
+  after the other on the card. The summary says `backend: TinyGPU (<card>, <arch>)`.
 - The first submission of a run takes several seconds: tinygrad boots the card's GSP firmware when the helper opens
   it. A run's speed line includes that time.
 - One run at a time uses the card. A second `emfdtd` waits for the first (a machine-wide lock in the per-user

@@ -3,9 +3,9 @@
 // Vulkan shader's operation order, not the CPU's, so the two differ by float rounding only.
 //
 // One file, two devices: EMFDTD_TINYGPU_BACKEND=reference (the default: the kernels' C++ build, no GPU; ctest
-// label tinygpu_ref) or tinygpu (an eGPU through TinyGPU, with EMFDTD_TINYGPU_PYTHON naming a Python with
-// tinygrad 0.14.0 and EMFDTD_TINYGPU_CACHE the cache setup filled; label tinygpu). The reference needs a
-// Python with numpy: EMFDTD_TINYGPU_TEST_PYTHON, else the one CMake found.
+// label tg_ref) or tinygpu (an eGPU through TinyGPU, with EMFDTD_TINYGPU_PYTHON naming a Python with tinygrad
+// 0.14.0 and EMFDTD_TINYGPU_CACHE the cache setup filled; label tg_card; skipped without the Python). The
+// reference runs on any python3 (no numpy): EMFDTD_TINYGPU_TEST_PYTHON, else the one CMake found.
 #include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -34,9 +34,11 @@ fdtd_tg::HelperConfig testConfig() {
   c.backend = backend && *backend ? backend : "reference";
   const char* py =
       std::getenv(c.backend == "tinygpu" ? "EMFDTD_TINYGPU_PYTHON" : "EMFDTD_TINYGPU_TEST_PYTHON");
+  if (c.backend == "tinygpu" && !(py && *py)) // CMake's Python has no tinygrad: the card needs the setup's
+    SKIP("no eGPU configured: set EMFDTD_TINYGPU_PYTHON and EMFDTD_TINYGPU_CACHE (docs/tinygpu.md)");
   c.python = py && *py ? py : FDTD_TINYGPU_TEST_PYTHON;
   if (c.python.empty())
-    SKIP("no Python for the TinyGPU helper (set EMFDTD_TINYGPU_TEST_PYTHON to a Python with numpy)");
+    SKIP("no Python for the TinyGPU helper (set EMFDTD_TINYGPU_TEST_PYTHON)");
   c.package = FDTD_TINYGPU_PACKAGE;
   const char* cache = std::getenv("EMFDTD_TINYGPU_CACHE");
   c.cache =

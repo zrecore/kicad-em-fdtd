@@ -89,6 +89,9 @@ def main(argv):
         refuse_first_request(a.fd_in, a.fd_out, f"{type(e).__name__}: {e}")
         return 1
     EngineServer(device).serve(a.fd_in, a.fd_out)
+    # Serving is over and the interpreter's exit (tinygrad giving the card back) follows: a SIGTERM now would
+    # raise inside those exit handlers, so it is ignored (emfdtd's last resort is SIGKILL, 10 s later).
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     return 0
 
 
