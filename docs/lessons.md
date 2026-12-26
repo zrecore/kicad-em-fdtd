@@ -467,8 +467,10 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     hardware has a ctest `TIMEOUT`; a run of the TinyGPU back end never starts another process, so the helper gives
     the device a renderer without a compiler. *Enforced:* `HelperProcess` throws on a second eGPU helper in one
     process (scenario "A second eGPU engine in the same process is refused at once"); `tg_ref` and `tg_card`
-    carry `TIMEOUT 600` and `900` (`tests/CMakeLists.txt`); the eGPU scenario "starts no compiler and no other
-    process" checks `pgrep -P` on the helper. Related in the same change: `ctest -L gpu` matched the first label
+    carry `TIMEOUT 600` and `900` (`tests/CMakeLists.txt`); the eGPU scenario "starts no compiler and no process
+    but its watcher" checks `pgrep -P` on the helper (since 2026-12-26 the helper forks one watcher process, the
+    watchdog's, before any import; it runs no other program, and the scenario requires it to be the only
+    child). Related in the same change: `ctest -L gpu` matched the first label
     names `tinygpu_ref` and `tinygpu` (a label is a regex), so they became `tg_ref` and `tg_card` and `check.sh`
     anchors `^gpu$`.
 58. **A known-load control was a 16 ohm load for a month, and the check built for parts said nothing (found

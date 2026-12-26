@@ -1680,7 +1680,7 @@ columns of one color; the GPU pacing options; the multi-kernel options of E that
 - **Pass:** the cross-backend scenarios (`tg_cross`: TinyGPU against the Vulkan engine on the M1, on the card and on the reference device; worst ratios on both Apple drivers: fields 5.3e-8 of the run's peak, port voltage 9.3e-8, phasors 3.0e-7, S11 at 22 % of its allowance) and the carried-over engine scenarios on the card (`tg_card`). Checkpoint resume is identical, including after a SIGTERM to emfdtd's whole process group: the helper now runs in a process group of its own; before that, the group signal ended the helper and the run failed without a checkpoint. After a SIGKILL of emfdtd the orphaned helper ends by itself (end of file), and the helper now shares emfdtd's open lock file, so the next run waits for it instead of finding the lock free while the card is still held (shown free, then held, by `out/phase4/kill9_test.py`).
 - **Gate missed:** on the benchmark case the card's S11 against the RTX's own Vulkan run is within 4.3e-7 absolute, but 1.6e-6 relative at the dip (7 points, |S11| 0.083 to 0.13), over the 1e-6 relative gate. It is left as measured, not loosened. Same mesh (mesh.json equal value for value), and the solver source differs from the RTX build (bad96d1) only by the DeviceModel refactor, bit-identical on Apple. Candidates, none established: plain accumulation (on the patch board TinyGPU against M1 Vulkan grows from 4.0e-9 at 3008 steps to 2.1e-8 at 30 000, which extrapolates to about 1e-7 at 418 272 steps, a third of the miss); fused multiply-adds in NVIDIA's Vulkan driver against the kernels' `--fmad=false`; the host side (MSVC on Windows against clang). Decided 2026-12-26 by the user (offered: an absolute tolerance, testing a candidate, or fused multiply-adds): an absolute S11 gate of 1e-6 near the dip, which the run meets (4.3e-7); phase 4 merged. The cause stays open: the decisive test (NVIDIA Vulkan against TinyGPU on one card) needs the eGPU on the PC.
 - **Speed (phase 7's number, measured early, one run each on different hosts):** 3075 Mcells/s end to end on the card, comparable to the 2887 of Vulkan on the same card under Windows. The run steps one step per submission (the Vulkan watchdog heuristic, `stepsPerSubmit` 1 at 34 M nodes), so there may be headroom.
-- **Not covered yet:** a "discrete memory" scenario (the helper's buffers are the card's own; no scenario checks the host copy is released beyond `init.released()`), `--sweep` checked by hand only, the recorder's field files against Vulkan, and the helper-side watchdog the risk list below promises (not built: a helper hung inside tinygrad ignores end of file and keeps the card; the C++ side's 600 s request timeout and SIGKILL cover a hung helper only while emfdtd lives). Needed before phase 6 (the farm).
+- **Not covered yet:** a "discrete memory" scenario (the helper's buffers are the card's own; no scenario checks the host copy is released beyond `init.released()`), `--sweep` checked by hand only, the recorder's field files against Vulkan, and the helper-side watchdog the risk list below promises (built 2026-12-26, next subsection; its card gate failed: a killed helper leaves the card unopenable for minutes). Needed before phase 6 (the farm).
 
 ### Helper watchdog (planned 2026-12-26; the user: "ensure the helper watchdog is planned and built"; reviewed by the advisor the same day; needed before phase 6)
 
@@ -1725,6 +1725,51 @@ blocks every later TinyGPU run, farm jobs included, until someone kills it by ha
   stop and report: a lock that reads free over an unusable card is worse than one that reads held. If the SIGKILL does
   not land within the THEN (stuck in a driver call), that is a finding, not a tolerance to widen.
 - tg_ref and tg_card unchanged; check.sh --gpu passes. Not covered (stated): a real dead card.
+
+*Status (2026-12-26): built as designed; on the reference device every scenario passes; **the card gate fails, and
+the plan says to stop there and report (done).*** Code: `src/fdtd_tg/py/tinygpu_helper/watchdog.py` (watcher,
+deadline, test hook), the lifeline in `HelperProcess`, the deadlines in `TinyGpuEngine` (`HelperConfig`: 300 s for
+opening and the long requests, a step chunk 20 x its slowest measured time per step with a 60 s floor, all kept
+below 0.9 of the 600 s request timeout), a u32 deadline in every request header. faulthandler's timer was the
+first choice and works without the GIL (checked on Pythons 3.9, 3.12 and 3.15 against a blocking `ctypes.PyDLL`
+call), so the watcher does not enforce deadlines. Scenarios: `tests/tinygpu/tinygpu_watchdog_test.cpp`
+(`tg_ref_watchdog`, `tg_card_watchdog`; "emfdtd" is `tinygpu_watchdog_driver`, since emfdtd cannot run on the
+reference device) and `src/fdtd_tg/py/tests/features/watchdog.feature`. Measured (out/tinygpu-watchdog-20261226/,
+in the worktree's `out/`):
+- *Reference device (release build), each against its THEN:* hung helper, emfdtd SIGKILLed: helper and watcher
+  gone in 0.003 s (< 5 s), the next run starts; idle helper: 0.008 s (< 5 s); hung STEP with a 2 s deadline:
+  the error, naming "STEP passed its 2 s deadline", after 2.012 s (< 10 s); a helper killing itself: the error
+  after 0.002 s (< 1 s); a group SIGTERM: exit 75 after 0.009 s and the resume bit-identical. The helper's pytest
+  (Python 3.9 on macOS and in a Linux python:3.9 container): the hook refused without the test variable, the
+  hook's call lets a counting thread advance at most 2 times in a second, the watcher holds exactly 0, 1, 2, the
+  lifeline and its pipe, a hung helper is SIGKILLed when the lifeline closes, a 1 s deadline stops it between 1
+  and 5 s with "Timeout (0:00:01)" and the hung frame on stderr. Mutation check: with the watcher and the timer
+  disabled these scenarios fail or hang.
+- *Card (RTX 4060 Ti, this Mac):* `tg_card` and `tg_cross` on the card pass unchanged with the watcher in every
+  helper (results bit-identical: the watchdog does no GPU work). In `tg_card_watchdog` the group SIGTERM scenario
+  passed (exit 75, resume bit for bit); the 2 s deadline fired on the card at 2.012 s, named; but the next run
+  could not open the card ("No interface for NV:0 is available": tinygrad's PCI reset RPC to the TinyGPU server
+  ended in "Connection closed"), so the later scenarios ran on an unopenable card and failed (not exercised on a
+  healthy card: SIGKILL, crash, idle). It opened again at 11:43:56, about 40 minutes later (the first probe the
+  GPU queue allowed; the true time is shorter or equal). **The gate itself, through the real emfdtd**
+  (`card_gate_emfdtd.py --kill-only`, one lock hold, the card opened first at 12:22:03): emfdtd SIGKILLed with its
+  helper hung mid-kernel in its 20th STEP; helper and watcher gone in 0.008 s, the TinyGPU lock free at 0.018 s
+  (THENs < 5 s); **the immediate second run failed after 2.4 s, same error**. A new TinyGPU driver-extension
+  process started at 12:22:20 (and one at 11:04:03 after the first failure), and the TinyGPU server process was no
+  longer running. Recovery bracket: out/tinygpu-watchdog-20261226/recovery.log.
+- *Finding:* a helper that dies abruptly while it has the card open (SIGKILL, or the deadline's `_exit`) leaves
+  the card unopenable for minutes, until the TinyGPU driver extension has reset it, as the SIGTERM-mid-exit case of
+  2026-12-25 did. The watchdog does what it was built to do (the orphan and its lock are gone at once), and so it
+  turns a held lock into one that reads free over an unusable card, the outcome this plan called worse.
+- *Consequences (derived, untested):* the watcher also SIGKILLs a healthy or idle helper the moment emfdtd dies;
+  before the watchdog such a helper exited by itself at end of file and the card survived (phase 4's kill test).
+  So a farm cancel or a crash of a healthy run would now cost the card for minutes, with the lock reading free,
+  and a false deadline costs the card as well as the run. Not decided here: whether the watcher should give the
+  helper a chance to exit by itself first, whether the lock should be held until the card opens again, or whether
+  to keep the watchdog only for a helper that is really hung. These are the user's decisions.
+- *Untested:* the deadlines on a benchmark-size run (INIT, SAVE and readbacks under 300 s, a slow chunk under 20x);
+  a real dead card; a Mac that sleeps during a request (faulthandler's timer and the C++ timeout may count the
+  sleep).
 
 ### Risks and limits (known before starting)
 - **Upstream:** tinygrad removed the macOS path from master during its hcq2 rewrite. We rest on 0.14.0 and the March TinyGPU.app build. Watch for a release that restores it.

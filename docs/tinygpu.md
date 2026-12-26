@@ -15,6 +15,7 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | The helper (`src/fdtd_tg/py/tinygpu_helper`) and the kernels (`src/fdtd_tg/kernels/fdtd_step.cu`, compiled with `--fmad=false`) | built: bit-identical to their C++ build on the eGPU over 3 x 64 steps with CPML, ports and phasor samples |
 | The back end in `emfdtd` on the command line: `--list-devices`, `--device <uuid>`, S11, kept fields, far field, checkpoints | built (macOS only): the patch test board gives the Vulkan back end's S11 within 4e-9, and a paused and resumed run the same S11 file |
 | Hardware differential tests against the CPU and Vulkan | built (phase 4): pass on small boards; the benchmark case meets the absolute S11 gate (1e-6), chosen after it missed the relative one at its dip (see Tests) |
+| The helper watchdog: a helper stuck in tinygrad never outlives `emfdtd`, and a hung request fails the run with its name | built (2026-12-26), but its card gate failed: a killed helper leaves the card unopenable for minutes (see "When the helper hangs") |
 | The window's device picker | planned: `--ui` with a TinyGPU card is refused for now |
 | A setup script (`scripts/tinygpu/setup.sh`) | planned |
 | The eGPU as a farm device | planned: the farm does not see TinyGPU rows yet (its parser skips lines without a Vulkan version) |
@@ -90,12 +91,42 @@ A setup script (`scripts/tinygpu/setup.sh`) that does steps 2, 3 and 5 and pre-s
   temporary folder) and prints who holds it.
 - The window (`--ui`) does not offer the card yet.
 
+## When the helper hangs (built 2026-12-26)
+
+tinygrad has no timeout on the TinyGPU server's socket, and a dead card spins about 30 s before an error, so a
+helper can get stuck inside a tinygrad call, where it reads no pipe. Two guards (docs/PLAN.md, "Helper watchdog"):
+
+- **If `emfdtd` dies** (killed, crashed, or its farm job's process tree killed), the helper dies with it within
+  about a second. `emfdtd` holds the only write end of a *lifeline* pipe; the helper forks a small *watcher*
+  process before it imports anything, which kills the helper (SIGKILL) when the lifeline closes and exits when the
+  helper does. `pgrep -P <helper>` therefore shows one child: the watcher. Its pid is in the helper's HELLO.
+  `emfdtd`'s TinyGPU lock frees when the helper is gone, so the next run does not wait on an orphan.
+  **But the card does not survive it (measured 2026-12-26):** a helper killed while it has the card open leaves
+  the card unopenable ("No interface for NV:0 is available") until the TinyGPU driver extension has reset it,
+  which took up to about 40 minutes once; a run started meanwhile fails at once. This also happens when the
+  deadline below stops a helper. Whether the watcher should let a healthy helper exit by itself first is open
+  (docs/PLAN.md, "Helper watchdog", status).
+- **If `emfdtd` lives**, every request carries a deadline: 300 s for opening the card and the long requests
+  (setup of the run, readbacks, checkpoints), and for a step chunk 20 times its slowest measured time per step,
+  at least 60 s (`HelperConfig` in `src/fdtd_tg/helper_process.hpp`). A helper past it prints where every thread
+  was (Python's faulthandler) and exits; the run fails with, for example, "the TinyGPU helper stopped itself: STEP
+  passed its 60 s deadline". Before, the run waited out the 600 s request timeout.
+
+A test hook makes a helper hang or die on purpose: `EMFDTD_TINYGPU_TEST_HOOK=hang:STEP:3` (the third STEP hangs
+after its kernels are queued, holding Python's GIL as a call stuck inside tinygrad might) or `crash:STEP:3`
+(the helper kills itself). The helper refuses the hook unless `EMFDTD_TINYGPU_TESTING=1` is also set, so a
+stray variable cannot hang a real run.
+
 ## Tests
 
 - `ctest -L tg_ref` (in `check.sh` and CI on macOS): the engine's scenarios on the reference device, the kernels'
   C++ build through the helper; no GPU. `cd src/fdtd_tg/py && python3 -m pytest` (CI): the helper's own.
 - `ctest -L tg_card` with `EMFDTD_TINYGPU_PYTHON` and `EMFDTD_TINYGPU_CACHE` set: the same scenarios on the card
   (skipped without them). With `EMFDTD_TINYGPU_TESTS=1` the helper's pytest adds its two card scenarios.
+- The watchdog's scenarios (`tests/tinygpu/tinygpu_watchdog_test.cpp`, tag `[watchdog]`) run in entries of their
+  own, `tg_ref_watchdog` (label `tg_ref`) and `tg_card_watchdog` (label `tg_card`), so a killed helper never runs
+  between the bit-identical scenarios. "emfdtd" there is `tinygpu_watchdog_driver`, a small program that drives
+  the engine as `emfdtd` does and can be killed. The helper-only part is `src/fdtd_tg/py/tests/features/watchdog.feature`.
 - `ctest -L tg_cross` (in `check.sh --gpu`, under the GPU lock): the TinyGPU engine against the Vulkan engine on
   this Mac's GPU, on the reference device or, with `EMFDTD_TINYGPU_BACKEND=tinygpu`, the card. Fields and phasors
   within 1e-5 of the peak over the run, S11 within 1e-6 relative.
@@ -118,7 +149,9 @@ A setup script (`scripts/tinygpu/setup.sh`) that does steps 2, 3 and 5 and pre-s
 - **Never kill a process that has the card open while it exits.** tinygrad gives the card back in its exit
   handlers; a helper stopped by SIGTERM in the middle (an early `emfdtd` build did that after every run) left the
   card failing to boot ("Booter failed to execute, mailbox is ffffffff") until the TinyGPU driver extension
-  restarted and reset it (on its own, within a few minutes, the one time it happened). `emfdtd` now waits for the helper to exit, and the helper turns a
+  restarted and reset it (on its own, within a few minutes, the one time it happened). A helper SIGKILLed or
+  stopped by its deadline in the middle of a kernel does the same (2026-12-26: "No interface for NV:0 is
+  available", up to about 40 minutes; "When the helper hangs" above). `emfdtd` now waits for the helper to exit, and the helper turns a
   SIGTERM into an ordinary exit.
 - **In hand-written CUDA kernels, `blockDim` and `gridDim` read 0** under tinygrad's runtime: the block size is
   written into the kernels.
