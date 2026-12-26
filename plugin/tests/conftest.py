@@ -299,6 +299,13 @@ def _reject(farm, who):
     farm.submit(who, spec(), reject=True)
 
 
+@when(parsers.parse('"{who}" submits a job the solver refuses after a long note'))
+def _refuse_after_note(farm, who):
+    """The stub prints a 300-character note and then its refusal, as the real solver does (exit 2)."""
+    farm.who = who
+    farm.submit(who, spec(), refuse_after_note=True)
+
+
 @when(parsers.parse('"{who}" submits a job whose solver crashes'))
 def _crash(farm, who):
     farm.who = who

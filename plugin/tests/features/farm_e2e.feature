@@ -25,6 +25,12 @@ Feature: Jobs travel from a client through the coordinator to a worker's GPU and
     When "alice" submits a job the solver rejects
     Then the job fails with "exited with 7" after 1 attempt
 
+  # 2026-12-26: a wideband dielectric job refused on a GPU worker failed with a reason that was the start of a long
+  # note: the last three lines were joined oldest first and cut at 200 characters, so the refusal itself was cut off
+  Scenario: A job the solver refuses after a long note fails with the refusal in its reason
+    When "alice" submits a job the solver refuses after a long note
+    Then the job fails with "emfdtd: stub refuses this model: run it with --cpu" after 1 attempt
+
   Scenario: A crashing solver fails the job with its exit code
     When "alice" submits a job whose solver crashes
     Then the job fails with "exited with 3" after 1 attempt

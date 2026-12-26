@@ -112,6 +112,11 @@ if "--gpu" not in opts and "--cpu" not in opts:
 if "--cpu" in opts and "--device" in opts:
     print("emfdtd: stub: --device is a GPU's", file=sys.stderr)
     sys.exit(2)
+if stub.get("refuse_after_note"):  # the real solver's notes come first, its refusal last (emfdtd: ...)
+    print("note: " + "a long note about the model " * 11, file=sys.stderr, flush=True)
+    print("note: WARNING: a second note", file=sys.stderr, flush=True)
+    print("emfdtd: stub refuses this model: run it with --cpu", file=sys.stderr, flush=True)
+    sys.exit(2)
 if stub.get("reject"):
     print("emfdtd: unknown setting", file=sys.stderr, flush=True)
     sys.exit(7)

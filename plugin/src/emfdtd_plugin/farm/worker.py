@@ -75,6 +75,13 @@ class WorkerRefused(Exception):
     pass
 
 
+def last_words(lines, n=3, limit=200):
+    """A failed process's last `n` output lines for a reason, newest first and cut at `limit` characters:
+    the solver prints its refusal last (`emfdtd: ...`), after notes that can each be longer than the limit,
+    and oldest first the cut fell on the refusal (a wideband job on a GPU worker, 2026-12-26)."""
+    return " | ".join(reversed(lines[-n:]))[:limit]
+
+
 def clamp_limits(offered, caps):
     """The limits a job runs under: the coordinator may tighten the worker's ceilings, never raise them."""
     out = dict(caps)
@@ -1300,9 +1307,7 @@ class Worker:
                     ctl, {**fail, "reason": f"{CHECKPOINT_REFUSED} " + " | ".join(last[-2:])[:200]}
                 )
                 return
-            await self._send(
-                ctl, {**fail, "reason": f"the solver exited with {code}: " + " | ".join(last[-3:])[:200]}
-            )
+            await self._send(ctl, {**fail, "reason": f"the solver exited with {code}: " + last_words(last)})
             return
         await self._deliver(job, lease, ctl, work, "--keep-fields" in argv, limits)
         if state["speed"]:

@@ -454,7 +454,7 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     `python3 scripts/farm_wait.py JOB` (it follows the audit log and exits itself: 0 done, 3 paused, 1 failed), run
     in the background right after `submit` or `resume`; never a `tail -F | grep | grep -m1` chain. A job longer than
     the worker's ceiling (`win-egpu`: 45 minutes) will pause: plan the resumes. *Enforced:* `scripts/farm_wait.py`
-    and its selftest in CI; `docs/farm.md` (Daily use) names it. The same trap bit again the next day: `shasum ... | tee RULE.sha256 | head -2` let `head` exit after two lines and killed `tee`, so a pre-registration hash file held three of six inputs (out/strips-20261225/RESULT.md, integrity note); write the file with `>` and print it afterwards, never `tee | head`.
+    and its selftest in CI; `docs/farm.md` (Daily use) names it. The same trap bit again the next day: `shasum ... | tee RULE.sha256 | head -2` let `head` exit after two lines and killed `tee`, so a pre-registration hash file held three of six inputs (out/strips-20261225/RESULT.md, integrity note); write the file with `>` and print it afterwards, never `tee | head`. A third time (2026-12-26): `farm_wait.py` followed the log only from its end, and a wideband job refused 0.2 s after it ran ended before the wait started, so the wait never ended; it now reads the endings already logged first (selftest scenarios for both an early end and a resumed pause).
 
 57. **An eGPU test run sat deadlocked for 2 h 45 min, and every TinyGPU run started Docker (2026-12-25).** The
     TinyGPU engine's checkpoint scenario held two engines in one process. Each eGPU helper takes a machine-wide

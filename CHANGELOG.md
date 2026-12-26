@@ -5,6 +5,14 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (farm: waiting for a job, a failed job's reason, 2026-12-26)
+- `scripts/farm_wait.py` first reads what the audit log already says: a job that ended between `submit` and the
+  start of the wait (a refusal a fraction of a second after it ran) ended it never; now at once. A pause that a
+  later resume or retry made live again does not count.
+- A failed job's reason lists the solver's last three lines newest first: the solver prints its refusal last,
+  after notes longer than the 200-character reason, and oldest first the refusal was cut off (seen on a wideband
+  dielectric job sent to a GPU worker, which the solver refuses).
+
 ### Fixed (farm agent: macOS Local Network hint, autostart that recovers, 2026-12-26)
 - Autostart no longer leaves a worker offline when the coordinator is not reachable at login (Wi-Fi not up yet, the
   coordinator off): every entry (launchd, systemd, Task Scheduler) runs the new `agent start --wait-for-coordinator`,

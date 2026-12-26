@@ -8,8 +8,9 @@ paused job sat unnoticed for 17 hours (docs/lessons.md 56).
   farm_wait.py JOB [JOB...] [--log AUDIT_LOG]
   farm_wait.py --selftest
 
-It follows the audit log from its end (lines written after it starts), the way `tail -F` follows a file, and
-reads nothing else; run it right after `submit` or `resume`. The default log is audit.log in the farm folder,
+It first reads the audit log for an ending already written (a job can end between `submit` and the start of the
+wait: the latest ending, unless a later resume, retry or run made the job live again, ends the wait at once),
+then follows the log from its end the way `tail -F` follows a file, and reads nothing else. The default log is audit.log in the farm folder,
 found as the plugin finds it (emfdtd_plugin.farm.config.home): $EMFDTD_FARM_HOME, else %APPDATA%\\emfdtd\\farm
 on Windows, ~/Library/Application Support/emfdtd/farm on macOS, $XDG_CONFIG_HOME (or ~/.config)/emfdtd/farm
 elsewhere.
@@ -21,6 +22,9 @@ import sys
 import time
 
 END = {"job_done": 0, "job_paused": 3, "job_failed": 1, "cancel": 1, "lease_expired": 1}
+# the actions after which a job is live again (a resume after a pause, a retry after a failure): an earlier ending
+# in the log no longer counts
+LIVE = {"submit", "resume", "restart", "offer", "run"}
 
 
 def default_log():
@@ -40,13 +44,32 @@ def default_log():
 
 
 def wait(jobs, log, poll=1.0, out=sys.stdout):
-    """Follows `log` from its current end until the jobs need attention: returns 3 at the first pause and 1 at
+    """Reads `log` for an ending already written, then follows it from its end until the jobs need attention: returns 3 at the first pause and 1 at
     the first failure, cancel or expired lease (so the caller can resume or look at once), else 0 when every
     job is done. Each ending line is printed. `jobs` is one id or a list. A line that is not JSON is skipped;
     `poll` (s) is how long it sleeps at the end of the file before reading again."""
     waiting = {jobs} if isinstance(jobs, str) else set(jobs)
     with open(log) as f:
-        f.seek(0, 2)
+        # what the log already says: a job can end between `submit` and the start of this wait (a refusal 0.2 s
+        # after the run started, 2026-12-26), and a wait that only followed new lines then never ended
+        last = {}
+        for line in f:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            live_or_end = d.get("action") in END or d.get("action") in LIVE
+            if d.get("job") in waiting and live_or_end and d.get("allowed", True):
+                last[d["job"]] = line
+        for job in sorted(last):
+            d = json.loads(last[job])
+            if d["action"] in END:
+                print(last[job].strip(), file=out, flush=True)
+                if END[d["action"]]:
+                    return END[d["action"]]
+                waiting.discard(job)
+        if not waiting:
+            return 0
         partial = ""
         while True:
             chunk = f.readline()
@@ -81,18 +104,19 @@ def selftest():
     d = tempfile.mkdtemp(prefix="farm-wait-selftest-")
     log = os.path.join(d, "audit.log")
     with open(log, "w") as f:
-        f.write(json.dumps({"job": "j1", "action": "job_done"}) + "\n")  # before the wait: must be ignored
+        f.write(json.dumps({"job": "j0", "action": "job_done"}) + "\n")  # another job's, before: ignored
     for action, want in (("job_paused", 3), ("job_done", 0)):
         buf = io.StringIO()
         result = {}
-        t = threading.Thread(target=lambda: result.setdefault("rc", wait("j1", log, poll=0.01, out=buf)))
+        job = "j1-" + action  # its own job: j1's pause is in the log by the second pass, and ends a wait on j1
+        t = threading.Thread(target=lambda: result.setdefault("rc", wait(job, log, poll=0.01, out=buf)))
         t.start()
         time.sleep(0.1)
         with open(log, "a") as f:
             f.write(json.dumps({"job": "j2", "action": "job_done"}) + "\n")
-            f.write(json.dumps({"job": "j1", "action": "status"}) + "\n")
+            f.write(json.dumps({"job": job, "action": "status"}) + "\n")
             f.write("not json\n")
-            f.write(json.dumps({"job": "j1", "action": action}) + "\n")
+            f.write(json.dumps({"job": job, "action": action}) + "\n")
         t.join(5)
         assert not t.is_alive() and result["rc"] == want and action in buf.getvalue(), (
             action,
@@ -118,6 +142,31 @@ def selftest():
         buf.getvalue(),
     )
     print("ok: several jobs: the wait ends when the last is done")
+    # GIVEN a job that failed before the wait started (2026-12-26: refused 0.2 s after it ran, while the caller
+    # was still starting the wait, which then never ended) THEN the wait returns 1 at once with that line
+    with open(log, "a") as f:
+        f.write(json.dumps({"job": "early", "action": "run", "allowed": True}) + "\n")
+        f.write(json.dumps({"job": "early", "action": "job_failed", "allowed": True}) + "\n")
+        f.write(json.dumps({"job": "early", "action": "turn_released", "allowed": True}) + "\n")
+    buf = io.StringIO()
+    assert wait("early", log, poll=0.01, out=buf) == 1 and "job_failed" in buf.getvalue(), buf.getvalue()
+    print("ok: a job that ended before the wait started ends it at once")
+    # GIVEN a job paused and then resumed before the wait started THEN the old pause does not end the wait; its
+    # next ending does
+    with open(log, "a") as f:
+        for action in ("job_paused", "resume", "run"):
+            f.write(json.dumps({"job": "again", "action": action, "allowed": True}) + "\n")
+    buf = io.StringIO()
+    result = {}
+    t = threading.Thread(target=lambda: result.setdefault("rc", wait("again", log, poll=0.01, out=buf)))
+    t.start()
+    time.sleep(0.1)
+    assert t.is_alive(), "an old pause, since resumed, ended the wait"
+    with open(log, "a") as f:
+        f.write(json.dumps({"job": "again", "action": "job_done", "allowed": True}) + "\n")
+    t.join(5)
+    assert not t.is_alive() and result["rc"] == 0, (result, buf.getvalue())
+    print("ok: a pause that was resumed before the wait does not end it")
     os.remove(log)
     os.rmdir(d)
     return 0
