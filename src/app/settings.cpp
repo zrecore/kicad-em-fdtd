@@ -135,6 +135,14 @@ Catalog Catalog::load(const std::string& path) {
                               " dielectrics");
         c.fab_.push_back(std::move(fp));
       }
+      if (j.contains("wideband_dielectric")) { // the wideband dielectric model's corners (assumed values)
+        const Json& w = j.at("wideband_dielectric");
+        WidebandDielectric wd{w.at("ds_low_hz").get<double>(), w.at("ds_high_hz").get<double>(),
+                              w.value("source", "")};
+        if (!(wd.lowHz > 0) || !(wd.highHz > wd.lowHz))
+          throw SettingsError("wideband_dielectric: ds_low_hz must be above 0 and below ds_high_hz");
+        c.wideband_ = std::move(wd);
+      }
     } catch (const std::exception& e) {
       throw SettingsError("fab_profiles.json: " + std::string(e.what()));
     }
@@ -614,6 +622,20 @@ void Settings::build() {
       "says so with a WARNING (submit --strict refuses it).",
       "PCB", Tier::Advanced, {"copper", "thickness", "slab", "sheet", "foil", "oz", "weight"});
   choice(
+      "dielectric_model", "Dielectric model",
+      "constant (default): each layer's loss tangent becomes one conductivity at the band center, as in "
+      "every "
+      "earlier version; exact at the band center only (a 0.5-5 GHz run has 5.5 times too much loss at 0.5 "
+      "GHz and half at 5 GHz). wideband: a causal Djordjevic-Sarkar permittivity through each layer's "
+      "permittivity and loss tangent at the band center, run as 1 to 4 Debye poles fitted over the sweep: "
+      "the "
+      "loss tangent stays within a few percent of flat and the permittivity falls by about 1.5 x er x tan d "
+      "per decade, as causality requires. The same at the band center; it adds memory and time where the "
+      "board is (the run notes say how much). CPU only for now: a wideband run on the GPU is refused (run it "
+      "with --cpu or the setting backend = cpu).",
+      "PCB", Tier::Advanced,
+      {"loss", "tangent", "dispersion", "debye", "djordjevic", "sarkar", "wideband", "uwb", "efficiency"});
+  choice(
       "save_fields", "Keep field data of each run",
       "on (default): a finished run keeps its field data (the 3D and slice views, the surface current, power "
       "flow and far field) so it can be opened again without solving; this takes tens to hundreds of "
@@ -750,6 +772,8 @@ Value Settings::defaultValue(const std::string& key) const {
     return std::string("ez");
   if (key == "copper_model")
     return std::string("sheet");
+  if (key == "dielectric_model") // the user decides any change of this default (the plan, section 7)
+    return std::string("constant");
   if (key == "hard_cell_limit")
     return std::string("off");
   if (key == "animation_frequencies")
@@ -909,6 +933,8 @@ std::vector<std::string> Settings::choices(const std::string& key) const {
     return {"ez", "ex", "ey"};
   if (key == "copper_model")
     return {"sheet", "slab"};
+  if (key == "dielectric_model")
+    return {"constant", "wideband"};
   if (key == "hard_cell_limit")
     return {"off", "on"};
   if (key == "far_field_mode")

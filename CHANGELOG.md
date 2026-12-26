@@ -30,6 +30,23 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   search trees and allocated once (a TI run that keeps its fields peaks 75 MB lower). Results are identical: S11,
   mesh.json and every field file byte for byte (`scripts/bit_identical.sh`, CPU and GPU), and the dry run's JSON.
 
+### Added (a wideband dielectric model, opt-in, CPU only, 2026-12-25)
+- The setting `dielectric_model` (group PCB): `constant` (the default, unchanged: each layer's loss tangent is one
+  conductivity at the band center, exact only there) or `wideband`, a causal Djordjevic-Sarkar permittivity
+  through each layer's permittivity and loss tangent at the band center. The solver runs it as 1 to 4 Debye poles
+  shared by the whole run, fitted over the sweep, plus a small conductivity, through an auxiliary-equation update
+  on the edges where the board is. The loss tangent then stays within a few percent of flat over the sweep, where
+  the constant model's is f0/f times too large or small (5.5 times at the bottom of a 0.5-5 GHz run); the
+  permittivity falls by about 1.5 x er x tan d per decade, as causality requires. At the band center both models
+  are the same.
+- The CPU solver only for now: a wideband run on a GPU (Vulkan or TinyGPU) is refused with a message saying to run it with `--cpu`.
+  The run notes list the poles, the fit's worst error over the sweep and the memory the dispersive region adds;
+  a sweep of about three decades gets a WARNING (the fit is then more than 5 % off). The corner frequencies of the
+  Djordjevic-Sarkar curve (1 kHz, 1 THz, assumed) are in `data/fab_profiles.json`.
+- With `constant` every result is bit-identical to the build before (`scripts/bit_identical.sh`). The CPU
+  checkpoint format is now version 2 (it carries the pole state); a checkpoint of version 1 is refused with both
+  version numbers.
+
 ### Added (TinyGPU back end: the solver on an NVIDIA eGPU attached to a Mac, phases 1-3, 2026-12-26)
 - An optional back end for macOS (`src/fdtd_tg/`): our step kernels in CUDA, compiled once at setup, launched through
   tinygrad 0.14.0's runtime and the TinyGPU driver extension in a helper process. `emfdtd --list-devices` lists the eGPU

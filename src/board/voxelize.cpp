@@ -354,10 +354,14 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
 
   // Materials: id 0 is air, then one per dielectric layer (loss tangent as an equivalent conductivity at f0).
   m.materials.push_back({});
+  m.materialLossTangent.push_back(0);
+  m.materialName.emplace_back("air");
   for (std::size_t d : z.dielectric) {
     const Layer& l = s.stackup[d];
     m.materials.push_back(
         {l.epsilonR, 2 * std::numbers::pi * f0 * fdtd::units::kEps0 * l.epsilonR * l.lossTangent, false});
+    m.materialLossTangent.push_back(l.lossTangent); // the wideband dielectric model starts from it
+    m.materialName.push_back("dielectric layer '" + l.name + "'");
   }
   m.cellMaterial.assign(g.cellCount(), 0);
   for (std::size_t k = 0; k < z.dielectric.size(); ++k)
@@ -445,6 +449,9 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
                 : fdtd::Material{t.epsilonR,
                                  2 * std::numbers::pi * f0 * fdtd::units::kEps0 * t.epsilonR * t.lossTangent,
                                  false});
+        m.materialLossTangent.push_back(t.kind == BodyKind::Metal ? 0.0 : t.lossTangent);
+        m.materialName.push_back(t.kind == BodyKind::Metal ? "metal component body"
+                                                           : "component body of " + c.ref);
         bodyMaterial.push_back({t, id});
       }
       const double surface = top ? z.interfaceZ.back() + zShift : z.interfaceZ.front() + zShift;

@@ -1,5 +1,6 @@
 #include "app/prepare.hpp"
 
+#include "board/dielectric.hpp"
 #include "board/refine_suggest.hpp"
 #include "board/tolerance.hpp"
 
@@ -216,9 +217,21 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
   p.model = board::voxelize(snapshot, withBodies, grid, centreHz);
   p.model.notes.insert(p.model.notes.end(), pcbNotes.begin(), pcbNotes.end());
   p.model.notes.insert(p.model.notes.end(), endNotes.begin(), endNotes.end());
-  // the loss is exact only at f0; judged over the reported sweep, where S11 is read (docs/lessons.md 37)
-  if (const auto loss = board::dielectricLossNote(p.model, centreHz, plan.sweepHz[0], plan.sweepHz[1]))
+  if (settings.text("dielectric_model") == "wideband") {
+    // each lossy dielectric becomes the D-S permittivity through its er and tan d at f0, fitted over the
+    // reported sweep (the plan, section 4.2); the loss note below is the constant model's and does not apply
+    const auto& constants = settings.catalog().widebandDielectric();
+    if (!constants)
+      throw board::DielectricRefusal(
+          "dielectric_model = wideband needs the wideband_dielectric block of data/fab_profiles.json (the "
+          "corner frequencies of its permittivity), which this installation's data file does not have");
+    board::applyWidebandDielectric(p.model, plan.sweepHz[0], plan.sweepHz[1], centreHz, constants->lowHz,
+                                   constants->highHz);
+  } else if (const auto loss =
+                 board::dielectricLossNote(p.model, centreHz, plan.sweepHz[0], plan.sweepHz[1])) {
+    // the loss is exact only at f0; judged over the reported sweep, where S11 is read (docs/lessons.md 37)
     p.model.notes.push_back(loss->text);
+  }
   // each fitted part's tolerance: the model fits it at its nominal value (docs/sanity-checks.md)
   const auto tolNotes = board::partToleranceNotes(
       snapshot, withBodies, centreHz, settings.catalog().toleranceRules(),
@@ -262,11 +275,22 @@ Estimate estimate(const Prepared& p, bool gpu, double deviceBytes) {
   faces += static_cast<double>(g.nodes(fdtd::X) * g.nodes(fdtd::Y) + g.nodes(fdtd::Y) * g.nodes(fdtd::Z) +
                                g.nodes(fdtd::X) * g.nodes(fdtd::Z));
   e.memoryBytes = nodes * 28.0 + 8.0 * n * faces * 4.0;
+  // The wideband dielectric's pole state S: 3 components x N poles, a float each, over the box of dispersive
+  // edges (the plan, section 4.1: 12 N bytes per box node); none for the constant model (no cell scan then).
+  const auto poles = static_cast<double>(p.model.poleHz.size());
+  const double boxNodes =
+      p.model.poleHz.empty()
+          ? 0.0
+          : static_cast<double>(fdtd::dispersiveBox(g, p.model.materials, p.model.cellMaterial).nodes());
+  const double poleState = 12.0 * poles * boxNodes;
+  e.memoryBytes += poleState;
   e.exceedsMemory = deviceBytes > 0 && e.memoryBytes > 0.8 * deviceBytes;
   // Host: E, H, ca, cb are 4 floats x 3 x 4 B = 48 B per node and the 12 CPML psi arrays another 48 B; the
-  // material ids are 1 B per cell in the model and again in the solver (fdtd::Solver, sim::buildSolver).
+  // material ids are 1 B per cell in the model and again in the solver (fdtd::Solver, sim::buildSolver). A
+  // wideband CPU run adds S and d (12 N bytes each per box node) and a flag byte per component.
   const auto cellIds = static_cast<double>(e.cells);
-  e.hostCpuBytes = nodes * (48.0 + (p.plan.pmlCells ? 48.0 : 0.0)) + 2 * cellIds;
+  e.hostCpuBytes =
+      nodes * (48.0 + (p.plan.pmlCells ? 48.0 : 0.0)) + 2 * cellIds + 2 * poleState + 3.0 * boxNodes;
   // A GPU run's peak is the later of: the coefficients (24 B per node) and both id copies next to the packed
   // material buffer (4 B per node; on a discrete GPU also its staging copy), or the device buffers and the
   // model's ids once the coefficients are gone (fdtd_vk::GpuSolver with ReleaseHost). A discrete GPU's large
@@ -279,8 +303,8 @@ Estimate estimate(const Prepared& p, bool gpu, double deviceBytes) {
   // memory once and frees it when the engine has it, the GPU restoring through one staged buffer at a time:
   // that is the larger term. Before streaming the state was held twice (2 x the state: 11.3 GiB measured for
   // 239 M cells on the PC, out/host-mem-20261213/RESULT.md).
-  const double gpuState = e.memoryBytes - 4.0 * nodes, cpmlBuffer = e.memoryBytes - 28.0 * nodes;
-  e.hostCheckpointCpuBytes = nodes * (24.0 + (p.plan.pmlCells ? 48.0 : 0.0));
+  const double gpuState = e.memoryBytes - 4.0 * nodes, cpmlBuffer = e.memoryBytes - 28.0 * nodes - poleState;
+  e.hostCheckpointCpuBytes = nodes * (24.0 + (p.plan.pmlCells ? 48.0 : 0.0)) + poleState;
   e.hostCheckpointGpuBytes = gpuState + std::max(4.0 * nodes, cpmlBuffer);
   // as runOnePort has them: an excitation that would start below 0 Hz starts where the sweep does
   const double exMin = p.options.excitationMinHz > 0 ? p.options.excitationMinHz : p.options.fMinHz;

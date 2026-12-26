@@ -128,6 +128,15 @@ struct MeshBridge {
 struct Model {
   fdtd::Grid grid;
   std::vector<fdtd::Material> materials; // id 0 is air
+  // Per material id: the loss tangent its conductivity was made from at f0 (0 for air, metal and lossless
+  // materials) and a name for messages (the layer's, or "component body"); the wideband dielectric model
+  // (board/dielectric.hpp) reads them. A model built by hand may leave them empty: every material counts as
+  // lossless there.
+  std::vector<double> materialLossTangent;
+  std::vector<std::string> materialName;
+  // The run's Debye pole frequencies (Hz) when the wideband dielectric model is on and the board has a lossy
+  // dielectric; empty for the constant model (fdtd::Solver::setPoles).
+  std::vector<double> poleHz;
   std::vector<std::uint8_t> cellMaterial;
   std::vector<fdtd::PecEdge> pecEdges;
   std::vector<PortPlan> ports;

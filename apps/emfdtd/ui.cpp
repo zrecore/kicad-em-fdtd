@@ -894,6 +894,9 @@ std::string Ui::blockedReason() const {
     return "A sweep is running: wait for it to end.";
   if (estimate_.exceedsMemory)
     return "The model would not fit in memory: choose a coarser mesh quality or reduce the free space.";
+  // a wideband dielectric model on a GPU backend: the same text the command line refuses with
+  if (std::string why(sim::engineRefusal(prepared_->model, !backend_.gpu)); !why.empty())
+    return why;
   return "";
 }
 
