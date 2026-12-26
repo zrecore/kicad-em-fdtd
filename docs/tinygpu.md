@@ -95,7 +95,7 @@ A setup script (`scripts/tinygpu/setup.sh`) that does steps 2, 3 and 5 and pre-s
   this Mac's GPU, on the reference device or, with `EMFDTD_TINYGPU_BACKEND=tinygpu`, the card. Fields and phasors
   within 1e-5 of the peak over the run, S11 within 1e-6 relative.
 - Measured 2026-12-26 on the benchmark case (34.35 M cells, 418 272 steps): 3075 Mcells/s end to end on the
-  RTX 4060 Ti (Vulkan on the same card under Windows: 2887), same steps and best match as the RTX's Vulkan run,
+  RTX 4060 Ti, comparable to Vulkan on the same card under Windows (2887; one run each), same steps and best match as the RTX's Vulkan run,
   S11 within 4.3e-7 everywhere but 1.6e-6 relative at the dip (|S11| 0.083), over the 1e-6 gate. The cause is not
   established; docs/trust.md.
 
