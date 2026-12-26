@@ -1682,6 +1682,50 @@ columns of one color; the GPU pacing options; the multi-kernel options of E that
 - **Speed (phase 7's number, measured early, one run each on different hosts):** 3075 Mcells/s end to end on the card, comparable to the 2887 of Vulkan on the same card under Windows. The run steps one step per submission (the Vulkan watchdog heuristic, `stepsPerSubmit` 1 at 34 M nodes), so there may be headroom.
 - **Not covered yet:** a "discrete memory" scenario (the helper's buffers are the card's own; no scenario checks the host copy is released beyond `init.released()`), `--sweep` checked by hand only, the recorder's field files against Vulkan, and the helper-side watchdog the risk list below promises (not built: a helper hung inside tinygrad ignores end of file and keeps the card; the C++ side's 600 s request timeout and SIGKILL cover a hung helper only while emfdtd lives). Needed before phase 6 (the farm).
 
+### Helper watchdog (planned 2026-12-26; the user: "ensure the helper watchdog is planned and built"; reviewed by the advisor the same day; needed before phase 6)
+
+*The gap.* The risk list below promised "the helper adds a watchdog"; only the C++ half exists (a 600 s request
+timeout, then SIGKILL; an idle orphan exits at end of file on its request pipe). A helper stuck inside a tinygrad call
+(a dead card, the TinyGPU server socket stalled: it has no timeout and a dead GPU spins about 30 s) does not read its
+pipe, so if emfdtd dies then (SIGKILL, a crash, a farm worker killing the job's tree) the helper keeps the card. Since
+phase 4 it also holds emfdtd's TinyGPU lock (`$TMPDIR/emfdtd_tinygpu.lock`, inherited on purpose so the lock reads
+HELD while the card is in use; the machine-wide GPU lock other projects share is not inherited), so such an orphan
+blocks every later TinyGPU run, farm jobs included, until someone kills it by hand. The farm runs unattended.
+
+*Design (event-driven, no polling; build 1 and 2 first, 3 second):*
+1. **Lifeline.** emfdtd opens one more pipe and keeps the write end, close-on-exec (`fcntl FD_CLOEXEC` right after
+   `pipe()`: macOS has no `pipe2`), so no other child of emfdtd inherits it; the helper gets only the read end
+   (inherited by number). The kernel closes the write end when emfdtd dies in any way.
+2. **Watcher process.** The helper forks a watcher first thing, before any import (a thread cannot act while the main
+   thread is stuck in a call that holds the GIL, and how tinygrad hangs is not known). The spawned pid stays the
+   worker, so emfdtd's timeout kill and wait keep their meaning. The watcher closes everything but the lifeline's read
+   end and one pipe from the worker (it must not keep the response pipe or stdout, or emfdtd would not see end of file
+   when the helper crashes by itself; nor the lock's file, or the lock would outlive the helper). At end of file on the
+   lifeline it SIGKILLs the worker; at end of file on the worker's pipe it exits (so it can never kill a reused pid).
+   The worker's death closes the lock's file, so the lock frees within about a second of emfdtd's death.
+3. **Request deadline.** Each request carries a loose deadline computed on the C++ side (setup and compile: minutes;
+   a step chunk: a generous multiple of its measured time with a floor, never above the C++ side's own timeout: a false
+   kill loses an unattended multi-hour run). Enforced without the GIL: first choice
+   `faulthandler.dump_traceback_later(N, exit=True)` re-armed per request (it also prints where the helper hung);
+   otherwise the watcher enforces it. emfdtd's error then names the cause instead of waiting 600 s.
+4. **Unchanged:** the helper's own process group (a group SIGTERM to emfdtd still pauses with a checkpoint); results
+   bit-identical (the watchdog does no GPU work).
+
+*Scenarios first (tg_ref on the reference device where possible, tg_card on the card), tolerance in the THEN:*
+- The hang hook (test-only, refused unless a test variable is set) must hold the GIL (a blocking `ctypes.PyDLL`
+  call, not `time.sleep`, which releases it and would pass under any design).
+- Hooked hang, emfdtd SIGKILLed: the worker and the watcher are gone within 5 s, emfdtd's TinyGPU lock is free within
+  5 s, and an immediate second run succeeds.
+- Hooked hang, emfdtd alive, a 2 s deadline: emfdtd fails within 10 s naming the helper's deadline.
+- The helper crashing by itself: emfdtd sees end of file and fails at once (the watcher keeps no pipe open).
+- An idle helper whose emfdtd is killed: gone within 5 s.
+- A group SIGTERM to emfdtd mid-run: exit 75 with a checkpoint, resume byte-identical (phase 4's scenario).
+- On the card (check first that the eGPU is on this Mac): the hooked hang mid-kernel, emfdtd SIGKILLed, the helper
+  gone, then an immediate second run succeeds. If that second run fails (the card not released by a killed helper),
+  stop and report: a lock that reads free over an unusable card is worse than one that reads held. If the SIGKILL does
+  not land within the THEN (stuck in a driver call), that is a finding, not a tolerance to widen.
+- tg_ref and tg_card unchanged; check.sh --gpu passes. Not covered (stated): a real dead card.
+
 ### Risks and limits (known before starting)
 - **Upstream:** tinygrad removed the macOS path from master during its hcq2 rewrite. We rest on 0.14.0 and the March TinyGPU.app build. Watch for a release that restores it.
 - **One TinyGPU device per Mac.** tinygrad always opens `usb4`, device 0.
