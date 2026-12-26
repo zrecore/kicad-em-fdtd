@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/units.hpp"
+#include "fdtd/device_model.hpp"
 #include "fdtd/phasor_bank.hpp"
 #include "fdtd/solver.hpp"
 #include "shared/fdtd_params.h"
@@ -41,7 +42,7 @@ public:
   // Ports and CPML configured on the CPU solver are carried over. Long calls are split into submits of at
   // most kMaxStepsPerSubmit steps.
   vkcore::Timing step(std::uint32_t n);
-  static constexpr std::uint32_t kMaxStepsPerSubmit = 64;
+  static constexpr std::uint32_t kMaxStepsPerSubmit = fdtd_gpu::kMaxStepsPerSubmit;
   // Caps every phase's workgroups at maxGroups, as a device with a low maxComputeWorkGroupCount does (Vulkan
   // guarantees only 65535); the kernels then loop grid-stride and the results do not change. Lets the tests
   // run that path on devices whose limit is never reached. Throws std::invalid_argument for 0.
@@ -111,6 +112,7 @@ private:
   std::vector<std::vector<double>> portV_, portVs_;
   double dt_ = 0;
   std::uint64_t stepsDone_ = 0;
+  fdtd_gpu::Layout layout_; // buffer sizes, kept for the checkpoint header
 };
 
 } // namespace fdtd_vk
