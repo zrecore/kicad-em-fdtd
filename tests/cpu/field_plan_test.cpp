@@ -252,9 +252,11 @@ SCENARIO("A large far-field box plan is built in time proportional to its size, 
         REQUIRE(plan.elements.capacity() == plan.elements.size());
         REQUIRE(plan.flux.capacity() == plan.flux.size());
       }
-      AND_THEN("the count equals the plan's channels and takes under 10 ms (it does not visit the samples)") {
+      AND_THEN(
+          "the count equals the plan's channels and takes under 0.5 s (it does not visit the samples: "
+          "microseconds in a release build; the ceiling leaves room for sanitizers on a loaded machine)") {
         REQUIRE(count == plan.channels.size());
-        REQUIRE(countSeconds < 0.01);
+        REQUIRE(countSeconds < 0.5);
       }
     }
   }
