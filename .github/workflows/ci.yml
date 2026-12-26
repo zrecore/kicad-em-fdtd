@@ -50,7 +50,9 @@ jobs:
         timeout-minutes: 30
         # The whole CPU suite is one ctest test: 473 to 600 s in December 2026 (one green run at 599.95 s, the next
         # timed out at 600), so the ceiling is about 3 times the typical run (docs/lessons.md 9 and 17).
-        run: ctest --preset ci -L '^cpu$' --timeout 1500
+        # tg_ref: the TinyGPU engine on its reference device (the kernels' C++ build through the Python helper;
+        # no GPU, no tinygrad; about 11 s in release; docs/tinygpu.md)
+        run: ctest --preset ci -L '^(cpu|tg_ref)$' --timeout 1500
 
   tsan:
     # ThreadSanitizer on every threaded path (the user: "guarantee thread safety", 2026-12-20; docs/PLAN.md, "CPU
@@ -144,3 +146,4 @@ jobs:
       - run: python3 scripts/vna/nanovna_selftest.py # the NanoVNA V2 reader against a fake device on a pseudo-terminal
       - run: python3 scripts/farm_wait.py --selftest # the farm job waiter: a pause and a done line end it, others do not (docs/lessons.md 56)
       - run: python3 scripts/mesh_sensitivity.py --selftest # the mesh sensitivity map: snap offsets, findings, a planted feature found, noise not, recipe grouping (numpy)
+      - run: cd src/fdtd_tg/py && ruff check --config ../../../plugin/pyproject.toml . && ruff format --config ../../../plugin/pyproject.toml --check . && python3 -m pytest -q -p no:cacheprovider # the TinyGPU helper (lint as the plugin: Python 3.9) on its reference device (the kernels' C++ build with g++; no GPU, no tinygrad; docs/tinygpu.md)

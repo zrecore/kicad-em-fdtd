@@ -1,0 +1,253 @@
+"""The helper's side of one run: keeps the run's buffers on a Device and turns protocol commands into kernel
+launches. Everything about the layout (sizes, the palette, the tables, the port table, the waveform, the log,
+the checkpoint format) is decided in C++ by fdtd_gpu (src/fdtd/device_model.hpp); this side only stores bytes
+and runs the step in the order the Vulkan back end does (GpuSolver::step): any queued phasor samples first,
+then per step H, E and, with ports, PORTS and COUNTER.
+"""
+
+import json
+import struct
+
+from . import protocol as P
+
+STEP_PARAMS_BYTES = 104  # sizeof(fdtd_gpu::StepParams), static_assert in src/shared/fdtd_params.h
+PALETTE_FLOATS = 2 * 256  # (ca, cb) x kMaxPalette
+
+
+class RunError(Exception):
+    """A request that does not fit the run (sizes, order); its message goes back to the client."""
+
+
+class EngineServer:
+    """One run on one device, driven by protocol frames."""
+
+    def __init__(self, device):
+        """Serves `device` (a devices.Device); the run itself starts with INIT."""
+        self.dev = device
+        self.layout = None
+        self.lists = []
+        self.queued = []
+
+    # ---- commands --------------------------------------------------------------------------------
+    def hello(self, payload):
+        """HELLO: the device's description as JSON."""
+        return [json.dumps(self.dev.info()).encode()]
+
+    def init(self, payload):
+        """INIT: the layout, the step parameters and every buffer's initial content (fields default to 0)."""
+        (jlen,) = struct.unpack_from("<I", payload, 0)
+        lay = json.loads(payload[4 : 4 + jlen].decode())
+        need = ("nodes", "pml", "portCount", "portWords", "tableFloats", "psiFloats", "hasFields")
+        missing = [k for k in need if k not in lay]
+        if missing:
+            raise RunError("INIT: the layout lacks {}".format(", ".join(missing)))
+        nodes = int(lay["nodes"])
+        sizes = [
+            STEP_PARAMS_BYTES,
+            4 * nodes,
+            4 * int(lay["tableFloats"]),
+            4 * PALETTE_FLOATS,
+            4 * int(lay["portWords"]),
+        ] + ([4 * nodes] * 6 if lay["hasFields"] else [])
+        body = memoryview(payload)[4 + jlen :]
+        if len(body) != sum(sizes):
+            raise RunError(f"INIT: {len(body)} bytes of buffers, expected {sum(sizes)}")
+        parts, off = [], 0
+        for n in sizes:
+            parts.append(body[off : off + n])
+            off += n
+        self.layout = lay
+        d = self.dev
+        self.params = d.alloc(STEP_PARAMS_BYTES)
+        d.write(self.params, parts[0])
+        self.mat = d.alloc(4 * nodes)
+        d.write(self.mat, parts[1])
+        self.tab = d.alloc(4 * int(lay["tableFloats"]))
+        d.write(self.tab, parts[2])
+        self.pal = d.alloc(4 * PALETTE_FLOATS)
+        d.write(self.pal, parts[3])
+        self.words = d.alloc(4 * int(lay["portWords"]), host=True)
+        d.write(self.words, parts[4])
+        self.psi = d.alloc(4 * int(lay["psiFloats"]))
+        self.fields = []
+        for c in range(6):
+            b = d.alloc(4 * nodes)
+            if lay["hasFields"]:
+                d.write(b, parts[5 + c])
+            self.fields.append(b)
+        self.lists, self.queued = [], []
+        return []
+
+    def step(self, payload):
+        """STEP: writes the port words (counter header, port state, the submission's waveform), runs the
+        queued samples and `steps` steps, and returns the port words (state and the E log)."""
+        lay = self._need_run()
+        (steps,) = struct.unpack_from("<I", payload, 0)
+        if not 1 <= steps <= 64:
+            raise RunError(f"STEP: {steps} steps; a submission holds 1 to 64 (kMaxStepsPerSubmit)")
+        words = memoryview(payload)[4:]
+        if len(words) != 4 * int(lay["portWords"]):
+            raise RunError(f"STEP: {len(words)} bytes of port words, expected {4 * int(lay['portWords'])}")
+        self.dev.write(self.words, words)
+        launches = self._queued_launches()
+        nodes, ports = int(lay["nodes"]), int(lay["portCount"])
+        f = self.fields
+        common = f + [self.mat, self.tab, self.pal, self.psi, self.params]
+        for _ in range(steps):
+            launches.append(("fdtd_h", common, nodes))
+            launches.append(("fdtd_e", common, nodes))
+            if ports:
+                launches.append(("fdtd_ports", f[:3] + [self.mat, self.pal, self.words, self.params], ports))
+                launches.append(("fdtd_counter", [self.words], 1))
+        self.dev.run(launches)
+        return [self.dev.read(self.words, 4 * int(lay["portWords"]))]
+
+    def field(self, payload):
+        """FIELD: one field component (0..5 = ex ey ez hx hy hz) as nodes floats."""
+        lay = self._need_run()
+        (index,) = struct.unpack_from("<I", payload, 0)
+        if index > 5:
+            raise RunError(f"FIELD: component {index} (0..5)")
+        return [self.dev.read(self.fields[index], 4 * int(lay["nodes"]))]
+
+    def add_list(self, payload):
+        """ADD_LIST: a phasor list of channels (field id, node) at `freqs` frequencies; returns its id."""
+        lay = self._need_run()
+        channels, freqs = struct.unpack_from("<II", payload, 0)
+        if channels == 0 or freqs == 0:
+            raise RunError("ADD_LIST: a list needs at least one channel and one frequency")
+        words = bytes(memoryview(payload)[8:])
+        if len(words) != 8 * channels:
+            raise RunError(f"ADD_LIST: {len(words) // 4} channel words, expected {2 * channels}")
+        pairs = struct.unpack(f"<{2 * channels}I", words)
+        if max(pairs[0::2]) > 5 or max(pairs[1::2]) >= int(lay["nodes"]):
+            raise RunError("ADD_LIST: a channel outside the fields or the grid")
+        d = self.dev
+        entry = {
+            "channels": channels,
+            "freqs": freqs,
+            "list": d.alloc(len(words)),
+            "acc": d.alloc(4 * 4 * channels * freqs),
+            "trig": d.alloc(4 * 2 * 2 * freqs),
+            "params": d.alloc(8),
+        }
+        d.write(entry["list"], words)
+        d.write(entry["params"], struct.pack("<II", channels, freqs))
+        self.lists.append(entry)
+        return [struct.pack("<I", len(self.lists) - 1)]
+
+    def accum(self, payload):
+        """ACCUM: queues one sample of a list (its trig table: 2 kinds x freqs x (cos, sin) * weight). A list
+        with a sample already queued runs that one first, as the Vulkan back end does."""
+        (lid,) = struct.unpack_from("<I", payload, 0)
+        entry = self._list(lid)
+        trig = memoryview(payload)[4:]
+        if len(trig) != 4 * 2 * 2 * entry["freqs"]:
+            raise RunError(f"ACCUM: {len(trig)} bytes of trig, expected {4 * 4 * entry['freqs']}")
+        if lid in self.queued:
+            self.dev.run(self._queued_launches())
+        self.dev.write(entry["trig"], trig)
+        self.queued.append(lid)
+        return []
+
+    def phasors(self, payload):
+        """PHASORS: runs what is queued, then returns a list's re and im sums (freqs x channels each)."""
+        (lid,) = struct.unpack_from("<I", payload, 0)
+        entry = self._list(lid)
+        if self.queued:
+            self.dev.run(self._queued_launches())
+        n = 4 * entry["channels"] * entry["freqs"]
+        acc = self.dev.read(entry["acc"], 2 * n)
+        return [acc[:n], acc[n : 2 * n]]
+
+    def save(self, payload):
+        """SAVE: the six fields, psi and the port words (checkpoints are refused while phasor lists exist, as
+        in the Vulkan back end; the C++ side checks first)."""
+        lay = self._need_run()
+        if self.lists:
+            raise RunError("checkpoints do not cover phasor lists (animation views)")
+        n = 4 * int(lay["nodes"])
+        return [self.dev.read(b, n) for b in self.fields] + [
+            self.dev.read(self.psi, 4 * int(lay["psiFloats"])),
+            self.dev.read(self.words, 4 * int(lay["portWords"])),
+        ]
+
+    def restore(self, payload):
+        """RESTORE: what SAVE returned, back into the buffers."""
+        lay = self._need_run()
+        if self.lists:
+            raise RunError("checkpoints do not cover phasor lists (animation views)")
+        n = 4 * int(lay["nodes"])
+        psi, words = 4 * int(lay["psiFloats"]), 4 * int(lay["portWords"])
+        if len(payload) != 6 * n + psi + words:
+            raise RunError(f"RESTORE: {len(payload)} bytes, expected {6 * n + psi + words}")
+        mv = memoryview(payload)
+        for c, b in enumerate(self.fields):
+            self.dev.write(b, mv[c * n : (c + 1) * n])
+        self.dev.write(self.psi, mv[6 * n : 6 * n + psi])
+        self.dev.write(self.words, mv[6 * n + psi :])
+        return []
+
+    # ---- plumbing --------------------------------------------------------------------------------
+    HANDLERS = {
+        P.HELLO: "hello",
+        P.INIT: "init",
+        P.STEP: "step",
+        P.FIELD: "field",
+        P.ADD_LIST: "add_list",
+        P.ACCUM: "accum",
+        P.PHASORS: "phasors",
+        P.SAVE: "save",
+        P.RESTORE: "restore",
+    }
+
+    def _need_run(self):
+        """The layout; raises RunError before INIT."""
+        if self.layout is None:
+            raise RunError("no run: INIT first")
+        return self.layout
+
+    def _list(self, lid):
+        """Phasor list `lid`; raises RunError for an unknown id."""
+        if lid >= len(self.lists):
+            raise RunError(f"no phasor list {lid}")
+        return self.lists[lid]
+
+    def _queued_launches(self):
+        """The launches of every queued sample, in the order queued (the queue is then empty)."""
+        out = []
+        for lid in self.queued:
+            e = self.lists[lid]
+            out.append(
+                ("fdtd_accum", self.fields + [e["list"], e["acc"], e["trig"], e["params"]], e["channels"])
+            )
+        self.queued = []
+        return out
+
+    def handle(self, code, payload):
+        """Runs one request; returns (status, [reply parts])."""
+        name = self.HANDLERS.get(code)
+        if name is None:
+            return P.ERROR, [f"unknown opcode {code}".encode()]
+        try:
+            return P.OK, getattr(self, name)(payload)
+        except RunError as e:
+            return P.ERROR, [str(e).encode()]
+
+    def serve(self, fd_in, fd_out):
+        """Answers frames until QUIT or the client closes the pipe. A device error (the eGPU gone, a hang) is
+        reported to the client and ends the helper: the run cannot continue on a broken device."""
+        while True:
+            try:
+                code, payload = P.read_frame(fd_in)
+            except EOFError:
+                return
+            if code == P.QUIT:
+                P.write_frame(fd_out, P.OK)
+                return
+            try:
+                status, parts = self.handle(code, payload)
+            except Exception as e:  # noqa: BLE001 (the device failed: say why, then stop)
+                P.write_frame(fd_out, P.ERROR, (f"device error: {type(e).__name__}: {e}").encode())
+                return
+            P.write_frame(fd_out, status, *parts)

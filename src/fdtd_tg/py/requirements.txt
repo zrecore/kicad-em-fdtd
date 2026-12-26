@@ -1,0 +1,4 @@
+# The TinyGPU helper's tinygrad, pinned by hash: 0.14.0 is the last release with the macOS TinyGPU path (its
+# maintainers' answer in tinygrad PR #19743: "use released version"; 0.15.0 removed it). Install into a Python
+# 3.12 venv with `pip install --require-hashes -r requirements.txt` (docs/tinygpu.md); the helper needs nothing else.
+tinygrad==0.14.0 --hash=sha256:d2a5bea33c637fdf105963632329876b3d3253d38295ac1ffd2ff81646d93be3

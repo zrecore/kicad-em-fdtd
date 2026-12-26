@@ -1,0 +1,75 @@
+// The TinyGPU back end (docs/tinygpu.md, docs/PLAN.md "TinyGPU back end"): the solver's step on an NVIDIA
+// eGPU attached to a Mac, as a sim::Engine. The run is laid out by fdtd_gpu (src/fdtd/device_model.hpp), the
+// same functions the Vulkan GpuSolver uses, and stepped by the helper process (src/fdtd_tg/py/tinygpu_helper)
+// through tinygrad 0.14.0, in the Vulkan back end's order and chunking.
+#pragma once
+#include <array>
+#include <complex>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "fdtd/device_model.hpp"
+#include "fdtd/solver.hpp"
+#include "fdtd_tg/helper_process.hpp"
+#include "sim/engine.hpp"
+
+namespace fdtd_tg {
+
+// What HELLO says about the device.
+struct DeviceInfo {
+  std::string backend, name, arch, tinygrad;
+  double vramBytes = 0;
+};
+
+// A run on a TinyGPU card (or the helper's reference device): owns the helper, mirrors the port histories and
+// the phasor sums on the host, and keeps the Vulkan back end's chunking and checkpoint format.
+class TinyGpuEngine : public sim::Engine {
+public:
+  // Starts the helper on `config`, uploads the run `init` describes (fields, coefficients, CPML tables,
+  // ports) and frees `init`'s node-sized arrays as the device takes them over (as GpuEngine does). Throws
+  // HelperError.
+  TinyGpuEngine(const HelperConfig& config, fdtd::Solver<float>& init);
+  // `steps` leapfrog steps, in submissions of at most fdtd_gpu::kMaxStepsPerSubmit.
+  void advance(std::uint32_t steps) override;
+  const std::vector<double>& edgeVoltage(std::size_t edge) const override { return portV_.at(edge); }
+  std::span<const float> field(fdtd::Kind kind, fdtd::Axis a) const override;
+  double time() const override { return static_cast<double>(stepsDone_) * dt_; }
+  std::size_t addPhasorList(std::vector<fdtd::PhasorChannel> channels,
+                            std::vector<double> frequenciesHz) override;
+  void accumulate(std::size_t list, double weight) override;
+  std::complex<double> phasor(std::size_t list, std::size_t k, std::size_t c) const override;
+  void copyPhasors(std::size_t list, std::span<float> re, std::span<float> im) const override;
+  void saveState(core::ByteWriter& w) const override;
+  void restoreState(core::ByteReader& r) override;
+  // The device the helper opened.
+  const DeviceInfo& device() const { return info_; }
+  // Source voltage of port p at each step so far (for tests; GpuSolver::portSourceVoltage).
+  const std::vector<double>& portSourceVoltage(std::size_t p) const { return portVs_.at(p); }
+
+private:
+  // A phasor list's shape and the host copy of its sums (read back when stale).
+  struct PhasorList {
+    std::size_t channels = 0;
+    std::vector<double> frequencies;
+    mutable std::vector<float> acc; // re then im, freqs x channels each
+    mutable bool stale = true;      // the device's sums changed since the last read
+  };
+  // Reads a list's sums back when stale.
+  void syncList(std::size_t list) const;
+  std::unique_ptr<HelperProcess> helper_;
+  DeviceInfo info_;
+  fdtd_gpu::Layout layout_;
+  std::vector<fdtd::LumpedPort> ports_;
+  std::vector<double> portDl_;
+  std::vector<std::vector<double>> portV_, portVs_;
+  std::vector<float> words_; // the ports buffer as the host last saw it (table, state, log)
+  std::vector<PhasorList> lists_;
+  mutable std::array<std::vector<float>, 6> fields_;
+  mutable std::array<std::uint64_t, 6> fieldSynced_{~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
+  double dt_ = 0;
+  std::uint64_t stepsDone_ = 0;
+};
+
+} // namespace fdtd_tg
