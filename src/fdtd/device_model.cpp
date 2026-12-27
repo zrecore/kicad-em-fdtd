@@ -102,8 +102,9 @@ packMaterials(const fdtd::Solver<float>& s, std::span<std::uint32_t> mat,
                (palette.index(ca[2][n], cb[2][n], false) << 16U);
   } else {
     if (!poleWeights)
-      throw std::logic_error("this GPU back end has no kernel for dielectric_model = wideband (the pole terms): "
-                             "run it on a Vulkan GPU or the CPU with --cpu, or set dielectric_model = constant");
+      throw std::logic_error(
+          "this GPU back end has no kernel for dielectric_model = wideband (the pole terms): "
+          "run it on a Vulkan GPU or the CPU with --cpu, or set dielectric_model = constant");
     const fdtd::Grid& g = s.grid();
     const fdtd::NodeBox& box = s.dispersionBox();
     const std::size_t poles = s.dispersionPoles().size();
