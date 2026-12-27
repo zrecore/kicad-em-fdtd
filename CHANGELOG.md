@@ -9,8 +9,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - `scripts/check.sh` compiles through [ccache](https://ccache.dev) when it is installed, one cache shared by every
   worktree on the machine (CMake option `FDTD_CCACHE`, off by default, so CI and plain `cmake --preset` builds are
   unchanged); `EMFDTD_NO_CCACHE=1` turns it off. With it on, debug info records its compile folder as `.`
-  (`-fdebug-compilation-dir=.`) so the debug, ci and tsan builds share the cache too; to see sources in lldb from
-  outside the build folder: `settings set target.source-map . <build folder>`.
+  (`-fdebug-compilation-dir=.`) so the debug, ci and tsan builds share the cache too; lldb finds the sources when
+  started from the build folder, and from anywhere else after `settings set target.source-map ../.. <checkout>`.
+  Measured on this Mac (docs/PLAN.md, "Compiler cache"): a second worktree at the same commit gets 89 % hits
+  (release 63 s against 151 s without ccache, at two compiles at once); the solver binary is byte-identical with and
+  without ccache; a cache miss costs about 30 % more than a plain compile.
 - A Vulkan error's text names the source file by its base name and line (`gpu_solver.cpp:412 ...`), not by its full
   path: an intended change of error text only, so builds with and without ccache (which hands the compiler relative
   paths) give the same text and the same objects.

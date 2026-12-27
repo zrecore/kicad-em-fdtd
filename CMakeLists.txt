@@ -22,8 +22,8 @@ option(FDTD_CCACHE "Compile through ccache when it is installed (scripts/check.s
 # ccache.conf, not here). Set before the FetchContent dependencies so GLFW (C and Objective-C), Dear ImGui and Catch2
 # are cached too. Plain variables, not cache entries: turning the option OFF gives exactly the build without it.
 # The trial behind it (hit rate across worktrees, object identity, Ninja dependencies, .mm and sanitizers):
-# out/ccache-trial-20261226/ and docs/PLAN.md, "Licensing" (ccache is a build-time tool, GPL-3.0-or-later, never
-# linked or shipped).
+# docs/PLAN.md, "Compiler cache" (89 % hits in a second worktree, the solver byte-identical with and without it) and
+# out/ccache-trial-20261226/. ccache is a build-time tool (GPL-3.0-or-later), never linked or shipped.
 if(FDTD_CCACHE)
   find_program(FDTD_CCACHE_PROGRAM ccache)
   if(FDTD_CCACHE_PROGRAM)
