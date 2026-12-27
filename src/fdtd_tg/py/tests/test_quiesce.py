@@ -7,10 +7,13 @@ card's NVDev through ops_nv.NVDev, as PCIIface does, and lists the device for th
 is built, as tinygrad's Device does (device.py:33-37). The run scenarios drive the real EngineServer over real
 pipes."""
 
+import contextlib
 import os
 import signal
 import struct
+import subprocess
 import sys
+import time
 import types
 
 import numpy as np
@@ -22,8 +25,9 @@ from tinygpu_helper import kernels as K
 from tinygpu_helper import protocol as P
 from tinygpu_helper import quiesce as Q
 from tinygpu_helper import server as S
+from tinygpu_helper import watchdog as W
 
-from support import Run
+from support import PKG_ROOT, Run
 
 scenarios("features/quiesce.feature")
 
@@ -208,7 +212,8 @@ def _logged(st, text):
 
 def _writes(st):
     """The writes, the close, the replies and the SIGTERM handler, in order (reads left out)."""
-    return [e for e in st["events"] if e[0] in WRITES + ("close", "frame", "SIGTERM handler")]
+    kinds = WRITES + ("close", "frame", "SIGTERM handler", "setup failed line")
+    return [e for e in st["events"] if e[0] in kinds]
 
 
 def _make_pci(st):
@@ -336,10 +341,11 @@ def _w_open_held(st, monkeypatch):
     previous = signal.signal(signal.SIGTERM, handler)
     stderr = []
     monkeypatch.setattr(M, "_say", lambda text: stderr.append(text))
+    monkeypatch.setattr(Q, "_stderr_line", lambda text: stderr.append(text))
     st["stderr"] = stderr
     try:
         st["result"] = M.open_held(lambda: _open_tinygpu(st, monkeypatch))
-    except SystemExit as e:
+    except BaseException as e:  # noqa: BLE001 (SystemExit, or the recorded abort)
         st["raised"] = e
     finally:
         signal.signal(signal.SIGTERM, previous)
@@ -495,7 +501,7 @@ def _t_request_whole(st):
 def _t_exit_143_failed(st):
     """SystemExit(143) out of the open, after the boot's error went to stderr."""
     assert isinstance(st.get("raised"), SystemExit) and st["raised"].code == 143
-    assert st["stderr"] == ["RuntimeError: " + str(st["boot_error"])]
+    assert st["stderr"] == [Q.HeldSignals.WAITING, "RuntimeError: " + str(st["boot_error"])]
 
 
 @then("the helper exits with status 143 after the open returned, with tinygrad's teardown still to run")
@@ -605,3 +611,281 @@ def _t_logged_not_attempted(st):
     assert _logged(st, "quiesce: not attempted: SystemExit interrupted the boot"), st["log"]
     assert _logged(st, "its socket cannot be trusted"), st["log"]
     assert st["forgot"] == []
+
+
+class Aborted(BaseException):
+    """What the recorded abort raises in place of ending the test process."""
+
+
+@given("two SIGTERMs arrive in the middle of one of the boot's requests to the server")
+def _g_two_sigterms(st):
+    """During the boot: a request is sent, the process gets SIGTERM twice, and only then would the reply
+    come."""
+
+    def during(events):
+        """One request with two SIGTERMs between its send and its reply."""
+        events.append(("request sent",))
+        for _ in range(2):
+            os.kill(os.getpid(), signal.SIGTERM)
+            for _ in range(1000):  # bytecodes run here, so the handler runs
+                pass
+        events.append(("reply read",))
+
+    st["during"] = during
+
+
+@given("an abort is recorded instead of ending the test process")
+def _g_recorded_abort(st, monkeypatch):
+    """HeldSignals' abort (the signal's default action) replaced by one that records and raises Aborted."""
+
+    def abort(signum):
+        """Records the abort and leaves the open at once."""
+        st["events"].append(("abort", signum))
+        raise Aborted()
+
+    monkeypatch.setattr(Q, "_abort_now", abort)
+
+
+@then("the open stopped at once, inside that request")
+def _t_stopped_inside(st):
+    """The request never got its reply: the abort came first, and nothing ran after it."""
+    assert ("reply read",) not in st["events"]
+    assert isinstance(st.get("raised"), Aborted)
+    assert st["events"].index(("request sent",)) < st["events"].index(("abort", signal.SIGTERM))
+
+
+@then("the helper printed the waiting line once")
+def _t_waiting_once(st):
+    """The first signal's line, once."""
+    assert st["stderr"].count(Q.HeldSignals.WAITING) == 1
+
+
+@then("the abort was for SIGTERM")
+def _t_abort_sigterm(st):
+    """One abort, for the second SIGTERM; no quiesce was attempted, and the guard says so."""
+    assert [e for e in st["events"] if e[0] == "abort"] == [("abort", signal.SIGTERM)]
+    assert not st["guard"].quiesced
+
+
+HOLDER = """
+import os, signal, sys, time
+sys.path.insert(0, sys.argv[1])
+from tinygpu_helper import quiesce as Q
+with Q.HeldSignals():
+    print("holding", flush=True)
+    time.sleep(5)  # the open
+    print("open finished", flush=True)
+print("after", flush=True)
+"""
+
+
+@given("a process that holds its signals for an open that takes 5 seconds")
+def _g_holder(st):
+    """A Python process in HeldSignals around a 5 s sleep, the real abort in place."""
+    st["proc"] = subprocess.Popen(
+        [sys.executable, "-I", "-c", HOLDER, str(PKG_ROOT)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert st["proc"].stdout.readline().strip() == "holding"
+
+
+@when("it gets Ctrl-C twice")
+def _w_two_ctrl_c(st):
+    """SIGINT, a pause for its handler, SIGINT again; times how long it takes to end."""
+    proc = st["proc"]
+    proc.send_signal(signal.SIGINT)
+    time.sleep(0.3)
+    t0 = time.monotonic()
+    proc.send_signal(signal.SIGINT)
+    try:
+        out, err = proc.communicate(timeout=10)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+    st["elapsed"], st["out"], st["err"] = time.monotonic() - t0, out, err
+
+
+@then("it ends by SIGINT within 2 seconds, before the open finished")
+def _t_ended_by_sigint(st):
+    """Killed by the signal's default action (exit status -SIGINT), with the open's end never printed."""
+    assert st["proc"].returncode == -signal.SIGINT, (st["proc"].returncode, st["err"])
+    assert st["elapsed"] < 2.0
+    assert "open finished" not in st["out"] and "after" not in st["out"]
+
+
+@then("it printed the waiting line once")
+def _t_holder_waiting(st):
+    """The line on stderr, once, with the helper's prefix."""
+    assert st["err"].count("tinygpu_helper: " + Q.HeldSignals.WAITING) == 1, st["err"]
+
+
+@when("setup opens it to record it")
+def _w_setup(st, monkeypatch):
+    """__main__.setup (it opens the card to read it: no --arch), on the stand-in for tinygrad, with the
+    TinyGPU lock replaced by nothing and the helper's SIGTERM handler installed (recorded); keeps what came
+    out."""
+    pci = _make_pci(st)
+    install_fake_tinygrad(monkeypatch, st)
+    cache = st["tmp"] / "cache"
+    cache.mkdir()
+    listing = [{"uuid": st["uuid"], "device": st["uuid"][8:12], "vendor": "10de", "subsystem_vendor": "196e"}]
+    monkeypatch.setattr(M.C, "card_turn", lambda say: contextlib.nullcontext())
+    monkeypatch.setattr(M, "_say", lambda text: st["log"].append(text))
+    monkeypatch.setattr(Q, "_stderr_line", lambda text: st["log"].append(text))
+    real_line = M.setup_failed_line
+
+    def line(e):
+        """setup's failure line, recorded in the card's list when it is made."""
+        st["events"].append(("setup failed line",))
+        st["setup_line"] = real_line(e)
+        return st["setup_line"]
+
+    monkeypatch.setattr(M, "setup_failed_line", line)
+
+    def handler(signum, frame):
+        """The SIGTERM handler, recorded (setup has none of its own; this stands for the default action)."""
+        st["events"].append(("SIGTERM handler",))
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, handler)
+    try:
+        M.setup(cache, None, card=st["uuid"], compile_kernels=False, lister=lambda: listing)
+    except BaseException as e:  # noqa: BLE001 (the scenario checks what came out)
+        st["raised"] = e
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        pci.close()
+
+
+@then(
+    parsers.re(
+        r"the card saw PCI_COMMAND written as (?P<value>0x[0-9a-f]+), then 1 written to 0x1103c0, "
+        r"then 1 written to 0x8403c0, then setup's failure line, then the SIGTERM handler"
+    )
+)
+def _t_setup_order(st, value):
+    """The quiesce, setup's failure line, then the held SIGTERM, then the close."""
+    expected = [_bus_master(value), _GSP, _SEC2, ("setup failed line",), ("SIGTERM handler",), ("close",)]
+    assert _writes(st) == expected
+    assert isinstance(st["raised"], SystemExit) and st["raised"].code == 143
+
+
+@then("setup's failure line names the boot's error")
+def _t_setup_line(st):
+    """The same line setup prints when no signal is held."""
+    assert st["setup_line"] == "setup failed: RuntimeError: " + str(st["boot_error"])
+
+
+@given("the test variables EMFDTD_TINYGPU_TESTING=1 and EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT")
+def _g_hook_vars(monkeypatch):
+    """Both variables, for this scenario only."""
+    monkeypatch.setenv(W.TESTING_VARIABLE, "1")
+    monkeypatch.setenv(W.HOOK_VARIABLE, "fail:BOOT")
+
+
+@given("the test variable EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT alone")
+def _g_hook_alone(monkeypatch):
+    """The hook without the testing variable."""
+    monkeypatch.delenv(W.TESTING_VARIABLE, raising=False)
+    monkeypatch.setenv(W.HOOK_VARIABLE, "fail:BOOT")
+
+
+class FakeRpcQueue:
+    """Stands for tinygrad 0.14.0's NVRpcQueue (ip.py:19-30): its __init__ waits for the GSP to set the queue
+    up."""
+
+    def __init__(self, gsp, view, completion_q_view=None):
+        """The queue is up (a healthy GSP)."""
+        self.view = view
+
+
+def _fake_ip():
+    """A stand-in for tinygrad's runtime/support/nv/ip module with its own NVRpcQueue class."""
+    return types.SimpleNamespace(NVRpcQueue=type("NVRpcQueue", (FakeRpcQueue,), {}))
+
+
+@given("the boot waits for the GSP's status queue after the booter has run")
+def _g_boot_waits(st):
+    """The fake boot builds the command queue (NV_GSP.init_sw, ip.py:387), runs the booter (NV_FLCN.init_hw),
+    then builds the status queue with its completion view (NV_GSP.init_hw, ip.py:511), in tinygrad's order
+    (nvdev.py:85-86)."""
+    st["ip"] = _fake_ip()
+
+    def during(events):
+        """The command queue, the booter, the status queue."""
+        st["ip"].NVRpcQueue(None, "cmd queue", None)
+        events.append(("command queue up",))
+        events.append(("booter ran",))
+        st["ip"].NVRpcQueue(None, "status queue", "cmd queue")
+        events.append(("status queue up",))
+
+    st["during"] = during
+
+
+@when("the helper arms its test hook and opens the card as --serve does")
+def _w_hook_open(st, monkeypatch):
+    """The hook read from the environment and armed (__main__.apply_test_hook) on the stand-in ip module, then
+    TinyGpuDevice, then the card closed."""
+    monkeypatch.setattr(M, "_say", lambda text: st["log"].append(text))
+    hook = W.TestHook.from_environment(P.NAMES)
+    M.apply_test_hook(hook, "tinygpu", ip=st["ip"])
+    _w_open(st, monkeypatch)
+
+
+@then("the error says the failure was forced by the test hook")
+def _t_forced_error(st):
+    """tinygrad's own message for the queue wait, marked as forced; the boot never reached the status
+    queue."""
+    assert isinstance(st["raised"], TimeoutError)
+    assert str(st["raised"]) == "RPC queue not initialized: " + Q.FORCED
+    assert ("command queue up",) in st["events"] and ("booter ran",) in st["events"]
+    assert ("status queue up",) not in st["events"]
+
+
+@then("the helper logged that the hook was armed and that the boot failed on purpose")
+def _t_forced_logged(st):
+    """Both lines, before the quiesce's."""
+    armed = next(i for i, x in enumerate(st["log"]) if x.startswith("test hook armed"))
+    forced = next(i for i, x in enumerate(st["log"]) if "fails here on purpose" in x)
+    first_quiesce = next(i for i, x in enumerate(st["log"]) if x.startswith("quiesce:"))
+    assert armed < forced < first_quiesce, st["log"]
+
+
+@when("the helper reads its test hook")
+def _w_read_hook(st):
+    """TestHook.from_environment, keeping what it raised."""
+    try:
+        st["hook"] = W.TestHook.from_environment(P.NAMES)
+    except W.HookRefused as e:
+        st["raised"] = e
+
+
+@then("the hook is refused, naming EMFDTD_TINYGPU_TESTING")
+def _t_hook_refused(st):
+    """HookRefused, naming the testing variable."""
+    assert isinstance(st.get("raised"), W.HookRefused) and W.TESTING_VARIABLE in str(st["raised"])
+
+
+@then(
+    "arming the forced failure directly without the variable is refused too, "
+    "leaving tinygrad's queue as it was"
+)
+def _t_force_refused(st):
+    """force_boot_failure refuses without EMFDTD_TINYGPU_TESTING=1 and does not touch NVRpcQueue."""
+    ip = _fake_ip()
+    original = ip.NVRpcQueue.__init__
+    with pytest.raises(RuntimeError, match=W.TESTING_VARIABLE):
+        Q.force_boot_failure(st["log"].append, ip=ip, environ={})
+    assert ip.NVRpcQueue.__init__ is original
+
+
+@then("fail:BOOT on the reference device is refused")
+def _t_reference_refused(st, monkeypatch):
+    """With the testing variable set, the hook still refuses the reference backend, which has no boot."""
+    monkeypatch.setenv(W.TESTING_VARIABLE, "1")
+    hook = W.TestHook.from_environment(P.NAMES)
+    assert hook.action == "fail" and hook.opcode == "BOOT"
+    with pytest.raises(RuntimeError, match="needs --backend tinygpu"):
+        M.apply_test_hook(hook, "reference", ip=_fake_ip())

@@ -349,7 +349,11 @@ until a card has been shown to reopen after a quiesce.
 
 **Signals during the open:** SIGTERM and SIGINT are held while the card opens, so no handler runs in the middle of
 one of tinygrad's requests to the TinyGPU server (a half-sent request or an unread reply would make the quiesce read
-or write the wrong thing). A held signal acts the moment the open returns or fails, after the quiesce. What bounds
+or write the wrong thing). The first one prints "waiting for the card open to finish so the card can be stopped
+safely; press Ctrl-C again to abort now (the card is then left as it is)" and acts the moment the open returns or
+fails, after the quiesce. A second SIGTERM or SIGINT before then ends the helper at once (the signal's default
+action: no quiesce, no tinygrad teardown), so a stuck open never needs `kill -9`. The same holds for `--setup`,
+which prints its "setup failed" line before a held signal ends it. What bounds
 that wait: a good open took 5.6 s on the RTX 4060 Ti (recovery probes, 2026-12-26); a boot that fails stops at the
 first of tinygrad's own timeouts, 10 s each (`wait_cond`, an RPC reply), so a failed open is that step's time plus
 10 s. The helper runs in a process group of its own, so the farm's signals to a job (SIGTERM, then SIGKILL after its
@@ -357,11 +361,9 @@ grace) reach emfdtd, not the helper. emfdtd sends SIGTERM only from its teardown
 (`HelperProcess::abandon`, after up to 30 s waiting for a reply to QUIT and 30 s for the helper to exit), and SIGKILL
 10 s later; the watcher sends only SIGKILL, 30 s after emfdtd dies. So a held SIGTERM normally acts within seconds;
 an open stuck in a server request (tinygrad has no timeout on that socket) is still ended by emfdtd's SIGKILL or the
-watcher's, and in any case by the 300 s start deadline of `--serve`, none of which can quiesce. `--setup` holds the
-same signals while it opens the card but has no start deadline (it is run by hand, and the first open may download
-TinyGPU.app and the GSP firmware): a setup stuck in its open ignores Ctrl-C and SIGTERM, and only `kill -9` ends it
-(an end the quiesce does not cover). A signal held during a setup whose boot failed ends it without the usual
-"setup failed" line (the quiesce lines are printed).
+watcher's, and in any case by the 300 s start deadline of `--serve`, none of which can quiesce. `--setup` has no
+start deadline (it is run by hand, and the first open may download TinyGPU.app and the GSP firmware): a setup stuck
+in its open is ended by a second Ctrl-C (an end the quiesce does not cover).
 
 **What it does not cover:** a helper killed by SIGKILL or stopped by its deadline runs no Python, so it cannot
 quiesce. On Apple silicon with the signed TinyGPU driver nothing covers those ends. A driver-extension patch that
@@ -371,7 +373,7 @@ no reset at the next open before bus mastering comes back (tinygrad resets the c
 whatever the card was still doing can reach memory again until its boot restarts (read in tinygrad, not shown on
 hardware; quiesce.py says more).
 
-**Tested with fakes only, no hardware run yet:** 12 scenarios in `src/fdtd_tg/py/tests/features/quiesce.feature`
+**Tested with fakes only, no hardware run yet:** 17 scenarios in `src/fdtd_tg/py/tests/features/quiesce.feature`
 run the helper's own open on a stand-in for tinygrad and a fake card that records every access in order; a check
 against the installed tinygrad 0.14.0 with a fake card confirmed the register offsets and the order of the writes.
 
@@ -388,6 +390,34 @@ against the installed tinygrad 0.14.0 with a fake card confirmed the register of
 - `ctest -L tg_cross` (in `check.sh --gpu`, under the GPU lock): the TinyGPU engine against the Vulkan engine on
   this Mac's GPU, on the reference device or, with `EMFDTD_TINYGPU_BACKEND=tinygpu`, the card. Fields and phasors
   within 1e-5 of the peak over the run, S11 within 1e-6 relative.
+- **The quiesce on the card, on purpose (the test hook `fail:BOOT`; not run yet).** With
+  `EMFDTD_TINYGPU_TESTING=1` and `EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT` (emfdtd passes both to the helper; the hook
+  is refused without the first, and refused on the reference device) the helper makes tinygrad's GSP boot fail on
+  purpose after the booter has run, at the GSP's status-queue wait, in that process only
+  (`quiesce.force_boot_failure`), so the quiesce of a boot that did not complete runs on the real card. On this Mac
+  (RTX 4060 Ti, Ada: both quiesce steps apply), from the root of a checkout of the branch built with
+  `cmake --build --preset release`, the card attached and idle (no other run holds emfdtd's TinyGPU lock; no GPU
+  lock wrapper: eGPU-only work takes emfdtd's own):
+  ```
+  mkdir -p out/quiesce-m1-20261227
+  build/release/apps/emfdtd/emfdtd --list-devices --backend tinygpu
+  EMFDTD_TINYGPU_TESTING=1 EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT build/release/apps/emfdtd/emfdtd \
+    tests/data/bit_identical/patch_2g45.json --gpu --device 7467 --project-dir out/quiesce-m1-20261227 \
+    --set max_steps=3000 > out/quiesce-m1-20261227/forced.log 2>&1; echo "exit $?"
+  build/release/apps/emfdtd/emfdtd tests/data/bit_identical/patch_2g45.json --gpu --device 7467 \
+    --project-dir out/quiesce-m1-20261227 --set max_steps=3000 > out/quiesce-m1-20261227/normal.log 2>&1; echo "exit $?"
+  ```
+  **PASS:** `forced.log` (the helper's stderr is emfdtd's) has, in this order, `tinygpu_helper: test hook armed`,
+  `tinygpu_helper: test hook: the GSP boot fails here on purpose, after the booter ran`, `tinygpu_helper: quiesce:
+  the card's boot did not complete`, `tinygpu_helper: quiesce: bus master off (PCI_COMMAND 0x.... -> 0x....,
+  reads back 0x....)` with bit 2 (0x4) clear in the value read back, and `tinygpu_helper: quiesce: GSP and SEC2 held
+  in reset (0x1103c0 reads back 0x1, 0x8403c0 reads back 0x1)`; the first run fails (a non-zero exit) with the boot's error, which ends
+  "FORCED by the test hook EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT (not a card fault)". Then `normal.log`, run at once with
+  no power cycle and no replug, is an ordinary run: the card opens and the run ends with its S11 (`exit 0`). **FAIL:** a
+  quiesce line missing or saying a step could not be done, bit 2 still set in the read-back, or the normal run not
+  opening the card ("No interface for NV:0" or a GSP boot error). After a failed normal run do not loop: probe as in
+  "Recovering a card that will not open" and note how long the card took to open again; that would mean a quiesce
+  leaves the card unopenable for a while, and the next step would be a change, not more runs.
 - Measured 2026-12-26 on the benchmark case (34.35 M cells, 418 272 steps): 3075 Mcells/s end to end on the
   RTX 4060 Ti, comparable to Vulkan on the same card under Windows (2887; one run each), same steps and best match as the RTX's Vulkan run,
   S11 within 4.3e-7 everywhere but 1.6e-6 relative at the dip (|S11| 0.083), over the 1e-6 relative gate. The user chose (2026-12-26, after this result) to judge the benchmark against an absolute S11 gate of 1e-6 near the dip, where relative error grows as |S11| falls; it meets that (4.3e-7). The relative gate was written first and missed; the cause stays open. docs/trust.md.

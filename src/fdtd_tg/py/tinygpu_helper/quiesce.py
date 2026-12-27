@@ -230,7 +230,15 @@ class Guard:
                 return
             new = cmd & ~PCI_COMMAND_MASTER & 0xFFFF
             self.pci.write_config_flush(PCI_COMMAND, new, 2)
-            self._say(f"quiesce: bus master off (PCI_COMMAND {cmd:#06x} -> {new:#06x})")
+            back = int(self.pci.read_config(PCI_COMMAND, 2))  # logged, so a run on a card shows what stuck
+            if back & PCI_COMMAND_MASTER and back != CONFIG_ABSENT:
+                self._say(
+                    f"quiesce: bus master still on after the write (PCI_COMMAND reads back {back:#06x})"
+                )
+            else:
+                self._say(
+                    f"quiesce: bus master off (PCI_COMMAND {cmd:#06x} -> {new:#06x}, reads back {back:#06x})"
+                )
         except Exception as e:  # noqa: BLE001 (best-effort: the falcon resets still follow)
             self._say(f"quiesce: bus master could not be turned off ({_words(e)}); the falcon resets follow")
 
@@ -247,55 +255,131 @@ class Guard:
         if self.impl is None or getattr(self.impl, "mmio", None) is None:
             self._say("quiesce: GSP and SEC2 not held in reset: tinygrad never mapped the card's registers")
             return
-        held = []
+        held, backs = [], []
         for name, addr in (("GSP", GSP_FALCON_ENGINE), ("SEC2", SEC2_FALCON_ENGINE)):
             try:
                 self.impl.wreg(addr, ENGINE_RESET)
                 back = int(self.impl.rreg(addr))
                 if back & ENGINE_RESET:
                     held.append(name)
+                    backs.append(f"{back:#x}")
                 else:
                     self._say(f"quiesce: {name} reset written, reads back {back:#x}")
             except Exception as e:  # noqa: BLE001 (best-effort: the next falcon still follows)
                 self._say(f"quiesce: {name} could not be held in reset ({_words(e)})")
         if held == ["GSP", "SEC2"]:
-            self._say("quiesce: GSP and SEC2 held in reset")
+            self._say(
+                f"quiesce: GSP and SEC2 held in reset ({GSP_FALCON_ENGINE:#x} reads back {backs[0]}, "
+                f"{SEC2_FALCON_ENGINE:#x} reads back {backs[1]})"
+            )
         elif held:
             self._say(f"quiesce: only {held[0]} held in reset")
 
 
+def _stderr_line(text):
+    """One `tinygpu_helper: ...` line on stderr, written with os.write (safe inside a signal handler); a
+    closed stderr is ignored."""
+    import os
+
+    with contextlib.suppress(OSError):
+        os.write(2, f"tinygpu_helper: {text}\n".encode())
+
+
+def _abort_now(signum):
+    """A second signal while the open is held: the signal's default action at once (the process ends; the card
+    is left as it is, with no quiesce and no tinygrad teardown)."""
+    signal.signal(signum, signal.SIG_DFL)
+    signal.raise_signal(signum)
+
+
 class HeldSignals:
-    """`with HeldSignals():` around opening a card: SIGTERM and SIGINT are recorded instead of acted on, so no
-    Python handler (the helper's SIGTERM handler raises SystemExit, Ctrl-C raises KeyboardInterrupt) runs in
-    the middle of one of tinygrad's requests to the TinyGPU server; on leaving, the previous handlers come
-    back and each held signal is raised again, once, so it acts then (after the quiesce of a boot that did not
-    complete, which runs inside the block). Python handlers are swapped rather than the signals blocked:
-    Python runs every handler in the main thread whichever thread the kernel picks, and a blocked mask covers
-    one thread only. Main thread only (signal.signal's rule). Bounded by the open itself: docs/tinygpu.md,
-    "The quiesce"."""
+    """`with HeldSignals():` around opening a card: the first SIGTERM or SIGINT is recorded instead of acted
+    on, so no Python handler (the helper's SIGTERM handler raises SystemExit, Ctrl-C raises KeyboardInterrupt)
+    runs in the middle of one of tinygrad's requests to the TinyGPU server, and one line (WAITING) says so on
+    stderr. A second SIGTERM or SIGINT before the open ends aborts at once (`abort(signum)`, default: the
+    signal's default action), so a stuck open never needs kill -9. On leaving, the previous handlers come back
+    and the held signal is raised again, so it acts then (after the quiesce of a boot that did not complete,
+    which runs inside the block). Python handlers are swapped rather than the signals blocked: Python runs
+    every handler in the main thread whichever thread the kernel picks, and a blocked mask covers one thread
+    only. Main thread only (signal.signal's rule). How long the open can take: docs/tinygpu.md, "The
+    quiesce"."""
 
     SIGNALS = (signal.SIGTERM, signal.SIGINT)
+    WAITING = (
+        "waiting for the card open to finish so the card can be stopped safely; "
+        "press Ctrl-C again to abort now (the card is then left as it is)"
+    )
+
+    def __init__(self, say=None, abort=None):
+        """`say(text)` prints the WAITING line (default: stderr, signal-safe); `abort(signum)` ends the
+        process on a second signal (default _abort_now; tests pass their own)."""
+        self._say = say or _stderr_line
+        self._abort = abort or _abort_now
+        self.pending = []
+        self.aborted = False
 
     def __enter__(self):
-        """Installs the recording handler for each signal; returns self (`pending`: the signals held)."""
+        """Installs the recording handler for each signal; returns self (`pending`: the signal held)."""
         self.pending = []
+        self.aborted = False
         self._previous = {}
         for sig in self.SIGNALS:
             self._previous[sig] = signal.signal(sig, self._record)
         return self
 
     def _record(self, signum, frame):
-        """The handler while held: notes the signal (once) and returns, so the interrupted call goes on."""
-        if signum not in self.pending:
-            self.pending.append(signum)
+        """The handler while held: the first signal is noted, WAITING printed, and the interrupted call goes
+        on; a second one aborts."""
+        if self.pending:
+            self.aborted = True
+            self._abort(signum)
+            return
+        self.pending.append(signum)
+        self._say(self.WAITING)
 
     def __exit__(self, kind, value, traceback):
-        """Restores the previous handlers (SIG_DFL where Python had none), then raises each held signal again:
+        """Restores the previous handlers (SIG_DFL where Python had none), then raises the held signal again:
         the restored handler acts now (SystemExit or KeyboardInterrupt from here, replacing an exception the
         block may have raised, which stays as its __context__). Returns False: the block's own exception, if
-        no signal was held, propagates."""
+        no signal was held, propagates. After an abort (which ends the process, so this runs only when a
+        test's abort returns) nothing is raised again."""
         for sig, handler in self._previous.items():
             signal.signal(sig, signal.SIG_DFL if handler is None else handler)
-        for sig in self.pending:
+        for sig in [] if self.aborted else self.pending:
             signal.raise_signal(sig)
         return False
+
+
+# The forced boot failure (a test hook, EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT with EMFDTD_TINYGPU_TESTING=1), so
+# the quiesce can be run once on a real card on purpose.
+FORCED = "FORCED by the test hook EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT (not a card fault)"
+
+
+def force_boot_failure(say, ip=None, environ=None):
+    """Makes this process's next GSP boot fail after the booter has run, inside the guarded open, the way
+    out/tinygpu-intel-research-20261227/diag/gsp_boot_diag.py's status-queue timeout did: tinygrad 0.14.0's
+    NV_GSP.init_hw builds the status queue as NVRpcQueue(self, stat_q_view, cmd_q_view) (ip.py:511) after
+    NV_FLCN.init_hw has run the booter (nvdev.py:86), and NVRpcQueue.__init__ (ip.py:20-22) first waits for
+    the GSP to initialize that queue; the replacement raises TimeoutError there at once, for the status queue
+    only (the command queue, ip.py:387, has no completion view). In process only, nothing on disk changes.
+    `ip` is tinygrad's runtime/support/nv/ip module (imported when None). Raises RuntimeError unless
+    EMFDTD_TINYGPU_TESTING=1 is in `environ` (default os.environ), so it cannot be armed by a stray
+    variable."""
+    import os
+
+    env = os.environ if environ is None else environ
+    if env.get("EMFDTD_TINYGPU_TESTING") != "1":
+        raise RuntimeError("the fail:BOOT test hook needs EMFDTD_TINYGPU_TESTING=1")
+    if ip is None:
+        from tinygrad.runtime.support.nv import ip
+    original = ip.NVRpcQueue.__init__
+
+    def forced(self, gsp, view, completion_q_view=None):
+        """tinygrad's NVRpcQueue.__init__, except that the status queue's wait fails at once."""
+        if completion_q_view is not None:
+            say(f"test hook: the GSP boot fails here on purpose, after the booter ran: {FORCED}")
+            raise TimeoutError(f"RPC queue not initialized: {FORCED}")
+        original(self, gsp, view, completion_q_view)
+
+    ip.NVRpcQueue.__init__ = forced
+    say(f"test hook armed: this process's GSP boot will fail at the status queue wait; {FORCED}")

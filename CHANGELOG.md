@@ -10,7 +10,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   then (RTX 30 and 40) the GSP and SEC2 held in reset, while the helper still holds the card's memory. Before, a
   failed boot left the card running while the TinyGPU server freed the memory it had been given. Failures after a
   good open keep tinygrad's own clean teardown. SIGTERM and Ctrl-C are held while the card opens and act once it
-  has returned or failed. Tested with fakes only; no hardware run yet ([docs/tinygpu.md](docs/tinygpu.md), "The
+  has returned or failed; a second one aborts at once. A test hook (`EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT`, only with
+  `EMFDTD_TINYGPU_TESTING=1`) fails a boot on purpose so the quiesce can be checked on a card. Tested with fakes only;
+  no hardware run yet ([docs/tinygpu.md](docs/tinygpu.md), "The
   quiesce").
 
 ## [0.2.0-rc.1] - 2026-12-27

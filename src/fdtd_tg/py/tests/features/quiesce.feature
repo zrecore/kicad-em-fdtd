@@ -14,7 +14,7 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     When the helper opens it as a run does
     Then the card saw PCI_COMMAND written as 0x0402, then 1 written to 0x1103c0, then 1 written to 0x8403c0, then its close
     And the error the helper reports is the boot's own, unchanged
-    And the helper logged "quiesce: bus master off" and "quiesce: GSP and SEC2 held in reset"
+    And the helper logged "quiesce: bus master off (PCI_COMMAND 0x0406 -> 0x0402, reads back 0x0402)" and "quiesce: GSP and SEC2 held in reset (0x1103c0 reads back 0x1, 0x8403c0 reads back 0x1)"
     And tinygrad never listed the card for its exit teardown
 
   Scenario: A refusal after a good open is left to tinygrad's teardown
@@ -97,3 +97,43 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     Then the card saw its close only
     And the SystemExit is what the helper raises, unchanged
     And the helper logged that the quiesce was not attempted and why
+
+  Scenario: A second signal during the open aborts at once, with no quiesce writes
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And two SIGTERMs arrive in the middle of one of the boot's requests to the server
+    And an abort is recorded instead of ending the test process
+    When the helper opens it with signals held, as --serve does
+    Then the open stopped at once, inside that request
+    And the helper printed the waiting line once
+    And nothing was written to any card
+    And the abort was for SIGTERM
+
+  Scenario: A process holding its signals dies at once of a second Ctrl-C
+    Given a process that holds its signals for an open that takes 5 seconds
+    When it gets Ctrl-C twice
+    Then it ends by SIGINT within 2 seconds, before the open finished
+    And it printed the waiting line once
+
+  Scenario: Setup prints its failure line before a held signal ends it
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And a SIGTERM arrives in the middle of one of the boot's requests to the server
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When setup opens it to record it
+    Then the card saw PCI_COMMAND written as 0x0402, then 1 written to 0x1103c0, then 1 written to 0x8403c0, then setup's failure line, then the SIGTERM handler
+    And setup's failure line names the boot's error
+
+  Scenario: The fail:BOOT test hook fails the boot after the booter, inside the guard, and the quiesce runs
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And the test variables EMFDTD_TINYGPU_TESTING=1 and EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT
+    And the boot waits for the GSP's status queue after the booter has run
+    When the helper arms its test hook and opens the card as --serve does
+    Then the card saw PCI_COMMAND written as 0x0402, then 1 written to 0x1103c0, then 1 written to 0x8403c0, then its close
+    And the error says the failure was forced by the test hook
+    And the helper logged that the hook was armed and that the boot failed on purpose
+
+  Scenario: The fail:BOOT test hook cannot be armed without EMFDTD_TINYGPU_TESTING=1
+    Given the test variable EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT alone
+    When the helper reads its test hook
+    Then the hook is refused, naming EMFDTD_TINYGPU_TESTING
+    And arming the forced failure directly without the variable is refused too, leaving tinygrad's queue as it was
+    And fail:BOOT on the reference device is refused

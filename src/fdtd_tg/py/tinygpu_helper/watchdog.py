@@ -24,7 +24,9 @@ compiler cannot run in a forked process); the helper is Python and never touches
 import os
 import sys
 
-HOOK_VARIABLE = "EMFDTD_TINYGPU_TEST_HOOK"  # "hang:STEP:3" or "crash:STEP:3" (the 3rd STEP request)
+# "hang:STEP:3" or "crash:STEP:3" (the 3rd STEP request), or "fail:BOOT" (the card's boot fails on purpose,
+# quiesce.force_boot_failure)
+HOOK_VARIABLE = "EMFDTD_TINYGPU_TEST_HOOK"
 TESTING_VARIABLE = "EMFDTD_TINYGPU_TESTING"  # must be "1" for the hook to be accepted
 # How long the watcher lets a worker whose emfdtd died exit by itself before it SIGKILLs it (--orphan-grace).
 # A killed worker leaves the card unopenable for a while (2026-12-26, docs/PLAN.md "Helper watchdog"), so
@@ -205,12 +207,17 @@ class TestHook:
     for STEP after its kernels are queued and before they are waited for, i.e. mid-kernel) the helper hangs
     holding the GIL (ACTION hang), SIGKILLs itself (ACTION crash, a helper dying by itself), or blocks
     3 s holding the GIL and then goes on (ACTION slow: a long kernel in flight, which a healthy helper
-    finishes)."""
+    finishes). EMFDTD_TINYGPU_TEST_HOOK="fail:BOOT" instead makes the card's GSP boot fail after the booter
+    has run (quiesce.force_boot_failure, armed by the helper before it opens the card), so the quiesce of a
+    boot that did not complete can be run on a real card on purpose."""
 
     __test__ = False  # not a pytest test class
 
     def __init__(self, spec, names):
         """Parses `spec` against `names` (opcode -> name); raises HookRefused for a malformed spec."""
+        if spec == "fail:BOOT":
+            self.action, self.opcode, self.count, self.seen = "fail", "BOOT", 1, 0
+            return
         try:
             action, opcode, count = spec.split(":")
             self.count = int(count)
@@ -218,7 +225,8 @@ class TestHook:
             raise HookRefused(f"{HOOK_VARIABLE}={spec!r}: expected ACTION:OPCODE:N") from None
         if action not in ("hang", "crash", "slow") or opcode not in names.values() or self.count < 1:
             raise HookRefused(
-                f"{HOOK_VARIABLE}={spec!r}: ACTION is hang, crash or slow, OPCODE a request name"
+                f"{HOOK_VARIABLE}={spec!r}: ACTION is hang, crash or slow, OPCODE a request name "
+                "(or fail:BOOT)"
             )
         self.action, self.opcode, self.seen = action, opcode, 0
 
@@ -234,8 +242,9 @@ class TestHook:
         return cls(spec, names)
 
     def reached(self, opcode):
-        """Called at the hook's point in every request named `opcode`: hangs or crashes at the Nth."""
-        if opcode != self.opcode:
+        """Called at the hook's point in every request named `opcode`: hangs or crashes at the Nth (fail:BOOT
+        acts before the open, never here)."""
+        if self.action == "fail" or opcode != self.opcode:
             return
         self.seen += 1
         if self.seen != self.count:

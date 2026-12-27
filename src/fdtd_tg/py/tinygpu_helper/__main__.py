@@ -119,8 +119,13 @@ def setup(cache, arch, card=None, compile_kernels=True, lister=None):
             from tinygrad.device import Device as TgDevice
 
             guard = Q.Guard(say=_say, blackwell=O.is_blackwell_pci(listed["device"]))
-            with Q.HeldSignals():
-                d = guard.boot(lambda: TgDevice["NV"])
+            with Q.HeldSignals() as held:
+                try:
+                    d = guard.boot(lambda: TgDevice["NV"])
+                except Exception as e:
+                    if held.pending:  # the held signal ends setup on leaving: its failure line goes first
+                        print(setup_failed_line(e), file=sys.stderr)
+                    raise
             impl = d.iface.dev_impl
             got = D.read_pci_identity(d)
             D.check_identity(uuid, D.expected_identity(uuid, {}, listed), got)
@@ -245,7 +250,7 @@ def main(argv):
         try:
             print(json.dumps(setup(a.cache, a.arch, a.card, compile_kernels=not a.no_compile)))
         except Exception as e:  # noqa: BLE001 (report and fail)
-            print(f"setup failed: {describe_error(e)}", file=sys.stderr)
+            print(setup_failed_line(e), file=sys.stderr)
             return 1
         return 0
     if a.fd_in is None or a.fd_out is None:
@@ -255,6 +260,7 @@ def main(argv):
     signal.signal(signal.SIGTERM, _exit_on_sigterm)
     try:
         hook = W.TestHook.from_environment(P.NAMES)
+        apply_test_hook(hook, a.backend)
     except Exception as e:  # noqa: BLE001 (a malformed or ungated test hook: say why, then stop)
         refuse_first_request(a.fd_in, a.fd_out, describe_error(e))
         return 1
@@ -277,6 +283,24 @@ def main(argv):
     # raise inside those exit handlers, so it is ignored (emfdtd's last resort is SIGKILL, 10 s later).
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     return 0
+
+
+def apply_test_hook(hook, backend, ip=None):
+    """Arms what a test hook needs before the card is opened: for fail:BOOT the forced boot failure
+    (quiesce.force_boot_failure; `ip` replaces tinygrad's module in tests). Raises RuntimeError for fail:BOOT
+    on a backend that has no boot (the reference device) or without EMFDTD_TINYGPU_TESTING=1."""
+    if hook is None or hook.action != "fail":
+        return
+    if backend != "tinygpu":
+        raise RuntimeError(
+            f"the fail:BOOT test hook needs --backend tinygpu (not {backend}): only a card boots"
+        )
+    Q.force_boot_failure(_say, ip=ip)
+
+
+def setup_failed_line(e):
+    """The line --setup prints on stderr when it fails."""
+    return f"setup failed: {describe_error(e)}"
 
 
 def open_held(opener):
