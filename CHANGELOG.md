@@ -15,8 +15,8 @@ GPUs, but it has not yet been judged against a bench measurement.
 Highlights (the full list follows):
 - **An NVIDIA eGPU on a Mac (TinyGPU back end, opt-in):** the solver's own kernels on an RTX 4060 Ti through tinygrad's
   TinyGPU driver, about 3 billion cell updates a second, bit-identical to its reference build; each card known by its own
-  identity; usable on the farm, with a watchdog for a helper that hangs ([docs/tinygpu.md](https://github.com/zrecore/kicad-em-fdtd/blob/v0.2.0-rc.1/docs/tinygpu.md)). Intel Macs:
-  not working yet.
+  identity; usable on the farm, with a watchdog for a helper that hangs ([docs/tinygpu.md](https://github.com/zrecore/kicad-em-fdtd/blob/v0.2.0-rc.1/docs/tinygpu.md)). **Apple
+  silicon only:** do not install TinyGPU on an Intel Mac (a test there failed and the Mac crashed afterwards).
 - **A wideband dielectric model (opt-in):** loss that follows frequency (Djordjevic-Sarkar, as Debye poles) on the CPU,
   Vulkan GPUs and TinyGPU; the default stays the constant model.
 - **A GPU farm (off by default):** jobs on the GPUs of other machines on your network, TLS 1.3 only, a Farm tab in the

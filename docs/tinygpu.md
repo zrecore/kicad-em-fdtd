@@ -26,6 +26,14 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 
 ## What you need
 
+> **Apple silicon only. Do not install TinyGPU on an Intel Mac.** On an Intel MacBook Pro 2018 (2026-12-27): the
+> signed TinyGPU driver's match rule takes any display controller, AMD included, so it would also match an Intel Mac's
+> internal GPU (not tried); with a self-built NVIDIA-only driver from tinygrad PR 17776 (SIP off), the card's first open
+> failed in the GSP boot, and about 2.5 minutes later, with nobody touching anything, the Mac died with a fatal CPU error
+> (T2 report "x86 CPU CATERR"), consistent with, but not shown to be, the card writing to host memory it should not. Work
+> on the cause continues privately; a working Intel setup, if one comes, will ship with its own warnings and tooling.
+> After a failed open on any Mac, shut the Mac down before switching the eGPU box off.
+
 - An Apple silicon Mac with a Thunderbolt 4/5 or USB4 port, macOS 13 or later.
 - An NVIDIA card of the Ampere generation or newer (RTX 30, 40, 50) in a Thunderbolt eGPU enclosure with its own
   power supply. AMD RDNA3/4 cards work in tinygrad but are not part of this back end yet.
