@@ -41,6 +41,9 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
      **TinyGPU** on (your password or Touch ID).
    - Check: `systemextensionsctl list | grep -i tiny` shows `[activated enabled]`.
    - TinyGPU.app has no license stated by its publisher; this project never redistributes it.
+   - **One card per Mac.** The signed app serves one card and one client at a time (its server source, MIT in tinygrad's
+     `extra/usbgpu/tbgpu`, opens the first `tinygpu` service and ignores the device number; tinygrad PR 15797). Never run
+     two TinyGPU servers to reach two cards: both would open the same card (out/tinygpu-multi-20261226/PLAN.md).
 2. **A Python for tinygrad.** tinygrad's development branch removed the macOS TinyGPU path in September 2026 and its
    maintainers point users to the released version, so the back end pins **tinygrad 0.14.0** from PyPI by hash
    (0.15.0 no longer has TinyGPU). Checked again 2026-12-26 against 0.15.0 and master: `PCIDevice` opens a GPU only
