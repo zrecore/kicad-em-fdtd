@@ -34,7 +34,7 @@ Every document starts with:
     "vulkan": [1, 2], "driver": "MoltenVK 1.4.2", "discrete": false, "usable": true, "backend": "vulkan" } ] }
 ```
 
-`index` is the number `--device` accepts: usable devices only, in enumeration order; it is `null` for a device below Vulkan 1.2 (`usable: false`). `--device` also takes a UUID prefix. `backend` (added 2026-12-25) is `vulkan`, or `tinygpu` for an NVIDIA eGPU on a Mac reached through TinyGPU (docs/tinygpu.md): such a row has `index` null and `vulkan` [0, 0], its uuid starts with `7467`, and `--device` selects it by that uuid. It is listed only when the TinyGPU helper is configured, and listing never opens the card. On a machine with no Vulkan loader the answer is an error document.
+`index` is the number `--device` accepts: usable devices only, in enumeration order; it is `null` for a device below Vulkan 1.2 (`usable: false`). `--device` also takes a UUID prefix. `backend` (added 2026-12-25) is `vulkan`, or `tinygpu` for an NVIDIA eGPU on a Mac reached through TinyGPU (docs/tinygpu.md): such a row has `index` null and `vulkan` [0, 0], its uuid starts with `7467`, and `--device` selects it by that uuid (a prefix that matches more than one card is refused with exit 2 and an error document naming each). It is listed only when the TinyGPU helper is configured, and listing never opens the card. A `tinygpu` row also has (added 2026-12-26) `arch` (what setup recorded for that card, `null` before setup), `needs_setup`, `root` (its PCIe root, `Slot-N`), `enclosure` (its Thunderbolt enclosure's name, empty when none is known) and `note` (the helper's remark: a uuid that follows the port, a uuid two cards share, a record to adopt). On a machine with no Vulkan loader the answer is an error document.
 
 `--list-devices --backend vulkan|tinygpu` (added 2026-12-26) lists only that kind; `tinygpu` makes no Vulkan call at
 all (the farm's device check for an eGPU job, which must not touch the Apple GPU: docs/farm.md, "An eGPU on a Mac").
@@ -51,7 +51,7 @@ all (the farm's device check for an eGPU job, which must not touch the Apple GPU
 ```
 
 Whether the TinyGPU helper is ready, found as a run finds it (docs/tinygpu.md, "Is it ready?"). The rows after
-`config` come from the helper's own `python -m tinygpu_helper --check`, which opens no card. `fix` is empty on a row
+`config` come from the helper's own `python -m tinygpu_helper --check`, which opens no card: python, tinygrad, app, driver, app_zip, kernels, card (fails with more than one TinyGPU card attached) and overrides (added 2026-12-26). `fix` is empty on a row
 that passed. Exit status 0 when `ok`, else 1; a build without the TinyGPU back end (not macOS) answers with an error
 document. The farm agent's doctor reads it.
 

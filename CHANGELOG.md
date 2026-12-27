@@ -5,6 +5,32 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (TinyGPU: each card as itself, and the RTX 50 preparations, 2026-12-26)
+- Each TinyGPU card is listed from macOS's own listings (`ioreg`, `system_profiler`; no card opened) with its PCIe
+  root and enclosure, and named `7467` + vendor + device + 4 hex digits of its enclosure's Thunderbolt UID (the port's
+  when no single enclosure is on its bus). A listing that fails fails the probe; two attached cards that would share
+  a uuid cannot be chosen (docs/tinygpu.md, "Which card is which").
+- Per-card setup records in the kernel cache's `devices.json` (schema 2: arch, name, VRAM, GPU UUID, root, enclosure,
+  overrides per uuid), so one cache serves an sm_89 and an sm_120 card; `--list-devices` shows each card's own arch or
+  "needs setup" (and, in `--json`, `arch`, `needs_setup`, `root`, `enclosure`, `note`); `scripts/tinygpu/setup.sh`
+  takes `--card UUID`, `--adopt` and `--override NAME=on|off`.
+- A run tells the helper its card: it refuses before opening when that card is not the one attached alone, and after
+  opening when the card's PCI or subsystem ids, arch or GPU UUID are another card's. `--tinygpu-check` lists each card,
+  fails while more than one is attached with the single-device TinyGPU.app, and names each card's overrides.
+- Two opt-in Blackwell overrides, off by default, per card, GB20x only, refused unless tinygrad's files are 0.14.0's:
+  `gsp_fw_570_190` (GSP firmware 570.190 and Blackwell `nonWprHeapSize` 0x230000, upstream's values) and
+  `gsp_resident_at_exit` (a GB20x card keeps its GSP running at exit; Ada always unloads). Not yet run on a Blackwell
+  card (docs/tinygpu.md, "Blackwell overrides").
+- Farm: an eGPU that fails to open twice in a row is stood down until a person re-enables it (`agent configure
+  --enable-device UUID`); `queue`, the Farm tab and `agent doctor` say so and how. The worker moves a card's speed
+  history to its new uuid once.
+
+### Changed (TinyGPU, 2026-12-26)
+- The TinyGPU uuid scheme (the RTX 4060 Ti's uuid changes once; one-time farm steps in docs/farm.md, "An eGPU on a
+  Mac"). A cache set up before this change lists its card as "needs setup" until `setup.sh --card UUID --adopt`.
+- `--device` refuses a TinyGPU uuid prefix that matches more than one card (exit 2, naming each); it used to take the
+  last match silently.
+
 ### Added (TinyGPU phase 6: the eGPU on the farm, 2026-12-26)
 - A Mac worker offers its NVIDIA eGPU (TinyGPU back end) as a farm device of its own beside its Apple GPU
   (docs/farm.md, "An eGPU on a Mac"). The worker reads `emfdtd --list-devices --json` (stdout alone), so the

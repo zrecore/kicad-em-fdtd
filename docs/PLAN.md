@@ -46,7 +46,7 @@ Checked 2026-11-19 against each project's own LICENSE file on GitHub (the SPDX i
 | Shapely 2.0.7 in CI (Python 3.9; 2.2.0 locally, in the root `.venv`) | BSD-3-Clause; the PyPI wheels bundle GEOS (LGPL-2.1) as a shared library | polygon booleans for the Eagle board converter `scripts/eagle/` and its selftest (CI and `check.sh`, skipped without it); dev only, not shipped: `cmake/Package.cmake` installs no scripts | `shapely-2.2.0.dist-info/licenses/LICENSE.txt` and `LICENSE_GEOS` (read 2026-12-24) |
 | tinygrad 0.14.0 (PyPI wheel sha256 d2a5bea3...) | MIT ("Copyright (c) 2024, the tiny corp"; read 2026-12-25 in the installed `tinygrad-0.14.0.dist-info/licenses/LICENSE` and METADATA `License-Expression: MIT`) | runtime dependency of the optional TinyGPU back end only: installed by the user into its own Python 3.12 venv (`scripts/tinygpu/`), never shipped or bundled; used as a dependency, not copied (the user's request for TinyGPU support, 2026-12-25) | the installed package |
 | TinyGPU.app (tinygrad's DriverKit eGPU driver, build c0d024f) | **no license stated** for the signed release (github.com/tinygrad/tinygpu_releases has no LICENSE; checked 2026-12-25; its server's source is MIT in tinygrad's extra/usbgpu/tbgpu, but the signed app is what we use and we still never redistribute it); signed "Developer ID Application: tinygrad, Corp." and notarized by Apple | installed by the user from tinygrad's release URL; **never redistributed** by this project | GitHub API, `codesign`/`spctl` |
-| NVIDIA GSP firmware 570.144 (fetched by tinygrad from linux-firmware on first use) and tinygrad's CUDA compiler image `ghcr.io/tinygrad/cuda-arm64:v2.3` (NVIDIA CUDA toolkit inside) | NVIDIA's firmware and CUDA EULA terms (**not read**) | fetched by the user's machine at setup; used only to boot the card and to compile our kernels; never shipped | not checked |
+| NVIDIA GSP firmware 570.144 (fetched by tinygrad from linux-firmware on first use), and 570.190 only for a Blackwell card whose opt-in override `gsp_fw_570_190` is on (fetched by our helper from tinygrad's release `firmware-570.190` of its open-gpu-kernel-modules fork, by SHA-256; docs/tinygpu.md), and tinygrad's CUDA compiler image `ghcr.io/tinygrad/cuda-arm64:v2.3` (NVIDIA CUDA toolkit inside) | NVIDIA's firmware and CUDA EULA terms (**not read**) | fetched by the user's machine at setup; used only to boot the card and to compile our kernels; never shipped | not checked |
 | shaderc / `glslc` | Apache-2.0 | Build-time tool only; not shipped | github.com/google/shaderc `LICENSE` |
 
 **Surveyed, not dependencies (researched 2026-11-20).** License as reported by the GitHub API for each repository's default branch (SPDX id); only OpenVDB's LICENSE-change note and colorcet's LICENSE text were opened. None of these is added to the project, so the table above and `CREDITS.md` are unchanged; the version-and-LICENSE-file rule applies when one is adopted.
@@ -1857,9 +1857,39 @@ script's compile step on a fresh Mac; a worker process that exits before its gra
 fires; emfdtd still stops by itself); PLAN phase 6's "Docker stopped" gate (shown instead: no container or child
 process starts).
 
+### Card identity and the RTX 50 preparations (built 2026-12-26, late; the user approved the overrides and the uuid change the same day)
+
+Tiers A2 to A4 and B1 to B6 of out/tinygpu-multi-20261226/PLAN.md, ahead of the RTX 5070 Ti (docs/tinygpu.md, "Which card
+is which", "Blackwell overrides", "When an RTX 50 card arrives"; docs/farm.md, "An eGPU on a Mac"). Tier C (two cards on
+one Mac) is not built: it needs a multi-device TinyGPU.app that does not exist in signed form.
+- *Identity (B1, B2):* the helper lists cards from `ioreg` and `system_profiler` (no card opened, about 0.2 s), each
+  with its PCIe root and enclosure; uuid `7467` + vendor + device + 4 hex digits of a SHA-256 of the enclosure's
+  Thunderbolt UID, or of the root number when no single enclosure is on its bus. A failed listing fails the probe (no
+  fallback: the uuid must not change between calls); a uuid two attached cards share is marked and cannot be chosen.
+  The RTX 4060 Ti's uuid changed once (`746710de28030000` before); one-time farm steps in docs/farm.md.
+- *`--device` (B3)* refuses an ambiguous prefix with exit 2, naming the candidates, text and `--json`.
+- *Records (B4):* `devices.json` schema 2, one record per uuid; a schema-1 record belongs to no card until `setup.sh
+  --card UUID --adopt`; `--list-devices` shows each card's own arch or "needs setup".
+- *The run's card (B5):* emfdtd passes the uuid (`--card`); the helper refuses before opening unless that card is the
+  one attached alone, and after opening when PCI or subsystem ids, arch or the GPU UUID (asked of the GSP only when
+  setup recorded one: `NV2080_CTRL_CMD_GPU_GET_GID_INFO`, which 0.14.0's TinyGPU path never asks) differ.
+- *More than one card (B6):* `--tinygpu-check`'s `card` row fails with more than one card on the single-device app.
+- *Overrides (A2, A3):* `gsp_fw_570_190` and `gsp_resident_at_exit`, off by default, per card, GB20x only, refused unless
+  tinygrad's `ip.py`, `nvdev.py`, `system.py` and `ops_nv.py` carry 0.14.0's SHA-256; our own subclass of `NV_GSP` and a
+  wrapper of `ip.py`'s firmware fetch, installed in the helper's process (nothing patched on disk). The resident rule is
+  gated on the chip read from the card (Ada always unloads). **Not run on a Blackwell card.** Not built: the
+  config-space restore around the reset that the one working report of the resident rule also used (a user decision if
+  a reopen fails with BAR reads of all ones).
+- *Farm (A4):* the second failed open in a row stands the eGPU down (`stood_down.json` in the work folder) until
+  `agent configure --enable-device UUID`; `queue`, the Farm tab and the doctor say so. A coordinator restart is needed
+  for the new field.
+- *Verified:* the helper's scenarios (identity, records, overrides on stand-ins and against the installed tinygrad's
+  files), the farm scenarios on the stub solver, and the RTX 4060 Ti with both switches off (docs/trust.md).
+  *Not verified:* anything on a Blackwell card; two cards attached at once; the enclosure join on a second box.
+
 ### Risks and limits (known before starting)
 - **Upstream:** tinygrad removed the macOS path from master during its hcq2 rewrite. We rest on 0.14.0 and the March TinyGPU.app build. Watch for a release that restores it.
-- **One TinyGPU device per Mac.** tinygrad always opens `usb4`, device 0.
+- **One TinyGPU device per Mac.** tinygrad always opens `usb4`, device 0, and below it the signed TinyGPU.app's server opens the first `tinygpu` service whatever device is asked and serves one client (its source, MIT in tinygrad's `extra/usbgpu/tbgpu`; out/tinygpu-multi-20261226/PLAN.md). `--tinygpu-check` fails with two cards attached (2026-12-26).
 - **No timeout on the TinyGPU server socket**, and a dead GPU spins about 30 s before an error. The helper adds a watchdog, and the C++ side a read timeout that kills the helper and reports.
 - **tinygrad sets the process umask to 0** when it takes its lock. That stays confined to the helper process.
 - **No `nvidia-smi` under TinyGPU,** so no power limit. This matters for an RTX 5090's 16-pin connector on unattended runs; see the hardware notes of 2026-12-25. Measure what our bandwidth-bound kernels draw, if tinygrad's driver exposes it.
