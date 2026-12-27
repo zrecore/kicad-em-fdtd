@@ -22,7 +22,7 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | The wideband dielectric (`dielectric_model = wideband`): the `fdtd_e_disp` kernel, the pole state in checkpoints | built (2026-12-26, phase 3b): on the RTX 4060 Ti bit-identical to the kernels' C++ build, within 4.6e-7 of the CPU's S11 and 2e-7 of the Vulkan back end's on the test boards, a resume bit-identical; about 22-24 % more time than the constant model where the board's box is a quarter of the grid (docs/PLAN.md, the wideband dielectric). A constant run stays bit-identical to the build before. New kernels need the compile step again |
 | Each card's own identity, setup record and checks (uuid from its enclosure, `--device` refuses an ambiguous prefix, a run refuses another card, more than one card flagged) | built (2026-12-26, late): see "Which card is which"; checked on stand-ins and on the RTX 4060 Ti (one card); two cards at once not tried |
 | The Blackwell overrides (GSP firmware 570.190; the GSP left running at exit) | built, **off by default, never run on a Blackwell card** (2026-12-26): see "Blackwell overrides" |
-| The quiesce: a card whose boot did not complete is stopped (bus mastering off, GSP and SEC2 held in reset) before the helper exits | built (2026-12-27), **tested with fakes only, no hardware run yet**: see "The quiesce" |
+| The quiesce: a card whose boot did not complete is stopped (bus mastering off, GSP and SEC2 held in reset) before the helper exits | built (2026-12-27), tested with fakes and one forced failure on the RTX 4060 Ti on the M1 (2026-12-27): bus master 0x0007 -> 0x0003 read back, GSP and SEC2 reset registers read back 0x1, then a normal run opened with no power cycle: see "The quiesce" |
 | A farm eGPU that fails to open twice in a row is stood down until a person re-enables it | built (2026-12-26): on the stub solver; see "The eGPU on the farm" |
 
 ## What you need
@@ -322,7 +322,7 @@ after its kernels are queued, holding Python's GIL as a call stuck inside tinygr
 (the helper kills itself). The helper refuses the hook unless `EMFDTD_TINYGPU_TESTING=1` is also set, so a
 stray variable cannot hang a real run.
 
-## The quiesce: stopping a card whose boot did not complete (built 2026-12-27; tested with fakes only)
+## The quiesce: stopping a card whose boot did not complete (built 2026-12-27; tested with fakes and once on a card)
 
 After a failed GSP boot tinygrad 0.14.0 leaves the card running: it raises inside its own device setup, so its
 exit handler has nothing to tear down, bus mastering stays on and the card's GSP and SEC2 processors keep running,
@@ -373,7 +373,7 @@ no reset at the next open before bus mastering comes back (tinygrad resets the c
 whatever the card was still doing can reach memory again until its boot restarts (read in tinygrad, not shown on
 hardware; quiesce.py says more).
 
-**Tested with fakes only, no hardware run yet:** 17 scenarios in `src/fdtd_tg/py/tests/features/quiesce.feature`
+**Tested with fakes, and once on a card (2026-12-27):** 17 scenarios in `src/fdtd_tg/py/tests/features/quiesce.feature`
 run the helper's own open on a stand-in for tinygrad and a fake card that records every access in order; a check
 against the installed tinygrad 0.14.0 with a fake card confirmed the register offsets and the order of the writes.
 
@@ -390,7 +390,7 @@ against the installed tinygrad 0.14.0 with a fake card confirmed the register of
 - `ctest -L tg_cross` (in `check.sh --gpu`, under the GPU lock): the TinyGPU engine against the Vulkan engine on
   this Mac's GPU, on the reference device or, with `EMFDTD_TINYGPU_BACKEND=tinygpu`, the card. Fields and phasors
   within 1e-5 of the peak over the run, S11 within 1e-6 relative.
-- **The quiesce on the card, on purpose (the test hook `fail:BOOT`; not run yet).** With
+- **The quiesce on the card, on purpose (the test hook `fail:BOOT`; PASS once on the M1 with the RTX 4060 Ti, 2026-12-27, at 5cd64c85f71d: the quiesce lines below appeared with `0x0007 -> 0x0003` and both reset registers reading back `0x1`, and the normal run right after opened with no power cycle, 3008 steps, exit 0).** With
   `EMFDTD_TINYGPU_TESTING=1` and `EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT` (emfdtd passes both to the helper; the hook
   is refused without the first, and refused on the reference device) the helper makes tinygrad's GSP boot fail on
   purpose after the booter has run, at the GSP's status-queue wait, in that process only
