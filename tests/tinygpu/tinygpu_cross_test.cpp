@@ -193,27 +193,6 @@ CrossAgreement crossRun(vkcore::Context& ctx, const fdtd_tg::HelperConfig& cfg, 
           vk.solver().kernel() == fdtd_vk::StepKernel::FoldDispersive, tg.dispersive()};
 }
 
-// FR-4 4.5 / 0.02 as the constant model makes it at f0: eps_r 4.5 and the band-centre conductivity.
-core::PoleMaterial constantFr4At(double f0) {
-  core::PoleMaterial c;
-  c.epsInf = 4.5;
-  c.sigma = 2 * std::numbers::pi * f0 * fdtd::units::kEps0 * 4.5 * 0.02;
-  return c;
-}
-
-// The largest S11 difference of two runs where |S11| >= 1e-3 relative to |S11|, and elsewhere absolute.
-std::pair<double, double> s11Worst(const fdtd::SParam1& a, const fdtd::SParam1& b) {
-  double rel = 0, abs = 0;
-  for (std::size_t i = 0; i < a.s11.size(); ++i) {
-    const double mag = std::abs(a.s11[i]), diff = std::abs(a.s11[i] - b.s11[i]);
-    if (mag >= 1e-3)
-      rel = std::max(rel, diff / mag);
-    else
-      abs = std::max(abs, diff);
-  }
-  return {rel, abs};
-}
-
 } // namespace
 
 SCENARIO("The TinyGPU and Vulkan engines agree to rounding on a wideband dielectric run",
@@ -227,7 +206,8 @@ SCENARIO("The TinyGPU and Vulkan engines agree to rounding on a wideband dielect
       const CrossAgreement wide = crossRun(
           ctx, cfg, [&] { return dispersion_test::slabSolver(fit.first.poleHz, fit.second); }, 1500, 100);
       const CrossAgreement constant = crossRun(
-          ctx, cfg, [] { return dispersion_test::slabSolver({}, constantFr4At(2.75e9)); }, 1500, 100);
+          ctx, cfg, [] { return dispersion_test::slabSolver({}, dispersion_test::constantFr4(2.75e9)); },
+          1500, 100);
       THEN("both took the pole terms, and every field value and port voltage agrees within 1e-5 of its peak "
            "over the run (the constant twin's floor alongside)") {
         CAPTURE(wide.fields, wide.voltage, constant.fields, constant.voltage);
@@ -261,8 +241,9 @@ SCENARIO("The TinyGPU and Vulkan engines give the same wideband S11", "[cross][d
       const auto vkW = sim::runOnePort(wide, opt, vkFactory), tgW = sim::runOnePort(wide, opt, tgFactory);
       const auto vkC = sim::runOnePort(constant, opt, vkFactory),
                  tgC = sim::runOnePort(constant, opt, tgFactory);
-      const auto [wRel, wAbs] = s11Worst(vkW.s, tgW.s);
-      const auto [cRel, cAbs] = s11Worst(vkC.s, tgC.s);
+      const auto gw = dispersion_test::s11Gap(vkW.s, tgW.s, 1e-3),
+                 gc = dispersion_test::s11Gap(vkC.s, tgC.s, 1e-3);
+      const double wRel = gw.relative, wAbs = gw.absolute, cRel = gc.relative, cAbs = gc.absolute;
       THEN("both took the same steps (3000 rounded up to the sampling cadence), and S11 agrees within 1e-6 "
            "of its magnitude at every frequency (1e-9 "
            "absolute where |S11| < 1e-3), the constant twin's floor alongside") {

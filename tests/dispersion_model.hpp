@@ -2,7 +2,9 @@
 // in tests/gpu/dispersion_gpu_test.cpp and tests/gpu/checkpoint_gpu_test.cpp), so the GPU is checked on the
 // very models the CPU scenarios measured.
 #pragma once
+#include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <map>
 #include <numbers>
@@ -17,6 +19,7 @@
 #include "board/snapshot.hpp"
 #include "board/voxelize.hpp"
 #include "core/dispersion.hpp"
+#include "core/units.hpp"
 #include "fdtd/grid.hpp"
 #include "fdtd/solver.hpp"
 #include "sim/simulation.hpp"
@@ -150,6 +153,38 @@ inline sim::RunOptions smallLossyOptions(std::size_t steps) {
   opt.decay = 0;
   opt.maxSteps = steps;
   return opt;
+}
+
+// The S6 cavity's 3-20 GHz fit of FR-4 4.5 / 0.02 at the band centre (N = 3): shape and material.
+inline std::pair<core::DebyeShape, core::PoleMaterial> s6Fit() {
+  const std::vector<std::pair<double, double>> mat{{4.5, 0.02}};
+  const core::DebyeShape shape = core::fitDebyeShape(3e9, 20e9, 11.5e9, mat, kLowHz, kHighHz);
+  return {shape, core::poleMaterial(shape, 4.5, 0.02)};
+}
+
+// FR-4 4.5 / 0.02 as the constant model makes it at f0 (Hz): eps_r 4.5 and the band-centre conductivity.
+inline core::PoleMaterial constantFr4(double f0) {
+  core::PoleMaterial c;
+  c.epsInf = 4.5;
+  c.sigma = 2 * std::numbers::pi * f0 * fdtd::units::kEps0 * 4.5 * 0.02;
+  return c;
+}
+
+// The worst S11 difference of two runs at the same frequencies: relative to |S11| where |S11| > `split`,
+// absolute elsewhere (the GPU scenarios split at 0.3, the TinyGPU/Vulkan cross scenarios at 1e-3).
+struct S11Gap {
+  double relative = 0, absolute = 0;
+};
+inline S11Gap s11Gap(const fdtd::SParam1& a, const fdtd::SParam1& b, double split = 0.3) {
+  S11Gap g;
+  for (std::size_t i = 0; i < a.s11.size(); ++i) {
+    const double mag = std::abs(a.s11[i]), d = std::abs(a.s11[i] - b.s11[i]);
+    if (mag > split)
+      g.relative = std::max(g.relative, d / mag);
+    else
+      g.absolute = std::max(g.absolute, d);
+  }
+  return g;
 }
 
 } // namespace dispersion_test

@@ -73,39 +73,6 @@ template <class Make> Agreement stepTogether(vkcore::Context& ctx, Make make, in
   return {peak > 0 ? worst / peak : worst, gpu.kernel()};
 }
 
-// The S6 cavity's 3-20 GHz fit of FR-4 4.5 / 0.02 at the band centre (N = 3).
-std::pair<core::DebyeShape, core::PoleMaterial> cavityFit() {
-  const double lo = 3e9, hi = 20e9;
-  const std::vector<std::pair<double, double>> mat{{4.5, 0.02}};
-  const core::DebyeShape shape = core::fitDebyeShape(lo, hi, 0.5 * (lo + hi), mat, kLowHz, kHighHz);
-  return {shape, core::poleMaterial(shape, 4.5, 0.02)};
-}
-
-// The same material as the constant model: eps_r 4.5 and the band-centre conductivity.
-core::PoleMaterial constantFr4(double f0) {
-  core::PoleMaterial c;
-  c.epsInf = 4.5;
-  c.sigma = 2 * std::numbers::pi * f0 * fdtd::units::kEps0 * 4.5 * 0.02;
-  return c;
-}
-
-// The worst S11 difference of two runs at the same frequencies: relative where |S11| > 0.3, absolute
-// elsewhere (the task's split).
-struct S11Gap {
-  double relative = 0, absolute = 0;
-};
-S11Gap s11Gap(const fdtd::SParam1& a, const fdtd::SParam1& b) {
-  S11Gap g;
-  for (std::size_t i = 0; i < a.s11.size(); ++i) {
-    const double d = std::abs(a.s11[i] - b.s11[i]);
-    if (std::abs(a.s11[i]) > 0.3)
-      g.relative = std::max(g.relative, d / std::abs(a.s11[i]));
-    else
-      g.absolute = std::max(g.absolute, d);
-  }
-  return g;
-}
-
 } // namespace
 
 // S11 (the task's tolerances): the S6 cavity
@@ -113,7 +80,7 @@ SCENARIO("The GPU dispersive kernel rings the S6 cavity down as the CPU referenc
          "[gpu][dispersion]") {
   GIVEN("the S6 cavity (20 x 1 x 20 cells, FR-4 4.5 / 0.02 fitted over 3-20 GHz, N = 3), mode (3,3)") {
     vkcore::Context ctx({.validation = kValidation});
-    const auto fit = cavityFit();
+    const auto fit = s6Fit();
     const core::DebyeShape& shape = fit.first;
     const core::PoleMaterial& pm = fit.second;
     REQUIRE(shape.poleHz.size() == 3);

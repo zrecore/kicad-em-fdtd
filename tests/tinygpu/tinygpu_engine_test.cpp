@@ -423,38 +423,6 @@ TgAgreement stepWithCpu(const fdtd_tg::HelperConfig& cfg, Make make, int steps, 
   return {peak > 0 ? worst / peak : worst, tg.dispersive()};
 }
 
-// The S6 cavity's 3-20 GHz fit of FR-4 4.5 / 0.02 at the band centre (N = 3), as the Vulkan scenario fits it.
-std::pair<core::DebyeShape, core::PoleMaterial> s6Fit() {
-  const std::vector<std::pair<double, double>> mat{{4.5, 0.02}};
-  const core::DebyeShape shape = core::fitDebyeShape(3e9, 20e9, 11.5e9, mat, kLowHz, kHighHz);
-  return {shape, core::poleMaterial(shape, 4.5, 0.02)};
-}
-
-// FR-4 4.5 / 0.02 as the constant model makes it at f0: eps_r 4.5 and the band-centre conductivity.
-core::PoleMaterial constantAt(double f0) {
-  core::PoleMaterial c;
-  c.epsInf = 4.5;
-  c.sigma = 2 * std::numbers::pi * f0 * fdtd::units::kEps0 * 4.5 * 0.02;
-  return c;
-}
-
-// The worst S11 difference of two runs at the same frequencies: relative where |S11| > 0.3, absolute
-// elsewhere (the Vulkan scenario's split).
-struct S11Gap {
-  double relative = 0, absolute = 0;
-};
-S11Gap s11Gap(const fdtd::SParam1& a, const fdtd::SParam1& b) {
-  S11Gap g;
-  for (std::size_t i = 0; i < a.s11.size(); ++i) {
-    const double d = std::abs(a.s11[i] - b.s11[i]);
-    if (std::abs(a.s11[i]) > 0.3)
-      g.relative = std::max(g.relative, d / std::abs(a.s11[i]));
-    else
-      g.absolute = std::max(g.absolute, d);
-  }
-  return g;
-}
-
 } // namespace
 
 SCENARIO("The TinyGPU engine rings the S6 cavity down as the CPU reference does", "[tinygpu][dispersion]") {
@@ -466,7 +434,7 @@ SCENARIO("The TinyGPU engine rings the S6 cavity down as the CPU reference does"
       const TgAgreement wide =
           stepWithCpu(cfg, [&] { return cavitySolver(fit.first, fit.second, true, 3); }, 6000, 500);
       const TgAgreement constant =
-          stepWithCpu(cfg, [&] { return cavitySolver({}, constantAt(11.5e9), false, 3); }, 6000, 500);
+          stepWithCpu(cfg, [&] { return cavitySolver({}, constantFr4(11.5e9), false, 3); }, 6000, 500);
       THEN("the wideband run took the pole terms, the constant one not, and every field value agrees within "
            "1e-5 of the run's peak (the constant floor alongside)") {
         CAPTURE(wide.fields, constant.fields);
@@ -490,7 +458,7 @@ SCENARIO(
     WHEN("both step it 1500 times, compared every 100, and its constant twin too") {
       const TgAgreement wide = stepWithCpu(cfg, make, 1500, 100);
       const TgAgreement constant =
-          stepWithCpu(cfg, [] { return slabSolver({}, constantAt(2.75e9)); }, 1500, 100);
+          stepWithCpu(cfg, [] { return slabSolver({}, constantFr4(2.75e9)); }, 1500, 100);
       THEN("every field value agrees within 1e-5 of the run's peak (the constant floor alongside)") {
         CAPTURE(wide.fields, constant.fields);
         CHECK(wide.dispersive);
@@ -597,7 +565,7 @@ SCENARIO("A wideband TinyGPU run that is checkpointed and resumed equals one lef
       vA = a.edgeVoltage(0);
     }
     {
-      fdtd::Solver<float> s0 = slabSolver({}, constantAt(2.75e9));
+      fdtd::Solver<float> s0 = slabSolver({}, constantFr4(2.75e9));
       fdtd_tg::TinyGpuEngine c(cfg, s0);
       c.advance(80);
       c.saveState(constantState);
