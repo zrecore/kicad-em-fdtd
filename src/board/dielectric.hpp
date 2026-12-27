@@ -27,7 +27,8 @@ struct DielectricRefusal : std::invalid_argument {
 // one note (poles, fit error, the dispersive box and its memory) and a WARNING when the fitted tan d is off
 // by more than 5 % (a sweep of about 3 decades); with no lossy dielectric adds a plain note and changes
 // nothing. Returns the shape, or nothing when there was no lossy dielectric. Throws DielectricRefusal naming
-// the material when one cannot be represented, std::invalid_argument on a bad band.
+// the material and the fix (dielectric_model = constant: where the window has it and the command-line form)
+// when one cannot be represented, std::invalid_argument on a bad band.
 std::optional<core::DebyeShape> applyWidebandDielectric(Model& m, double sweepLoHz, double sweepHiHz,
                                                         double refHz, double lowHz, double highHz);
 
