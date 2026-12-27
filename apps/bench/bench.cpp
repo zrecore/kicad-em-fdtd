@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
         if (flag == "--refine" && a + 5 < argc) { // five numbers in mm
           double v[5];
           for (int q = 0; q < 5; ++q)
-            v[q] = std::atof(argv[a + 1 + q]) * 1e-3;
+            v[q] = std::stod(argv[a + 1 + q]) * 1e-3; // throws on a value that is not a number
           refine.push_back({v[0], v[1], v[2], v[3], v[4]});
           a += 4;
         } else if (flag == "--board")
