@@ -39,8 +39,9 @@ void forEdgeCells(const Grid& g, Axis axis, std::size_t i, std::size_t j, std::s
 
 // Runs fn(k) for every z plane k in [k0, k1) through core::parallelFor, one plane per chunk. Every field
 // update that goes through here writes only plane k of its own component and reads the other field kind (E
-// reads H, H reads E, CPML reads its own psi at the same sample), so planes are independent and the result is
-// the same bit for bit at any thread count (scenario in tests/cpu/parallel_test.cpp). Measured on the real
+// reads H, H reads E, CPML reads its own psi at the same sample), and the coefficient pass writes only the
+// edges of plane k (buildCoefficients), so planes are independent and the result is the same bit for bit at
+// any thread count (scenarios in tests/cpu/parallel_test.cpp). Measured on the real
 // solver: 2.3 times faster at 3 threads than at 1 (docs/PLAN.md, "CPU and GPU parallelism").
 template <class F> void forPlanes(std::size_t k0, std::size_t k1, F&& fn) {
   if (k1 <= k0)
@@ -218,11 +219,19 @@ template <class T> void Solver<T>::buildCoefficients() const {
       for (auto& v : dispD_[a])
         std::vector<T>().swap(v);
     }
+    // One z plane per chunk (the efficiency audit's finding 6: the serial pass took about 2 s at 34 M cells,
+    // out/efficiency-audit-20261225/REPORT.md). Without ports, edgeCoefficients reads only the grid, the
+    // material table and ids, the pole steps and the box, and writes ca, cb, the flag and the pole weights of
+    // its own edge (index n, or the box index of the same node), so planes never share a written element and
+    // the arrays are the same bytes at any thread count (scenarios "The update coefficients are the same
+    // bytes at any thread count", tests/cpu/parallel_test.cpp and dispersion_solver_test.cpp). The ports'
+    // edges and the forced PEC edges stay serial, after it, in the same order as before.
     const auto edges = [&](auto dispersive) {
-      for (std::size_t k = 0; k < grid_.nodes(Z); ++k)
+      forPlanes(0, grid_.nodes(Z), [&](std::size_t k) {
         for (std::size_t j = 0; j < grid_.nodes(Y); ++j)
           for (std::size_t i = 0; i < grid_.nodes(X); ++i)
             edgeCoefficients<decltype(dispersive)::value>(a, i, j, k, grid_.nodeIndex(i, j, k), false);
+      });
     };
     if (dispersive_)
       edges(std::true_type{});

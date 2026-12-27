@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -751,6 +752,43 @@ SCENARIO("The wideband CPU solver gives the same fields at any thread count", "[
     THEN("Ez at 2, 3 and 9 threads equals the serial run's bit for bit") {
       for (const int t : {2, 3, 9})
         CHECK(sameBits(runAt(t), serial));
+    }
+  }
+}
+
+SCENARIO("The wideband update coefficients are the same bytes at any thread count", "[dispersion][threads]") {
+  GIVEN("the dispersive slab solver (three poles, a lumped port, CPML)") {
+    // The coefficient pass runs over z planes in parallel (the efficiency audit's finding 6), the dispersive
+    // flags and pole weights included.
+    const auto [shape, pm] = fr4Wide();
+    KeepThreads keep;
+    // ca, cb, the dispersive-edge flags and every pole's d of the three components, built at `threads`.
+    auto coefficientsAt = [&](int threads) {
+      core::setThreadChoice({threads, "flag", false});
+      fdtd::Solver<float> s = slabSolver(shape.poleHz, pm);
+      std::vector<std::vector<float>> values;
+      std::vector<std::vector<std::uint8_t>> flags;
+      for (const fdtd::Axis a : {fdtd::X, fdtd::Y, fdtd::Z}) {
+        values.emplace_back(s.ca(a).begin(), s.ca(a).end());
+        values.emplace_back(s.cb(a).begin(), s.cb(a).end());
+        flags.emplace_back(s.dispersiveEdges(a).begin(), s.dispersiveEdges(a).end());
+        for (std::size_t p = 0; p < shape.poleHz.size(); ++p)
+          values.emplace_back(s.dispersionD(a, p).begin(), s.dispersionD(a, p).end());
+      }
+      return std::pair{values, flags};
+    };
+    const auto [values1, flags1] = coefficientsAt(1);
+    THEN("at 2, 3 and 9 threads every array equals the serial build's byte for byte") {
+      REQUIRE_FALSE(shape.poleHz.empty());
+      REQUIRE(std::count(flags1[2].begin(), flags1[2].end(), std::uint8_t{1}) > 0); // Ez edges in the slab
+      for (const int t : {2, 3, 9}) {
+        INFO("threads " << t);
+        const auto [values, flags] = coefficientsAt(t);
+        REQUIRE(values.size() == values1.size());
+        for (std::size_t n = 0; n < values.size(); ++n)
+          CHECK(sameBits(values[n], values1[n]));
+        CHECK(flags == flags1);
+      }
     }
   }
 }

@@ -3,8 +3,11 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cstdint>
 #include <string>
+#include <vector>
 
+#include "board/geometry.hpp"
 #include "board/snapshot.hpp"
 #include "board/voxelize.hpp"
 
@@ -955,6 +958,67 @@ SCENARIO("A cutout in the board is air, not dielectric") {
     };
     THEN("the four 1 mm columns inside the hole, two cells deep, are air") {
       REQUIRE(boardCells(a) - boardCells(b) == 8);
+    }
+  }
+}
+
+SCENARIO("Every dielectric layer fills exactly the cell columns whose centre lies on the board") {
+  GIVEN("an L-shaped four-layer board with a slanted edge, a triangular cutout and two dielectric layers") {
+    // Built for the efficiency audit's finding 4 (the 2-D test is done once per column, not once per z
+    // plane): the expected fill is the predicate itself, evaluated here at every cell centre.
+    const auto snap = board::parseSnapshot(R"({"format":"kicad-em-fdtd.snapshot","version":1,
+      "board":{"name":"lshape"},
+      "outline":[[0,0],[0.012,0],[0.012,0.005],[0.0061,0.0063],[0.005,0.012],[0,0.012]],
+      "cutouts":[[[0.0021,0.0021],[0.0047,0.0024],[0.0029,0.0049]]],
+      "stackup":[{"name":"F.Cu","kind":"copper"},
+                 {"name":"core1","kind":"dielectric","thickness":0.0008,"epsilon_r":4.4,"loss_tangent":0.0},
+                 {"name":"In1.Cu","kind":"copper"},
+                 {"name":"core2","kind":"dielectric","thickness":0.0004,"epsilon_r":3.0,"loss_tangent":0.0},
+                 {"name":"B.Cu","kind":"copper"}],
+      "copper":[],"vias":[],"ports":[],"components":[]})");
+    const auto m = board::voxelize(snap, board::Selection{}, kPlan, kF0);
+    const auto& g = m.grid;
+    const std::size_t nx = g.cells(fdtd::X), ny = g.cells(fdtd::Y), nz = g.cells(fdtd::Z);
+    // The on-board test of a column: its centre, in board coordinates, inside the outline and in no cutout.
+    auto onBoard = [&](std::size_t i, std::size_t j) {
+      const double cx = g.edge(fdtd::X, i) + 0.5 * g.cellSize(fdtd::X, i) + m.originX;
+      const double cy = g.edge(fdtd::Y, j) + 0.5 * g.cellSize(fdtd::Y, j) + m.originY;
+      return board::insideRing(snap.outline, cx, cy) &&
+             std::none_of(snap.cutouts.begin(), snap.cutouts.end(),
+                          [&](const board::Ring& h) { return board::insideRing(h, cx, cy); });
+    };
+    // The materials of one column, bottom to top.
+    auto column = [&](std::size_t i, std::size_t j) {
+      std::vector<std::uint8_t> c(nz);
+      for (std::size_t k = 0; k < nz; ++k)
+        c[k] = m.cellMaterial[g.cellIndex(i, j, k)];
+      return c;
+    };
+    std::vector<std::uint8_t> boardColumn;
+    std::size_t on = 0, off = 0, inHole = 0;
+    for (std::size_t j = 0; j < ny; ++j)
+      for (std::size_t i = 0; i < nx; ++i)
+        if (onBoard(i, j) && boardColumn.empty())
+          boardColumn = column(i, j);
+    THEN("an on-board column holds both layers, and every column is that column or all air (exact)") {
+      REQUIRE(m.materials.size() == 3); // air and the two dielectric layers
+      REQUIRE(std::count(boardColumn.begin(), boardColumn.end(), std::uint8_t{1}) > 0);
+      REQUIRE(std::count(boardColumn.begin(), boardColumn.end(), std::uint8_t{2}) > 0);
+      const std::vector<std::uint8_t> air(nz, 0);
+      for (std::size_t j = 0; j < ny; ++j)
+        for (std::size_t i = 0; i < nx; ++i) {
+          INFO("column " << i << ", " << j);
+          const bool expected = onBoard(i, j);
+          REQUIRE(column(i, j) == (expected ? boardColumn : air));
+          on += expected ? 1 : 0;
+          off += expected ? 0 : 1;
+          const double cx = g.edge(fdtd::X, i) + 0.5 * g.cellSize(fdtd::X, i) + m.originX;
+          const double cy = g.edge(fdtd::Y, j) + 0.5 * g.cellSize(fdtd::Y, j) + m.originY;
+          inHole += board::insideRing(snap.cutouts[0], cx, cy) ? 1 : 0;
+        }
+      REQUIRE(on > 0);
+      REQUIRE(off > 0);
+      REQUIRE(inHole > 0); // the cutout covers at least one cell centre, so it is exercised
     }
   }
 }

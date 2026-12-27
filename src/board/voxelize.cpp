@@ -364,17 +364,28 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     m.materialName.push_back("dielectric layer '" + l.name + "'");
   }
   m.cellMaterial.assign(g.cellCount(), 0);
+  // Which cell columns lie on the board (the centre inside the outline and in no cutout), tested once per
+  // column and reused by every dielectric z plane: the test per plane took 1.44 s of an 81 M-cell coupon's
+  // dry run (out/efficiency-audit-20261225/REPORT.md, finding 4). Same predicate, same order of writes.
+  std::vector<std::uint8_t> onBoard;
+  if (!z.dielectric.empty()) {
+    onBoard.assign(g.cells(fdtd::X) * g.cells(fdtd::Y), 0);
+    for (std::size_t j = 0; j < g.cells(fdtd::Y); ++j)
+      for (std::size_t i = 0; i < g.cells(fdtd::X); ++i) {
+        const double cx = toBoardX(g.edge(fdtd::X, i) + 0.5 * g.cellSize(fdtd::X, i));
+        const double cy = toBoardY(g.edge(fdtd::Y, j) + 0.5 * g.cellSize(fdtd::Y, j));
+        if (insideRing(s.outline, cx, cy) &&
+            std::none_of(s.cutouts.begin(), s.cutouts.end(),
+                         [&](const Ring& hole) { return insideRing(hole, cx, cy); }))
+          onBoard[j * g.cells(fdtd::X) + i] = 1;
+      }
+  }
   for (std::size_t k = 0; k < z.dielectric.size(); ++k)
     for (std::size_t kk = z.layerFirstCell[k]; kk < z.layerFirstCell[k] + z.layerCells[k]; ++kk)
       for (std::size_t j = 0; j < g.cells(fdtd::Y); ++j)
-        for (std::size_t i = 0; i < g.cells(fdtd::X); ++i) {
-          const double cx = toBoardX(g.edge(fdtd::X, i) + 0.5 * g.cellSize(fdtd::X, i));
-          const double cy = toBoardY(g.edge(fdtd::Y, j) + 0.5 * g.cellSize(fdtd::Y, j));
-          if (insideRing(s.outline, cx, cy) &&
-              std::none_of(s.cutouts.begin(), s.cutouts.end(),
-                           [&](const Ring& hole) { return insideRing(hole, cx, cy); }))
+        for (std::size_t i = 0; i < g.cells(fdtd::X); ++i)
+          if (onBoard[j * g.cells(fdtd::X) + i] != 0)
             m.cellMaterial[g.cellIndex(i, j, kk)] = static_cast<std::uint8_t>(k + 1);
-        }
 
   // z node of every copper layer: the dielectric interface it sits on.
   std::vector<std::size_t> copperNode(s.stackup.size(), 0);
