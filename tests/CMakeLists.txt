@@ -68,8 +68,8 @@ target_compile_definitions(tests_gpu PRIVATE FDTD_TEST_TMP="${CMAKE_BINARY_DIR}/
 
 # The TinyGPU back end (docs/tinygpu.md; Apple only). Label tg_ref: its engine on the reference device (the
 # kernels' C++ build through the helper; needs python3 and a C++ compiler, no GPU), run by check.sh and CI. Label
-# tg_card: the same scenarios on an eGPU (EMFDTD_TINYGPU_BACKEND=tinygpu; EMFDTD_TINYGPU_PYTHON and
-# EMFDTD_TINYGPU_CACHE as after setup, else every scenario is skipped), run by hand. Neither label contains "gpu":
+# tg_card: the same scenarios on an eGPU (EMFDTD_TINYGPU_BACKEND=tinygpu; the configuration emfdtd finds: the
+# setup's tinygpu.json, or EMFDTD_TINYGPU_PYTHON and EMFDTD_TINYGPU_CACHE; else every scenario is skipped), by hand. Neither label contains "gpu":
 # ctest -L is a regex, and `-L gpu` (the Apple GPU suite, under the GPU lock) matched the first names, tinygpu_ref
 # and tinygpu (2026-12-25).
 if(APPLE)
@@ -97,7 +97,9 @@ if(APPLE)
   # mid-kernel is what leaves the card unopenable (docs/tinygpu.md), so the card's margin is the wider one.
   add_test(NAME tg_ref COMMAND tests_tinygpu "~[cross]~[watchdog]")
   set_tests_properties(tg_ref PROPERTIES LABELS tg_ref TIMEOUT 1200 ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=reference")
-  add_test(NAME tg_card COMMAND tests_tinygpu "~[cross]~[watchdog]")
+  # tg_card leaves out [card]: those scenarios are card-selection logic that needs no card (tg_ref runs them), and
+  # one of them passing made an unconfigured tg_card report a pass with everything else skipped (2026-12-27)
+  add_test(NAME tg_card COMMAND tests_tinygpu "~[cross]~[watchdog]~[card]")
   # Catch2 exits with 4 when every test case was skipped (no eGPU configured): ctest shows that as skipped
   set_tests_properties(tg_card PROPERTIES LABELS tg_card TIMEOUT 2400 SKIP_RETURN_CODE 4
                        ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=tinygpu")
