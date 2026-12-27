@@ -5,6 +5,21 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (builds: ccache when installed, Vulkan errors name the file by its base name, 2026-12-26)
+- `scripts/check.sh` compiles through [ccache](https://ccache.dev) when it is installed, one cache shared by every
+  worktree on the machine (CMake option `FDTD_CCACHE`, off by default, so CI and plain `cmake --preset` builds are
+  unchanged); `EMFDTD_NO_CCACHE=1` turns it off. With it on, debug info records its compile folder as `.`
+  (`-fdebug-compilation-dir=.`) so `-g` builds share the cache across worktrees too (measured on ci); lldb finds
+  the sources when started from the build folder, and from anywhere else after
+  `settings set target.source-map ../.. <checkout>`.
+  Measured on this Mac (docs/PLAN.md, "Compiler cache"): a second worktree at the same commit gets 89 % hits
+  (release 63 s against 151 s without ccache, at two compiles at once); the solver binary is byte-identical with and
+  without ccache, the test binaries differ only in the source file names Catch2 records for failure messages
+  (accepted by the user); a cache miss costs about 30 % more than a plain compile.
+- A Vulkan error's text names the source file by its base name and line (`gpu_solver.cpp:412 ...`), not by its full
+  path: an intended change of error text only, so builds with and without ccache (which hands the compiler relative
+  paths) give the same text and the same solver objects.
+
 ### Added (TinyGPU phase 6: the eGPU on the farm, 2026-12-26)
 - A Mac worker offers its NVIDIA eGPU (TinyGPU back end) as a farm device of its own beside its Apple GPU
   (docs/farm.md, "An eGPU on a Mac"). The worker reads `emfdtd --list-devices --json` (stdout alone), so the
