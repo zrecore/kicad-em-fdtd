@@ -6,7 +6,7 @@ name: ci
 # before it, and the last matching pattern wins; a push runs if any changed file is left included.
 on:
   push:
-    branches: [main, "ci/**"] # ci/*: a branch to try a change of this file before it reaches main
+    branches: [main, develop, "ci/**"] # develop: daily work; main: releases; ci/*: a branch to try a change of this file
     paths: ["**", "!docs/**", "!**.md", "CHANGELOG.md"]
   pull_request:
     paths: ["**", "!docs/**", "!**.md", "CHANGELOG.md"] # the same list as push
