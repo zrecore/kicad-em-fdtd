@@ -1201,7 +1201,7 @@ def add_parsers(sub):
         "--cpu-threads",
         metavar="N|auto",
         help="with the CPU slot: cores each CPU job may use (passed to the solver as --threads); auto (the "
-        "default) lets the solver choose: 75 to 80 % of this machine's processor threads, or fewer if the "
+        "default) lets the solver choose: 75 to 80 %% of this machine's processor threads, or fewer if the "
         "CPU queue grants fewer",
     )
     s.add_argument(
