@@ -352,11 +352,16 @@ one of tinygrad's requests to the TinyGPU server (a half-sent request or an unre
 or write the wrong thing). A held signal acts the moment the open returns or fails, after the quiesce. What bounds
 that wait: a good open took 5.6 s on the RTX 4060 Ti (recovery probes, 2026-12-26); a boot that fails stops at the
 first of tinygrad's own timeouts, 10 s each (`wait_cond`, an RPC reply), so a failed open is that step's time plus
-10 s. emfdtd sends SIGTERM only from its teardown of a helper (`HelperProcess::abandon`, after up to 30 s waiting for
-a reply to QUIT and 30 s for the helper to exit), and SIGKILL 10 s later; the watcher sends only SIGKILL, 30 s after
-emfdtd dies. So a held SIGTERM normally acts within seconds; an open stuck in a server request (tinygrad has no
-timeout on that socket) is still ended by emfdtd's SIGKILL or the watcher's, and in any case by the 300 s start
-deadline, none of which can quiesce.
+10 s. The helper runs in a process group of its own, so the farm's signals to a job (SIGTERM, then SIGKILL after its
+grace) reach emfdtd, not the helper. emfdtd sends SIGTERM only from its teardown of a helper
+(`HelperProcess::abandon`, after up to 30 s waiting for a reply to QUIT and 30 s for the helper to exit), and SIGKILL
+10 s later; the watcher sends only SIGKILL, 30 s after emfdtd dies. So a held SIGTERM normally acts within seconds;
+an open stuck in a server request (tinygrad has no timeout on that socket) is still ended by emfdtd's SIGKILL or the
+watcher's, and in any case by the 300 s start deadline of `--serve`, none of which can quiesce. `--setup` holds the
+same signals while it opens the card but has no start deadline (it is run by hand, and the first open may download
+TinyGPU.app and the GSP firmware): a setup stuck in its open ignores Ctrl-C and SIGTERM, and only `kill -9` ends it
+(an end the quiesce does not cover). A signal held during a setup whose boot failed ends it without the usual
+"setup failed" line (the quiesce lines are printed).
 
 **What it does not cover:** a helper killed by SIGKILL or stopped by its deadline runs no Python, so it cannot
 quiesce. On Apple silicon with the signed TinyGPU driver nothing covers those ends. A driver-extension patch that
