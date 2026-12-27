@@ -93,8 +93,7 @@ inline board::Snapshot twoLayerBoard(double tanD, double er = 4.5) {
       "outline":[[0,0],[0.03,0],[0.03,0.03],[0,0.03]],
       "stackup":[{"name":"F.Cu","kind":"copper"},
                  {"name":"core","kind":"dielectric","thickness":0.0016,"epsilon_r":)" +
-      std::to_string(er) + R"(,"loss_tangent":)" +
-      std::to_string(tanD) + R"(},
+      std::to_string(er) + R"(,"loss_tangent":)" + std::to_string(tanD) + R"(},
                  {"name":"B.Cu","kind":"copper"}],
       "copper":[{"layer":"B.Cu","owner":"","net":"G","polygon":[[-0.001,-0.001],[0.031,-0.001],[0.031,0.031],[-0.001,0.031]]},
                 {"layer":"F.Cu","owner":"","net":"S","polygon":[[0.010,0.010],[0.020,0.010],[0.020,0.020],[0.010,0.020]]}],
