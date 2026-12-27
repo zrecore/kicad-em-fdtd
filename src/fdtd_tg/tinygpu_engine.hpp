@@ -29,8 +29,9 @@ struct DeviceInfo {
 class TinyGpuEngine : public sim::Engine {
 public:
   // Starts the helper on `config`, uploads the run `init` describes (fields, coefficients, CPML tables,
-  // ports) and frees `init`'s node-sized arrays as the device takes them over (as GpuEngine does). Throws
-  // HelperError.
+  // ports and, for a wideband dielectric, the dispersion table; the pole state starts at zero like psi) and
+  // frees `init`'s node-sized arrays as the device takes them over (as GpuEngine does). A dispersive `init`
+  // steps with the helper's fdtd_e_disp kernel (the Vulkan back end's FoldDispersive). Throws HelperError.
   TinyGpuEngine(const HelperConfig& config, fdtd::Solver<float>& init);
   // `steps` leapfrog steps, in submissions of at most fdtd_gpu::kMaxStepsPerSubmit.
   void advance(std::uint32_t steps) override;
@@ -44,6 +45,10 @@ public:
   void copyPhasors(std::size_t list, std::span<float> re, std::span<float> im) const override;
   void saveState(core::ByteWriter& w) const override;
   void restoreState(core::ByteReader& r) override;
+  // The helper's kernels have the wideband dielectric's pole terms (fdtd_e_disp, 2026-12-26).
+  bool runsDispersion() const override { return true; }
+  // Whether this run steps with the pole terms (fdtd_e_disp): a solver with dispersive edges.
+  bool dispersive() const { return layout_.dispStateFloats > 0; }
   // The device the helper opened.
   const DeviceInfo& device() const { return info_; }
   // The helper's process id (for tests).

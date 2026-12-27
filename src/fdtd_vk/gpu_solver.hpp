@@ -22,14 +22,20 @@ using fdtd::PhasorChannel;
 // computed inside the H and E updates, 13-29 % faster on small boards than TwoPass, the separate CPML
 // dispatches it replaced (2026-12-24; out/cpml-fold-20261224), equal to it up to rounding (compilers contract
 // the two expressions into FMAs differently). PreciseTwoPass and PreciseFold mark every update `precise`;
-// they agree bit for bit, which is the fold's proof (tests/gpu/gpu_solver_test.cpp). Only tests choose a
-// kernel.
-enum class StepKernel : std::uint8_t { Fold, TwoPass, PreciseTwoPass, PreciseFold };
+// they agree bit for bit, which is the fold's proof (tests/gpu/gpu_solver_test.cpp). FoldDispersive is Fold
+// plus the wideband dielectric's pole terms on the dispersive E edges (shaders/fdtd_step_disp.comp): picked
+// by itself for a solver with a dispersive edge (fdtd::Solver::dispersive()), never otherwise, and the only
+// kernel such a run may use. Only tests choose a kernel.
+enum class StepKernel : std::uint8_t { Fold, TwoPass, PreciseTwoPass, PreciseFold, FoldDispersive };
 
 class GpuSolver {
 public:
-  // Copies the run from the CPU solver `init` (fields, coefficients, CPML tables, ports) into device buffers;
-  // `init` is left as it was. `kernel` is for tests (StepKernel).
+  // Copies the run from the CPU solver `init` (fields, coefficients, CPML tables, ports and, for a wideband
+  // dielectric, the dispersion table; the pole state starts at zero like psi) into device buffers; `init` is
+  // left as it was. `kernel` is for tests (StepKernel): Fold becomes FoldDispersive for a dispersive `init`.
+  // Throws std::invalid_argument for a dispersive `init` with another kernel, or FoldDispersive without one,
+  // and std::runtime_error when the device cannot bind the kernel's buffers or hold the pole state in one
+  // storage buffer (fdtd_gpu::requireStorageBuffers, maxStorageBufferRange).
   GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, StepKernel kernel = StepKernel::Fold);
   // The same, but `init` gives its arrays back as the GPU takes them over (GpuEngine uses this): its
   // coefficients once the material indices are packed, before the field buffers exist, and everything else at
@@ -54,6 +60,8 @@ public:
   std::size_t nodeCount() const { return nodeCount_; }
   std::uint64_t stepsDone() const { return stepsDone_; }
   std::size_t paletteMaterials() const { return paletteMaterials_; }
+  // The kernel this run steps with (FoldDispersive for a wideband dielectric run).
+  StepKernel kernel() const { return kernel_; }
 
   // Running DFT (Kahan-compensated) of a list of channels at N frequencies, accumulated on the GPU. One
   // kernel serves every list: display voxels, copper-face cells and the far-field box differ only in their
@@ -70,8 +78,9 @@ public:
   void copyPhasors(std::size_t list, std::span<float> re, std::span<float> im) const;
   std::size_t channelCount(std::size_t list) const { return lists_[list]->channels; }
 
-  // Checkpoint: the six fields, the CPML psi buffer, the ports' inductor state and previous E, the step count
-  // and the port histories, only between step() calls. Refused while a phasor list exists (the lists are not
+  // Checkpoint: the six fields, the CPML psi buffer, a wideband run's pole state, the ports' inductor state
+  // and previous E, the step count and the port histories, only between step() calls ("GPUS" version 4,
+  // src/fdtd/device_model.hpp). Refused while a phasor list exists (the lists are not
   // part of the state). The bytes are only valid for the same device, driver and binary (the caller checks).
   void saveState(core::ByteWriter& w) const;
   void restoreState(core::ByteReader& r);
@@ -101,7 +110,10 @@ private:
   // Host view of field c current as of this step count (staged buffers): the fields stay in VRAM and come
   // back only when field() asks for a component that moved.
   mutable std::array<std::uint64_t, 6> fieldSynced_{~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
-  std::vector<std::unique_ptr<vkcore::Buffer>> buffers_; // ex ey ez hx hy hz mat tables palette
+  StepKernel kernel_ = StepKernel::Fold;
+  // ex ey ez hx hy hz mat tables palette psi ports, then for FoldDispersive the dispersion table and the pole
+  // state (binding order)
+  std::vector<std::unique_ptr<vkcore::Buffer>> buffers_;
   std::vector<vkcore::Buffer*> bound_;
   std::unique_ptr<vkcore::ComputePipeline> pipeline_;
   std::vector<fdtd_gpu::StepParams> sequence_; // one entry per dispatch of a step, in order

@@ -1,19 +1,21 @@
 """The TinyGPU helper's command line (docs/tinygpu.md):
 
   python -m tinygpu_helper --serve --fd-in N --fd-out M [--fd-life L [--orphan-grace G]] [--start-deadline S]
-                           [--backend tinygpu|reference] [--cache DIR]
-  python -m tinygpu_helper --setup [--arch sm_89] [--cache DIR]   # compile the kernels once (Docker), record
-  the card
-  python -m tinygpu_helper --probe [--cache DIR]                  # list the cards without opening them (JSON)
-  python -m tinygpu_helper --check [--cache DIR]                  # is this Mac ready? (JSON; opens no card)
-  python -m tinygpu_helper --prefetch                             # seed tinygrad's TinyGPU.app zip cache
+  [--backend tinygpu|reference] [--cache DIR] [--card UUID] python -m tinygpu_helper --setup [--card UUID]
+  [--arch sm_89] [--no-compile] [--cache DIR] # compile the kernels once (Docker), record the card python -m
+  tinygpu_helper --adopt --card UUID       # give a cache's pre-2026-12-26 record to that card python -m
+  tinygpu_helper --override NAME=on|off --card UUID   # the Blackwell overrides (overrides.py) python -m
+  tinygpu_helper --probe [--cache DIR]     # list the cards without opening them (JSON) python -m
+  tinygpu_helper --check [--cache DIR]     # is this Mac ready? (JSON; opens no card) python -m tinygpu_helper
+  --prefetch                # seed tinygrad's TinyGPU.app zip cache
 
---serve is what emfdtd starts: frames on fds N and M (protocol.py), logs on stderr; with --fd-life the
-read end of emfdtd's lifeline pipe, watched by a watcher process forked first thing (watchdog.py), and a
-deadline of S seconds for opening the device. --probe never opens a
-card: the farm lists devices before every job (docs/PLAN.md, "TinyGPU back end", advisor change 5). Exit
-status 0, or 2 on bad arguments, 1 on a failed setup or prefetch (--check exits 0 and says in its JSON).
---setup without --arch opens the card, so it first takes emfdtd's TinyGPU lock (checks.card_turn).
+--serve is what emfdtd starts: frames on fds N and M (protocol.py), logs on stderr; with --fd-life the read
+end of emfdtd's lifeline pipe, watched by a watcher process forked first thing (watchdog.py), and a deadline
+of S seconds for opening the device; --card is the uuid emfdtd chose, checked before and after the card is
+opened (devices.py). --probe never opens a card: the farm lists devices before every job (docs/PLAN.md,
+"TinyGPU back end", advisor change 5). Exit status 0, or 2 on bad arguments, 1 on a failed probe, setup,
+adoption, override or prefetch (--check exits 0 and says in its JSON). --setup without --arch opens the card,
+so it first takes emfdtd's TinyGPU lock (checks.card_turn).
 """
 
 import sys
@@ -26,12 +28,12 @@ W.start(sys.argv[1:])
 
 import argparse  # noqa: E402 (after the fork, on purpose)
 import json  # noqa: E402
-import pathlib  # noqa: E402
 import signal  # noqa: E402
 
 from . import checks as C  # noqa: E402
 from . import devices as D  # noqa: E402
 from . import kernels as K  # noqa: E402
+from . import overrides as O  # noqa: E402
 from . import protocol as P  # noqa: E402
 from .server import EngineServer  # noqa: E402
 
@@ -41,33 +43,145 @@ def _exit_on_sigterm(signum, frame):
     sys.exit(128 + signum)
 
 
-def setup(cache, arch):
-    """Compiles every kernel for the card (its architecture read from the card unless `arch` is given) and
-    records the card's name, architecture and memory next to the cubins; returns the record."""
-    record = {}
+def _say(text):
+    """A line on stderr (stdout carries the mode's JSON)."""
+    print(f"tinygpu_helper: {text}", file=sys.stderr)
+
+
+def describe_error(e):
+    """`Type: message` of an exception, then the same for each exception it groups (tinygrad raises an
+    ExceptionGroup when no interface opens the card: its own line, "No interface for NV:0 ...", stays first,
+    as the farm's WEDGE_MARKERS read it; the reasons that tell the arrival steps apart, a GSP boot failure
+    "RPC call 4097 failed with result 101" or a reopen failure "Must be table pt=0x0", are inside it)."""
+    words = [f"{type(e).__name__}: {e}"]
+    pending = list(getattr(e, "exceptions", ()) or ())
+    while pending and len(words) < 12:
+        x = pending.pop(0)
+        words.append(f"{type(x).__name__}: {x}")
+        pending[:0] = list(getattr(x, "exceptions", ()) or ())
+    return " | ".join(words)
+
+
+def is_card_uuid(text):
+    """Whether `text` is a whole TinyGPU card uuid: "7467" and 12 more hex digits."""
+    t = str(text or "").lower()
+    return len(t) == 16 and t.startswith("7467") and all(ch in "0123456789abcdef" for ch in t)
+
+
+def _where(card):
+    """The listing's facts about a card that a record keeps: PCI ids, PCIe root and enclosure."""
+    return {
+        "pci": f"{card['vendor']}:{card['device']}",
+        "subsystem": f"{card.get('subsystem_vendor')}:{card.get('subsystem')}",
+        "root": card.get("root_name"),
+        "enclosure_uid": card.get("enclosure_uid"),
+        "enclosure_name": card.get("enclosure_name"),
+    }
+
+
+def setup(cache, arch, card=None, compile_kernels=True, lister=None):
+    """Compiles every kernel for a card and records it in the cache under its uuid (B4): its name,
+    architecture,
+    memory, GPU UUID (read from the GSP) and where it is attached. With `arch` the card is not opened (only
+    the arch is recorded); without, the one attached card is opened, under emfdtd's TinyGPU lock, to read
+    them. `card` (a uuid) must then be that card; without `card` and with no card attached, `arch` only
+    compiles. Opening applies the card's recorded overrides, as a run would. Returns {"card": uuid or None,
+    "record": ...}. Raises RuntimeError (a card that is not attached, or more than one attached),
+    FileNotFoundError, what compiling raises."""
+    if card is not None and not is_card_uuid(card):
+        raise ValueError(
+            f"{card!r} is not a TinyGPU card uuid (16 hex digits starting 7467: emfdtd --list-devices)"
+        )
+    cards = (lister or D.probe)()
+    if arch is None or cards:  # opening, or recording against what is attached: exactly one card
+        listed = D.preflight(card, cards)
+    elif card is not None:  # --arch for a card that is not attached now: recorded under the uuid given
+        listed = None
+    else:
+        if compile_kernels:
+            K.compile_cubins(cache, arch)
+        _say(
+            "no card attached: kernels compiled for "
+            + arch
+            + ", no card recorded (run again with --card UUID)"
+        )
+        return {"card": None, "record": {"arch": arch}}
+    uuid = card or listed["uuid"]
+    record = {"arch": arch} if arch else {}
+    if listed is not None:
+        record.update(_where(listed))
     if arch is None:  # open the card itself (no cubins are needed for that) to read its architecture
-        with C.card_turn(lambda text: print(text, file=sys.stderr)):
+        flags = K.card_record(cache, uuid).get("overrides")
+        with C.card_turn(_say):
+            O.install(flags, listed["device"], say=_say)
             from tinygrad.device import Device as TgDevice
 
             d = TgDevice["NV"]
             impl = d.iface.dev_impl
-            arch = d.arch
-            record = {
-                "name": "NVIDIA {} (TinyGPU)".format(getattr(impl, "chip_name", "GPU")),
-                "vram_bytes": int(getattr(impl, "vram_size", 0)),
-            }
-    K.compile_cubins(cache, arch)
-    record["arch"] = arch
-    path = pathlib.Path(cache) / K.DEVICE_RECORD
-    path.write_text(json.dumps(record, indent=1))
-    return record
+            got = D.read_pci_identity(d)
+            D.check_identity(uuid, D.expected_identity(uuid, {}, listed), got)
+            record.update(
+                arch=d.arch,
+                name="NVIDIA {} (TinyGPU)".format(getattr(impl, "chip_name", "GPU")),
+                vram_bytes=int(getattr(impl, "vram_size", 0)),
+            )
+            try:
+                record["gpu_uuid"] = D.read_gpu_uuid(d)
+            except Exception as e:  # noqa: BLE001 (record without it: runs then check the PCI ids only)
+                _say(f"could not read the card's GPU UUID ({type(e).__name__}: {e}); recorded without it")
+    if compile_kernels:
+        K.compile_cubins(cache, record["arch"])
+    return {"card": uuid, "record": K.update_card_record(cache, uuid, record)}
 
 
-def probe(cache):
-    """The cards an IOKit scan finds, with what setup recorded about them (their name, architecture and
-    memory)."""
-    rec = K.read_record(cache)
-    return [dict(card, **rec) for card in D.probe()]
+def adopt(cache, card, lister=None):
+    """The one-time migration of a cache set up before per-card records: gives its single record to card
+    `card` (which must be the one attached card, so the record is not handed to another card) and checks that
+    the cubins for its arch are there; returns {"card", "record"}. Raises RuntimeError or FileNotFoundError.
+    """
+    listed = D.preflight(card, (lister or D.probe)())
+    rec = K.adopt_legacy(cache, card)
+    K.load_cubins(cache, rec.get("arch", "?"))
+    return {"card": card, "record": K.update_card_record(cache, card, _where(listed))}
+
+
+def set_overrides(cache, card, settings, prefetch=O.prefetch_firmware):
+    """Turns the named overrides on or off for card `card` (settings: ["NAME=on|off", ...]) in its record;
+    turning gsp_fw_570_190 on first downloads its firmware (so runs work offline). Returns the card's
+    overrides. Raises OverrideError (an unknown name or value, a card that is not GB20x) or what the download
+    raises."""
+    flags = dict(K.card_record(cache, card).get("overrides") or {})
+    for s in settings:
+        name, _, value = s.partition("=")
+        if value not in ("on", "off"):
+            raise O.OverrideError(f"--override takes NAME=on or NAME=off, not {s!r}")
+        O.parse_flags({name: True})
+        flags[name] = value == "on"
+    if O.enabled(flags) and not O.is_blackwell_pci(card[8:12]):
+        raise O.OverrideError(f"the TinyGPU overrides are for GB20x (RTX 50) cards only; {card} is not one")
+    if flags.get("gsp_fw_570_190"):
+        prefetch()
+    return K.update_card_record(cache, card, {"overrides": flags})["overrides"]
+
+
+def probe(cache, lister=None):
+    """The cards the IOKit listings find (no card is opened), each with what setup recorded under its uuid
+    (its name, architecture, memory, overrides) and "needs_setup" when nothing is."""
+    records = K.read_records(cache)
+    out = []
+    for card in (lister or D.probe)():
+        rec = records["cards"].get(card["uuid"], {})
+        row = dict(card)
+        row.update({k: rec[k] for k in ("name", "arch", "vram_bytes", "gpu_uuid", "overrides") if k in rec})
+        row["needs_setup"] = not rec.get("arch")
+        if row["needs_setup"] and records.get("legacy"):
+            row["note"] = (row.get("note", "") + "; " if row.get("note") else "") + (
+                "the cache has a record from before per-card records: scripts/tinygpu/setup.sh --card "
+                + card["uuid"]
+                + " --adopt"
+            )
+        out.append(row)
+    return out
 
 
 def main(argv):
@@ -79,20 +193,42 @@ def main(argv):
     mode.add_argument("--probe", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--prefetch", action="store_true")
+    mode.add_argument("--adopt", action="store_true")
+    mode.add_argument("--override", action="append", metavar="NAME=on|off")
     ap.add_argument("--fd-in", type=int)
     ap.add_argument("--fd-out", type=int)
     ap.add_argument("--backend", default="tinygpu", choices=["tinygpu", "reference"])
     ap.add_argument("--cache", default=str(K.default_cache_dir()))
     ap.add_argument("--arch")
+    ap.add_argument("--card")  # a card uuid: --serve, --setup, --adopt, --override
+    ap.add_argument("--no-compile", action="store_true")  # --setup records the card only
     ap.add_argument("--fd-life", type=int)  # used by watchdog.start() before this parser runs
     ap.add_argument("--orphan-grace", type=float)  # likewise (watchdog.DEFAULT_GRACE_SECONDS when absent)
     ap.add_argument("--start-deadline", type=float, default=0.0)
     a = ap.parse_args(argv)
     if a.probe:
-        print(json.dumps(probe(a.cache)))
+        try:
+            print(json.dumps(probe(a.cache)))
+        except Exception as e:  # noqa: BLE001 (a failed listing is a failed probe, never an empty one)
+            _say(f"probe failed: {type(e).__name__}: {e}")
+            return 1
         return 0
     if a.check:
-        print(json.dumps(C.run_checks(a.cache, D.probe)))
+        print(json.dumps(C.run_checks(a.cache, lambda: probe(a.cache))))
+        return 0
+    if (a.adopt or a.override) and not is_card_uuid(a.card):
+        ap.error("--adopt and --override need --card UUID (a whole uuid: emfdtd --list-devices)")
+    if a.adopt or a.override:
+        try:
+            out = (
+                adopt(a.cache, a.card)
+                if a.adopt
+                else {"overrides": set_overrides(a.cache, a.card, a.override)}
+            )
+        except Exception as e:  # noqa: BLE001 (report and fail)
+            _say(f"{'--adopt' if a.adopt else '--override'} failed: {type(e).__name__}: {e}")
+            return 1
+        print(json.dumps(out))
         return 0
     if a.prefetch:
         try:
@@ -103,9 +239,9 @@ def main(argv):
         return 0
     if a.setup:
         try:
-            print(json.dumps(setup(a.cache, a.arch)))
+            print(json.dumps(setup(a.cache, a.arch, a.card, compile_kernels=not a.no_compile)))
         except Exception as e:  # noqa: BLE001 (report and fail)
-            print(f"setup failed: {type(e).__name__}: {e}", file=sys.stderr)
+            print(f"setup failed: {describe_error(e)}", file=sys.stderr)
             return 1
         return 0
     if a.fd_in is None or a.fd_out is None:
@@ -117,11 +253,11 @@ def main(argv):
         hook = W.TestHook.from_environment(P.NAMES)
         W.arm(a.start_deadline)  # opening boots the card's GSP: a dead card or a stalled server hangs here
         try:
-            device = D.open_device(a.backend, a.cache)
+            device = D.open_device(a.backend, a.cache, a.card, say=_say)
         finally:
             W.disarm()
     except Exception as e:  # noqa: BLE001 (no setup, no card, a card that will not boot: say why, then stop)
-        refuse_first_request(a.fd_in, a.fd_out, f"{type(e).__name__}: {e}")
+        refuse_first_request(a.fd_in, a.fd_out, describe_error(e))
         return 1
     EngineServer(device, hook).serve(a.fd_in, a.fd_out)
     # Serving is over and the interpreter's exit (tinygrad giving the card back) follows: a SIGTERM now would

@@ -2,7 +2,8 @@
 launches. Everything about the layout (sizes, the palette, the tables, the port table, the waveform, the log,
 the checkpoint format) is decided in C++ by fdtd_gpu (src/fdtd/device_model.hpp); this side only stores bytes
 and runs the step in the order the Vulkan back end does (GpuSolver::step): any queued phasor samples first,
-then per step H, E and, with ports, PORTS and COUNTER.
+then per step H, E (E_DISP, with the pole terms, for a wideband dielectric run) and, with ports, PORTS and
+COUNTER.
 """
 
 import contextlib
@@ -39,21 +40,40 @@ class EngineServer:
         return [json.dumps(dict(self.dev.info(), watcher=W.watcher_pid())).encode()]
 
     def init(self, payload):
-        """INIT: the layout, the step parameters and every buffer's initial content (fields default to 0)."""
+        """INIT: the layout, the step parameters and every buffer's initial content (fields default to 0). A
+        wideband dielectric run (dispCoefFloats > 0) also sends its dispersion table, and gets a pole state of
+        dispStateFloats zeros, as psi starts (src/fdtd/device_model.hpp, kDispHeader)."""
         (jlen,) = struct.unpack_from("<I", payload, 0)
         lay = json.loads(payload[4 : 4 + jlen].decode())
-        need = ("nodes", "pml", "portCount", "portWords", "tableFloats", "psiFloats", "hasFields")
+        need = (
+            "nodes",
+            "pml",
+            "portCount",
+            "portWords",
+            "tableFloats",
+            "psiFloats",
+            "dispCoefFloats",
+            "dispStateFloats",
+            "hasFields",
+        )
         missing = [k for k in need if k not in lay]
         if missing:
             raise RunError("INIT: the layout lacks {}".format(", ".join(missing)))
         nodes = int(lay["nodes"])
-        sizes = [
-            STEP_PARAMS_BYTES,
-            4 * nodes,
-            4 * int(lay["tableFloats"]),
-            4 * PALETTE_FLOATS,
-            4 * int(lay["portWords"]),
-        ] + ([4 * nodes] * 6 if lay["hasFields"] else [])
+        disp_coef, disp_state = int(lay["dispCoefFloats"]), int(lay["dispStateFloats"])
+        if (disp_coef > 0) != (disp_state > 0):
+            raise RunError("INIT: a dispersion table without a pole state, or the other way round")
+        sizes = (
+            [
+                STEP_PARAMS_BYTES,
+                4 * nodes,
+                4 * int(lay["tableFloats"]),
+                4 * PALETTE_FLOATS,
+                4 * int(lay["portWords"]),
+            ]
+            + ([4 * disp_coef] if disp_coef else [])
+            + ([4 * nodes] * 6 if lay["hasFields"] else [])
+        )
         body = memoryview(payload)[4 + jlen :]
         if len(body) != sum(sizes):
             raise RunError(f"INIT: {len(body)} bytes of buffers, expected {sum(sizes)}")
@@ -74,11 +94,18 @@ class EngineServer:
         self.words = d.alloc(4 * int(lay["portWords"]), host=True)
         d.write(self.words, parts[4])
         self.psi = d.alloc(4 * int(lay["psiFloats"]))
+        first_field = 5
+        self.dc = self.ds = None
+        if disp_coef:
+            self.dc = d.alloc(4 * disp_coef)
+            d.write(self.dc, parts[5])
+            self.ds = d.alloc(4 * disp_state)  # zeroed, as psi
+            first_field = 6
         self.fields = []
         for c in range(6):
             b = d.alloc(4 * nodes)
             if lay["hasFields"]:
-                d.write(b, parts[5 + c])
+                d.write(b, parts[first_field + c])
             self.fields.append(b)
         self.lists, self.queued = [], []
         return []
@@ -98,9 +125,13 @@ class EngineServer:
         nodes, ports = int(lay["nodes"]), int(lay["portCount"])
         f = self.fields
         common = f + [self.mat, self.tab, self.pal, self.psi, self.params]
+        if self.ds is None:
+            e_kernel, e_args = "fdtd_e", common
+        else:
+            e_kernel, e_args = "fdtd_e_disp", common[:-1] + [self.dc, self.ds, self.params]
         for _ in range(steps):
             launches.append(("fdtd_h", common, nodes))
-            launches.append(("fdtd_e", common, nodes))
+            launches.append((e_kernel, e_args, nodes))
             if ports:
                 launches.append(("fdtd_ports", f[:3] + [self.mat, self.pal, self.words, self.params], ports))
                 launches.append(("fdtd_counter", [self.words], 1))
@@ -168,16 +199,20 @@ class EngineServer:
         return [acc[:n], acc[n : 2 * n]]
 
     def save(self, payload):
-        """SAVE: the six fields, psi and the port words (checkpoints are refused while phasor lists exist, as
-        in the Vulkan back end; the C++ side checks first)."""
+        """SAVE: the six fields, psi, a wideband run's pole state and the port words, in the order of the
+        "GPUS" checkpoint (checkpoints are refused while phasor lists exist, as in the Vulkan back end; the
+        C++ side checks first)."""
         lay = self._need_run()
         if self.lists:
             raise RunError("checkpoints do not cover phasor lists (animation views)")
         n = 4 * int(lay["nodes"])
-        return [self.dev.read(b, n) for b in self.fields] + [
-            self.dev.read(self.psi, 4 * int(lay["psiFloats"])),
-            self.dev.read(self.words, 4 * int(lay["portWords"])),
-        ]
+        state = [self.dev.read(self.ds, 4 * int(lay["dispStateFloats"]))] if self.ds is not None else []
+        return (
+            [self.dev.read(b, n) for b in self.fields]
+            + [self.dev.read(self.psi, 4 * int(lay["psiFloats"]))]
+            + state
+            + [self.dev.read(self.words, 4 * int(lay["portWords"]))]
+        )
 
     def restore(self, payload):
         """RESTORE: what SAVE returned, back into the buffers."""
@@ -186,13 +221,16 @@ class EngineServer:
             raise RunError("checkpoints do not cover phasor lists (animation views)")
         n = 4 * int(lay["nodes"])
         psi, words = 4 * int(lay["psiFloats"]), 4 * int(lay["portWords"])
-        if len(payload) != 6 * n + psi + words:
-            raise RunError(f"RESTORE: {len(payload)} bytes, expected {6 * n + psi + words}")
+        state = 4 * int(lay["dispStateFloats"]) if self.ds is not None else 0
+        if len(payload) != 6 * n + psi + state + words:
+            raise RunError(f"RESTORE: {len(payload)} bytes, expected {6 * n + psi + state + words}")
         mv = memoryview(payload)
         for c, b in enumerate(self.fields):
             self.dev.write(b, mv[c * n : (c + 1) * n])
         self.dev.write(self.psi, mv[6 * n : 6 * n + psi])
-        self.dev.write(self.words, mv[6 * n + psi :])
+        if state:
+            self.dev.write(self.ds, mv[6 * n + psi : 6 * n + psi + state])
+        self.dev.write(self.words, mv[6 * n + psi + state :])
         return []
 
     # ---- plumbing --------------------------------------------------------------------------------

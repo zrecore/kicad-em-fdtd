@@ -14,16 +14,16 @@ import struct
 
 # Opcodes. Payloads (request -> reply):
 HELLO = 1  # () -> JSON {backend, name, arch, vram_bytes, tinygrad, watcher (its pid, or null)}
-INIT = (
-    2  # u32 json_len, JSON layout, StepParams (104 bytes), mat, tables, palette, port words[, 6 fields] -> ()
-)
+# INIT: u32 json_len, JSON layout, StepParams (104 bytes), mat, tables, palette, port words[, dispersion table
+# (a wideband dielectric run: layout dispCoefFloats > 0)][, 6 fields] -> ()
+INIT = 2
 STEP = 3  # u32 steps, port words (header, table, waveform) -> port words after the steps (state and log)
 FIELD = 4  # u32 index (0..5 = ex ey ez hx hy hz) -> nodes floats
 ADD_LIST = 5  # u32 channels, u32 freqs, channels x (u32 field id, u32 node) -> u32 list id
 ACCUM = 6  # u32 list, trig floats (2 kinds x freqs x (cos, sin) * weight) -> () (queued for the next run)
 PHASORS = 7  # u32 list -> re floats (freqs x channels), im floats (freqs x channels)
-SAVE = 8  # () -> 6 fields, psi, port words
-RESTORE = 9  # 6 fields, psi, port words -> ()
+SAVE = 8  # () -> 6 fields, psi[, pole state (a wideband run)], port words
+RESTORE = 9  # 6 fields, psi[, pole state], port words -> ()
 QUIT = 10  # () -> () and the helper exits
 
 OK = 0

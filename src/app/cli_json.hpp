@@ -31,6 +31,9 @@ struct DeviceRow {
   unsigned vulkanMajor = 0, vulkanMinor = 0;
   bool discrete = false, usable = false;
   std::string backend = "vulkan"; // "vulkan", or "tinygpu" for an eGPU through TinyGPU (docs/tinygpu.md)
+  // A TinyGPU row only (added 2026-12-26, written only when backend is "tinygpu"): the arch setup recorded
+  // for this card (empty: it needs setup), its PCIe root and enclosure, and the helper's note about it.
+  std::string arch, root, enclosure, note;
 };
 std::string devicesList(const std::string& version, const std::vector<DeviceRow>& devices);
 

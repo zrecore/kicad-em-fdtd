@@ -105,7 +105,8 @@ bool parseQueue(const std::string& json, Snapshot& out, std::string& error) {
     std::vector<Device> devices;
     for (const auto& d : j.at("devices"))
       devices.push_back({str(d, "worker"), str(d, "name"), str(d, "state"), num(d, "mcells_per_s"),
-                         str(d, "kind") == "cpu" ? "cpu" : "gpu", str(d, "uuid"), str(d, "backend")});
+                         str(d, "kind") == "cpu" ? "cpu" : "gpu", str(d, "uuid"), str(d, "backend"),
+                         str(d, "stood_down")});
     std::vector<Job> jobs;
     for (const auto& r : j.at("jobs")) {
       Job job;

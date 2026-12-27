@@ -103,6 +103,48 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     Then within 5 seconds the coordinator shows the eGPU of "mac" not ok and the job queued again
     And the newest job finishes within 20 seconds on the eGPU
 
+  Scenario: An eGPU that fails to open twice in a row is stood down until a person re-enables it
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose eGPU is offered again 1 second after a failed open
+    When "alice" submits a job pinned to the eGPU whose card will not open until it is power-cycled
+    Then within 15 seconds the coordinator shows the eGPU of "mac" stood down, saying how to re-enable it
+    And the queue text says "STOOD DOWN" and "--enable-device" for the eGPU
+    And no third open of the card is tried within 4 seconds, though another job waits for it
+    And a worker started again on the same folder keeps the eGPU stood down
+    When the card is power-cycled and the eGPU is re-enabled as "agent configure --enable-device" does
+    And "alice" submits a job pinned to the eGPU
+    Then the newest job finishes within 20 seconds on the eGPU
+
+  Scenario: Re-enabling a stood-down eGPU is "agent configure --enable-device", which refuses a device that is not stood down
+    Given a clean farm home
+    And an agent configured for the stub GPU A and the eGPU
+    And the agent's worker has stood the eGPU down
+    When the user runs "agent configure --enable-device 746710de28030000 --json"
+    Then the eGPU is no longer stood down and the saved configuration is unchanged
+    When the user runs "agent configure --enable-device 746710de28030000"
+    Then the command fails saying "not stood down" with the configuration kept
+
+  Scenario: The doctor says an eGPU is stood down and how to re-enable it
+    Given a clean farm home
+    And an agent configured for the stub GPU A and the eGPU
+    And the agent's worker has stood the eGPU down
+    When the user runs "agent doctor --json"
+    Then the check "tinygpu" fails saying "stood down"
+    And the check "tinygpu" has a fix saying "agent configure --enable-device 746710de28030000"
+
+  Scenario Outline: A TinyGPU card's speed moves once to its new uuid
+    Given a worker's speed history with <old> at 3044 Mcells/s
+    When the recorded devices are <recorded>
+    Then the speed history holds <after>
+
+    Examples:
+      | old              | recorded                            | after                                  |
+      | 746710de28030000 | 746710de28037a3f                    | 746710de28037a3f at 3044               |
+      | 746710de28030000 | 746710de28037a3f, 746710de2803aaaa  | 746710de28030000 at 3044               |
+      | 746710de28030000 | 746710de28030000                    | 746710de28030000 at 3044               |
+      | 746710de28030000 | 746710de2c057a3f                    | 746710de28030000 at 3044               |
+
   Scenario: An eGPU job is stopped with SIGTERM first and killed only after a grace period
     Then a solver child marked for an eGPU gets SIGTERM, and SIGKILL only once the grace period has passed
 

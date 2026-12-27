@@ -111,6 +111,16 @@ SCENARIO("The window reads the farm tool's JSON", "[farm]") {
       REQUIRE(farm::backendWords(s.devices[2].backend).empty());
       REQUIRE(farm::backendWords("cpu").empty()); // the CPU slot's row already says "CPU slot"
     }
+    THEN("a device its worker stood down carries why and how to re-enable it; the others carry nothing") {
+      REQUIRE(farm::parseQueue(
+          R"j({"devices":[{"worker":"mac","name":"NVIDIA GB203 (TinyGPU)","state":"idle","mcells_per_s":0,"kind":"gpu","backend":"tinygpu",
+                           "stood_down":"failed to open twice in a row; re-enable: agent configure --enable-device 746710de2c05aaaa"},
+                         {"worker":"mac","name":"Apple M1 Pro","state":"idle","mcells_per_s":2242,"kind":"gpu","backend":"vulkan"}],
+              "jobs":[]})j",
+          s, error));
+      REQUIRE_THAT(s.devices[0].stoodDown, ContainsSubstring("--enable-device 746710de2c05aaaa"));
+      REQUIRE(s.devices[1].stoodDown.empty());
+    }
     THEN("members list what each may do") {
       REQUIRE(farm::parseMembers(
           R"({"members":[{"key":"client:a","fingerprint":"ff","may":["submit","cancel"],"revoked":true}]})",

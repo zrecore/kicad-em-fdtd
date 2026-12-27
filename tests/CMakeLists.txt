@@ -3,7 +3,7 @@ FetchContent_Declare(Catch2 GIT_REPOSITORY https://github.com/catchorg/Catch2.gi
 FetchContent_MakeAvailable(Catch2)
 
 # Labels: `ctest -L cpu` runs anywhere; `ctest -L gpu` needs a GPU and runs under the GPU lock.
-add_executable(tests_cpu cpu/units_test.cpp cpu/solver_test.cpp cpu/boundary_test.cpp cpu/board_test.cpp cpu/sim_test.cpp cpu/mesh_test.cpp cpu/viz_test.cpp cpu/settings_test.cpp cpu/volume_test.cpp cpu/phasor_test.cpp cpu/view_axes_test.cpp cpu/surface_current_test.cpp cpu/parts_test.cpp cpu/netwalk_test.cpp cpu/ntff_test.cpp cpu/sweep_test.cpp cpu/geometry_override_test.cpp cpu/vtk_test.cpp cpu/isosurface_test.cpp cpu/probes_test.cpp cpu/dft_known_test.cpp cpu/volume_renderer_test.cpp cpu/run_archive_test.cpp cpu/antenna_test.cpp cpu/line_impedance_test.cpp cpu/refine_test.cpp cpu/build_info_test.cpp cpu/line2d_test.cpp cpu/feed_solve_test.cpp cpu/device_select_test.cpp cpu/farm_client_test.cpp cpu/cli_json_test.cpp cpu/checkpoint_test.cpp cpu/checkpoint_file_test.cpp cpu/field_recorder_test.cpp cpu/far_field_test.cpp cpu/voxelize_bounds_test.cpp cpu/fixed_lines_test.cpp cpu/continuity_test.cpp cpu/drc_gate_test.cpp cpu/ring_down_test.cpp cpu/run_end_test.cpp cpu/tolerance_test.cpp cpu/part_sensitivity_test.cpp cpu/part_strips_test.cpp cpu/dielectric_loss_note_test.cpp cpu/host_memory_test.cpp cpu/solver_memory_test.cpp cpu/dispatch_test.cpp cpu/ui_fonts_test.cpp cpu/kicad_text_test.cpp cpu/parallel_test.cpp cpu/device_model_test.cpp cpu/port_record_test.cpp cpu/field_plan_test.cpp cpu/open_url_test.cpp)
+add_executable(tests_cpu cpu/units_test.cpp cpu/solver_test.cpp cpu/boundary_test.cpp cpu/board_test.cpp cpu/sim_test.cpp cpu/mesh_test.cpp cpu/viz_test.cpp cpu/settings_test.cpp cpu/volume_test.cpp cpu/phasor_test.cpp cpu/view_axes_test.cpp cpu/surface_current_test.cpp cpu/parts_test.cpp cpu/netwalk_test.cpp cpu/ntff_test.cpp cpu/sweep_test.cpp cpu/geometry_override_test.cpp cpu/vtk_test.cpp cpu/isosurface_test.cpp cpu/probes_test.cpp cpu/dft_known_test.cpp cpu/volume_renderer_test.cpp cpu/run_archive_test.cpp cpu/antenna_test.cpp cpu/line_impedance_test.cpp cpu/refine_test.cpp cpu/build_info_test.cpp cpu/line2d_test.cpp cpu/feed_solve_test.cpp cpu/device_select_test.cpp cpu/farm_client_test.cpp cpu/cli_json_test.cpp cpu/checkpoint_test.cpp cpu/checkpoint_file_test.cpp cpu/field_recorder_test.cpp cpu/far_field_test.cpp cpu/voxelize_bounds_test.cpp cpu/fixed_lines_test.cpp cpu/continuity_test.cpp cpu/drc_gate_test.cpp cpu/ring_down_test.cpp cpu/run_end_test.cpp cpu/tolerance_test.cpp cpu/part_sensitivity_test.cpp cpu/part_strips_test.cpp cpu/dielectric_loss_note_test.cpp cpu/host_memory_test.cpp cpu/solver_memory_test.cpp cpu/dispatch_test.cpp cpu/ui_fonts_test.cpp cpu/kicad_text_test.cpp cpu/parallel_test.cpp cpu/device_model_test.cpp cpu/port_record_test.cpp cpu/field_plan_test.cpp cpu/open_url_test.cpp cpu/vk_check_test.cpp)
 # the wideband dielectric model: the fit (core) and the solver, voxelizer and app parts
 target_sources(tests_cpu PRIVATE cpu/dispersion_test.cpp cpu/dispersion_solver_test.cpp)
 # Test scratch files live in the build tree, not in the system temp folder (which is ephemeral).
@@ -57,7 +57,7 @@ fdtd_sh_test(port_record_cli cpu_slow ${CMAKE_SOURCE_DIR}/scripts/port_record_ch
 add_test(NAME cpu_slow COMMAND tests_cpu "[slow]")
 set_tests_properties(cpu_slow PROPERTIES LABELS cpu_slow)
 
-add_executable(tests_gpu gpu/vkcore_test.cpp gpu/gpu_solver_test.cpp gpu/sweep_gpu_test.cpp gpu/volume_gpu_test.cpp gpu/slice_gpu_test.cpp gpu/line2d_gpu_test.cpp gpu/checkpoint_gpu_test.cpp)
+add_executable(tests_gpu gpu/vkcore_test.cpp gpu/gpu_solver_test.cpp gpu/sweep_gpu_test.cpp gpu/volume_gpu_test.cpp gpu/slice_gpu_test.cpp gpu/line2d_gpu_test.cpp gpu/checkpoint_gpu_test.cpp gpu/dispersion_gpu_test.cpp)
 target_link_libraries(tests_gpu PRIVATE fdtd_vk viz_vk vkcore appcore fdtd_options fdtd_shaders Catch2::Catch2WithMain)
 add_test(NAME gpu COMMAND tests_gpu)
 set_tests_properties(gpu PROPERTIES LABELS gpu)
@@ -82,7 +82,7 @@ if(APPLE)
   target_link_libraries(tinygpu_watchdog_driver PRIVATE fdtd_tg fdtd_options)
   target_include_directories(tinygpu_watchdog_driver PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests)
   add_executable(tests_tinygpu tinygpu/tinygpu_engine_test.cpp tinygpu/tinygpu_cross_test.cpp
-                               tinygpu/tinygpu_watchdog_test.cpp)
+                               tinygpu/tinygpu_watchdog_test.cpp tinygpu/tinygpu_card_test.cpp)
   add_dependencies(tests_tinygpu tinygpu_watchdog_driver)
   target_link_libraries(tests_tinygpu PRIVATE fdtd_tg fdtd_vk vkcore fdtd_shaders sim appcore fdtd_options
                                               Catch2::Catch2WithMain)
@@ -90,13 +90,16 @@ if(APPLE)
                              FDTD_TINYGPU_TEST_PYTHON="${FDTD_TINYGPU_TEST_PYTHON}"
                              FDTD_TINYGPU_PACKAGE="${CMAKE_SOURCE_DIR}/src/fdtd_tg/py"
                              FDTD_TG_WATCHDOG_DRIVER="$<TARGET_FILE:tinygpu_watchdog_driver>")
-  # Timeouts about 7 times the measured runs (tg_ref: 11 s release, 83 s under the ci sanitizers; tg_card: about
-  # 90 s, mostly the card's GSP boot per engine), so a hung helper fails the test instead of holding the queue.
+  # Timeouts about 7 times the measured runs, so a hung helper fails the test instead of holding the queue. With
+  # the wideband scenarios (2026-12-26): tg_ref 32 s release, 166 s under the ci sanitizers; tg_card 327 s on the
+  # RTX 4060 Ti, mostly the card's GSP boot (about 6 s per engine); tg_cross 13 s on the reference device, 53 s
+  # on the card. A ctest timeout also counts the wait for emfdtd's TinyGPU lock, and killing a card test
+  # mid-kernel is what leaves the card unopenable (docs/tinygpu.md), so the card's margin is the wider one.
   add_test(NAME tg_ref COMMAND tests_tinygpu "~[cross]~[watchdog]")
-  set_tests_properties(tg_ref PROPERTIES LABELS tg_ref TIMEOUT 600 ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=reference")
+  set_tests_properties(tg_ref PROPERTIES LABELS tg_ref TIMEOUT 1200 ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=reference")
   add_test(NAME tg_card COMMAND tests_tinygpu "~[cross]~[watchdog]")
   # Catch2 exits with 4 when every test case was skipped (no eGPU configured): ctest shows that as skipped
-  set_tests_properties(tg_card PROPERTIES LABELS tg_card TIMEOUT 900 SKIP_RETURN_CODE 4
+  set_tests_properties(tg_card PROPERTIES LABELS tg_card TIMEOUT 2400 SKIP_RETURN_CODE 4
                        ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=tinygpu")
   # The helper watchdog's scenarios (tag watchdog: they kill and hang helpers) in entries of their own under the
   # same labels, so a killed helper never runs between the bit-identical scenarios above. Each scenario waits
@@ -111,6 +114,11 @@ if(APPLE)
   # the GPU lock; the TinyGPU side runs on EMFDTD_TINYGPU_BACKEND's device (reference by default, tinygpu = card).
   add_test(NAME tg_cross COMMAND tests_tinygpu "[cross]")
   set_tests_properties(tg_cross PROPERTIES LABELS tg_cross TIMEOUT 900)
+  # How emfdtd chooses a TinyGPU card (docs/tinygpu.md, "Which card is which"), against a stand-in for the helper
+  # that lists two identical cards: no card, no GPU (label tg_ref, so check.sh runs it)
+  fdtd_sh_test(tg_cli_card tg_ref ${CMAKE_SOURCE_DIR}/scripts/tinygpu/cli_card_check.sh $<TARGET_FILE:emfdtd>
+               ${CMAKE_BINARY_DIR}/test-tmp/tg_cli_card)
+  set_tests_properties(tg_cli_card PROPERTIES TIMEOUT 300)
 endif()
 
 # ThreadSanitizer's canary: a deliberate race the sanitizer must report (tests/tsan_canary.cpp). Built in every

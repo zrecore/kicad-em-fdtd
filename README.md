@@ -27,6 +27,7 @@ Status: working prototype on macOS (Apple silicon, KiCAD 10). A board snapshot g
 ```
 scripts/check.sh                 # build, CPU tests, clang-format, ruff, pytest
 scripts/check.sh --fast          # the same without the slow solver suite (for UI, farm and plugin changes)
+                                 # check.sh compiles through ccache when it is installed; EMFDTD_NO_CCACHE=1 turns it off
 cmake --preset release && cmake --build --preset release
 build/release/apps/emfdtd/emfdtd SNAPSHOT.json --ui     # the window: setup, settings, run, results
 build/release/apps/emfdtd/emfdtd --list-settings        # every setting, with help
@@ -34,7 +35,7 @@ build/release/apps/emfdtd/emfdtd --list-settings --json  # the same as JSON (als
 build/release/apps/emfdtd/emfdtd BOARD.json --checkpoint-dir DIR [--resume]   # checkpoint and resume a headless run (docs/checkpoint.md)
 ```
 
-PCB properties are editable in Settings, PCB: use the board's own stackup or start from a fab profile (OSH Park 2, 4, 6 layers; PCBWay 2, 4 layers) and change any layer's thickness, permittivity or loss tangent. Values a fab does not publish are marked as assumed. A layer's loss is exact at the band center by default; the setting `dielectric_model = wideband` (CPU only for now) makes it a causal Djordjevic-Sarkar permittivity across the whole sweep.
+PCB properties are editable in Settings, PCB: use the board's own stackup or start from a fab profile (OSH Park 2, 4, 6 layers; PCBWay 2, 4 layers) and change any layer's thickness, permittivity or loss tangent. Values a fab does not publish are marked as assumed. A layer's loss is exact at the band center by default; the setting `dielectric_model = wideband` (on the CPU, a Vulkan GPU and a TinyGPU card) makes it a causal Djordjevic-Sarkar permittivity across the whole sweep.
 
 Results go to `<KiCAD project>/em-fdtd/results/`, with the field data, so a past run can be reopened without solving ("Open run..." in the window, or `--open-run DIR`; `--prune-runs N` frees disk space). The window's Antenna tab checks a chip antenna's keepout, ground and stackup against rules in `data/antenna_rules.json` (how to configure it: `docs/ux.md`, "Antenna tab"). The plugin only reads the board. A board drawn inside a panel is modeled without its frame unless the setting "Board outline" is set to whole.
 

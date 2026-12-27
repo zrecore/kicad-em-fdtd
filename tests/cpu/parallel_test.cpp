@@ -553,6 +553,39 @@ SCENARIO("The CPU solver gives the same fields, port voltage and S11 at any thre
   }
 }
 
+SCENARIO("The update coefficients are the same bytes at any thread count", "[threads]") {
+  GIVEN("the checkpoint scenarios' board (dielectric, PEC edges, a port, a lumped load, CPML)") {
+    // The coefficient pass runs over z planes in parallel (the efficiency audit's finding 6); every plane
+    // writes only its own edges, so the arrays may not depend on the thread count.
+    const auto model = checkpoint_test::loadModel();
+    KeepChoice keep;
+    // ca and cb of the three components, built at `threads` (the build is lazy: the first ca() runs it).
+    auto coefficientsAt = [&](int threads) {
+      core::setThreadChoice({threads, "flag", false});
+      fdtd::Solver<float> s = sim::buildSolver(model, checkpoint_test::options(), [](double) { return 0.0; });
+      std::vector<std::vector<float>> out;
+      for (const fdtd::Axis a : {fdtd::X, fdtd::Y, fdtd::Z}) {
+        out.emplace_back(s.ca(a).begin(), s.ca(a).end());
+        out.emplace_back(s.cb(a).begin(), s.cb(a).end());
+      }
+      return out;
+    };
+    const auto serial = coefficientsAt(1);
+    THEN("at 2, 3, 9 threads and the process budget ca and cb equal the serial build's byte for byte") {
+      REQUIRE(serial[0].size() == model.grid.nodeCount());
+      for (const int threads : {2, 3, 9, keep.saved.threads}) { // the budget from before this scenario set 1
+        INFO("threads " << threads);
+        const auto c = coefficientsAt(threads);
+        REQUIRE(c.size() == serial.size());
+        for (std::size_t n = 0; n < c.size(); ++n) {
+          REQUIRE(c[n].size() == serial[n].size());
+          REQUIRE(std::memcmp(c[n].data(), serial[n].data(), c[n].size() * sizeof(float)) == 0);
+        }
+      }
+    }
+  }
+}
+
 SCENARIO("A run checkpointed at one thread count and resumed at another equals the run left alone",
          "[threads][checkpoint]") {
   GIVEN("the checkpoint scenarios' board, checkpointed at step 320 while running on 1 thread") {

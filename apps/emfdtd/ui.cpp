@@ -896,12 +896,9 @@ std::string Ui::blockedReason() const {
     return "A sweep is running: wait for it to end.";
   if (estimate_.exceedsMemory)
     return "The model would not fit in memory: choose a coarser mesh quality or reduce the free space.";
-  // a wideband dielectric model on a GPU: the same text the command line refuses with. Judged by where the
-  // run goes, not by this machine's back end: a farm CPU slot runs it, the farm's GPUs do not (2026-12-26).
-  const bool toFarm = clientOn_ && (runOn_ == "farm" || runOn_ == "farm-cpu");
-  const bool cpuEngine = toFarm ? runOn_ == "farm-cpu" : !backend_.gpu;
-  if (std::string why(sim::engineRefusal(prepared_->model, cpuEngine)); !why.empty())
-    return toFarm ? why + " On the farm: choose Run on: the farm, on a CPU." : why;
+  // A wideband dielectric model runs everywhere since 2026-12-26 (the CPU, Vulkan, TinyGPU), so the farm's
+  // GPUs no longer block it: a worker whose pinned solver predates the GPU path fails the job with its own
+  // refusal (exit 2, not retried; docs/ux.md).
   return "";
 }
 
@@ -2513,8 +2510,10 @@ void Ui::drawPreviewTab(float w, float h) {
                  "component body in the model (blue: dielectric, grey: metal)"}},
                "legendPreview", legendOpen_[0]);
   } else {
-    dl->AddText({origin.x + 14, origin.y + 14}, pal.bad,
-                prepareError_.empty() ? "Preparing the model..." : prepareError_.c_str());
+    // wrapped at the pane's width: a refusal is a long sentence and must not run off the pane (720 px window)
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {origin.x + px(14), origin.y + px(14)}, pal.bad,
+                prepareError_.empty() ? "Preparing the model..." : prepareError_.c_str(), nullptr,
+                std::max(w - px(28), px(100)));
   }
   ImGui::Dummy({w, drawH});
 
@@ -4219,6 +4218,9 @@ void Ui::drawFarmTab(float, float) {
         wrapped(d.worker + ": " + (d.kind == "cpu" ? "CPU slot (" + d.name + ")" : d.name) +
                 (how.empty() ? "" : ", " + how) + ", " + d.state +
                 (d.mcellsPerS > 0 ? strf(", %.0f Mcells/s", d.mcellsPerS) : std::string()));
+        // a device its worker stood down stays out of the farm until a person re-enables it: say so and how
+        if (!d.stoodDown.empty())
+          coloured(ImVec4(ImColor(pal.warn)), "  Stood down: " + d.stoodDown);
       }
       ImGui::SeparatorText("My jobs");
       noteText("My jobs", viz::access::Role::Group);

@@ -275,6 +275,9 @@ class Scheduler:
             known = w["devices"].get(d.get("uuid"))
             if known is not None:
                 known["ok"] = bool(d.get("ok", True))
+                # why its worker stood it down until a person re-enables it (an eGPU that failed to open twice
+                # in a row: docs/farm.md); absent from every other heartbeat
+                known["stood_down"] = str(d["stood_down"]) if d.get("stood_down") else None
                 speed = d.get("mcells_per_s")
                 if isinstance(speed, (int, float)) and not isinstance(speed, bool) and speed > 0:
                     known["mcells_per_s"] = float(speed)
@@ -1271,6 +1274,8 @@ class Scheduler:
                         "backend": d.get("backend"),
                         "state": "offline" if not w["online"] else "busy" if d.get("busy") else "idle",
                         "ok": d.get("ok", True),
+                        # None, or why its worker stood it down and how to re-enable it (queue, the Farm tab)
+                        "stood_down": d.get("stood_down"),
                     }
                 )
                 if self._is_cpu(d) and "task" in w.get(

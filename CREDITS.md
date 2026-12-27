@@ -35,6 +35,8 @@ GPL-3.0 with the GCC Runtime Library Exception) for the Gerber tools in `scripts
 for the Eagle board converter in `scripts/eagle/`. The NanoVNA V2 reader
 (`scripts/vna/`) uses [pyserial](https://github.com/pyserial/pyserial) (BSD-3-Clause) when it is installed.
 The KiCAD plugin uses [kicad-python](https://gitlab.com/kicad/code/kicad-python) (MIT).
+Local builds use [ccache](https://ccache.dev) (GPL-3.0-or-later) as a compiler cache when it is installed; it only
+runs the compiler and is never linked or shipped.
 
 ## Methods
 

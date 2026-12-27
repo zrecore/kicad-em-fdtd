@@ -5,6 +5,66 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (builds: ccache when installed, Vulkan errors name the file by its base name, 2026-12-26)
+- `scripts/check.sh` compiles through [ccache](https://ccache.dev) when it is installed, one cache shared by every
+  worktree on the machine (CMake option `FDTD_CCACHE`, off by default, so CI and plain `cmake --preset` builds are
+  unchanged); `EMFDTD_NO_CCACHE=1` turns it off. With it on, debug info records its compile folder as `.`
+  (`-fdebug-compilation-dir=.`) so `-g` builds share the cache across worktrees too (measured on ci); lldb finds
+  the sources when started from the build folder, and from anywhere else after
+  `settings set target.source-map ../.. <checkout>`.
+  Measured on this Mac (docs/PLAN.md, "Compiler cache"): a second worktree at the same commit gets 89 % hits
+  (release 63 s against 151 s without ccache, at two compiles at once); the solver binary is byte-identical with and
+  without ccache, the test binaries differ only in the source file names Catch2 records for failure messages
+  (accepted by the user); a cache miss costs about 30 % more than a plain compile.
+- A Vulkan error's text names the source file by its base name and line (`gpu_solver.cpp:412 ...`), not by its full
+  path: an intended change of error text only, so builds with and without ccache (which hands the compiler relative
+  paths) give the same text and the same solver objects.
+
+### Added (the wideband dielectric on the GPUs, phases 3 and 3b, 2026-12-26)
+- `dielectric_model = wideband` runs on a Vulkan GPU and on a TinyGPU card, not only on the CPU. Vulkan: the
+  FoldDispersive step kernel (`shaders/fdtd_step_disp.comp`: the folded step plus the Debye pole terms on the
+  dispersive E edges), picked by itself for a run with poles; bits 24-26 of a node's material word mark its
+  dispersive edges, the dispersion table and the pole state are bindings 11 and 12 (13 storage buffers; a
+  constant run still binds 11). TinyGPU: the helper's `fdtd_e_disp` kernel, the same statements in CUDA
+  (`--fmad=false`), with the table and the pole state as two more buffers. A run prints and summarizes the
+  kernel it took ("GPU step kernel: FoldDispersive" or "fdtd_e_disp").
+- The GPU checkpoint state ("GPUS") is version 4: its header holds the pole state's size and a wideband run's
+  pole state follows the CPML state; a version-3 state is refused with both numbers.
+- `bench --board SNAPSHOT [--set K=V]... [--refine ...] [--steps N] [--repeats R] --out FILE`: one board's warm
+  GPU step time and device memory (the wideband model's cost).
+
+### Changed (the wideband dielectric on the farm, 2026-12-26)
+- The window no longer blocks a wideband run on "Run on: the farm" (nor anywhere else), and `sim::engineRefusal`
+  is gone: every back end runs the pole terms. A worker whose pinned solver predates the GPU path fails such a
+  GPU job cleanly with its own refusal (exit 2, or exit 1 "unknown setting" for a build older than the setting),
+  reported as a failed job and not retried; until the workers are re-pinned, choose "the farm, on a CPU".
+
+### Added (TinyGPU: each card as itself, and the RTX 50 preparations, 2026-12-26)
+- Each TinyGPU card is listed from macOS's own listings (`ioreg`, `system_profiler`; no card opened) with its PCIe
+  root and enclosure, and named `7467` + vendor + device + 4 hex digits of its enclosure's Thunderbolt UID (the port's
+  when no single enclosure is on its bus). A listing that fails fails the probe; two attached cards that would share
+  a uuid cannot be chosen (docs/tinygpu.md, "Which card is which").
+- Per-card setup records in the kernel cache's `devices.json` (schema 2: arch, name, VRAM, GPU UUID, root, enclosure,
+  overrides per uuid), so one cache serves an sm_89 and an sm_120 card; `--list-devices` shows each card's own arch or
+  "needs setup" (and, in `--json`, `arch`, `needs_setup`, `root`, `enclosure`, `note`); `scripts/tinygpu/setup.sh`
+  takes `--card UUID`, `--adopt` and `--override NAME=on|off`.
+- A run tells the helper its card: it refuses before opening when that card is not the one attached alone, and after
+  opening when the card's PCI or subsystem ids, arch or GPU UUID are another card's. `--tinygpu-check` lists each card,
+  fails while more than one is attached with the single-device TinyGPU.app, and names each card's overrides.
+- Two opt-in Blackwell overrides, off by default, per card, GB20x only, refused unless tinygrad's files are 0.14.0's:
+  `gsp_fw_570_190` (GSP firmware 570.190 and Blackwell `nonWprHeapSize` 0x230000, upstream's values) and
+  `gsp_resident_at_exit` (a GB20x card keeps its GSP running at exit; Ada always unloads). Not yet run on a Blackwell
+  card (docs/tinygpu.md, "Blackwell overrides").
+- Farm: an eGPU that fails to open twice in a row is stood down until a person re-enables it (`agent configure
+  --enable-device UUID`); `queue`, the Farm tab and `agent doctor` say so and how. The worker moves a card's speed
+  history to its new uuid once.
+
+### Changed (TinyGPU, 2026-12-26)
+- The TinyGPU uuid scheme (the RTX 4060 Ti's uuid changes once; one-time farm steps in docs/farm.md, "An eGPU on a
+  Mac"). A cache set up before this change lists its card as "needs setup" until `setup.sh --card UUID --adopt`.
+- `--device` refuses a TinyGPU uuid prefix that matches more than one card (exit 2, naming each); it used to take the
+  last match silently.
+
 ### Added (TinyGPU phase 6: the eGPU on the farm, 2026-12-26)
 - A Mac worker offers its NVIDIA eGPU (TinyGPU back end) as a farm device of its own beside its Apple GPU
   (docs/farm.md, "An eGPU on a Mac"). The worker reads `emfdtd --list-devices --json` (stdout alone), so the
@@ -59,6 +119,17 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - A "Support this project (Ko-fi)" link at the end of the Preview tab opens https://ko-fi.com/zrecore in the
   browser (donations help cover equipment, development tools and testing); the usage text (`emfdtd` with no
   arguments) ends with the same address.
+
+### Changed (faster setup: the board's dielectric and the update coefficients, 2026-12-26)
+- The dielectric fill tested every cell column against the board outline and its cutouts once per dielectric z
+  plane; it now tests each column once. An 81 M-cell coupon's dry run takes 1.8 s instead of 3.4 s (peak memory
+  unchanged).
+- The update coefficients, which every CPU and GPU run builds before its first step, are built on all the run's
+  threads instead of one. With both changes, runs capped at 100 steps on 4 threads: a CPU run of a 34 M-cell coupon
+  takes 17.7 s instead of 20.7 s, the TI board at 63 cells per wavelength 7.2 s instead of 7.7 s, and a GPU run of
+  the 81 M-cell coupon 10.9 s instead of 16.7 s. Results are identical: S11, mesh.json and every field
+  file byte for byte (`scripts/bit_identical.sh`, CPU and GPU, and a wideband dielectric run), the dry run's JSON,
+  and the coefficients themselves at 1, 2, 3 and 9 threads.
 
 ### Fixed (farm: waiting for a job, a failed job's reason, 2026-12-26)
 - `scripts/farm_wait.py` first reads what the audit log already says: a job that ended between `submit` and the
