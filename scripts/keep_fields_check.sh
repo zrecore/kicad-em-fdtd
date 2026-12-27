@@ -47,6 +47,15 @@ grep -q "^fields: kept" "$T/kept.out" || fail "the log does not say the fields w
 "$BIN" "$T/kept/snap.json" --cpu --open-run "$KEPT" --ui-screenshot "$T/open.png" --ui-a11y-dump "$T/open.txt" \
   > "$T/open.out" 2>&1 || fail "--open-run failed on the kept run: $(tail -3 "$T/open.out")"
 [ -s "$T/open.png" ] || fail "--open-run wrote no screenshot"
+# --ui-phase: a colour-map still at a set phase shows the instantaneous field, so two phases differ (a still
+# without it shows the peak, the same at any phase), and the same phase twice gives the same image (loops)
+for p in 0 45 45b; do
+  "$BIN" "$T/kept/snap.json" --cpu --open-run "$KEPT" --set volume_colour_map=magma --ui-tab "3D volume" \
+    --ui-phase "${p%b}" --ui-screenshot "$T/phase$p.png" > "$T/phase$p.out" 2>&1 ||
+    fail "--ui-phase $p failed: $(tail -3 "$T/phase$p.out")"
+done
+cmp -s "$T/phase0.png" "$T/phase45.png" && fail "a magma still at --ui-phase 0 and 45 is the same image"
+cmp -s "$T/phase45.png" "$T/phase45b.png" || fail "two magma stills at --ui-phase 45 differ"
 
 # 3. The dry run says how big the field data would be, and the run's JSON says what happened.
 "$BIN" "$T/js/snap.json" $FLAGS --dry-run --json > "$T/dry.json" 2> /dev/null || fail "the dry run failed"

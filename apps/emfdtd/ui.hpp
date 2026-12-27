@@ -182,6 +182,14 @@ public:
     for (bool& l : legendOpen_)
       l = open;
   }
+  // A still image at a set phase (--ui-phase): degrees after the field's dominant phase, the phase a still
+  // image shows by default. The animation is paused there, and a colour-map view draws the size of the field
+  // at that instant instead of its peak, so a series of stills makes a pulsing loop (README media; user,
+  // 2026-12-27).
+  void setShotPhase(double deg) {
+    shotPhaseRad_ = deg * 3.14159265358979 / 180;
+    paused_ = true;
+  }
   void setPanels(bool settingsOpen, bool controlsOpen) { // for layout checks
     settingsOpen_ = settingsOpen;
     sliceControlsOpen_ = volControlsOpen_ = controlsOpen;
@@ -509,6 +517,7 @@ private:
   std::size_t freq_ = 0;
   double phase_ = 0, scaleFactor_ = 1, lastFrame_ = 0;
   bool paused_ = false, jumped_ = false;
+  std::optional<double> shotPhaseRad_; // --ui-phase, radians after the dominant phase (setShotPhase)
   std::string pendingTab_;
   // Farm tab (docs/ux.md "Farm screen"): created when the tab is first shown, so a window that never shows it
   // runs nothing.
