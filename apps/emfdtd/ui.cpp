@@ -2511,8 +2511,10 @@ void Ui::drawPreviewTab(float w, float h) {
                  "component body in the model (blue: dielectric, grey: metal)"}},
                "legendPreview", legendOpen_[0]);
   } else {
-    dl->AddText({origin.x + 14, origin.y + 14}, pal.bad,
-                prepareError_.empty() ? "Preparing the model..." : prepareError_.c_str());
+    // wrapped at the pane's width: a refusal is a long sentence and must not run off the pane (720 px window)
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {origin.x + px(14), origin.y + px(14)}, pal.bad,
+                prepareError_.empty() ? "Preparing the model..." : prepareError_.c_str(), nullptr,
+                std::max(w - px(28), px(100)));
   }
   ImGui::Dummy({w, drawH});
 
