@@ -162,7 +162,17 @@ def _watch(life, worker, worker_pid, grace):
 def arm(seconds):
     """Starts the deadline: unless disarm() comes first, after `seconds` the helper prints every thread's
     stack on stderr and exits with status 1 (faulthandler's timer thread; it needs no GIL). 0 or less: no
-    deadline."""
+    deadline.
+
+    This path cannot quiesce the card first (quiesce.py), on purpose: faulthandler calls _exit from its own
+    C thread and runs no Python, and Python code that tried, a timer thread firing just before, would have
+    to run while the main thread is stuck. Stuck holding the GIL, it never could; stuck in an RPC to the
+    TinyGPU server (which releases the GIL), it would send its config and BAR writes on the one socket the
+    stuck call waits on (tinygrad 0.14.0's RemotePCIDevice sends every request on self.sock,
+    system.py:332-412), so the stuck call could take the quiesce's reply and the quiesce the stuck call's: a
+    PCI_COMMAND written back from the wrong value. A deadline exit, like a SIGKILL, is left to the driver
+    extension, which clears Bus Master Enable when the helper's connection ends
+    (out/tinygpu-quiesce-20261227/README.md)."""
     import faulthandler
 
     faulthandler.cancel_dump_traceback_later()

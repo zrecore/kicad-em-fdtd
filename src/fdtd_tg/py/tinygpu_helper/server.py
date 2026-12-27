@@ -311,7 +311,13 @@ class EngineServer:
                 try:
                     status, parts = self.handle(code, payload)
                 except Exception as e:  # noqa: BLE001 (the device failed: say why, then stop)
-                    P.write_frame(fd_out, P.ERROR, (f"device error: {type(e).__name__}: {e}").encode())
+                    message = f"device error: {type(e).__name__}: {e}"
+                    # The card is stopped first (quiesce.py), while the request's deadline still bounds it
+                    # and before emfdtd, told of the error, may end the helper; the reply text stays as it
+                    # was (the farm reads it), the quiesce logs on stderr only.
+                    with contextlib.suppress(Exception):
+                        self.dev.quiesce(message)
+                    P.write_frame(fd_out, P.ERROR, message.encode())
                     return
                 P.write_frame(fd_out, status, *parts)
             finally:

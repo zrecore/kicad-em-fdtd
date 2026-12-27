@@ -35,6 +35,7 @@ from . import devices as D  # noqa: E402
 from . import kernels as K  # noqa: E402
 from . import overrides as O  # noqa: E402
 from . import protocol as P  # noqa: E402
+from . import quiesce as Q  # noqa: E402
 from .server import EngineServer  # noqa: E402
 
 
@@ -87,7 +88,8 @@ def setup(cache, arch, card=None, compile_kernels=True, lister=None):
     them. `card` (a uuid) must then be that card; without `card` and with no card attached, `arch` only
     compiles. Opening applies the card's recorded overrides, as a run would. Returns {"card": uuid or None,
     "record": ...}. Raises RuntimeError (a card that is not attached, or more than one attached),
-    FileNotFoundError, what compiling raises."""
+    FileNotFoundError, what compiling raises; a failure while the card is open quiesces it first
+    (quiesce.py)."""
     if card is not None and not is_card_uuid(card):
         raise ValueError(
             f"{card!r} is not a TinyGPU card uuid (16 hex digits starting 7467: emfdtd --list-devices)"
@@ -112,7 +114,9 @@ def setup(cache, arch, card=None, compile_kernels=True, lister=None):
         record.update(_where(listed))
     if arch is None:  # open the card itself (no cubins are needed for that) to read its architecture
         flags = K.card_record(cache, uuid).get("overrides")
-        with C.card_turn(_say):
+        guard = Q.Guard(say=_say, blackwell=O.is_blackwell_pci(listed["device"]))
+        # a failure once the card is reached quiesces it before it is raised (quiesce.py)
+        with C.card_turn(_say), guard.watch("setup failed while the card was open"):
             O.install(flags, listed["device"], say=_say)
             from tinygrad.device import Device as TgDevice
 
