@@ -301,7 +301,7 @@ std::vector<Card> listCards(const HelperConfig& config) {
 // See the header.
 Card selectCard(const std::vector<Card>& cards, const std::string& selector) {
   auto lower = [](std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return std::tolower(ch); });
+    std::ranges::transform(s, s.begin(), [](unsigned char ch) { return std::tolower(ch); });
     return s;
   };
   const std::string want = lower(selector);
@@ -318,6 +318,7 @@ Card selectCard(const std::vector<Card>& cards, const std::string& selector) {
   };
   if (hits.empty()) {
     std::vector<const Card*> all;
+    all.reserve(cards.size());
     for (const auto& c : cards)
       all.push_back(&c);
     throw CardSelectionError(
@@ -326,8 +327,8 @@ Card selectCard(const std::vector<Card>& cards, const std::string& selector) {
   }
   // Several matches with different uuids: a longer prefix chooses. One uuid on several cards is the duplicate
   // case below, which no prefix can resolve.
-  const bool oneUuid = std::all_of(hits.begin(), hits.end(),
-                                   [&](const Card* c) { return lower(c->uuid) == lower(hits[0]->uuid); });
+  const bool oneUuid =
+      std::ranges::all_of(hits, [&](const Card* c) { return lower(c->uuid) == lower(hits[0]->uuid); });
   if (!oneUuid)
     throw CardSelectionError("--device " + selector + " matches " + std::to_string(hits.size()) +
                              " TinyGPU cards: " + names(hits) + "; give more of the uuid");
