@@ -14,6 +14,8 @@
 
 **Limits today:** a working prototype for macOS on Apple silicon with KiCad 10, installed from source. It has not yet been judged against a bench measurement (the test boards are built, and the session is being redone). The test antenna's simulated resonance carries a mesh uncertainty of about 0.73 %, and board materials such as FR-4 vary more than that from fab to fab.
 
+**Sponsors:** none yet. Organizations can support the project with money, hardware or test equipment. Sponsors are thanked, but never get a say in results, the trust ledger or the tool's defaults: [docs/sponsors.md](docs/sponsors.md).
+
 **Support the plugin's development:** donations on [Ko-fi (ko-fi.com/zrecore)](https://ko-fi.com/zrecore) help cover the cost of equipment (GPUs for the solver, test boards, measurement gear), software development tools, and testing.
 
 Real-time 3D electromagnetic wave simulator for KiCAD boards: an FDTD solver of Maxwell's equations (Vulkan GPU, on macOS through a Vulkan-on-Metal driver: KosmicKrisp, with MoltenVK as the fallback; plus a CPU reference) with an animated field viewer, packaged as a cross-platform (macOS, Windows, Linux) KiCAD IPC plugin.
