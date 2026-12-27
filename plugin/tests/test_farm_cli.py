@@ -1,3 +1,4 @@
+import argparse
 import io
 import json
 
@@ -86,3 +87,32 @@ def _run_raw(ctx, command):
 def _one_line(ctx):
     assert ctx["exit"].startswith("error:") and "no client identity" in ctx["exit"]
     assert "\n" not in ctx["exit"]
+
+
+def _all_parsers(parser, path="emfdtd-farm"):
+    """Every parser under parser with its command path: itself and each subcommand's, recursively."""
+    found = [(path, parser)]
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for name, sub in action.choices.items():
+                found += _all_parsers(sub, path + " " + name)
+    return found
+
+
+@when("the help of every farm command and subcommand is formatted")
+def _format_all_help(ctx):
+    """Formats each parser's help as --help does; records the commands whose help raises (argparse %-formats
+    help text, so a bare % breaks it)."""
+    ctx["help_errors"] = []
+    for path, p in _all_parsers(cli._parser()):
+        try:
+            p.format_help()
+        except (TypeError, ValueError, KeyError) as e:
+            ctx["help_errors"].append(f"{path}: {e}")
+    ctx["help_count"] = len(_all_parsers(cli._parser()))
+
+
+@then("every help text formats")
+def _all_help_ok(ctx):
+    assert ctx["help_count"] > 10, ctx["help_count"]
+    assert not ctx["help_errors"], ctx["help_errors"]
