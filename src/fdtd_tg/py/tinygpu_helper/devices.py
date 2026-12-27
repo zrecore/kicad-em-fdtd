@@ -1,20 +1,43 @@
 """Where the helper's kernels run: one interface, two implementations.
 
 - ReferenceDevice: the kernels' plain-C++ build (kernels.reference_library) on host memory through ctypes. No
-  GPU
-  and no tinygrad: the hardware-free reference the tests and the C++ engine's scenarios use, bit-identical to
-  the
-  GPU because both are built without FMA contraction (docs/PLAN.md, "TinyGPU back end", advisor change 2).
+  GPU and no tinygrad: the hardware-free reference the tests and the C++ engine's scenarios use, bit-identical
+  to the GPU because both are built without FMA contraction (docs/PLAN.md, "TinyGPU back end", advisor change
+  2).
 - TinyGpuDevice: an NVIDIA eGPU through tinygrad 0.14.0 and TinyGPU. A run is one chained compute queue (exec
   after exec, no barrier between: the spike showed it equals per-call launches bit for bit,
   out/tinygpu-spike/RESULT.md); buffers the host reads every run (the ports words) live in host memory.
 """
 
 import ctypes
+import json
+import os
 
+from . import iokit
 from . import kernels as K
+from . import overrides as O
 
 LOCAL = 256  # threads per block, written into the kernels (blockDim reads 0 under tinygrad's NV runtime)
+# A test hook: JSON the reference device reports as its identity ({"gpu_uuid": ...}), so the scenario "a card
+# that answers as the wrong card is refused" runs without a card; accepted only with EMFDTD_TINYGPU_TESTING=1.
+IDENTITY_HOOK = "EMFDTD_TINYGPU_TEST_IDENTITY"
+
+
+def reference_identity(environ=None):
+    """What the reference device says about itself when opened: its arch and, under IDENTITY_HOOK (with
+    EMFDTD_TINYGPU_TESTING=1), the hook's fields. Raises ValueError for a hook set without the testing
+    variable or that is not a JSON object."""
+    env = os.environ if environ is None else environ
+    got = {"arch": "reference"}
+    text = env.get(IDENTITY_HOOK)
+    if text:
+        if env.get("EMFDTD_TINYGPU_TESTING") != "1":
+            raise ValueError(f"{IDENTITY_HOOK} is a test hook: it needs EMFDTD_TINYGPU_TESTING=1")
+        hook = json.loads(text)
+        if not isinstance(hook, dict):
+            raise ValueError(f"{IDENTITY_HOOK} must be a JSON object")
+        got.update({str(k): v for k, v in hook.items()})
+    return got
 
 
 class Device:
@@ -65,12 +88,16 @@ class ReferenceDevice(Device):
     name = "reference (CPU, the TinyGPU kernels' C++ build)"
     arch = "reference"
 
-    def __init__(self, cache):
-        """Builds or loads the reference library from `cache`."""
+    def __init__(self, cache, card=None):
+        """Builds or loads the reference library from `cache`. With `card`, checks it as a card would be
+        checked after opening (check_identity) against what setup recorded for that uuid; the reference device
+        says only its arch ("reference") and, under the test hook IDENTITY_HOOK, a GPU UUID."""
         self.lib = ctypes.CDLL(str(K.reference_library(cache)))
         self.fn = {name: getattr(self.lib, "run_" + name) for name in K.KERNELS}
         for f in self.fn.values():
             f.restype = None
+        if card is not None:
+            check_identity(card, expected_identity(card, K.card_record(cache, card)), reference_identity())
 
     def alloc(self, nbytes, host=False):
         """A zeroed host array standing for a device buffer: 8-byte words, so floats and words are aligned."""
@@ -101,12 +128,21 @@ class TinyGpuDevice(Device):
 
     backend = "tinygpu"
 
-    def __init__(self, cache):
-        """Reads the cubins setup compiled (FileNotFoundError at once, before the card is touched, when there
-        are none: a run never compiles), then opens the card (boots its GSP; one process at a time) and
-        loads them. Raises RuntimeError if the card is not the architecture setup compiled for."""
-        arch = K.recorded_arch(cache)
+    def __init__(self, cache, card=None, say=None, lister=None):
+        """Reads the cubins setup compiled for `card` (a uuid; None: the only card set up), refusing at once,
+        before the card is touched, when there are none (a run never compiles) or when the card is not the one
+        attached alone (preflight; `lister` replaces the IOKit listing). Then applies the card's opt-in
+        overrides (overrides.py), opens the card (boots its GSP; one process at a time), checks that the card
+        that opened is the one asked for (check_identity: CardMismatch) and loads the cubins. Raises
+        RuntimeError if the card is not the architecture setup compiled for."""
+        arch = K.recorded_arch(cache, card)
         libs = K.load_cubins(cache, arch)
+        records = K.read_records(cache)["cards"]
+        listed = preflight(card, (lister or iokit.list_cards)())
+        card = card or listed["uuid"]
+        record = records.get(card) or (next(iter(records.values())) if len(records) == 1 else {})
+        self.card = card
+        self.overrides = O.install(record.get("overrides"), listed["device"], say=say)
         from tinygrad.device import BufferSpec, TinyELF
         from tinygrad.device import Device as TgDevice
         from tinygrad.helpers import Target
@@ -115,10 +151,19 @@ class TinyGpuDevice(Device):
         self.dev = TgDevice["NV"]
         impl = self.dev.iface.dev_impl
         self.arch = self.dev.arch
+        got = dict(read_pci_identity(self.dev), arch=self.arch)
+        if record.get("gpu_uuid"):  # only then is the GSP asked: two cards that differ nowhere else
+            try:
+                got["gpu_uuid"] = read_gpu_uuid(self.dev)
+            except Exception as e:  # noqa: BLE001 (say so; the PCI ids and the one-card preflight still hold)
+                if say:
+                    say(f"could not read the card's GPU UUID ({type(e).__name__}: {e}); PCI ids only")
+        self.gpu_uuid = got.get("gpu_uuid")
         if self.arch != arch:
             raise RuntimeError(
                 f"the card is {self.arch} but setup compiled for {arch}: run the TinyGPU setup again"
             )
+        check_identity(card, expected_identity(card, record, listed), got)
         self.name = "NVIDIA {} (TinyGPU)".format(getattr(impl, "chip_name", "GPU"))
         self.vram_bytes = int(getattr(impl, "vram_size", 0))
         self._renderer_without_compiler()
@@ -144,11 +189,13 @@ class TinyGpuDevice(Device):
             raise RuntimeError("tinygrad chose another renderer for NV (is DEV or an NV_* variable set?)")
 
     def info(self):
-        """HELLO's dict, with tinygrad's version."""
+        """HELLO's dict, with tinygrad's version, the card's uuid and GPU UUID (None when not asked) and the
+        overrides applied."""
         import importlib.metadata
 
         d = super().info()
         d["tinygrad"] = importlib.metadata.version("tinygrad")
+        d.update(card=self.card, gpu_uuid=self.gpu_uuid, overrides=list(self.overrides))
         return d
 
     def alloc(self, nbytes, host=False):
@@ -194,27 +241,105 @@ class TinyGpuDevice(Device):
         q.signal(d.timeline_signal, d.next_timeline()).submit(d)
 
 
-def open_device(backend, cache):
-    """The device for `backend` ("tinygpu" or "reference")."""
+def open_device(backend, cache, card=None, say=None):
+    """The device for `backend` ("tinygpu" or "reference"); `card` is the uuid emfdtd asked for (None: the
+    only card set up), checked after opening (check_identity). `say(text)` reports on stderr."""
     if backend == "reference":
-        return ReferenceDevice(cache)
+        return ReferenceDevice(cache, card)
     if backend == "tinygpu":
-        return TinyGpuDevice(cache)
+        return TinyGpuDevice(cache, card, say=say)
     raise ValueError(f"unknown backend {backend!r} (tinygpu or reference)")
 
 
-# NVIDIA device ids that tinygrad 0.14.0's NV runtime accepts (ops_nv.py:560: GA10x, AD10x, GB20x).
-NV_DEVICES = ((0xFF00, (0x2200, 0x2400, 0x2500, 0x2600, 0x2700, 0x2800, 0x2B00, 0x2C00, 0x2D00, 0x2F00)),)
+# The single-device TinyGPU.app (checks.APP_COMMIT) opens the first `tinygpu` service whatever card was asked
+# for (out/tinygpu-multi-20261226/PLAN.md, section 2), so with two cards attached a run cannot choose.
+ONE_CARD = (
+    "only the first card can be used with this TinyGPU.app (it serves one card); unplug the others "
+    "(docs/tinygpu.md, one card per Mac)"
+)
 
 
-def probe():
-    """The TinyGPU-reachable NVIDIA cards, found by an IOKit scan without opening any (the farm lists devices
+def probe(lister=iokit.list_cards):
+    """The TinyGPU-reachable NVIDIA cards, found by IOKit listings without opening any (the farm lists devices
     before every job; opening one would boot its GSP, collide with a running job on tinygrad's non-waiting
-    lock, or make ensure_app() restart the TinyGPU server). Returns a list of {"vendor", "device"} hex
-    strings; empty when tinygrad is not installed."""
-    try:
-        from tinygrad.runtime.support.system import System
-    except Exception:  # noqa: BLE001 (no tinygrad: nothing to list)
-        return []
-    found = System.pci_scan_bus(0x10DE, NV_DEVICES, 0x03)
-    return [{"vendor": "10de", "device": s.split(":")[1] if ":" in s else s} for s in found]
+    lock, or make ensure_app() restart the TinyGPU server). Returns iokit.identify()'s dicts (uuid, PCI ids,
+    PCIe root, enclosure); raises iokit.ListingError when a listing fails."""
+    return lister()
+
+
+def preflight(card, cards):
+    """Before a card is opened: the attached card whose uuid is `card` (None: the only attached card). Raises
+    CardMismatch when it is not attached, when its uuid is shared by two attached cards, or when more than one
+    card is attached (ONE_CARD)."""
+    if len(cards) > 1:
+        raise CardMismatch(
+            f"{len(cards)} TinyGPU cards are attached ({', '.join(c['uuid'] for c in cards)}): " + ONE_CARD
+        )
+    if not cards:
+        raise CardMismatch("no TinyGPU card is attached (emfdtd --list-devices)")
+    if card is not None and cards[0]["uuid"] != card:
+        raise CardMismatch(f"the TinyGPU card {card} is not attached; attached: {cards[0]['uuid']}")
+    return cards[0]
+
+
+class CardMismatch(RuntimeError):
+    """The card that was opened (or is attached) is not the one asked for."""
+
+
+def check_identity(card, expected, got):
+    """Raises CardMismatch when what the open card says (`got`: vendor, device, subsystem_vendor, subsystem,
+    arch, gpu_uuid; None for what it cannot say) contradicts what is known about card `card` (`expected`: the
+    same keys, from its uuid, the listing and setup's record). Only keys both sides have are compared."""
+    diffs = [
+        f"{k} {got[k]} (expected {expected[k]})"
+        for k in ("vendor", "device", "subsystem_vendor", "subsystem", "arch", "gpu_uuid")
+        if expected.get(k) and got.get(k) and str(expected[k]).lower() != str(got[k]).lower()
+    ]
+    if diffs:
+        raise CardMismatch(
+            f"asked for the TinyGPU card {card or '(the one set up)'}, but the card that opened differs: "
+            + ", ".join(diffs)
+            + " (another card answered: unplug all but the card you mean; docs/tinygpu.md, one card per Mac)"
+        )
+
+
+def expected_identity(card, record, listed=None):
+    """What card `card` must say when opened: its vendor and device (from the uuid), its subsystem ids (from
+    the listing `listed`, when given), and its arch and GPU UUID (from setup's `record`)."""
+    exp = {"arch": record.get("arch"), "gpu_uuid": record.get("gpu_uuid")}
+    if card and len(card) == 16 and card.startswith(iokit.UUID_PREFIX):
+        exp.update(vendor=card[4:8], device=card[8:12])
+    if listed:
+        exp.update(subsystem_vendor=listed.get("subsystem_vendor"), subsystem=listed.get("subsystem"))
+    return exp
+
+
+def format_gpu_uuid(raw):
+    """NVIDIA's text form of a 16-byte GPU UUID: GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx."""
+    h = bytes(raw).hex()
+    return f"GPU-{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
+
+
+def read_gpu_uuid(dev):
+    """The open card's GPU UUID, asked of its GSP (NV2080_CTRL_CMD_GPU_GET_GID_INFO, the control tinygrad's
+    own kernel-driver path uses; 0.14.0's TinyGPU path never asks it)."""
+    from tinygrad.runtime.autogen import nv_570 as nv_gpu
+
+    params = nv_gpu.NV2080_CTRL_GPU_GET_GID_INFO_PARAMS(
+        flags=nv_gpu.NV2080_GPU_CMD_GPU_GET_GID_FLAGS_FORMAT_BINARY, length=16
+    )
+    st = dev.iface.rm_control(dev.subdevice, nv_gpu.NV2080_CTRL_CMD_GPU_GET_GID_INFO, params)
+    return format_gpu_uuid(st.data[i] for i in range(16))
+
+
+def read_pci_identity(dev):
+    """The open card's PCI ids from its config space (vendor, device, subsystem vendor, subsystem: 4 hex
+    digits each)."""
+    pci = dev.iface.pci_dev
+    ids, sub = pci.read_config(0x00, 4), pci.read_config(0x2C, 4)
+    return {
+        "vendor": f"{ids & 0xFFFF:04x}",
+        "device": f"{ids >> 16 & 0xFFFF:04x}",
+        "subsystem_vendor": f"{sub & 0xFFFF:04x}",
+        "subsystem": f"{sub >> 16 & 0xFFFF:04x}",
+    }

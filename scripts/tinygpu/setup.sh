@@ -8,6 +8,7 @@
 #
 #   scripts/tinygpu/setup.sh [--venv DIR] [--cache DIR] [--config FILE | --no-config] [--arch sm_89]
 #                            [--package DIR] [--python PYTHON3.12] [--skip-compile]
+#                            [--card UUID] [--adopt] [--override NAME=on|off ...]
 #
 # --venv     the venv (default ~/emfdtd-tinygpu-venv)          --cache  the kernel cache (default
 #            ~/Library/Caches/emfdtd/tinygpu)                    --config the file to write (default
@@ -16,6 +17,14 @@
 #            shows the card as needing setup)                   --package the folder holding tinygpu_helper
 #            (default: this source tree's src/fdtd_tg/py; an installed emfdtd has <prefix>/share/emfdtd/tinygpu)
 # --skip-compile  stop before compiling (no Docker needed); the kernels check then fails until it runs
+# --card     the card to set up, by its uuid (emfdtd --list-devices); each card has its own record in the cache's
+#            devices.json, so one cache serves cards of different architectures (docs/tinygpu.md, "Which card is
+#            which"). Without it: the one attached card.
+# --adopt    (with --card) the one-time migration of a cache set up before per-card records (2026-12-26): its
+#            single record becomes that card's; nothing is compiled and the card is not opened
+# --override NAME=on|off  (with --card) the opt-in Blackwell overrides, gsp_fw_570_190 and gsp_resident_at_exit,
+#            off by default and only for an RTX 50 card that fails its TinyGPU gates (docs/tinygpu.md, "Blackwell
+#            overrides"); recorded for that card before the compile step opens it; repeatable
 # Exit status: 0 ready; 3 a manual step is missing (the message says which); 1 a step failed.
 # The card is opened only by the compile step, under emfdtd's own TinyGPU lock (the helper takes it); on a Mac
 # where other work shares the GPU lock (CLAUDE.md), run this script under that lock too.
@@ -28,6 +37,9 @@ ARCH=""
 PACKAGE=""
 PY312=/opt/homebrew/opt/python@3.12/bin/python3.12
 COMPILE=1
+CARD=""
+ADOPT=0
+OVERRIDES=""
 while [ $# -gt 0 ]; do
   case "$1" in
   --venv) VENV=$2; shift 2 ;;
@@ -38,6 +50,9 @@ while [ $# -gt 0 ]; do
   --package) PACKAGE=$2; shift 2 ;;
   --python) PY312=$2; shift 2 ;;
   --skip-compile) COMPILE=0; shift ;;
+  --card) CARD=$2; shift 2 ;;
+  --adopt) ADOPT=1; shift ;;
+  --override) OVERRIDES="$OVERRIDES --override $2"; shift 2 ;;
   *) echo "setup.sh: unknown option $1 (see the comment at the top of this script)" >&2; exit 2 ;;
   esac
 done
@@ -79,21 +94,41 @@ helper() { (cd "$RUN" && PYTHONPATH="$PACKAGE" PYTHONNOUSERSITE=1 "$VENV/bin/pyt
 SEEDED=$(helper --prefetch) || { echo "setup.sh: seeding tinygrad's TinyGPU.app zip failed (see above)" >&2; exit 1; }
 say "seeding tinygrad's download cache: $SEEDED"
 
-# 4. the kernels, once (nvcc in Docker through tinygrad's shim), and the card's record
+# 4. the card's record: an adopted pre-2026-12-26 record, or its overrides (both need the card's uuid)
 mkdir -p "$CACHE"
+if { [ "$ADOPT" = 1 ] || [ -n "$OVERRIDES" ]; } && [ -z "$CARD" ]; then
+  echo "setup.sh: --adopt and --override need --card UUID (emfdtd --list-devices)" >&2; exit 2
+fi
+if [ "$ADOPT" = 1 ]; then
+  helper --adopt --card "$CARD" --cache "$CACHE" >/dev/null || { echo "setup.sh: adopting the old record failed (see above)" >&2; exit 1; }
+  say "the cache's record from before per-card records is now card $CARD's"
+  COMPILE=0
+fi
+if [ -n "$OVERRIDES" ]; then
+  # each --override NAME=VALUE is one word, so the list is split on purpose
+  # shellcheck disable=SC2086
+  helper $OVERRIDES --card "$CARD" --cache "$CACHE" >/dev/null || { echo "setup.sh: setting the overrides failed (see above)" >&2; exit 1; }
+  say "card $CARD's overrides:$OVERRIDES"
+fi
+CARDARG=""
+[ -n "$CARD" ] && CARDARG="--card $CARD"
+
+# 5. the kernels, once (nvcc in Docker through tinygrad's shim), and the card's record
 if [ "$COMPILE" = 1 ]; then
   [ -x "$HOME/.local/bin/nvcc" ] || manual "install tinygrad's nvcc shim (tinygrad's extra/setup_nvcc_osx.sh puts it in ~/.local/bin; it runs NVIDIA's compiler in Docker)"
   command -v docker >/dev/null 2>&1 || manual "install and start Docker Desktop (setup only: a run never compiles)"
   if [ -n "$ARCH" ]; then
     say "compiling the kernels into $CACHE for $ARCH (Docker; the card is not opened)"
-    (PATH="$HOME/.local/bin:$PATH" helper --setup --cache "$CACHE" --arch "$ARCH")
+    # shellcheck disable=SC2086
+    (PATH="$HOME/.local/bin:$PATH" helper --setup --cache "$CACHE" --arch "$ARCH" $CARDARG)
   else
     say "compiling the kernels into $CACHE (Docker; opens the card under the TinyGPU lock emfdtd uses)"
-    (PATH="$HOME/.local/bin:$PATH" helper --setup --cache "$CACHE")
+    # shellcheck disable=SC2086
+    (PATH="$HOME/.local/bin:$PATH" helper --setup --cache "$CACHE" $CARDARG)
   fi
 fi
 
-# 5. tinygpu.json: emfdtd, the window and farm jobs (whose environment is scrubbed) find the helper through it
+# 6. tinygpu.json: emfdtd, the window and farm jobs (whose environment is scrubbed) find the helper through it
 if [ -n "$CONFIG" ]; then
   mkdir -p "$(dirname "$CONFIG")"
   "$VENV/bin/python" -I -c 'import json, os, sys
@@ -105,7 +140,7 @@ os.replace(tmp, path)' "$CONFIG" "$VENV/bin/python" "$CACHE"
   say "wrote $CONFIG"
 fi
 
-# 6. the helper's own checks (no card is opened)
+# 7. the helper's own checks (no card is opened)
 helper --check --cache "$CACHE" | "$VENV/bin/python" -I -c 'import json, sys
 rows = json.loads(sys.stdin.read().strip().splitlines()[-1])["checks"]
 for c in rows:

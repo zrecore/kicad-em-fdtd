@@ -23,6 +23,15 @@ ENABLED = (
     "*\t*\t9YG3G8543N\torg.tinygrad.tinygpu.driver2 (1.0.0/3)\torg.tinygrad.tinygpu.driver2"
     "\t[activated enabled]\n"
 )
+# One attached card as the probe lists it (synthetic uuid and enclosure).
+CARD = {
+    "uuid": "746710de28031234",
+    "vendor": "10de",
+    "device": "2803",
+    "root_name": "Slot-2",
+    "enclosure_name": "Box",
+    "note": "",
+}
 WAITING = ENABLED.replace("[activated enabled]", "[activated waiting for user]")
 
 
@@ -36,7 +45,7 @@ def mac(tmp_path):
     (downloads / C.APP_ZIP).write_bytes(b"zip")
     cache = tmp_path / "cache"
     cache.mkdir()
-    (cache / K.DEVICE_RECORD).write_text(json.dumps({"arch": "sm_89"}))
+    K.update_card_record(cache, CARD["uuid"], {"arch": "sm_89"})
     src = K.source()
     for name in K.KERNELS:
         K.cubin_path(cache, name, "sm_89", src).write_bytes(b"cubin")
@@ -46,7 +55,7 @@ def mac(tmp_path):
         "cache": cache,
         "listing": ENABLED,
         "version": "0.14.0",
-        "cards": [{"vendor": "10de", "device": "2803"}],
+        "cards": [dict(CARD)],
     }
 
 
@@ -95,6 +104,28 @@ def _g_old_cubins(mac):
         p.rename(p.with_name(p.name.replace("sm_89_", "sm_89_old")))
 
 
+@given("a second TinyGPU card is attached")
+def _g_second(mac):
+    """Another card (set up too, so only the card check can fail)."""
+    other = dict(CARD, uuid="746710de2c055678", device="2c05")
+    K.update_card_record(mac["cache"], other["uuid"], {"arch": "sm_89"})
+    mac["cards"].append(other)
+
+
+@given("the card has an override on but is not GB20x")
+def _g_override_ada(mac):
+    """gsp_fw_570_190 on for the AD106 card."""
+    K.update_card_record(mac["cache"], CARD["uuid"], {"overrides": {"gsp_fw_570_190": True}})
+
+
+@given("the cache holds a single record of the old kind")
+def _g_legacy(mac):
+    """devices.json as setup wrote it before per-card records."""
+    (mac["cache"] / K.DEVICE_RECORD).write_text(
+        json.dumps({"arch": "sm_89", "name": "NVIDIA AD106 (TinyGPU)"})
+    )
+
+
 @given("no card answers the scan")
 def _g_no_card(mac):
     """The IOKit scan finds nothing."""
@@ -121,11 +152,27 @@ def _w_run(mac):
     )
 
 
-@then("the checks are python, tinygrad, app, driver, app_zip, kernels and card in that order")
+@then("the checks are python, tinygrad, app, driver, app_zip, kernels, card and overrides in that order")
 def _t_order(mac):
     """The fixed order the doctor and emfdtd print."""
     ids = [c["id"] for c in mac["report"]["checks"]]
-    assert ids == ["python", "tinygrad", "app", "driver", "app_zip", "kernels", "card"], ids
+    assert ids == ["python", "tinygrad", "app", "driver", "app_zip", "kernels", "card", "overrides"], ids
+
+
+@then(parsers.parse('its detail says "{text}"'))
+def _t_detail(mac, text):
+    """The failing row's detail names it."""
+    row = next(c for c in mac["report"]["checks"] if not c["ok"])
+    assert text in row["detail"], row
+
+
+@then("the overrides check passes and names gsp_fw_570_190 off and gsp_resident_at_exit off")
+def _t_overrides_row(mac):
+    """Every switch named with its state."""
+    row = next(c for c in mac["report"]["checks"] if c["id"] == "overrides")
+    assert (
+        row["ok"] and "gsp_fw_570_190 off" in row["detail"] and "gsp_resident_at_exit off" in row["detail"]
+    ), row
 
 
 @then("every check passes")
@@ -178,15 +225,17 @@ def _t_process(mac):
     mac["report"] = json.loads(lines[0])
 
 
-@then("the tinygrad, kernels and card checks fail, each with a fix")
+@then("the tinygrad and kernels checks fail, each with a fix")
 def _t_process_rows(mac):
-    """Without tinygrad and setup those three cannot pass, and each says what to do."""
+    """Without tinygrad and setup those two cannot pass, and each says what to do (the card check reads
+    macOS's
+    own listings, so it passes when a card happens to be attached)."""
     rows = {c["id"]: c for c in mac["report"]["checks"]}
     try:
         importlib.metadata.version("tinygrad")
-        must_fail = ("kernels",)  # a test Python with tinygrad may also see a real card
+        must_fail = ("kernels",)
     except importlib.metadata.PackageNotFoundError:
-        must_fail = ("tinygrad", "kernels", "card")
+        must_fail = ("tinygrad", "kernels")
     for cid in must_fail:
         assert not rows[cid]["ok"] and rows[cid]["fix"], rows[cid]
 
