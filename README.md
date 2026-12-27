@@ -4,9 +4,9 @@
 
 **See the radio waves on your own KiCad board.** Free, open source (MIT) electromagnetic simulation that runs from inside KiCad, shows how the fields move across your PCB as an animation, and gives you S11 for antennas and RF traces.
 
-![Animated 3D view of a simulated 2.45 GHz patch antenna: the electric field's strength around the board pulses from bright orange near the patch to dark purple and back, drawn in the magma colour map](docs/media/patch-field-magma.webp)
+![Animated 3D view of a simulated patch antenna: the electric field's strength around the board pulses from bright orange near the patch to dark purple and back, drawn in the magma colour map](docs/media/patch-field-magma.webp)
 
-*The field around the project's sample 2.45 GHz patch antenna (60 x 60 mm), solved on a Mac's GPU and drawn by the solver window's 3D view: the size of the electric field (dark weak, bright strong) through one pulse. Rendered from a saved run with `emfdtd ... --open-run RUN --set volume_colour_map=magma --ui-phase DEG --ui-screenshot ...`, 40 stills 4.5 degrees apart.*
+*The field around the project's sample patch antenna (a 36.9 x 28.5 mm patch designed for 2.45 GHz, on a 60 x 60 mm board of 1.6 mm FR-4 with a ground plane under it; `tests/data/bit_identical/patch_2g45.json`), solved on a Mac's GPU and drawn by the solver window's 3D view: the size of the electric field (dark weak, bright strong) through one pulse. Rendered from a saved run with `emfdtd ... --open-run RUN --set volume_colour_map=magma --ui-phase DEG --ui-screenshot ...`, 40 stills 4.5 degrees apart.*
 
 ### Why choose it (each point is backed by a check you can rerun)
 - **Your board, as drawn.** The plugin exports the open board: the outline with its arcs and cutouts, vias and stackup, not a simplified rectangle. The plugin's test scenarios check it (a rounded corner is followed along its arc; a circle, slot or grip cutout inside the board stays a cutout).
