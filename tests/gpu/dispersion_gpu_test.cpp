@@ -58,6 +58,7 @@ struct Agreement {
   double fields = 0;
   StepKernel kernel = StepKernel::Fold;
 };
+// Runs the comparison Agreement describes.
 template <class Make> Agreement stepTogether(vkcore::Context& ctx, Make make, int steps, int every) {
   fdtd::Solver<float> cpu = make();
   fdtd::Solver<float> init = make();

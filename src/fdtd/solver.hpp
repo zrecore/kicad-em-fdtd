@@ -111,6 +111,7 @@ public:
   // computed in double and cast to T once (setPoles); 0 past the pole count. The GPU back ends upload these
   // exact values, so their pole update rounds as this one does.
   T dispersionG(std::size_t pole) const { return dispG_.at(pole); }
+  // c_p of pole p (see dispersionG).
   T dispersionC(std::size_t pole) const { return dispC_.at(pole); }
   // The node box holding every dispersive edge (empty when not dispersive); the pole state lives on it.
   const NodeBox& dispersionBox() const { return box_; }

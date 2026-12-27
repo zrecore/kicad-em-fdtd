@@ -175,6 +175,7 @@ inline core::PoleMaterial constantFr4(double f0) {
 struct S11Gap {
   double relative = 0, absolute = 0;
 };
+// See S11Gap: the two worst differences of a and b.
 inline S11Gap s11Gap(const fdtd::SParam1& a, const fdtd::SParam1& b, double split = 0.3) {
   S11Gap g;
   for (std::size_t i = 0; i < a.s11.size(); ++i) {

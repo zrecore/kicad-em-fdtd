@@ -169,6 +169,7 @@ struct CrossAgreement {
   double fields = 0, voltage = 0;
   bool vulkanDispersive = false, tinygpuDispersive = false;
 };
+// Runs the comparison CrossAgreement describes.
 template <class Make>
 CrossAgreement crossRun(vkcore::Context& ctx, const fdtd_tg::HelperConfig& cfg, Make make, int steps,
                         int every) {

@@ -407,6 +407,7 @@ struct TgAgreement {
   double fields = 0;
   bool dispersive = false;
 };
+// Runs the comparison TgAgreement describes.
 template <class Make>
 TgAgreement stepWithCpu(const fdtd_tg::HelperConfig& cfg, Make make, int steps, int every) {
   fdtd::Solver<float> cpu = make();
