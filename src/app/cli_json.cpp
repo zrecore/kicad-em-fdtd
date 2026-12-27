@@ -214,6 +214,13 @@ std::string devicesList(const std::string& version, const std::vector<DeviceRow>
     row["discrete"] = d.discrete;
     row["usable"] = d.usable;
     row["backend"] = d.backend;
+    if (d.backend == "tinygpu") { // each card's own setup record (docs/cli-json.md)
+      row["arch"] = d.arch.empty() ? Json(nullptr) : Json(d.arch);
+      row["needs_setup"] = d.arch.empty();
+      row["root"] = d.root;
+      row["enclosure"] = d.enclosure;
+      row["note"] = d.note;
+    }
     list.push_back(row);
   }
   j["devices"] = list;

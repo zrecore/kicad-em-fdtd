@@ -1092,6 +1092,19 @@ def _tinygpu_check(cfg, recorded):
     egpus = [d for d in choose(recorded or [], cfg["devices"]) if device_backend(d) == "tinygpu"]
     if not egpus:
         return _check("tinygpu", True, "no eGPU is offered")
+    from .worker import STAND_DOWN_FILE, read_stand_downs
+
+    # an eGPU the worker stood down (it failed to open twice in a row) waits for a person: say so first
+    downs = read_stand_downs(work_dir(cfg) / STAND_DOWN_FILE)
+    down = [d for d in egpus if downs.get(d["uuid"], {}).get("stood_down")]
+    if down:
+        d = down[0]
+        return _check(
+            "tinygpu",
+            False,
+            f"{d['name']} ({d['uuid']}) is stood down: {downs[d['uuid']].get('reason', '')}"[:300],
+            f"switch its enclosure off and on, then: emfdtd-farm agent configure --enable-device {d['uuid']}",
+        )
     fix = "run scripts/tinygpu/setup.sh on this Mac (docs/tinygpu.md, Setup), then the doctor again"
     try:
         r = subprocess.run(
@@ -1245,6 +1258,14 @@ def add_parsers(sub):
         "the whole map is replaced",
     )
     s.add_argument("--no-device-locks", action="store_true", help="every GPU takes the worker's turn again")
+    s.add_argument(
+        "--enable-device",
+        action="append",
+        default=[],
+        metavar="UUID",
+        help="offer again an eGPU the worker stood down after it failed to open twice in a row (switch its "
+        "enclosure off and on first); done on its own, the saved configuration is not changed; repeatable",
+    )
     s.add_argument("--show", action="store_true", help="print the saved configuration")
     s.add_argument("--json-in", action="store_true", help="read the new configuration as JSON on stdin")
     s.add_argument("--json", action="store_true")
@@ -1352,6 +1373,8 @@ def _agent(args, out, stdin):
                 raise AgentError("no saved configuration")
             _emit(args, out, cfg, json.dumps(cfg, indent=2))
             return 0
+        if args.enable_device:
+            return _enable_devices(args, out)
         if args.json_in:
             try:
                 new = json.loads(stdin.read())
@@ -1406,6 +1429,27 @@ def _agent(args, out, stdin):
     if cmd == "autostart":
         return _autostart(args, out)
     raise AgentError(f"unknown agent command {cmd}")
+
+
+def _enable_devices(args, out):
+    """`agent configure --enable-device UUID`: drops each device's stand-down record from the worker's work
+    folder (worker.enable_device); a running worker offers it again at its next heartbeat. Raises AgentError
+    for a device that was not stood down (a mistyped uuid must not read as done)."""
+    from .worker import enable_device
+
+    work = work_dir()
+    done, unknown = [], []
+    for uuid_ in args.enable_device:
+        (done if enable_device(work, uuid_.lower()) else unknown).append(uuid_.lower())
+    if unknown:
+        raise AgentError(f"not stood down (nothing to re-enable) in {work}: {', '.join(unknown)}")
+    _emit(
+        args,
+        out,
+        {"enabled": done, "work": str(work)},
+        "re-enabled " + ", ".join(done) + ": the agent offers it again at its next heartbeat",
+    )
+    return 0
 
 
 def _autostart(args, out):

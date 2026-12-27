@@ -287,7 +287,33 @@ job to it like any device (`submit --device WORKER:7467`).
   minutes (docs/tinygpu.md, "Recovering a card that will not open").
 - **A card that will not open.** The device check (an IOKit scan) cannot see it; the run fails at once with "No interface for
   NV:0 is available". The worker then reports the eGPU not ok, offers it again after 15 minutes, and puts the job back in the
-  queue (its attempt counts).
+  queue (its attempt counts). **A second failed open in a row stands it down** until a person re-enables it: no timer, since
+  every failed open leaves a TinyGPU driver process behind and a Blackwell card that cannot reopen was reported to need a
+  power cycle of its enclosure (docs/tinygpu.md). `queue` prints `STOOD DOWN: <why>; ... agent configure --enable-device
+  <uuid>` under its row, the Farm tab shows the same line, and `agent doctor` fails its `tinygpu` check with that fix. The
+  record is `stood_down.json` in the worker's work folder (an agent restart keeps it); a run that gets past opening the card
+  (finished or paused) clears its count. The field reaches `queue` and the Farm tab through the coordinator, so a coordinator
+  older than this change shows the device only as not ok: restart it after updating.
+- **One card per Mac, each by its own uuid.** Since 2026-12-26 a TinyGPU uuid is `7467` + vendor + device + 4 hex digits of
+  its enclosure (docs/tinygpu.md, "Which card is which"), so two cards of one model on two Macs, or one after the other on
+  one Mac, are told apart. `--tinygpu-check` (and so the doctor) fails while more than one TinyGPU card is attached to one
+  Mac: the signed TinyGPU.app drives only the first.
+- **One-time steps after the uuid change** (an agent that recorded an eGPU before 2026-12-26 has it as
+  `<vendor><device>0000`, for example `746710de28030000`):
+  1. Install and pin the new solver as usual ("Is the solver the right build?"), the agent idle.
+  2. Give the kernel cache's old record to the card, once: `scripts/tinygpu/setup.sh --card <new uuid> --adopt
+     --no-config` (the new uuid from `emfdtd --list-devices --backend tinygpu`; it compiles nothing and does not open the
+     card). Until then the card lists as "needs setup" and jobs on it fail. The adopted record has no GPU UUID, so runs
+     check the card by its PCI ids until one setup that opens it (`setup.sh --card <uuid> --no-config`) adds it. A build
+     from before this change (another worktree, an older pinned copy) reads the adopted cache as "no setup".
+  3. Record the devices again: `emfdtd-farm devices --solver PATH --save --device <Apple GPU> --device 7467` (under the Apple
+     GPU's turn) or `setup`. `device_locks` `7467=none` and an allow list naming `7467` match the new uuid unchanged; an entry
+     naming the whole old uuid must be edited.
+  4. Restart the agent: at start it moves the old uuid's speed history in `speed.json` to the new uuid (only when exactly one
+     recorded TinyGPU device has the same vendor and device and no speed of its own; the status file says what moved).
+  5. Restart the coordinator (it keeps devices by `WORKER:uuid`; a job pinned to the old uuid must be resubmitted with the new
+     one, and a paused job whose checkpoint names the old uuid resumes only on a device of that uuid: let such jobs finish
+     first).
 - **Setting one up:** on the Mac, run `scripts/tinygpu/setup.sh` (after installing TinyGPU.app and approving its driver),
   then `emfdtd-farm setup ... --device <Apple GPU> --device 7467` or, on an enrolled worker, `devices --save` with both and
   `agent configure --device 7467 --device <Apple GPU> --device-lock 7467=none`; `agent doctor` checks the helper.
@@ -314,6 +340,7 @@ shape, which the agent window uses.
 |---|---|
 | `agent configure --solver PATH --device NAME [--device ...] (--no-lock \| --lock-command "CMD" \| --turn-from-coordinator) [--max-minutes N --max-steps N --max-input-mb N --max-tier T --watchdog S --work DIR --log FILE --python PATH]` | Validate and save the worker's settings in `agent.json` in the farm folder (private to you; no keys or tokens in it). The first time: a solver, a device and exactly one turn mode. **Once saved, only the flags you give change** (`agent configure --python PATH` alone changes just the Python; `--device` replaces the whole list); `--no-cpu-slot` and `--no-task-jobs` switch those off. Leaving a flag out never clears a setting: to remove a limit (`--max-minutes` and the like) or the work folder, edit the settings in the Farm window or replace them with `--json-in`. An agent has this if `agent configure --help` lists `--no-cpu-slot`; an older one needs every setting given again. The solver must exist. `--lock-command` takes one quoted string. |
 | `agent configure --device-lock PREFIX=COMMAND [--device-lock ...]` / `--no-device-locks` | A turn of its own for the GPU whose uuid starts with PREFIX (4 to 32 hex digits): its lock command as one quoted string, or `none` for no outside command (an eGPU: emfdtd takes its own TinyGPU lock). When given, the whole map is replaced; `--no-device-locks` removes it. Saved as `device_locks` ("An eGPU on a Mac" below); `setup` and `local-worker enable` add `none` for a recorded eGPU. |
+| `agent configure --enable-device UUID [--enable-device ...] [--json]` | Offer again an eGPU the worker stood down after it failed to open twice in a row (switch its enclosure off and on first): drops its record from the work folder's `stood_down.json`; a running agent offers it at its next heartbeat. Done on its own: the saved settings are not changed. Refused for a device that is not stood down ("An eGPU on a Mac" below). |
 | `agent configure --show [--json]` / `--json-in [--json]` | Print the saved settings / replace them from a JSON object on stdin (same checks). |
 | `agent doctor [--json]` | Run every check (below), each with a one-line fix. Exit 0 only if all pass. |
 | `agent start [--wait-for-coordinator]` | Run the doctor, then start `worker --from-agent` detached from the terminal, logging to `agent.log` (rotated at 10 MB at each start). Refuses to start a second copy and says why it cannot start. With `--wait-for-coordinator` (what autostart runs) a coordinator that is only not reachable now (the doctor's probe ran and got no answer, so the certificate could not be checked either) does not stop it: it prints `the coordinator is not reachable yet (...): starting the agent anyway; it keeps trying ...` with the fix, and the worker keeps trying by itself (below). Every other failed check still refuses, with or without the flag; without it an unreachable coordinator refuses at once, as before. |

@@ -4218,6 +4218,9 @@ void Ui::drawFarmTab(float, float) {
         wrapped(d.worker + ": " + (d.kind == "cpu" ? "CPU slot (" + d.name + ")" : d.name) +
                 (how.empty() ? "" : ", " + how) + ", " + d.state +
                 (d.mcellsPerS > 0 ? strf(", %.0f Mcells/s", d.mcellsPerS) : std::string()));
+        // a device its worker stood down stays out of the farm until a person re-enables it: say so and how
+        if (!d.stoodDown.empty())
+          coloured(ImVec4(ImColor(pal.warn)), "  Stood down: " + d.stoodDown);
       }
       ImGui::SeparatorText("My jobs");
       noteText("My jobs", viz::access::Role::Group);

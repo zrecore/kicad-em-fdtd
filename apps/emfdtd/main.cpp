@@ -329,10 +329,17 @@ void listDevices(const std::string& backend) {
   // eGPUs through TinyGPU (docs/tinygpu.md), listed from an IOKit scan without opening them; --device takes
   // the uuid. "backend tinygpu" in place of a Vulkan version.
   if (const auto cfg = backend == "vulkan" ? std::nullopt : fdtd_tg::loadHelperConfig())
-    for (const auto& c : fdtd_tg::listCards(*cfg))
+    for (const auto& c : fdtd_tg::listCards(*cfg)) {
+      // each card's own record: its arch, or that it needs setup; where it is; the helper's note
+      std::string extra = c.arch.empty() ? "  (needs setup: scripts/tinygpu/setup.sh --card " + c.uuid + ")"
+                                         : "  arch " + c.arch;
+      if (!c.root.empty())
+        extra += "  on " + c.root + (c.enclosure.empty() ? "" : " (" + c.enclosure + ")");
+      if (!c.note.empty())
+        extra += "  note: " + c.note;
       std::printf("-  %s  uuid %s  discrete  %.1f GiB  backend tinygpu  driver tinygrad TinyGPU%s\n",
-                  c.name.c_str(), c.uuid.c_str(), c.vramBytes / (1024.0 * 1024.0 * 1024.0),
-                  c.arch.empty() ? "  (run the TinyGPU setup first)" : "");
+                  c.name.c_str(), c.uuid.c_str(), c.vramBytes / (1024.0 * 1024.0 * 1024.0), extra.c_str());
+    }
 #endif
 }
 
@@ -389,8 +396,12 @@ std::string devicesJson(const std::string& backend) {
       r.driver = "tinygrad TinyGPU";
       r.memoryBytes = static_cast<std::uint64_t>(c.vramBytes);
       r.discrete = true;
-      r.usable = !c.arch.empty(); // its kernels are compiled (setup ran)
+      r.usable = !c.arch.empty() && !c.duplicate; // its kernels are compiled (setup ran) and it can be chosen
       r.backend = "tinygpu";
+      r.arch = c.arch;
+      r.root = c.root;
+      r.enclosure = c.enclosure;
+      r.note = c.note;
       rows.push_back(r);
     }
 #endif
@@ -1238,14 +1249,13 @@ int main(int argc, char** argv) {
         throw std::runtime_error(
             "--device " + deviceSel +
             " names a TinyGPU card, but no TinyGPU helper is configured (docs/tinygpu.md)");
-      for (const auto& c : fdtd_tg::listCards(*tgConfig))
-        if (c.uuid.starts_with(deviceSel))
-          tgCard = c;
-      if (!tgCard)
-        throw std::runtime_error("no TinyGPU card with uuid " + deviceSel + " (emfdtd --list-devices)");
+      // one card or a refusal naming the candidates (an ambiguous prefix once picked the last match silently)
+      tgCard = fdtd_tg::selectCard(fdtd_tg::listCards(*tgConfig), deviceSel);
       if (tgCard->arch.empty())
         throw std::runtime_error("the TinyGPU card " + tgCard->uuid +
-                                 " has no compiled kernels: run the setup");
+                                 " has no compiled kernels: run the setup (scripts/tinygpu/setup.sh --card " +
+                                 tgCard->uuid + ")");
+      tgConfig->card = tgCard->uuid; // the helper checks it got this card (before and after opening)
     }
     const bool tinygpu = tgCard.has_value();
 #else
@@ -1811,6 +1821,10 @@ int main(int argc, char** argv) {
     return 0;
   } catch (const board::DielectricRefusal& e) { // a model the wideband dielectric cannot represent: a refusal
     return fail(2, e.what());
+#ifdef FDTD_HAVE_TINYGPU
+  } catch (const fdtd_tg::CardSelectionError& e) { // --device names no single TinyGPU card: a usage error
+    return fail(2, e.what());
+#endif
   } catch (const std::exception& e) {
     std::fprintf(stderr, "emfdtd: %s\n", e.what());
     return fail(1, e.what());

@@ -66,14 +66,56 @@ RETENTION_S = 7 * 24 * 3600  # job folders (and so checkpoints) are kept this lo
 MAX_CHECKPOINTS_IN_HELLO = 64
 EXIT_PAUSED = 75  # the solver's exit status after it wrote a checkpoint at a pause request
 # An eGPU that will not open (docs/tinygpu.md, "Recovering a card that will not open"): tinygrad's words when
-# a
-# TinyGPU card is wedged, which the device check (an IOKit scan that opens nothing) cannot see. The worker
-# then
-# takes the device offline for WEDGE_RETRY_S and the job goes back to the queue. Measured 2026-12-26: a helper
-# killed mid-kernel left the RTX unopenable for 4.3 to 6.3 min (out/tinygpu-phase6-20261226) and up to 656 s
-# (out/tinygpu-watchdog-20261226/recovery.log); 15 minutes covers both with room.
+# a TinyGPU card is wedged, which the device check (an IOKit scan that opens nothing) cannot see. The first
+# time, the worker takes the device offline for WEDGE_RETRY_S and the job goes back to the queue. Measured
+# 2026-12-26: a helper killed mid-kernel left the RTX unopenable for 4.3 to 6.3 min
+# (out/tinygpu-phase6-20261226) and up to 656 s (out/tinygpu-watchdog-20261226/recovery.log); 15 minutes
+# covers both with room.
 WEDGE_MARKERS = ("No interface for NV",)
 WEDGE_RETRY_S = 15 * 60.0
+# The second failed open in a row stands the device down until a person re-enables it (STAND_DOWN_HOW), with
+# no timer: every failed open leaves one more TinyGPU driver process behind, and a Blackwell card left unable
+# to reopen did not recover by waiting, only by a power cycle of its enclosure (reported: tinygrad PR 18199
+# and the deacix field notes, out/tinygpu-multi-20261226/PLAN.md, A4). Kept in the work folder (not the agent
+# configuration), so an agent restart does not offer the card again.
+STAND_DOWN_AFTER = 2
+STAND_DOWN_FILE = "stood_down.json"
+STAND_DOWN_HOW = (
+    "switch its enclosure off and on, then re-enable it: emfdtd-farm agent configure --enable-device {uuid}"
+)
+
+
+def read_stand_downs(path):
+    """{device uuid: {"failures": n, "stood_down": bool, "reason": text, "since": epoch}} from the work
+    folder's stood_down.json ({} when missing or unreadable)."""
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        data = json.loads(Path(path).read_text())
+        if isinstance(data, dict):
+            return {str(k): dict(v) for k, v in data.items() if isinstance(v, dict)}
+    return {}
+
+
+def write_stand_downs(path, data):
+    """Writes the record atomically (a worker and `agent configure --enable-device` may both write it)."""
+    path = Path(path)
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+    os.replace(str(tmp), str(path))
+
+
+def enable_device(work_root, uuid_):
+    """A person's re-enable of a stood-down device: drops its record (its failure count too) from the work
+    folder's stood_down.json; the running worker offers it again at its next heartbeat. Returns True when
+    there was a record."""
+    path = Path(work_root) / STAND_DOWN_FILE
+    data = read_stand_downs(path)
+    if uuid_ not in data:
+        return False
+    del data[uuid_]
+    write_stand_downs(path, data)
+    return True
+
+
 # A CPU job behind a local CPU queue (cpu_lock_command, e.g. with_cpu_lock.sh) may wait hours for its turn.
 # That wait must not count against the job's ceiling, so the queue runs this small launcher, which prints the
 # marker (on stderr: a dry run's stdout is its JSON) and then becomes the solver (execv; on Windows it runs it
@@ -243,6 +285,23 @@ def device_backend(device):
     return backend if backend in BACKENDS else "vulkan"
 
 
+def carry_speeds(speed, rates, recorded):
+    """Moves (in place) each TinyGPU speed and its rates from an old-scheme uuid ("7467" + vendor + device +
+    "0000", none of `recorded`) to the single recorded uuid with the same first 12 hex digits that has no
+    speed yet; returns {old: new} for what moved."""
+    moved = {}
+    for old in [u for u in speed if u.startswith("7467") and len(u) == 16 and u.endswith("0000")]:
+        if old in recorded:
+            continue
+        new = [u for u in recorded if u[:12] == old[:12] and u != old and u not in speed]
+        if len(new) == 1:
+            speed[new[0]] = speed.pop(old)
+            if old in rates:
+                rates[new[0]] = rates.pop(old)
+            moved[old] = new[0]
+    return moved
+
+
 def device_lock_for(device_locks, uuid_):
     """The lock command of the longest prefix in `device_locks` that `uuid_` starts with ([] is a turn of its
     own with no outside command), or None when no entry covers the device (it then takes the worker's own
@@ -375,6 +434,8 @@ class Worker:
         self.caps = {**policy.DEFAULT_LIMITS, **(caps or {})}
         self.bad_devices = set()  # devices the last pre-job check did not find
         self._wedged = {}  # eGPU uuid -> loop time when it is offered again (WEDGE_MARKERS)
+        self._stand_downs = {}  # eGPU uuid -> its failed opens in a row, and whether it is stood down
+        self._stand_down_stamp = None  # (mtime_ns, size) of stood_down.json when last read
         self._gentle_timers = {}  # job id -> the SIGKILL timer of a cancel that asked an eGPU solve to stop
         self.wedge_retry_s = WEDGE_RETRY_S
         self.bundle, self.host, self.port = bundle, host, port
@@ -723,6 +784,21 @@ class Worker:
                 self._speed = {k: float(v) for k, v in data.items()}
                 self._rates = {k: [v] for k, v in self._speed.items()}
 
+    def _carry_speed_to_new_uuids(self):
+        """The one-time move of a TinyGPU card's speed history to its new uuid (2026-12-26: "7467" + vendor +
+        device + "0000" became + 4 hex digits of its enclosure, docs/tinygpu.md): a speed kept under an old
+        uuid that no recorded device has goes to the one recorded TinyGPU device with the same vendor and
+        device and no speed of its own. Saved when it moved anything."""
+        try:
+            recorded = {d["uuid"] for d in json.loads(self._devices_file().read_text()) if "uuid" in d}
+        except (OSError, ValueError, TypeError, KeyError):
+            return
+        moved = carry_speeds(self._speed, self._rates, recorded)
+        if moved:
+            with contextlib.suppress(OSError):
+                self._speed_file().write_text(json.dumps({"speed": self._speed, "rates": self._rates}))
+            self._status(speed_moved=moved)
+
     def _note_speed(self, uuid, mcells, seconds=None, resumed=False):
         """Record what a run says about the device. The speed is the median of the last few whole runs:
         a resumed run's end line covers only its last segment, and a run of a few minutes or less is mostly
@@ -781,6 +857,8 @@ class Worker:
         self.work_root.mkdir(parents=True, exist_ok=True)
         self.watch_memory(asyncio.get_running_loop())
         self._load_speed()
+        self._reload_stand_downs()  # a device stood down before a restart stays down
+        self._carry_speed_to_new_uuids()
         self._jobs.clear()
         self._job_devices.clear()
         self._status(connected=False, last_error=None, job=None, jobs=[], job_devices={}, solver_pids=[])
@@ -1047,20 +1125,69 @@ class Worker:
             await self._maybe_switch_solver(writer)
 
     def _heartbeat_message(self):
-        """A heartbeat: each known device's health and speed, and this machine's RAM and memory pressure."""
+        """A heartbeat: each known device's health and speed (and, for a stood-down device, why and how to
+        re-enable it), and this machine's RAM and memory pressure."""
         now = asyncio.get_running_loop().time()
-        back = set()
+        back = self._reload_stand_downs()
         for uuid_, until in list(self._wedged.items()):  # a wedged eGPU is offered again after its wait
-            if now >= until:
+            if now >= until and not self._stood_down(uuid_):
                 del self._wedged[uuid_]
                 self.bad_devices.discard(uuid_)
                 back.add(uuid_)  # said ok once, even with no speed measured yet
-        known = set(self._speed) | self.bad_devices | back
-        payload = [
-            {"uuid": u, "ok": u not in self.bad_devices, "mcells_per_s": self._speed.get(u, 0.0)}
-            for u in known
-        ]
+        down = {u for u in self._stand_downs if self._stood_down(u)}
+        known = set(self._speed) | self.bad_devices | back | down
+        payload = []
+        for u in known:
+            d = {"uuid": u, "ok": u not in self.bad_devices, "mcells_per_s": self._speed.get(u, 0.0)}
+            if u in down:
+                d["stood_down"] = self._stand_downs[u].get("reason") or "stood down"
+            payload.append(d)
         return {"type": "heartbeat", "devices": payload, "host": hostmem.available()}
+
+    def _stand_down_file(self):
+        """The work folder's record of failed opens and stand-downs (STAND_DOWN_FILE)."""
+        return self.work_root / STAND_DOWN_FILE
+
+    def _stood_down(self, uuid_):
+        """Whether the device is stood down until a person re-enables it."""
+        return bool(self._stand_downs.get(uuid_, {}).get("stood_down"))
+
+    def _reload_stand_downs(self):
+        """Re-reads stood_down.json when it changed (one stat per heartbeat; `agent configure --enable-device`
+        edits it); stood-down devices are kept out (bad_devices), and the ones a person re-enabled come back.
+        Returns the uuids that came back."""
+        try:
+            st = self._stand_down_file().stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        if stamp == self._stand_down_stamp:
+            return set()
+        self._stand_down_stamp = stamp
+        old = {u for u in self._stand_downs if self._stood_down(u)}
+        self._stand_downs = read_stand_downs(self._stand_down_file()) if stamp else {}
+        now = {u for u in self._stand_downs if self._stood_down(u)}
+        self.bad_devices.update(now)
+        back = old - now
+        for u in back:
+            self.bad_devices.discard(u)
+            self._wedged.pop(u, None)
+        return back
+
+    def _save_stand_downs(self):
+        """Writes the failure counts and stand-downs (errors are reported in the status file, not raised)."""
+        try:
+            write_stand_downs(self._stand_down_file(), self._stand_downs)
+            st = self._stand_down_file().stat()
+            self._stand_down_stamp = (st.st_mtime_ns, st.st_size)
+        except OSError as e:
+            self._status(last_error=f"could not record the eGPU's stand-down: {e}"[:300])
+
+    def _opened(self, device):
+        """A run on the device got past opening it (it finished or paused): its failed opens count from 0."""
+        if device in self._stand_downs and not self._stood_down(device):
+            del self._stand_downs[device]
+            self._save_stand_downs()
 
     def watch_memory(self, loop):
         """Starts the memory watch once (memguard.Watch: events where the system has them); each level change
@@ -1235,6 +1362,8 @@ class Worker:
                 self._check_cancelled(job)
                 await self._dry_run(job, lease, spec, work, limits, ctl)
                 return
+            if not cpu and self._stood_down(device):  # offered before the coordinator heard: never open it
+                raise DeviceGone("the eGPU is stood down: " + STAND_DOWN_HOW.format(uuid=device))
             if not cpu:  # a live check, inside this device's turn; the CPU slot needs none
                 await self._phase(ctl, job, lease, "checking that the GPU is present")
                 # only this device's kind: an eGPU's check makes no Vulkan call (the Apple GPU is another
@@ -1477,6 +1606,8 @@ class Worker:
         if code == EXIT_PAUSED and job in self._memory_killed:
             self._memory_killed.discard(job)
             memory_paused = True
+        if code in (0, EXIT_PAUSED) and not jobs.is_cpu_device(device):
+            self._opened(device)  # it opened, so the count of failed opens restarts
         if ckpt and code == EXIT_PAUSED:
             paused = next((PAUSED_LINE.match(x) for x in reversed(last) if PAUSED_LINE.match(x)), None)
             step = int(paused.group(1)) if paused else state["ckpt_step"] or 0
@@ -1518,20 +1649,43 @@ class Worker:
     async def _wedge_check(self, ctl, job, lease, device, last):
         """True when an eGPU run failed because the card would not open (WEDGE_MARKERS in its last lines): the
         device is reported not ok at once (a heartbeat before the failure, so the job is not offered straight
-        back to it), offered again after wedge_retry_s, and the job goes back to the queue."""
+        back to it) and the job goes back to the queue. The first failed open offers it again after
+        wedge_retry_s; the second in a row (STAND_DOWN_AFTER) stands it down until a person re-enables it,
+        recorded in the work folder."""
         if self.recorded_backend(device) != "tinygpu" or not any(
             m in x for x in last[-6:] for m in WEDGE_MARKERS
         ):
             return False
+        self._reload_stand_downs()
+        entry = self._stand_downs.setdefault(device, {"failures": 0})
+        entry["failures"] = int(entry.get("failures", 0)) + 1
         self.bad_devices.add(device)
-        self._wedged[device] = asyncio.get_running_loop().time() + self.wedge_retry_s
+        said = last_words(last, 1, 120)
+        if entry["failures"] >= STAND_DOWN_AFTER:
+            entry.update(
+                stood_down=True,
+                since=time.time(),
+                reason=(
+                    f"failed to open {entry['failures']} times in a row (TinyGPU: {said}); "
+                    + STAND_DOWN_HOW.format(uuid=device)
+                ),
+            )
+            self._wedged.pop(device, None)
+            reason = (
+                f"the eGPU would not open again; this worker STANDS IT DOWN (no more attempts): "
+                f"{STAND_DOWN_HOW.format(uuid=device)}; the job goes back to the queue"
+            )
+        else:
+            self._wedged[device] = asyncio.get_running_loop().time() + self.wedge_retry_s
+            minutes = self.wedge_retry_s / 60
+            reason = (
+                f"the eGPU would not open (TinyGPU: {said}); this worker offers it again in "
+                f"{minutes:g} min (docs/tinygpu.md, recovering a card), stands it down if that fails too, "
+                "and the job goes back to the queue"
+            )
+        self._save_stand_downs()
         with contextlib.suppress(Exception):
             await self._send(ctl, self._heartbeat_message())
-        minutes = self.wedge_retry_s / 60
-        reason = (
-            f"the eGPU would not open (TinyGPU: {last_words(last, 1, 120)}); this worker offers it again in "
-            f"{minutes:g} min (docs/tinygpu.md, recovering a card) and the job goes back to the queue"
-        )
         await self._send(
             ctl, {"type": "fail", "job": job, "lease": lease, "retry": True, "reason": reason[:300]}
         )

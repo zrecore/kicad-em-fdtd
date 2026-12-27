@@ -173,9 +173,16 @@ if stub.get("refuse_after_note"):  # the real solver's notes come first, its ref
     print("note: WARNING: a second note", file=sys.stderr, flush=True)
     print("emfdtd: stub refuses this model: run it with --cpu", file=sys.stderr, flush=True)
     sys.exit(2)
-if stub.get("open_fail_once") and not os.path.exists(stub["open_fail_once"]):
-    # a wedged eGPU, once: the helper's words when the card will not open (docs/tinygpu.md)
+fail_open = stub.get("open_fail_once") and not os.path.exists(stub["open_fail_once"])
+if fail_open:  # a wedged eGPU, once: the helper's words when the card will not open (docs/tinygpu.md)
     open(stub["open_fail_once"], "w").write("failed once\n")
+if stub.get("open_fail_file") and os.path.exists(stub["open_fail_file"]):
+    # a card that will not open as long as the file exists (a person "power-cycles" it by deleting the file);
+    # each attempt adds a line, so a scenario can count the opens tried
+    with open(stub["open_fail_file"], "a") as f:
+        f.write("open failed\n")
+    fail_open = True
+if fail_open:
     print(
         "tinygpu_helper: ExceptionGroup: No interface for NV:0 is available is available (2 sub-exceptions)",
         file=sys.stderr,
