@@ -12,15 +12,26 @@
 namespace tg_test {
 
 // The helper configuration for the device under test (see the file comment). SKIPs the scenario when no
-// Python is available for it.
+// Python is available for it. The card takes the configuration emfdtd itself finds
+// (fdtd_tg::loadHelperConfig: $EMFDTD_TINYGPU_PYTHON and $EMFDTD_TINYGPU_CACHE, else the setup's
+// tinygpu.json; it throws on a broken file). Until 2026-12-27 only the variables counted: `ctest -L tg_card`
+// on a set-up Mac without them reported a pass in 0.01 s with 13 of 14 scenarios skipped, the one left
+// needing no card (out/repin-20261227/NOTES.md).
 inline fdtd_tg::HelperConfig testConfig() {
   fdtd_tg::HelperConfig c;
   const char* backend = std::getenv("EMFDTD_TINYGPU_BACKEND");
   c.backend = backend && *backend ? backend : "reference";
-  const char* py =
-      std::getenv(c.backend == "tinygpu" ? "EMFDTD_TINYGPU_PYTHON" : "EMFDTD_TINYGPU_TEST_PYTHON");
-  if (c.backend == "tinygpu" && !(py && *py)) // CMake's Python has no tinygrad: the card needs the setup's
-    SKIP("no eGPU configured: set EMFDTD_TINYGPU_PYTHON and EMFDTD_TINYGPU_CACHE (docs/tinygpu.md)");
+  if (c.backend == "tinygpu") { // CMake's Python has no tinygrad: the card needs the setup's
+    const auto found = fdtd_tg::loadHelperConfig();
+    if (!found)
+      SKIP("no eGPU configured: run scripts/tinygpu/setup.sh, or set EMFDTD_TINYGPU_PYTHON and "
+           "EMFDTD_TINYGPU_CACHE (docs/tinygpu.md)");
+    c.python = found->python;
+    c.cache = found->cache;
+    c.package = FDTD_TINYGPU_PACKAGE;
+    return c;
+  }
+  const char* py = std::getenv("EMFDTD_TINYGPU_TEST_PYTHON");
   c.python = py && *py ? py : FDTD_TINYGPU_TEST_PYTHON;
   if (c.python.empty())
     SKIP("no Python for the TinyGPU helper (set EMFDTD_TINYGPU_TEST_PYTHON)");

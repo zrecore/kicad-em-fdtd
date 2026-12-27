@@ -325,8 +325,12 @@ stray variable cannot hang a real run.
 
 - `ctest -L tg_ref` (in `check.sh` and CI on macOS): the engine's scenarios on the reference device, the kernels'
   C++ build through the helper; no GPU. `cd src/fdtd_tg/py && python3 -m pytest` (CI): the helper's own.
-- `ctest -L tg_card` with `EMFDTD_TINYGPU_PYTHON` and `EMFDTD_TINYGPU_CACHE` set: the same scenarios on the card
-  (skipped without them). With `EMFDTD_TINYGPU_TESTS=1` the helper's pytest adds its two card scenarios.
+- `ctest -L tg_card` on a Mac set up for the card: the same scenarios on the card, with the configuration `emfdtd`
+  finds (the setup's `tinygpu.json`, or `EMFDTD_TINYGPU_PYTHON` and `EMFDTD_TINYGPU_CACHE`); reported as skipped
+  when there is none. The `[card]` scenarios (card-selection logic, no card needed) run under `tg_ref` only: one of
+  them once made an unconfigured `tg_card` report a pass with everything else skipped (2026-12-27). It includes
+  `tg_card_watchdog`, whose scenarios kill and hang helpers on the card. With `EMFDTD_TINYGPU_TESTS=1` the helper's
+  pytest adds its two card scenarios.
 - The watchdog's scenarios (`tests/tinygpu/tinygpu_watchdog_test.cpp`, tag `[watchdog]`) run in entries of their
   own, `tg_ref_watchdog` (label `tg_ref`) and `tg_card_watchdog` (label `tg_card`), so a killed helper never runs
   between the bit-identical scenarios. "emfdtd" there is `tinygpu_watchdog_driver`, a small program that drives
