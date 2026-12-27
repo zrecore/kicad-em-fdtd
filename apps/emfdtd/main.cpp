@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -757,9 +758,14 @@ int main(int argc, char** argv) {
       else if (a == "--ui-legends")
         legendsFlag = std::string(next()) == "open" ? 1 : 0;
       else if (a ==
-               "--ui-phase") // a still at DEG after the field's dominant phase, colour maps instantaneous
-        shotPhaseDeg = std::atof(next());
-      else if (a == "--ui-frames")
+               "--ui-phase") { // a still at DEG after the field's dominant phase, colour maps instantaneous
+        const char* text = next();
+        char* end = nullptr;
+        const double deg = std::strtod(text, &end);
+        if (end == text || *end != '\0' || !std::isfinite(deg))
+          return fail(2, std::string("--ui-phase needs a number of degrees, not '") + text + "'");
+        shotPhaseDeg = deg;
+      } else if (a == "--ui-frames")
         windowFrames = std::atoi(next());
       else if (a == "--cpu-ui")
         softUi = true;

@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <string>
@@ -187,7 +188,7 @@ public:
   // at that instant instead of its peak, so a series of stills makes a pulsing loop (README media; user,
   // 2026-12-27).
   void setShotPhase(double deg) {
-    shotPhaseRad_ = deg * 3.14159265358979 / 180;
+    shotPhaseRad_ = deg * std::numbers::pi / 180;
     paused_ = true;
   }
   void setPanels(bool settingsOpen, bool controlsOpen) { // for layout checks
