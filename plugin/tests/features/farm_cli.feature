@@ -41,3 +41,8 @@ Feature: The farm command line switches roles on only when the user confirms
     And the client role is on and a coordinator address is stored but no identity exists
     When the user runs the command "queue"
     Then it exits with a one-line message saying there is no client identity
+
+  Scenario: Every farm command's help prints (a bare % in a help text crashed argparse's --help)
+    Given a clean farm home
+    When the help of every farm command and subcommand is formatted
+    Then every help text formats
