@@ -26,6 +26,22 @@ Read `docs/lessons.md` entries 1 to 4 first. The rules:
    had to be rerun on their frozen recipes, 2026-12-26). Dry-run old against new with the recorded flags, compare the
    JSON with the notes removed, and solve only what differs.
 
+## Writing a judge before the measurement (lessons of 2026-12-26: three corrections to one hashed judge)
+11. **A datasheet maximum is a bound, not a value.** Carry it as a corner, 0 and the maximum, never the maximum alone: a
+    removed barrel's loss applied at its maximum in every corner lowered one model's band top and inflated the low-band
+    ratio to 5.22; with the 0 / maximum corner it is 3.61.
+12. **Every term the threshold lists is in the judge.** Check the judge's terms against the threshold file line by line
+    before hashing: the solder mask's capacitance was listed and missing (Deviation 2: R 3.61 to 3.04, VOID limit
+    0.010 to 0.008).
+13. **Pin what the judge reads.** The judge refuses to run unless each input (the model curves, helper scripts, the
+    connector bound) has its recorded sha256; record them in the hash note too.
+14. **Test every verdict branch,** including the VOID edge on both sides (just over the limit voids, just under does
+    not), before hashing.
+15. **A change after the result is seen** gets a dated deviation note, goes only in the conservative direction (lower
+    R, tighter VOID), and keeps the old judge byte-identical beside the new one. If a file was overwritten without a
+    copy, rebuild it by reversing the edits and keep it only if its sha256 matches (out/control-band-20261226/
+    judge_load-v4.REBUILT.md).
+
 ## How to run a long openEMS run
 
 The openEMS tooling lives in the separate repository `/Volumes/CrucialX9/Projects/openEMS-check` (README there). Never start a long run bare: wrap it in the guard, which smoke-tests the case for about 3000 steps and then kills a run whose port is not excited (energy 0, unused `port_*` primitive), that goes NaN or unstable, stalls, or never peaks (exit 3, 4, 5; a warning if the -33 dB end lies beyond the step cap or `--max-minutes`). Under the farm lock: `emfdtd-farm lock cpu:MACHINE --max-minutes N -- python openems_guard.py -- python -I openems_case.py SNAP OUT --cell ... --threads 6`. Still read the first minutes of the log yourself.
