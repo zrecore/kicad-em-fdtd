@@ -223,13 +223,14 @@ SCENARIO("A wideband run's S11 on the GPU matches the CPU reference", "[gpu][dis
       const auto cpuC = sim::runOnePort(constant, opt, sim::makeCpuEngine);
       const auto gpuC = sim::runOnePort(constant, opt, gpuFactory);
       const S11Gap gw = s11Gap(cpuW.s, gpuW.s), gc = s11Gap(cpuC.s, gpuC.s);
-      THEN("FoldDispersive ran, both took 3000 steps, and S11 agrees within 1e-6 relative where |S11| > 0.3 "
+      THEN("FoldDispersive ran, both took the same steps (3000 rounded up to the sampling cadence), and S11 "
+           "agrees within 1e-6 relative where |S11| > 0.3 "
            "and 1e-6 absolute elsewhere (the constant twin's floor alongside)") {
         CAPTURE(gw.relative, gw.absolute, gc.relative, gc.absolute);
         CHECK(wideKernel == StepKernel::FoldDispersive);
         CHECK(ran == StepKernel::Fold);
-        CHECK(cpuW.steps == 3000);
-        CHECK(gpuW.steps == 3000);
+        CHECK(cpuW.steps >= 3000);
+        CHECK(gpuW.steps == cpuW.steps);
         CHECK(gc.relative <= 1e-6);
         CHECK(gc.absolute <= 1e-6);
         CHECK(gw.relative <= 1e-6);

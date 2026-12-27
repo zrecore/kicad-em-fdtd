@@ -1270,9 +1270,9 @@ int main(int argc, char** argv) {
     const std::string backendName = gpu ? "GPU" : "CPU reference";
 #endif
     auto est = app::estimate(prepared, gpu, deviceBytes);
-    // a model the chosen backend cannot run (wideband dielectric on a TinyGPU card; gpu stays true for it):
-    // a dry run shows it, a run is refused below; judged on the backend actually chosen, so auto that lands
-    // on a card counts
+    // a model the chosen backend cannot run (none since the TinyGPU kernels have the pole terms, 2026-12-26;
+    // only a farm GPU job is refused, by the window): a dry run shows it, a run is refused below; judged on
+    // the backend actually chosen, so auto that lands on a card counts
     const std::string backendRefusal(sim::engineRefusal(
         prepared.model, tinygpu ? sim::Backend::TinyGpu : (gpu ? sim::Backend::Vulkan : sim::Backend::Cpu)));
     if (!backendRefusal.empty())
@@ -1363,7 +1363,13 @@ int main(int argc, char** argv) {
 #ifdef FDTD_HAVE_TINYGPU
     if (tinygpu) {
       factory = [&](fdtd::Solver<float>& s) {
-        return std::make_unique<fdtd_tg::TinyGpuEngine>(*tgConfig, s);
+        auto e = std::make_unique<fdtd_tg::TinyGpuEngine>(*tgConfig, s);
+        if (e->dispersive() && gpuKernelLine.empty()) {
+          gpuKernelLine = "GPU step kernel: fdtd_e_disp (the TinyGPU E step with the wideband dielectric's " +
+                          std::to_string(prepared.model.poleHz.size()) + " pole terms)";
+          std::printf("%s\n", gpuKernelLine.c_str());
+        }
+        return e;
       };
       std::printf("backend: TinyGPU (%s, %s)\n", tgCard->name.c_str(), tgCard->arch.c_str());
     } else

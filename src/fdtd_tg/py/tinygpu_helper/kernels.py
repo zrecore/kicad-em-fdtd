@@ -15,12 +15,14 @@ import pathlib
 import subprocess
 import tempfile
 
-# The kernels, in the order a step runs them, and the accumulator. Each becomes its own CUDA module.
-KERNELS = ("fdtd_h", "fdtd_e", "fdtd_ports", "fdtd_counter", "fdtd_accum")
+# The kernels, in the order a step runs them, and the accumulator. Each becomes its own CUDA module. A
+# wideband dielectric run takes fdtd_e_disp (the pole terms) in place of fdtd_e.
+KERNELS = ("fdtd_h", "fdtd_e", "fdtd_e_disp", "fdtd_ports", "fdtd_counter", "fdtd_accum")
 # The define that selects one kernel in fdtd_step.cu.
 DEFINE = {
     "fdtd_h": "FDTD_TG_KERNEL_H",
     "fdtd_e": "FDTD_TG_KERNEL_E",
+    "fdtd_e_disp": "FDTD_TG_KERNEL_E_DISP",
     "fdtd_ports": "FDTD_TG_KERNEL_PORTS",
     "fdtd_counter": "FDTD_TG_KERNEL_COUNTER",
     "fdtd_accum": "FDTD_TG_KERNEL_ACCUM",

@@ -149,7 +149,10 @@ GpuSolver::GpuSolver(vkcore::Context& ctx, const fdtd::Solver<float>& init, fdtd
 
   // The dispatch order of one leapfrog step. A folded kernel adds the CPML terms inside the H and E phases,
   // so only the two-pass kernels dispatch the six CPML phases.
-  const bool fold = kernel == StepKernel::Fold || kernel == StepKernel::PreciseFold;
+  // FoldDispersive folds too (fdtd_step_disp.comp defines CPML_FOLD): left out, it ran the six CPML phases on
+  // top of the folded terms, every psi advanced twice, and a wideband run with CPML diverged (2026-12-26).
+  const bool fold =
+      kernel == StepKernel::Fold || kernel == StepKernel::PreciseFold || kernel == StepKernel::FoldDispersive;
   sequence_ = fdtd_gpu::stepSequence(base, fold, pml, portCount);
   for (const auto& s : sequence_)
     pushes_.push_back(&s);

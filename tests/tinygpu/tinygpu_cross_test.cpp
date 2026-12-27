@@ -11,14 +11,18 @@
 #include <cmath>
 #include <complex>
 #include <memory>
+#include <numbers>
+#include <utility>
 #include <vector>
 
+#include "core/units.hpp"
 #include "fdtd_tg/tinygpu_engine.hpp"
 #include "fdtd_vk/gpu_engine.hpp"
 #include "sim/simulation.hpp"
 #include "tinygpu_test_support.hpp"
 #include "vkcore/context.hpp"
 
+#include "../dispersion_model.hpp"
 #include "../line_into_boundary.hpp"
 
 namespace {
@@ -149,6 +153,126 @@ SCENARIO("The TinyGPU and Vulkan engines give the same S11 on a line through the
           INFO("point " << i << ": |S11| " << mag << ", |dS11| " << diff);
           REQUIRE(diff <= (mag >= 1e-3 ? 1e-6 * mag : 1e-9));
         }
+      }
+    }
+  }
+}
+
+// The wideband dielectric (phase 3b, 2026-12-26): the TinyGPU engine's fdtd_e_disp against the Vulkan
+// engine's FoldDispersive on the models of tests/dispersion_model.hpp, with this file's tolerances, written
+// before the runs. Each also runs the constant model the same way (its floor alongside).
+namespace {
+
+// The run's field peak and worst difference of two engines built from two copies of one model (`make`), each
+// stepped `steps` steps in chunks of `every`, and their port 0 voltage histories' peak and worst difference.
+struct CrossAgreement {
+  double fields = 0, voltage = 0;
+  bool vulkanDispersive = false, tinygpuDispersive = false;
+};
+template <class Make>
+CrossAgreement crossRun(vkcore::Context& ctx, const fdtd_tg::HelperConfig& cfg, Make make, int steps,
+                        int every) {
+  fdtd::Solver<float> a = make(), b = make();
+  fdtd_vk::GpuEngine vk(ctx, a);
+  fdtd_tg::TinyGpuEngine tg(cfg, b);
+  double peak = 0, worst = 0;
+  for (int done = 0; done < steps; done += every) {
+    vk.advance(static_cast<std::uint32_t>(every));
+    tg.advance(static_cast<std::uint32_t>(every));
+    track(vk, tg, peak, worst);
+  }
+  const auto& x = vk.edgeVoltage(0);
+  const auto& y = tg.edgeVoltage(0);
+  REQUIRE(x.size() == y.size());
+  double vPeak = 0, vWorst = 0;
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    vPeak = std::max(vPeak, std::abs(x[i]));
+    vWorst = std::max(vWorst, std::abs(x[i] - y[i]));
+  }
+  return {peak > 0 ? worst / peak : worst, vPeak > 0 ? vWorst / vPeak : vWorst,
+          vk.solver().kernel() == fdtd_vk::StepKernel::FoldDispersive, tg.dispersive()};
+}
+
+// FR-4 4.5 / 0.02 as the constant model makes it at f0: eps_r 4.5 and the band-centre conductivity.
+core::PoleMaterial constantFr4At(double f0) {
+  core::PoleMaterial c;
+  c.epsInf = 4.5;
+  c.sigma = 2 * std::numbers::pi * f0 * fdtd::units::kEps0 * 4.5 * 0.02;
+  return c;
+}
+
+// The largest S11 difference of two runs where |S11| >= 1e-3 relative to |S11|, and elsewhere absolute.
+std::pair<double, double> s11Worst(const fdtd::SParam1& a, const fdtd::SParam1& b) {
+  double rel = 0, abs = 0;
+  for (std::size_t i = 0; i < a.s11.size(); ++i) {
+    const double mag = std::abs(a.s11[i]), diff = std::abs(a.s11[i] - b.s11[i]);
+    if (mag >= 1e-3)
+      rel = std::max(rel, diff / mag);
+    else
+      abs = std::max(abs, diff);
+  }
+  return {rel, abs};
+}
+
+} // namespace
+
+SCENARIO("The TinyGPU and Vulkan engines agree to rounding on a wideband dielectric run",
+         "[cross][dispersion]") {
+  GIVEN(
+      "the slab solver: 16^3 cells, CPML, a 50 ohm port into a slab of FR-4 fitted over 0.5-5 GHz (N = 3)") {
+    const auto cfg = testConfig();
+    vkcore::Context ctx({});
+    const auto fit = dispersion_test::fr4Wide();
+    WHEN("both advance 1500 steps, compared every 100, and so does the constant twin") {
+      const CrossAgreement wide = crossRun(
+          ctx, cfg, [&] { return dispersion_test::slabSolver(fit.first.poleHz, fit.second); }, 1500, 100);
+      const CrossAgreement constant = crossRun(
+          ctx, cfg, [] { return dispersion_test::slabSolver({}, constantFr4At(2.75e9)); }, 1500, 100);
+      THEN("both took the pole terms, and every field value and port voltage agrees within 1e-5 of its peak "
+           "over the run (the constant twin's floor alongside)") {
+        CAPTURE(wide.fields, wide.voltage, constant.fields, constant.voltage);
+        CHECK(wide.vulkanDispersive);
+        CHECK(wide.tinygpuDispersive);
+        CHECK_FALSE(constant.tinygpuDispersive);
+        CHECK(constant.fields < 1e-5);
+        CHECK(constant.voltage < 1e-5);
+        CHECK(wide.fields < 1e-5);
+        CHECK(wide.voltage < 1e-5);
+      }
+    }
+  }
+}
+
+SCENARIO("The TinyGPU and Vulkan engines give the same wideband S11", "[cross][dispersion]") {
+  GIVEN("two pads on a 0.8 mm core of tan d 0.02, fitted over 0.5-5 GHz, a fixed 3000 steps") {
+    const auto cfg = testConfig();
+    vkcore::Context ctx({});
+    const board::Model wide = dispersion_test::smallLossyModel(true);
+    const board::Model constant = dispersion_test::smallLossyModel(false);
+    REQUIRE(wide.poleHz.size() == 3);
+    const sim::RunOptions opt = dispersion_test::smallLossyOptions(3000);
+    const sim::EngineFactory vkFactory = [&](fdtd::Solver<float>& s) {
+      return std::make_unique<fdtd_vk::GpuEngine>(ctx, s);
+    };
+    const sim::EngineFactory tgFactory = [&](fdtd::Solver<float>& s) {
+      return std::make_unique<fdtd_tg::TinyGpuEngine>(cfg, s);
+    };
+    WHEN("the wideband run and its constant twin are made on both engines") {
+      const auto vkW = sim::runOnePort(wide, opt, vkFactory), tgW = sim::runOnePort(wide, opt, tgFactory);
+      const auto vkC = sim::runOnePort(constant, opt, vkFactory),
+                 tgC = sim::runOnePort(constant, opt, tgFactory);
+      const auto [wRel, wAbs] = s11Worst(vkW.s, tgW.s);
+      const auto [cRel, cAbs] = s11Worst(vkC.s, tgC.s);
+      THEN("both took the same steps (3000 rounded up to the sampling cadence), and S11 agrees within 1e-6 "
+           "of its magnitude at every frequency (1e-9 "
+           "absolute where |S11| < 1e-3), the constant twin's floor alongside") {
+        CAPTURE(wRel, wAbs, cRel, cAbs);
+        CHECK(vkW.steps >= 3000);
+        CHECK(tgW.steps == vkW.steps);
+        CHECK(cRel <= 1e-6);
+        CHECK(cAbs <= 1e-9);
+        CHECK(wRel <= 1e-6);
+        CHECK(wAbs <= 1e-9);
       }
     }
   }

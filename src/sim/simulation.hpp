@@ -79,13 +79,11 @@ std::unique_ptr<Engine> makeCpuEngine(fdtd::Solver<float>& solver);
 enum class Backend { Cpu, Vulkan, TinyGpu, FarmGpu };
 
 // Why a model cannot run on a backend, or "" if it can: a model with dielectric poles (dielectric_model =
-// wideband on a lossy board) runs on the CPU reference and on Vulkan (the FoldDispersive kernel), not yet on
-// a TinyGPU card, whose kernels have no pole terms (out/dispersion-plan-20261225/PLAN.md, "What the TinyGPU
-// back end must mirror later"). The farm's GPUs are refused too: a job may land on a TinyGPU card or on a
-// worker whose pinned build predates the GPU path. The text names the backend and how to run it instead
-// (--cpu, a Vulkan GPU, a farm CPU). The command line refuses with it before a run, the window shows it as
-// the reason the run cannot start, and runOnePort throws the TinyGPU text for an engine without
-// Engine::runsDispersion.
+// wideband on a lossy board) runs on the CPU reference, on Vulkan (the FoldDispersive kernel) and on a
+// TinyGPU card (fdtd_e_disp, 2026-12-26). The farm's GPUs are refused: a job may land on a worker whose
+// pinned build predates the GPU path. The text says how to run it instead (this machine's GPU, a farm CPU).
+// The command line refuses with it before a run and the window shows it as the reason the run cannot start;
+// runOnePort refuses on its own an engine without Engine::runsDispersion.
 std::string_view engineRefusal(const board::Model& model, Backend backend);
 
 struct RunResult {

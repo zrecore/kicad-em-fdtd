@@ -681,8 +681,8 @@ SCENARIO("The wideband CPU solver gives the same fields at any thread count", "[
 }
 
 SCENARIO(
-    "A wideband run is refused on a TinyGPU card and the farm's GPUs, saying where it runs, and runs on the "
-    "CPU and Vulkan",
+    "A wideband run is refused on the farm's GPUs, saying where it runs, and runs on the CPU, Vulkan and "
+    "a TinyGPU card",
     "[dispersion]") {
   GIVEN("a model with poles and the same model without") {
     board::Model wide{fdtd::Grid::uniform({4, 4, 4}, {4e-3, 4e-3, 4e-3})};
@@ -690,21 +690,17 @@ SCENARIO(
     wide.cellMaterial.assign(wide.grid.cellCount(), 0);
     board::Model constant = wide;
     wide.poleHz = {1e9, 5e9};
-    THEN("engineRefusal names TinyGPU, a Vulkan GPU and --cpu for a TinyGPU card, and is empty for the CPU, "
-         "Vulkan or no poles") {
-      const std::string why(sim::engineRefusal(wide, sim::Backend::TinyGpu));
-      CHECK_THAT(why,
-                 ContainsSubstring("TinyGPU") && ContainsSubstring("Vulkan") && ContainsSubstring("--cpu"));
+    THEN("engineRefusal is empty for the CPU, Vulkan, a TinyGPU card (2026-12-26) or no poles") {
       CHECK(sim::engineRefusal(wide, sim::Backend::Cpu).empty());
       CHECK(sim::engineRefusal(wide, sim::Backend::Vulkan).empty());
+      CHECK(sim::engineRefusal(wide, sim::Backend::TinyGpu).empty());
       for (const sim::Backend b :
            {sim::Backend::Cpu, sim::Backend::Vulkan, sim::Backend::TinyGpu, sim::Backend::FarmGpu})
         CHECK(sim::engineRefusal(constant, b).empty());
     }
-    THEN("for the farm's GPUs it says why (a TinyGPU card, an older worker solver) and names this machine's "
-         "GPU") {
+    THEN("for the farm's GPUs it says why (an older worker solver) and names this machine's GPU") {
       const std::string why(sim::engineRefusal(wide, sim::Backend::FarmGpu));
-      CHECK_THAT(why, ContainsSubstring("farm's GPUs") && ContainsSubstring("TinyGPU") &&
+      CHECK_THAT(why, ContainsSubstring("farm's GPUs") && ContainsSubstring("predates") &&
                           ContainsSubstring("this machine's GPU"));
     }
   }

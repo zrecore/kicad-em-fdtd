@@ -20,12 +20,15 @@ sys.path.insert(0, str(PKG_ROOT))
 from tinygpu_helper import protocol as P  # noqa: E402
 
 PORT_HEADER, PORT_STRIDE, MAX_STEPS = 4, 8, 64
+DISP_HEADER, MAX_POLES = 16, 4  # src/fdtd/device_model.hpp: kDispHeader, core::kMaxPoles
 
 
 class Run:
-    """A synthetic run: nn nodes per axis, `pml` CPML layers, two ports (one driven, one passive)."""
+    """A synthetic run: nn nodes per axis, `pml` CPML layers, two ports (one driven, one passive) and, with
+    `poles`, the wideband dielectric: that many Debye poles on the lossy material's edges inside a box of the
+    grid (the dispersion table and pole state of src/fdtd/device_model.hpp)."""
 
-    def __init__(self, nn=(12, 10, 9), pml=2, seed=5):
+    def __init__(self, nn=(12, 10, 9), pml=2, seed=5, poles=0):
         """Builds every buffer's content with a fixed random seed (the same run every time)."""
         rng = np.random.default_rng(seed)
         self.nn, self.pml = nn, pml
@@ -97,6 +100,37 @@ class Run:
         self.mat = (idx[:, 0] | (idx[:, 1] << 8) | (idx[:, 2] << 16)).astype(np.uint32)
         self.fields = [(rng.standard_normal(self.nodes) * 0.01).astype(np.float32) for _ in range(6)]
         self.psi_floats = sum(4 * 2 * pml * nn[u] * nn[v] for u, v in ((1, 2), (0, 2), (0, 1))) if pml else 1
+        self.disp = self._dispersion(poles, idx) if poles else None
+
+    def _dispersion(self, poles, idx):
+        """The dispersion table for `poles` poles on palette entry 1 (the lossy material) inside the box of
+        nodes 1 .. nn-2 per axis, and marks those edges' bits 24 + c in the material words; returns
+        (table floats, pole state floats). g, c and d are chosen so the run stays finite: the kernels'
+        arithmetic is checked against the Vulkan and CPU solvers from C++, here the helper's plumbing and its
+        devices' agreement."""
+        nn = self.nn
+        lo, size = (1, 1, 1), tuple(n - 2 for n in nn)
+        box_nodes = size[0] * size[1] * size[2]
+        table = np.zeros(DISP_HEADER + MAX_POLES * 256, np.float32)
+        words = table.view(np.uint32)
+        words[0] = poles
+        words[1:4] = lo
+        words[4:7] = size
+        words[7] = box_nodes
+        g = [0.02, 0.3, 0.1, 0.05][:poles]
+        table[8 : 8 + poles] = g
+        table[12 : 12 + poles] = [50.0, 20.0, 10.0, 5.0][:poles]
+        entry1 = DISP_HEADER + MAX_POLES * 1  # d_p of palette entry 1
+        table[entry1 : entry1 + poles] = [0.01, 0.005, 0.002, 0.001][:poles]
+        n = np.arange(self.nodes)
+        ijk = (n % nn[0], (n // nn[0]) % nn[1], n // (nn[0] * nn[1]))
+        inside = np.ones(self.nodes, bool)
+        for a in range(3):
+            inside &= (ijk[a] >= lo[a]) & (ijk[a] < lo[a] + size[a])
+        for c in range(3):
+            marked = inside & (idx[:, c] == 1)
+            self.mat[marked] |= np.uint32(1 << (24 + c))
+        return table, 3 * poles * box_nodes
 
     def port_table(self):
         """The ports buffer with its table and no waveform (counter zero)."""
@@ -131,6 +165,8 @@ class Run:
             "portWords": self.port_words_n,
             "tableFloats": int(self.tables.size),
             "psiFloats": self.psi_floats,
+            "dispCoefFloats": int(self.disp[0].size) if self.disp else 0,
+            "dispStateFloats": self.disp[1] if self.disp else 0,
             "stepsPerSubmit": 64,
             "hasFields": with_fields,
         }
@@ -144,6 +180,8 @@ class Run:
             self.palette.tobytes(),
             self.port_table().tobytes(),
         ]
+        if self.disp:
+            parts.append(self.disp[0].tobytes())
         if with_fields:
             parts += [f.tobytes() for f in self.fields]
         return b"".join(parts)
