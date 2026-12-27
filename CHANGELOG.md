@@ -60,6 +60,17 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   browser (donations help cover equipment, development tools and testing); the usage text (`emfdtd` with no
   arguments) ends with the same address.
 
+### Changed (faster setup: the board's dielectric and the update coefficients, 2026-12-26)
+- The dielectric fill tested every cell column against the board outline and its cutouts once per dielectric z
+  plane; it now tests each column once. An 81 M-cell coupon's dry run takes 1.8 s instead of 3.4 s (peak memory
+  unchanged).
+- The update coefficients, which every CPU and GPU run builds before its first step, are built on all the run's
+  threads instead of one. With both changes, runs capped at 100 steps on 4 threads: a CPU run of a 34 M-cell coupon
+  takes 17.7 s instead of 20.7 s, the TI board at 63 cells per wavelength 7.2 s instead of 7.7 s, and a GPU run of
+  the 81 M-cell coupon 10.9 s instead of 16.7 s. Results are identical: S11, mesh.json and every field
+  file byte for byte (`scripts/bit_identical.sh`, CPU and GPU, and a wideband dielectric run), the dry run's JSON,
+  and the coefficients themselves at 1, 2, 3 and 9 threads.
+
 ### Fixed (farm: waiting for a job, a failed job's reason, 2026-12-26)
 - `scripts/farm_wait.py` first reads what the audit log already says: a job that ended between `submit` and the
   start of the wait (a refusal a fraction of a second after it ran) ended it never; now at once. A pause that a

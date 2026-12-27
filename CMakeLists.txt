@@ -45,8 +45,12 @@ else()
     target_compile_options(fdtd_options INTERFACE -Werror)
   endif()
   if(FDTD_SANITIZE)
-    target_compile_options(fdtd_options INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
-    target_link_options(fdtd_options INTERFACE -fsanitize=address,undefined)
+    # -fno-sanitize-recover: undefined behaviour stops the test with exit 1. By default UBSan prints and goes on, and
+    # ctest hides a passing test's output, so a float-to-integer cast of infinity (the x86-only divide by zero of
+    # 2026-12-26, docs/lessons.md 60) passed here unseen; the whole fast suite was clean with it made fatal.
+    target_compile_options(fdtd_options INTERFACE -fsanitize=address,undefined -fno-sanitize-recover=undefined
+                                                  -fno-omit-frame-pointer)
+    target_link_options(fdtd_options INTERFACE -fsanitize=address,undefined -fno-sanitize-recover=undefined)
   endif()
   # Every threaded path (core::parallelFor, the window's solve thread, the farm client) runs under it in CI
   # (docs/PLAN.md, "CPU and GPU parallelism"); tests/tsan_canary.cpp proves it is really on.
