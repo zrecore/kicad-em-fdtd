@@ -14,8 +14,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   `settings set target.source-map ../.. <checkout>`.
   Measured on this Mac (docs/PLAN.md, "Compiler cache"): a second worktree at the same commit gets 89 % hits
   (release 63 s against 151 s without ccache, at two compiles at once); the solver binary is byte-identical with and
-  without ccache, the test binaries differ in the source file names Catch2 records; a cache miss costs about 30 %
-  more than a plain compile.
+  without ccache, the test binaries differ only in the source file names Catch2 records for failure messages
+  (accepted by the user); a cache miss costs about 30 % more than a plain compile.
 - A Vulkan error's text names the source file by its base name and line (`gpu_solver.cpp:412 ...`), not by its full
   path: an intended change of error text only, so builds with and without ccache (which hands the compiler relative
   paths) give the same text and the same solver objects.
