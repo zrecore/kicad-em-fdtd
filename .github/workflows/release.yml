@@ -24,7 +24,9 @@ jobs:
           cmake --preset release
           cmake --build --preset release
       - name: CPU tests
-        run: ctest --preset release -L cpu
+        # anchored: -L is a regex, and a bare "cpu" also matched cpu_slow (minutes of solver runs) before the first
+        # release ran (2026-12-27); the slow suite runs in scripts/check.sh before every tag
+        run: ctest --preset release -L "^cpu$"
       - name: Package
         run: |
           cpack --config build/release/CPackConfig.cmake -B dist

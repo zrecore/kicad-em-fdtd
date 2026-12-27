@@ -5,6 +5,35 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+## [0.2.0-rc.1] - 2026-12-27
+
+A pre-release of everything since 0.1.0, for testing before 0.2.0. It is still a working prototype for macOS on
+Apple silicon with KiCad 10, installed from source; the archive is unsigned. How far its results can be trusted is in
+[docs/trust.md](https://github.com/zrecore/kicad-em-fdtd/blob/v0.2.0-rc.1/docs/trust.md): the solver reproduces exact answers (a closed cavity within 0.17 %) and itself across
+GPUs, but it has not yet been judged against a bench measurement.
+
+Highlights (the full list follows):
+- **An NVIDIA eGPU on a Mac (TinyGPU back end, opt-in):** the solver's own kernels on an RTX 4060 Ti through tinygrad's
+  TinyGPU driver, about 3 billion cell updates a second, bit-identical to its reference build; each card known by its own
+  identity; usable on the farm, with a watchdog for a helper that hangs ([docs/tinygpu.md](https://github.com/zrecore/kicad-em-fdtd/blob/v0.2.0-rc.1/docs/tinygpu.md)). **Apple
+  silicon only:** do not install TinyGPU on an Intel Mac (a test there failed and the Mac crashed afterwards).
+- **A wideband dielectric model (opt-in):** loss that follows frequency (Djordjevic-Sarkar, as Debye poles) on the CPU,
+  Vulkan GPUs and TinyGPU; the default stays the constant model.
+- **A GPU farm (off by default):** jobs on the GPUs of other machines on your network, TLS 1.3 only, a Farm tab in the
+  window, pausing and resuming, CPU and task jobs, a memory guard ([docs/farm.md](https://github.com/zrecore/kicad-em-fdtd/blob/v0.2.0-rc.1/docs/farm.md)).
+- **Checkpoint and resume:** a resumed run is bit-identical to an uninterrupted one on the same machine.
+- **Faster:** the CPU solver uses several cores (bit-identical at any thread count); GPU steps faster (the absorbing
+  boundary inside the field updates, one submission per step chunk, up to 5.7 times on grids the Mac's GPU handled
+  badly); setup faster and with less memory.
+- **Before a simulation:** KiCad's own checks on the open board and sanity checks on the copper; a one-pad port in the
+  KiCad plugin.
+- **Accessibility:** every control named for screen readers, plots that can be read without seeing them, keyboard paths,
+  the system's text size, contrast and motion settings.
+- **Tools:** a NanoVNA V2 reader with on-computer calibration, a fab-output check, Gerber and Eagle import, the port
+  voltage record, mesh-sensitivity maps, machine-readable `--json` output, and `--ui-phase` for looping renders.
+- **Results change:** the rule for when a run ends changed during this cycle, so every result and run time differs from
+  0.1.0 (see "Changed (when a run ends ...)" below).
+
 ### Added (screenshots: a still at a set phase, 2026-12-27)
 - `emfdtd ... --ui-screenshot FILE --ui-phase DEG` renders the field DEG degrees after the phase a still image
   shows by default, paused there. With a colour map (`volume_colour_map` magma, viridis, inferno, plasma) the 3D

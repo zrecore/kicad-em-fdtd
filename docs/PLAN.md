@@ -1577,6 +1577,8 @@ columns of one color; the GPU pacing options; the multi-kernel options of E that
 
 ## TinyGPU back end: the solver on an eGPU attached to a Mac (planned 2026-12-25; requested by the user: "plan the work to fully support TinyGPU ... have it reviewed by the advisor, ensure we apply our coding guidelines, implement it")
 
+**Intel Mac test (2026-12-27; docs/trust.md, Open):** an RTX 4060 Ti on the Intel MacBook Pro (`mbp-intel`) with a self-built NVIDIA-only TinyGPU driver from tinygrad PR 17776 failed its first open in the GSP boot, and the Mac crashed (CATERR) about 2.5 minutes later with nobody touching it; the card's functions have no IOMMU parent; the lead is an address mismatch, not shown. docs/tinygpu.md says Apple silicon only. Also found: the card's uuid changes on that Mac (`tinygpu_helper/iokit.py` finds no root port: the slot is named "Slot- 1", with a space; to fix with the Thunderbolt path to the controller's ID, not a slot number), and the farm agent reads its device list only at start (`agent configure --device` needs `agent restart`). The user allows SIP off on that Mac for this work; a working Intel setup ships only with its own warnings, tooling and exact provenance. Evidence private: out/tinygpu-intel-20261227/.
+
 **Why.** The user is retiring the Windows 10 eGPU host. Support is not guaranteed there: no Windows 11 (no TPM 2.0) and Thunderbolt 3 only. A newer Apple machine may follow (an M5 Pro or Max with Thunderbolt 5). On a Mac, an eGPU is reachable only through TinyGPU, tinygrad's Apple-approved DriverKit extension. It exposes the card to tinygrad's runtime only: no Vulkan or Metal, so our Vulkan solver cannot see it.
 
 **Measured 2026-12-25** (out/tinygpu-20261225/PROTOTYPE.md, SETUP.md):
