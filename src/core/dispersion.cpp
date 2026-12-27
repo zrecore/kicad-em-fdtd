@@ -298,8 +298,7 @@ PoleMaterial poleMaterial(const DebyeShape& shape, double er, double tanD) {
     char buf[320];
     std::snprintf(buf, sizeof buf,
                   "the wideband dielectric model cannot represent er %g with tan d %g: its high-frequency "
-                  "permittivity would be %.3g, below 1, and the time step would not be stable (use the "
-                  "constant dielectric model, or check the values)",
+                  "permittivity would be %.3g, below 1, and the time step would not be stable",
                   er, tanD, pm.epsInf);
     throw std::domain_error(buf);
   }

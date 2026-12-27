@@ -171,15 +171,15 @@ double dsTanD(double er, double tanD, double refHz, double fHz) {
   return -e.imag() / e.real();
 }
 
-// A 30 mm two-layer board with a 1.6 mm core of loss tangent tanD and a vertical port (as the loss-note
-// tests).
-board::Snapshot twoLayerBoard(double tanD) {
+// A 30 mm two-layer board with a 1.6 mm core of loss tangent tanD and relative permittivity er (4.5 unless
+// given) and a vertical port (as the loss-note tests).
+board::Snapshot twoLayerBoard(double tanD, double er = 4.5) {
   return board::parseSnapshot(
       R"({"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"t"},
       "outline":[[0,0],[0.03,0],[0.03,0.03],[0,0.03]],
       "stackup":[{"name":"F.Cu","kind":"copper"},
-                 {"name":"core","kind":"dielectric","thickness":0.0016,"epsilon_r":4.5,"loss_tangent":)" +
-      std::to_string(tanD) + R"(},
+                 {"name":"core","kind":"dielectric","thickness":0.0016,"epsilon_r":)" +
+      std::to_string(er) + R"(,"loss_tangent":)" + std::to_string(tanD) + R"(},
                  {"name":"B.Cu","kind":"copper"}],
       "copper":[{"layer":"B.Cu","owner":"","net":"G","polygon":[[-0.001,-0.001],[0.031,-0.001],[0.031,0.031],[-0.001,0.031]]},
                 {"layer":"F.Cu","owner":"","net":"S","polygon":[[0.010,0.010],[0.020,0.010],[0.020,0.020],[0.010,0.020]]}],
@@ -781,6 +781,44 @@ SCENARIO(
       };
       THEN("it throws before a step, with the message that says --cpu") {
         REQUIRE_THROWS_WITH(sim::runOnePort(w.model, w.options, gpuLike), ContainsSubstring("--cpu"));
+      }
+    }
+  }
+}
+
+// The refusal of a material the wideband model cannot represent must tell a user who never chose wideband
+// (it may become the default: the user's decision, docs/PLAN.md) what to change and where: the setting's
+// name and value, where the window has it, and the command-line form. The fix it names must work.
+SCENARIO("A layer the wideband model cannot represent is refused with the setting that fixes it",
+         "[dispersion]") {
+  GIVEN(
+      "a board whose core is er 1.5, tan d 0.3 (high-frequency permittivity about 0.93 on a 0.5-5 GHz fit)") {
+    app::Settings s(catalog());
+    s.set("band_min_ghz", 0.5);
+    s.set("band_max_ghz", 5.0);
+    s.set("mesh_preset", std::string("coarse"));
+    s.set("dielectric_model", std::string("wideband"));
+    WHEN("it is prepared with dielectric_model = wideband") {
+      std::string why;
+      try {
+        app::prepare(twoLayerBoard(0.3, 1.5), s, board::Selection{});
+      } catch (const board::DielectricRefusal& e) {
+        why = e.what();
+      }
+      THEN(
+          "it is refused, naming the layer, its er and tan d, and the fix: dielectric_model set to constant, "
+          "in the window (Settings, group PCB, behind Show more) and as --set dielectric_model=constant") {
+        CAPTURE(why);
+        CHECK_THAT(why, ContainsSubstring("'core'") && ContainsSubstring("1.5") && ContainsSubstring("0.3"));
+        CHECK_THAT(why, ContainsSubstring("dielectric_model (Dielectric model) to constant") &&
+                            ContainsSubstring("Settings, group PCB, Show more PCB settings") &&
+                            ContainsSubstring("--set dielectric_model=constant"));
+      }
+    }
+    WHEN("the named fix is applied: dielectric_model = constant") {
+      s.set("dielectric_model", std::string("constant"));
+      THEN("the same board prepares without a refusal") {
+        CHECK_NOTHROW(app::prepare(twoLayerBoard(0.3, 1.5), s, board::Selection{}));
       }
     }
   }
