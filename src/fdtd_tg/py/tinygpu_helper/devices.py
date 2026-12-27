@@ -129,18 +129,14 @@ class TinyGpuDevice(Device):
     backend = "tinygpu"
 
     def __init__(self, cache, card=None, say=None, lister=None):
-        """Reads the cubins setup compiled for `card` (a uuid; None: the only card set up), refusing at once,
-        before the card is touched, when there are none (a run never compiles) or when the card is not the one
-        attached alone (preflight; `lister` replaces the IOKit listing). Then applies the card's opt-in
-        overrides (overrides.py), opens the card (boots its GSP; one process at a time), checks that the card
-        that opened is the one asked for (check_identity: CardMismatch) and loads the cubins. Raises
+        """Reads the cubins setup compiled for `card` (a uuid; None: the only attached card), refusing at
+        once, before the card is touched, when there are none (a run never compiles) or when the card is not
+        the one attached alone (preflight; `lister` replaces the IOKit listing). Then applies the card's
+        opt-in overrides (overrides.py), opens the card (boots its GSP; one process at a time), checks that
+        the card that opened is the one asked for (check_identity: CardMismatch) and loads the cubins. Raises
         RuntimeError if the card is not the architecture setup compiled for."""
-        arch = K.recorded_arch(cache, card)
+        card, listed, record, arch = resolve_card(cache, card, lister or iokit.list_cards)
         libs = K.load_cubins(cache, arch)
-        records = K.read_records(cache)["cards"]
-        listed = preflight(card, (lister or iokit.list_cards)())
-        card = card or listed["uuid"]
-        record = records.get(card) or (next(iter(records.values())) if len(records) == 1 else {})
         self.card = card
         self.overrides = O.install(record.get("overrides"), listed["device"], say=say)
         from tinygrad.device import BufferSpec, TinyELF
@@ -280,6 +276,20 @@ def preflight(card, cards):
     if card is not None and cards[0]["uuid"] != card:
         raise CardMismatch(f"the TinyGPU card {card} is not attached; attached: {cards[0]['uuid']}")
     return cards[0]
+
+
+def resolve_card(cache, card, lister):
+    """Before a card is opened: (uuid, its listing row, setup's record for it, its arch). A cache with no
+    record at all refuses first, without listing (FileNotFoundError telling to run setup); then the attached
+    card is found (preflight: `card`, or the only attached card when `card` is None) and its record is looked
+    up by that uuid only, so a card is never opened with another card's arch or overrides (FileNotFoundError
+    when it has none: the card needs setup). Raises CardMismatch from preflight."""
+    if not K.read_records(cache)["cards"]:
+        K.recorded_arch(cache, card)  # raises the setup message (and the adopt hint for a legacy record)
+    listed = preflight(card, lister())
+    uuid = card or listed["uuid"]
+    arch = K.recorded_arch(cache, uuid)
+    return uuid, listed, K.card_record(cache, uuid), arch
 
 
 class CardMismatch(RuntimeError):

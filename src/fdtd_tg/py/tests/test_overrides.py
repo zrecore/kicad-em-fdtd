@@ -254,8 +254,23 @@ bad = O.check_files()
 from tinygrad.runtime.support.nv import ip, nvdev
 before = nvdev.NV_GSP
 names = O.install({"gsp_fw_570_190": True, "gsp_resident_at_exit": True}, "2c05", fetch=lambda *a, **k: None)
+# the heap rewrite on tinygrad's own struct and MMIO view: a 0.14.0 FMC record rewritten, then parsed back
+import ctypes, types
+from tinygrad.runtime.autogen import nv
+from tinygrad.runtime.support.hcq import MMIOInterface
+buf = (ctypes.c_ubyte * ctypes.sizeof(nv.GspFwWprMeta)).from_buffer_copy(
+    bytes(nv.GspFwWprMeta(nonWprHeapSize=0x220000, pmuReservedSize=0x1820000, gspFwHeapSize=0x8700000)))
+before_bytes = bytes(buf)
+class Base:
+    def __init__(self, nvdev): self.nvdev = nvdev
+    def init_wpr_meta(self): self.wpr_meta = MMIOInterface(ctypes.addressof(buf), len(buf))
+g = O.gsp_class(Base, nv, heap=True, resident=False)(types.SimpleNamespace(fmc_boot=True, chip_name="GB203"))
+g.init_wpr_meta()
+back = nv.GspFwWprMeta.from_buffer_copy(bytes(buf))
+changed = [i for i in range(len(buf)) if bytes(buf)[i] != before_bytes[i]]
 print(json.dumps({"bad": bad, "names": names, "subclass": issubclass(nvdev.NV_GSP, ip.NV_GSP),
-                  "replaced": nvdev.NV_GSP is not before, "fetch_wrapped": ip.fetch_fw.__module__}))
+                  "replaced": nvdev.NV_GSP is not before, "fetch_wrapped": ip.fetch_fw.__module__,
+                  "heap": back.nonWprHeapSize, "pmu": back.pmuReservedSize, "changed": changed}))
 """
 
 
@@ -290,3 +305,11 @@ def _t_real(st):
     r = st["real"]
     assert r["bad"] == [] and r["names"] == ["gsp_fw_570_190", "gsp_resident_at_exit"], r
     assert r["subclass"] and r["replaced"] and r["fetch_wrapped"].endswith("overrides"), r
+
+
+@then("the heap rewrite on tinygrad's own struct reads back 0x230000 and changes nothing else")
+def _t_real_heap(st):
+    """Only the bytes of nonWprHeapSize changed (0x220000 -> 0x230000 differ in one byte)."""
+    r = st["real"]
+    assert r["heap"] == 0x230000 and r["pmu"] == 0x1820000, r
+    assert r["changed"] and all(104 <= i < 112 for i in r["changed"]), r

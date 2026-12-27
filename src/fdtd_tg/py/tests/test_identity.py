@@ -57,9 +57,8 @@ def root_port(n, *children):
 
 
 def thunderbolt(buses):
-    """system_profiler SPThunderboltDataType -json with {bus number: [(uid, name), ...]} (the first device on
-    a
-    bus, the others chained behind it)."""
+    """system_profiler SPThunderboltDataType -json with {bus number: [(uid, name), ...]} (the first device
+    on a bus, the others chained behind it)."""
     out = []
     for n, devs in buses.items():
         items, node = [], None
@@ -206,7 +205,7 @@ def _g_timeout(st):
 
     def run(argv, **kw):
         """ioreg's listing, or a timeout."""
-        if argv[0] == "ioreg":
+        if os.path.basename(argv[0]) == "ioreg":
             return subprocess.CompletedProcess(argv, 0, plistlib.dumps([root_port(0, display("2c05"))]), b"")
         raise subprocess.TimeoutExpired(argv, kw.get("timeout", 1))
 
@@ -228,10 +227,14 @@ def _t_error(st):
     assert st["error"] is not None and "system_profiler" in str(st["error"]), st.get("cards")
 
 
-@then(parsers.parse('"python -m tinygpu_helper --probe" exits 1 when ioreg is missing'))
+@then(parsers.parse('"python -m tinygpu_helper --probe" exits 1 when ioreg fails'))
 def _t_probe_exit(st):
-    """The real probe with a PATH that has no ioreg."""
-    env = dict(os.environ, PYTHONPATH=str(PKG_ROOT), PATH=str(st["tmp"]))
+    """The real probe with an ioreg first on PATH that fails (exit 1)."""
+    bin_dir = st["tmp"] / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "ioreg").write_text("#!/bin/sh\nexit 1\n")
+    (bin_dir / "ioreg").chmod(0o755)
+    env = dict(os.environ, PYTHONPATH=str(PKG_ROOT), PATH=f"{bin_dir}:{os.environ.get('PATH', '')}")
     p = subprocess.run(
         [sys.executable, "-m", "tinygpu_helper", "--probe", "--cache", str(st["cache"])],
         capture_output=True,
@@ -259,7 +262,7 @@ def _cubins(cache, arch):
 @given("card A (10de:2803) attached alone and set up for sm_89 without opening it")
 def _g_setup_a(st):
     """setup --arch sm_89 with A attached (no compile: the cubins are made by hand)."""
-    st["A"] = card("2803", "c51d")
+    st["A"] = card("2803", "7a3f")
     _cubins(st["cache"], "sm_89")
     M.setup(st["cache"], "sm_89", None, compile_kernels=False, lister=lambda: [st["A"]])
 
@@ -308,7 +311,7 @@ def _g_legacy(st):
 @given("card A (10de:2803) attached alone")
 def _g_a(st):
     """A, listed."""
-    st["A"] = card("2803", "c51d")
+    st["A"] = card("2803", "7a3f")
 
 
 @when("the probe lists the cards")
@@ -435,3 +438,75 @@ def _t_sub(st):
     """Both makers' ids in the message."""
     text = str(st["error"])
     assert st["error"] is not None and "1427" in text and "89f4" in text, text
+
+
+@given("card A (10de:2803) set up for sm_89 and card B (10de:2c05) set up for sm_120 in one cache")
+def _g_two_records(st):
+    """Two records and both cubin sets, written as setup --arch leaves them."""
+    st["A"], st["B"] = card("2803", "7a3f"), card("2c05", "77e0")
+    for c, arch in ((st["A"], "sm_89"), (st["B"], "sm_120")):
+        _cubins(st["cache"], arch)
+        K.update_card_record(
+            st["cache"], c["uuid"], {"arch": arch, "overrides": {"gsp_fw_570_190": arch == "sm_120"}}
+        )
+
+
+@when("B alone is attached and a run names no card")
+def _w_resolve_b(st):
+    """resolve_card as TinyGpuDevice calls it before opening."""
+    st["resolved"] = D.resolve_card(st["cache"], None, lambda: [st["B"]])
+
+
+@then("the run resolves to B with arch sm_120 and B's own record")
+def _t_resolved_b(st):
+    """B's uuid, arch and overrides, never A's."""
+    uuid, listed, record, arch = st["resolved"]
+    assert (uuid, listed["uuid"], arch) == (st["B"]["uuid"], st["B"]["uuid"], "sm_120")
+    assert record["overrides"] == {"gsp_fw_570_190": True}
+
+
+@when("a card C (10de:2c05) with no record is attached alone and a run names no card")
+def _w_resolve_c(st):
+    """resolve_card with an unrecorded card attached; keeps the error."""
+    st["C"] = card("2c05", "0c0c")
+    try:
+        D.resolve_card(st["cache"], None, lambda: [st["C"]])
+        st["error"] = None
+    except FileNotFoundError as e:
+        st["error"] = e
+
+
+@then("the run is refused before opening, telling to set up card C")
+def _t_refused_c(st):
+    """The setup command names C."""
+    assert st["error"] is not None and "setup.sh --card " + st["C"]["uuid"] in str(st["error"]), st["error"]
+
+
+class Grouped(RuntimeError):
+    """An exception that groups others as tinygrad's ExceptionGroup does (`exceptions`; any Python
+    version)."""
+
+    def __init__(self, message, inner):
+        """`message`, grouping the exceptions `inner`."""
+        super().__init__(message)
+        self.exceptions = tuple(inner)
+
+
+@given(parsers.parse('tinygrad\'s "{outer}" grouping a GSP boot failure "{inner}"'))
+def _g_grouped(st, outer, inner):
+    """The open's failure as tinygrad raises it."""
+    st["exc"] = Grouped(outer, [RuntimeError(inner), Grouped("second interface", [KeyError("x")])])
+
+
+@when("the helper describes the error")
+def _w_describe(st):
+    """__main__.describe_error."""
+    st["text"] = M.describe_error(st["exc"])
+
+
+@then(parsers.parse('the description starts with "{first}" and contains "{reason}"'))
+def _t_described(st, first, reason):
+    """The marker first, the reason after it, nested groups too."""
+    assert st["text"].startswith("Grouped: " + first) and reason in st["text"] and "KeyError" in st["text"], (
+        st["text"]
+    )

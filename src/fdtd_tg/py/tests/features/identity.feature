@@ -30,7 +30,7 @@ Feature: Each TinyGPU card has an identity of its own, read without opening it, 
     Given system_profiler times out
     When the helper lists the cards
     Then the listing raises an error naming system_profiler
-    And "python -m tinygpu_helper --probe" exits 1 when ioreg is missing
+    And "python -m tinygpu_helper --probe" exits 1 when ioreg fails
 
   Scenario: Cards that would share a uuid are both marked, and a run refuses them
     Given an IOKit listing with two 10de:2c05 display devices under Slot-0 and Slot-2
@@ -70,3 +70,18 @@ Feature: Each TinyGPU card has an identity of its own, read without opening it, 
     Given a card X listed with subsystem 196e:1427
     When the card that opens says subsystem 1043:89f4
     Then the identity check refuses it naming both subsystems
+
+  Scenario: A run that names no card uses the attached card's own record when the cache holds two
+    Given card A (10de:2803) set up for sm_89 and card B (10de:2c05) set up for sm_120 in one cache
+    When B alone is attached and a run names no card
+    Then the run resolves to B with arch sm_120 and B's own record
+
+  Scenario: An attached card with no record of its own is refused before opening, even beside another card's record
+    Given card A (10de:2803) set up for sm_89 and card B (10de:2c05) set up for sm_120 in one cache
+    When a card C (10de:2c05) with no record is attached alone and a run names no card
+    Then the run is refused before opening, telling to set up card C
+
+  Scenario: A card that will not open says why, with every reason tinygrad groups under its first line
+    Given tinygrad's "No interface for NV:0 is available" grouping a GSP boot failure "RPC call 4097 failed with result 101"
+    When the helper describes the error
+    Then the description starts with "No interface for NV:0" and contains "RPC call 4097 failed with result 101"

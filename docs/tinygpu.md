@@ -176,7 +176,7 @@ Every card is named, set up and checked as itself (out/tinygpu-multi-20261226/PL
   as "needs setup" with a note, and `scripts/tinygpu/setup.sh --card <uuid> --adopt` (no compile, no open) gives the
   record to the one attached card. A new card is never read against another card's record.
 - **The run's card (B5).** emfdtd passes the chosen uuid to the helper (`--card`). Before opening, the helper lists the
-  cards again (`ioreg` and `system_profiler`, bounded to 15 s each; the only programs a run starts besides the helper's
+  cards again (`ioreg` and `system_profiler`, bounded to 8 s each; the only programs a run starts besides the helper's
   watcher, and both have exited before the card is opened) and refuses when that card is not the one attached alone; after opening, when the card's PCI ids, subsystem ids (a PNY and an
   ASUS card of one model differ there), arch or GPU UUID (asked only when setup recorded one) are not the ones known
   for that uuid. It fails loudly and exits by itself; nothing is killed. With the signed app and two cards attached
@@ -234,6 +234,9 @@ The order of out/tinygpu-multi-20261226/PLAN.md, section 8, with the commands th
 time; never retry a failed open on a timer; never kill a helper with the card open; keep the Mac awake
 (`caffeinate -dimsu`).
 
+0. Do this only after the farm's one-time uuid steps (docs/farm.md, "An eGPU on a Mac"): a build from before this
+   change reads a cache that this setup has written to (schema 2) as "no setup". Otherwise give every command a cache of
+   its own (`EMFDTD_TINYGPU_CACHE=...` and `--cache`), leaving the live one alone.
 1. Take the RTX 4060 Ti out of the farm while idle (a person), switch its box off and unplug it.
 2. Plug in the new box with the card alone. `emfdtd --list-devices --backend tinygpu` shows one row, uuid
    `746710de2c05xxxx`, "needs setup", its root and enclosure. Note the uuid.

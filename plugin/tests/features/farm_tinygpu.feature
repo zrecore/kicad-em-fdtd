@@ -140,10 +140,10 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
 
     Examples:
       | old              | recorded                            | after                                  |
-      | 746710de28030000 | 746710de2803c51d                    | 746710de2803c51d at 3044               |
-      | 746710de28030000 | 746710de2803c51d, 746710de2803aaaa  | 746710de28030000 at 3044               |
+      | 746710de28030000 | 746710de28037a3f                    | 746710de28037a3f at 3044               |
+      | 746710de28030000 | 746710de28037a3f, 746710de2803aaaa  | 746710de28030000 at 3044               |
       | 746710de28030000 | 746710de28030000                    | 746710de28030000 at 3044               |
-      | 746710de28030000 | 746710de2c05c51d                    | 746710de28030000 at 3044               |
+      | 746710de28030000 | 746710de2c057a3f                    | 746710de28030000 at 3044               |
 
   Scenario: An eGPU job is stopped with SIGTERM first and killed only after a grace period
     Then a solver child marked for an eGPU gets SIGTERM, and SIGKILL only once the grace period has passed

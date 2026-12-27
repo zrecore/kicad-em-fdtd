@@ -303,7 +303,9 @@ job to it like any device (`submit --device WORKER:7467`).
   1. Install and pin the new solver as usual ("Is the solver the right build?"), the agent idle.
   2. Give the kernel cache's old record to the card, once: `scripts/tinygpu/setup.sh --card <new uuid> --adopt
      --no-config` (the new uuid from `emfdtd --list-devices --backend tinygpu`; it compiles nothing and does not open the
-     card). Until then the card lists as "needs setup" and jobs on it fail.
+     card). Until then the card lists as "needs setup" and jobs on it fail. The adopted record has no GPU UUID, so runs
+     check the card by its PCI ids until one setup that opens it (`setup.sh --card <uuid> --no-config`) adds it. A build
+     from before this change (another worktree, an older pinned copy) reads the adopted cache as "no setup".
   3. Record the devices again: `emfdtd-farm devices --solver PATH --save --device <Apple GPU> --device 7467` (under the Apple
      GPU's turn) or `setup`. `device_locks` `7467=none` and an allow list naming `7467` match the new uuid unchanged; an entry
      naming the whole old uuid must be edited.

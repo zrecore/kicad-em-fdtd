@@ -20,8 +20,10 @@ two calls, and the farm keys a device's speed and turn by its uuid.
 
 import hashlib
 import json
+import os
 import plistlib
 import re
+import shutil
 import subprocess
 
 # NVIDIA device ids that tinygrad 0.14.0's NV runtime accepts (ops_nv.py:560: GA10x, AD10x, GB20x): (mask,
@@ -31,7 +33,10 @@ NV_DEVICES = ((0xFF00, (0x2200, 0x2400, 0x2500, 0x2600, 0x2700, 0x2800, 0x2B00, 
 # Blackwell (GB20x) device ids, the only cards the firmware overrides may touch (overrides.py).
 BLACKWELL = ((0xFF00, (0x2B00, 0x2C00, 0x2D00, 0x2F00)),)
 UUID_PREFIX = "7467"
-LISTING_TIMEOUT_S = 15.0  # each command; measured 0.07 s (ioreg) and 0.23 s (system_profiler) on this Mac
+# Each command's bound: measured 0.07 s (ioreg) and 0.23 s (system_profiler) on this Mac; two of them stay
+# under the 20 s emfdtd gives the whole probe (helper_process.hpp, probeDevices), so a slow listing fails the
+# probe with its reason instead of being killed from outside.
+LISTING_TIMEOUT_S = 8.0
 
 
 class ListingError(RuntimeError):
@@ -190,6 +195,12 @@ def identify(pci_cards, buses):
     return out
 
 
+def tool(name):
+    """The macOS command `name` from PATH, else from /usr/sbin (both listing tools live there, and a farm
+    job's or a launchd agent's PATH may lack it)."""
+    return shutil.which(name) or os.path.join("/usr/sbin", name)
+
+
 def _run(argv, run, timeout):
     """stdout (bytes) of `argv`; raises ListingError on a failure or a timeout."""
     try:
@@ -204,8 +215,8 @@ def _run(argv, run, timeout):
 def list_cards(run=subprocess.run, timeout=LISTING_TIMEOUT_S):
     """The attached TinyGPU-reachable cards, identified (identify()); opens no card. The Thunderbolt listing
     is read only when a card is found. Raises ListingError when a listing fails."""
-    cards = parse_pci(_run(["ioreg", "-a", "-r", "-c", "IOPCIDevice"], run, timeout))
+    cards = parse_pci(_run([tool("ioreg"), "-a", "-r", "-c", "IOPCIDevice"], run, timeout))
     if not cards:
         return []
-    out = _run(["system_profiler", "SPThunderboltDataType", "-json"], run, timeout)
+    out = _run([tool("system_profiler"), "SPThunderboltDataType", "-json"], run, timeout)
     return identify(cards, parse_thunderbolt(out.decode("utf-8", "replace")))

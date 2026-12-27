@@ -48,6 +48,20 @@ def _say(text):
     print(f"tinygpu_helper: {text}", file=sys.stderr)
 
 
+def describe_error(e):
+    """`Type: message` of an exception, then the same for each exception it groups (tinygrad raises an
+    ExceptionGroup when no interface opens the card: its own line, "No interface for NV:0 ...", stays first,
+    as the farm's WEDGE_MARKERS read it; the reasons that tell the arrival steps apart, a GSP boot failure
+    "RPC call 4097 failed with result 101" or a reopen failure "Must be table pt=0x0", are inside it)."""
+    words = [f"{type(e).__name__}: {e}"]
+    pending = list(getattr(e, "exceptions", ()) or ())
+    while pending and len(words) < 12:
+        x = pending.pop(0)
+        words.append(f"{type(x).__name__}: {x}")
+        pending[:0] = list(getattr(x, "exceptions", ()) or ())
+    return " | ".join(words)
+
+
 def is_card_uuid(text):
     """Whether `text` is a whole TinyGPU card uuid: "7467" and 12 more hex digits."""
     t = str(text or "").lower()
@@ -227,7 +241,7 @@ def main(argv):
         try:
             print(json.dumps(setup(a.cache, a.arch, a.card, compile_kernels=not a.no_compile)))
         except Exception as e:  # noqa: BLE001 (report and fail)
-            print(f"setup failed: {type(e).__name__}: {e}", file=sys.stderr)
+            print(f"setup failed: {describe_error(e)}", file=sys.stderr)
             return 1
         return 0
     if a.fd_in is None or a.fd_out is None:
@@ -243,7 +257,7 @@ def main(argv):
         finally:
             W.disarm()
     except Exception as e:  # noqa: BLE001 (no setup, no card, a card that will not boot: say why, then stop)
-        refuse_first_request(a.fd_in, a.fd_out, f"{type(e).__name__}: {e}")
+        refuse_first_request(a.fd_in, a.fd_out, describe_error(e))
         return 1
     EngineServer(device, hook).serve(a.fd_in, a.fd_out)
     # Serving is over and the interpreter's exit (tinygrad giving the card back) follows: a SIGTERM now would

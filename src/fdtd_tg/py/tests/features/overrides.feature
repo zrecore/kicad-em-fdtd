@@ -51,3 +51,4 @@ Feature: Two opt-in Blackwell overrides, off by default, applied in the helper's
     Given the helper's Python with tinygrad 0.14.0 (EMFDTD_TINYGPU_PYTHON)
     When the overrides are checked and installed there for a GB20x PCI id without opening a card
     Then no file differs, and nvdev builds its GSP from the overrides' class
+    And the heap rewrite on tinygrad's own struct reads back 0x230000 and changes nothing else
