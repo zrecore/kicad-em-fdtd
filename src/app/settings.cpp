@@ -631,7 +631,9 @@ void Settings::build() {
       "the "
       "loss tangent stays within a few percent of flat and the permittivity falls by about 1.5 x er x tan d "
       "per decade, as causality requires. The same at the band center; it adds memory and time where the "
-      "board is (the run notes say how much). It runs on the CPU, a Vulkan GPU and a TinyGPU card.",
+      "board is (the run notes say how much; on a GPU, where the board fills a quarter of the grid, about 25 "
+      "to 45 % more time and 30 % more memory, measured 2026-12-26). It runs on the CPU, a Vulkan GPU and a "
+      "TinyGPU card.",
       "PCB", Tier::Advanced,
       {"loss", "tangent", "dispersion", "debye", "djordjevic", "sarkar", "wideband", "uwb", "efficiency"});
   choice(

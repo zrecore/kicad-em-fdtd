@@ -19,6 +19,7 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | The window's device picker | planned: `--ui` with a TinyGPU card is refused for now |
 | A setup script (`scripts/tinygpu/setup.sh`) and the readiness check (`emfdtd --tinygpu-check`) | built (2026-12-26): checked on this Mac into a scratch venv (`--skip-compile`, against kernels compiled before); the compile step is the helper's `--setup`, used since phase 2 |
 | The eGPU as a farm device, with its own turn | built (2026-12-26): a farm job on the eGPU while the Apple GPU's lock was held, and one on each GPU at the same time, both S11 files byte-identical to direct runs (see "The eGPU on the farm") |
+| The wideband dielectric (`dielectric_model = wideband`): the `fdtd_e_disp` kernel, the pole state in checkpoints | built (2026-12-26, phase 3b): on the RTX 4060 Ti bit-identical to the kernels' C++ build, within 4.6e-7 of the CPU's S11 and 2e-7 of the Vulkan back end's on the test boards, a resume bit-identical; about 22-24 % more time than the constant model where the board's box is a quarter of the grid (docs/PLAN.md, the wideband dielectric). A constant run stays bit-identical to the build before. New kernels need the compile step again |
 
 ## What you need
 
