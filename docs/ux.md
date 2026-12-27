@@ -156,7 +156,7 @@ A board with 735 copper shapes put more than 65 535 vertices in one ImGui draw l
 
 ## Still open
 1. Whether user-saved profiles also travel with the board (today: per board in `settings.json`; per user saved profiles are next in the user configuration folder).
-2. Which color map is the default per theme (decided 2026-11-20: a sequential map from `data/colormaps.json`, chosen by a View setting; see docs/PLAN.md Open questions) and whether the volume shows |E|, Ez or power flow first.
+2. (Screenshots: `--ui-phase DEG` gives a still at a set phase; a colour map then shows the instantaneous size, not the peak, for looping render examples, which use magma by the user's choice, 2026-12-27; the window's default stays `signed`.) Which color map is the default per theme (decided 2026-11-20: a sequential map from `data/colormaps.json`, chosen by a View setting; see docs/PLAN.md Open questions) and whether the volume shows |E|, Ez or power flow first.
 
 ## Saved runs (decided by the user 2026-11-21)
 - "Open run..." is a button next to "Open results folder" on the results screen (and next to "Run simulation" on the Preview). It opens a list of the project's saved runs, newest first: time, board, best match, whether fields were kept, size on disk. Opening one shows its results without solving; "Adjust settings and run again" then starts from that run's settings.

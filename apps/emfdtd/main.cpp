@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -181,6 +182,8 @@ void usage() {
       "  --ui-screenshot FILE.png [--ui-size WxH] [--ui-query TEXT] [--ui-expand GROUP] [--ui-layers "
       "field,nofield,current]  render that screen "
       "to an image\n"
+      "  --ui-phase DEG           with --ui-screenshot: the field DEG degrees after the phase a still shows, "
+      "paused there; a colour map shows the field's size at that instant instead of its peak (loops)\n"
       "Settings saved for this board in DIR/em-fdtd/settings.json are loaded first; command-line values "
       "win.\n");
   // the donation link (the user's request, 2026-12-26), from the one place the window's link reads it too
@@ -548,7 +551,8 @@ int main(int argc, char** argv) {
     bool softUi = false;  // --cpu-ui: draw the UI with the CPU rasteriser
     std::string shotTheme, a11yDump;
     std::string layersFlag;
-    int legendsFlag = -1; // -1 default, 0 collapsed, 1 expanded
+    int legendsFlag = -1;               // -1 default, 0 collapsed, 1 expanded
+    std::optional<double> shotPhaseDeg; // --ui-phase DEG: a still at that phase after the dominant one
     std::uint32_t shotW = 1280, shotH = 800;
     std::string backendFlag, openRunDir, farmResultDir;
     // Which GPU (index or UUID prefix from --list-devices). Machine-specific, so a flag and an environment
@@ -753,7 +757,15 @@ int main(int argc, char** argv) {
         layersFlag = next();
       else if (a == "--ui-legends")
         legendsFlag = std::string(next()) == "open" ? 1 : 0;
-      else if (a == "--ui-frames")
+      else if (a ==
+               "--ui-phase") { // a still at DEG after the field's dominant phase, colour maps instantaneous
+        const char* text = next();
+        char* end = nullptr;
+        const double deg = std::strtod(text, &end);
+        if (end == text || *end != '\0' || !std::isfinite(deg))
+          return fail(2, std::string("--ui-phase needs a number of degrees, not '") + text + "'");
+        shotPhaseDeg = deg;
+      } else if (a == "--ui-frames")
         windowFrames = std::atoi(next());
       else if (a == "--cpu-ui")
         softUi = true;
@@ -946,6 +958,8 @@ int main(int argc, char** argv) {
           screen.setLegends(legendsFlag == 1);
         if (!shotTheme.empty())
           screen.setTheme(shotTheme);
+        if (shotPhaseDeg)
+          screen.setShotPhase(*shotPhaseDeg);
         screen.setAdaptive(benchFrames >
                            0); // still images render at full size; the benchmark measures the adaptive path
         std::vector<std::uint8_t> rgba;

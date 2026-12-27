@@ -5749,7 +5749,7 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
               x *= spec.colourScale / mag;
             sum += x * x;
           }
-        phase_ = -0.5 * std::arg(sum);
+        phase_ = -0.5 * std::arg(sum) + shotPhaseRad_.value_or(0.0);
       }
       if (!showFieldSlice_)
         spec.colourScale = 1e30; // field layer off: draws as an empty background
@@ -5824,7 +5824,7 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
             x *= sorted[nth] / m;
           sum += x * x;
         }
-        phase_ = -0.5 * std::arg(sum);
+        phase_ = -0.5 * std::arg(sum) + shotPhaseRad_.value_or(0.0);
       }
       statsVersion_ = version;
       statsFreq_ = freq_;
@@ -5844,8 +5844,8 @@ void Ui::frame(double now, std::uint32_t w, std::uint32_t h, std::vector<std::ui
     rs.height = std::max<std::uint32_t>(16, static_cast<std::uint32_t>(oh * res));
     // A colour-map view animates like the signed one (the colour follows the instantaneous field's size, so
     // it pulses at twice the frequency); paused, or in a still image, it shows the field's peak magnitude
-    // |X|.
-    const bool staticMag = !rs.lut.empty() && (paused_ || headless_);
+    // |X|. A still at a set phase (--ui-phase) draws the instantaneous size instead.
+    const bool staticMag = !rs.lut.empty() && (paused_ || headless_) && !shotPhaseRad_;
     // Reuse the last image if nothing that affects it changed (paused, camera still).
     const std::array<double, 20> key{
         static_cast<double>(freq_),

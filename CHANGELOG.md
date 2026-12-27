@@ -5,6 +5,12 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (screenshots: a still at a set phase, 2026-12-27)
+- `emfdtd ... --ui-screenshot FILE --ui-phase DEG` renders the field DEG degrees after the phase a still image
+  shows by default, paused there. With a colour map (`volume_colour_map` magma, viridis, inferno, plasma) the 3D
+  view then shows the field's size at that instant instead of its peak, so a series of stills makes a pulsing loop
+  (the README media are rendered this way in magma). The window and plain screenshots are unchanged.
+
 ### Changed (builds: ccache when installed, Vulkan errors name the file by its base name, 2026-12-26)
 - `scripts/check.sh` compiles through [ccache](https://ccache.dev) when it is installed, one cache shared by every
   worktree on the machine (CMake option `FDTD_CCACHE`, off by default, so CI and plain `cmake --preset` builds are
