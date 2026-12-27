@@ -41,8 +41,9 @@ std::string textOf(const nlohmann::json& j, const char* key) {
 
 } // namespace
 
-// See the header. Same order as GpuSolver's releasing setup: the materials are packed before the coefficients
-// are freed; the node-sized arrays go once the helper holds the run.
+// See the header. Same order as GpuSolver's releasing setup: the materials are packed (and a wideband run's
+// dispersion table written from the per-edge d they carry) before the coefficients are freed; the node-sized
+// arrays go once the helper holds the run.
 TinyGpuEngine::TinyGpuEngine(const HelperConfig& config, fdtd::Solver<float>& init)
     : layout_(fdtd_gpu::layoutOf(init)), ports_(init.ports()), dt_(init.dt()), config_(config) {
   helper_ = std::make_unique<HelperProcess>(config, [](const std::string& holder) {
@@ -61,7 +62,11 @@ TinyGpuEngine::TinyGpuEngine(const HelperConfig& config, fdtd::Solver<float>& in
       hello.contains("watcher") && hello["watcher"].is_number_integer() ? hello["watcher"].get<int>() : -1;
 
   std::vector<std::uint32_t> mat(layout_.nodes);
-  const auto palettePairs = fdtd_gpu::packMaterials(init, mat);
+  std::vector<std::array<float, core::kMaxPoles>> poleWeights;
+  const auto palettePairs = fdtd_gpu::packMaterials(init, mat, &poleWeights);
+  std::vector<float> dispCoef(layout_.dispCoefFloats);
+  if (init.dispersive())
+    fdtd_gpu::writeDispersion(init, poleWeights, dispCoef);
   init.releaseCoefficients();
   std::vector<float> palette(2 * fdtd_gpu::kMaxPalette, 0.0f);
   for (std::size_t i = 0; i < palettePairs.size(); ++i) {
@@ -83,6 +88,8 @@ TinyGpuEngine::TinyGpuEngine(const HelperConfig& config, fdtd::Solver<float>& in
                         {"portWords", layout_.portWords},
                         {"tableFloats", layout_.tableFloats},
                         {"psiFloats", layout_.psiFloats},
+                        {"dispCoefFloats", layout_.dispCoefFloats},
+                        {"dispStateFloats", layout_.dispStateFloats},
                         {"stepsPerSubmit", layout_.stepsPerSubmit},
                         {"hasFields", withFields}};
   const std::string text = lay.dump();
@@ -92,6 +99,8 @@ TinyGpuEngine::TinyGpuEngine(const HelperConfig& config, fdtd::Solver<float>& in
       bytesOfValue(params),  bytesOf(mat),
       bytesOf(tables),       bytesOf(palette),
       bytesOf(words_)};
+  if (!dispCoef.empty())
+    parts.push_back(bytesOf(dispCoef));
   if (withFields)
     for (fdtd::Kind kind : {fdtd::Kind::E, fdtd::Kind::H})
       for (fdtd::Axis a : {fdtd::X, fdtd::Y, fdtd::Z})
@@ -213,7 +222,8 @@ void TinyGpuEngine::copyPhasors(std::size_t list, std::span<float> re, std::span
   std::copy(l.acc.begin() + static_cast<std::ptrdiff_t>(total), l.acc.end(), im.begin());
 }
 
-// See the header: the "GPUS" v3 format of the Vulkan back end, written through the same fdtd_gpu functions.
+// See the header: the "GPUS" format of the Vulkan back end (version 4: a wideband run's pole state follows
+// psi), written through the same fdtd_gpu functions.
 void TinyGpuEngine::saveState(core::ByteWriter& w) const {
   if (!lists_.empty())
     throw std::runtime_error("checkpoints do not cover phasor lists (animation views)");
@@ -226,6 +236,10 @@ void TinyGpuEngine::saveState(core::ByteWriter& w) const {
   }
   w.putArray<float>(floatsAt(reply, off, layout_.psiFloats));
   off += 4 * layout_.psiFloats;
+  if (layout_.dispStateFloats) {
+    w.putArray<float>(floatsAt(reply, off, layout_.dispStateFloats));
+    off += 4 * layout_.dispStateFloats;
+  }
   fdtd_gpu::writePortState(w, ports_.size(), floatsAt(reply, off, layout_.portWords));
   fdtd_gpu::writeHistories(w, ports_, portV_, portVs_);
 }
@@ -238,14 +252,18 @@ void TinyGpuEngine::restoreState(core::ByteReader& r) {
   std::array<std::vector<float>, 6> f;
   for (auto& v : f)
     r.getArray(v, layout_.nodes);
-  std::vector<float> psi;
+  std::vector<float> psi, poleState;
   r.getArray(psi, layout_.psiFloats);
+  if (layout_.dispStateFloats) // the header matched, so the pole state is there and of this size
+    r.getArray(poleState, layout_.dispStateFloats);
   fdtd_gpu::readPortState(r, ports_.size(), words_);
   std::vector<std::span<const std::uint8_t>> parts;
-  parts.reserve(f.size() + 2);
+  parts.reserve(f.size() + 3);
   for (const auto& v : f)
     parts.push_back(bytesOf(v));
   parts.push_back(bytesOf(psi));
+  if (layout_.dispStateFloats)
+    parts.push_back(bytesOf(poleState));
   parts.push_back(bytesOf(words_));
   helper_->call(protocol::kRestore, parts, longDeadline());
   fdtd_gpu::readHistories(r, ports_, steps, portV_, portVs_);

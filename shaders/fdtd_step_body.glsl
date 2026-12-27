@@ -3,6 +3,7 @@
 //   fdtd_step_twopass.comp       neither: the step before the fold, kept for the fold's checks
 //   fdtd_step_precise.comp       STEP_PRECISE: the two-pass step with every update `precise` (tests only)
 //   fdtd_step_fold_precise.comp  both (tests only)
+//   fdtd_step_disp.comp          CPML_FOLD and DISPERSION: production for a wideband dielectric run (2026-12-26)
 // One leapfrog half-step per dispatch (phase 0: H from E, phase 1: E from H). Grid-stride loop over nodes;
 // x varies fastest. Same operation order as the CPU reference (src/fdtd/solver.cpp).
 //
@@ -36,6 +37,18 @@
 #define UPDATE(dst, value, folds) dst = value;
 #define UPDATE_H(dst, delta, folds) dst -= delta;
 #endif
+// E_UPDATE(c, dst, ca, cb, curl, folds) writes component c's E update dst = ca dst + cb curl (then the folds).
+// DISPERSION (the wideband dielectric, out/dispersion-plan-20261225/PLAN.md section 3): an edge whose material
+// word has bit 24 + c set adds the pole terms, dst = ca' dst + cb (curl + sum_p c_p S_p), and advances its pole
+// state (dispersion()); every other edge takes the plain expression, token for token. Without DISPERSION the
+// macro expands to the plain expression alone, so the other four kernels' preprocessed text is unchanged.
+#ifdef DISPERSION
+#define E_UPDATE(c, dst, ca, cb, curl, folds) \
+  if (((m >> (24u + c)) & 1u) != 0u) UPDATE(dst, ca * dst + cb * (curl + dispersion(c, m, i, j, k, dst)), folds) \
+  else UPDATE(dst, ca * dst + cb * (curl), folds)
+#else
+#define E_UPDATE(c, dst, ca, cb, curl, folds) UPDATE(dst, ca * dst + cb * (curl), folds)
+#endif
 layout(local_size_x = 256) in;
 layout(std430, binding = 0) buffer EX { float ex[]; };
 layout(std430, binding = 1) buffer EY { float ey[]; };
@@ -52,6 +65,32 @@ layout(std430, binding = 10) buffer Ports { uint ctr; uint pad0, pad1, pad2; flo
 // inductor current I_L (n - 1/2), E at the end of the previous step), then waveform[maxSteps][ports], then
 // the logged port E[maxSteps][ports] (E after the step's update), both for the current submit only.
 layout(push_constant) uniform PC { StepParams p; };
+#ifdef DISPERSION
+// The dispersion table and the pole state (src/fdtd/device_model.hpp, kDispHeader): header words 0-7 as u32
+// bits (N, box corner i0 j0 k0, box node counts bx by bz, box nodes), g_p at 8 + p, c_p at 12 + p, then d_p of
+// palette entry e at 16 + 4 e + p; S of pole p, component c at (3 p + c) * boxNodes + local.
+layout(std430, binding = 11) readonly buffer DispCoef { float dc[]; };
+layout(std430, binding = 12) buffer DispState { float ds[]; };
+// The pole terms of a dispersive component-c edge at node (i, j, k) with material word m and E^n = eOld:
+// returns sum_p c_p S_p^n and stores S_p^{n+1} = S_p^n + (d_p E^n - g_p S_p^n) (the g form: written as
+// a S + d E the a near 1 rounds; out/dispersion-plan-20261225 zero_d_g.txt). S^{n+1} needs only E^n and S^n,
+// so it is stored before E is written, and whatever the PORTS phase adds to E later lands in
+// P^{n+1} = S^{n+1} + b E^{n+1} by itself. Called only for an edge inside the box (bit 24 + c is set only there).
+float dispersion(uint c, uint m, uint i, uint j, uint k, float eOld) {
+  const uint np = floatBitsToUint(dc[0]);
+  const uint bx = floatBitsToUint(dc[4]), by = floatBitsToUint(dc[5]), boxNodes = floatBitsToUint(dc[7]);
+  const uint local = (i - floatBitsToUint(dc[1])) + bx * ((j - floatBitsToUint(dc[2])) + by * (k - floatBitsToUint(dc[3])));
+  const uint entry = (m >> (8u * c)) & 255u;
+  float sum = 0.0;
+  for (uint q = 0u; q < np; ++q) {
+    const uint at = (q * 3u + c) * boxNodes + local;
+    const float s = ds[at];
+    sum += dc[12u + q] * s;
+    ds[at] = s + (dc[16u + 4u * entry + q] * eOld - dc[8u + q] * s);
+  }
+  return sum;
+}
+#endif
 
 float getE(uint c, uint n) { return c == 0u ? ex[n] : (c == 1u ? ey[n] : ez[n]); }
 void addE(uint c, uint n, float v) {
@@ -283,21 +322,21 @@ void main() {
       if (i < nx && j >= 1u && j < ny && k >= 1u && k < nz) {
         const float dy = tab[p.idy + j], dz = tab[p.idz + k];
         const vec2 c = pal[m & 255u];
-        UPDATE(ex[n], c.x * ex[n] + c.y * ((hz[n] - hz[n - sy]) * dy - (hy[n] - hy[n - sz]) * dz),
+        E_UPDATE(0u, ex[n], c.x, c.y, (hz[n] - hz[n - sy]) * dy - (hy[n] - hy[n - sz]) * dz,
                if (edge) f = fold(f, 1u, 0u, uvec3(i, j, k), n, (hz[n] - hz[n - sy]) * dy, 1.0, false);
                if (edge) f = fold(f, 2u, 0u, uvec3(i, j, k), n, (hy[n] - hy[n - sz]) * dz, -1.0, false);)
       }
       if (i >= 1u && i < nx && j < ny && k >= 1u && k < nz) {
         const float dx = tab[p.idx + i], dz = tab[p.idz + k];
         const vec2 c = pal[(m >> 8) & 255u];
-        UPDATE(ey[n], c.x * ey[n] + c.y * ((hx[n] - hx[n - sz]) * dz - (hz[n] - hz[n - 1u]) * dx),
+        E_UPDATE(1u, ey[n], c.x, c.y, (hx[n] - hx[n - sz]) * dz - (hz[n] - hz[n - 1u]) * dx,
                if (edge) f = fold(f, 0u, 0u, uvec3(i, j, k), n, (hz[n] - hz[n - 1u]) * dx, -1.0, false);
                if (edge) f = fold(f, 2u, 1u, uvec3(i, j, k), n, (hx[n] - hx[n - sz]) * dz, 1.0, false);)
       }
       if (i >= 1u && i < nx && j >= 1u && j < ny && k < nz) {
         const float dx = tab[p.idx + i], dy = tab[p.idy + j];
         const vec2 c = pal[(m >> 16) & 255u];
-        UPDATE(ez[n], c.x * ez[n] + c.y * ((hy[n] - hy[n - 1u]) * dx - (hx[n] - hx[n - sy]) * dy),
+        E_UPDATE(2u, ez[n], c.x, c.y, (hy[n] - hy[n - 1u]) * dx - (hx[n] - hx[n - sy]) * dy,
                if (edge) f = fold(f, 0u, 1u, uvec3(i, j, k), n, (hy[n] - hy[n - 1u]) * dx, 1.0, false);
                if (edge) f = fold(f, 1u, 1u, uvec3(i, j, k), n, (hx[n] - hx[n - sy]) * dy, -1.0, false);)
       }

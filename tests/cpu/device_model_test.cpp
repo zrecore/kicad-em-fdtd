@@ -13,11 +13,15 @@
 #include "fdtd/device_model.hpp"
 #include "fdtd/solver.hpp"
 
+using Catch::Matchers::ContainsSubstring;
+
 namespace {
 
 // A graded 10 x 9 x 8-cell box with two materials, a `pml`-cell CPML (0: none) and two ports: a driven one
-// (record) and a passive load.
-fdtd::Solver<float> smallRun(std::size_t pml) {
+// (record) and a passive load. `dispersive`: the second material gets two Debye weights on poles at 1 and 5
+// GHz (the wideband dielectric model) and occupies only a block of cells, so the dispersion box is smaller
+// than the grid.
+fdtd::Solver<float> smallRun(std::size_t pml, bool dispersive = false) {
   std::array<std::vector<double>, 3> edges;
   const std::size_t cells[3] = {10, 9, 8};
   for (std::size_t a = 0; a < 3; ++a) {
@@ -28,9 +32,18 @@ fdtd::Solver<float> smallRun(std::size_t pml) {
   }
   fdtd::Solver<float> s(fdtd::Grid(edges), 0.9);
   std::vector<std::uint8_t> mat(10 * 9 * 8, 0);
-  for (std::size_t c = 0; c < mat.size(); c += 3)
-    mat[c] = 1;
-  s.setMaterials({{1.0, 0.0, false}, {4.4, 0.02, false}}, mat);
+  if (dispersive) {
+    s.setPoles({1e9, 5e9});
+    for (std::size_t k = 2; k < 5; ++k)
+      for (std::size_t j = 1; j < 6; ++j)
+        for (std::size_t i = 3; i < 8; ++i)
+          mat[i + 10 * (j + 9 * k)] = 1;
+    s.setMaterials({{1.0, 0.0, false}, {4.2, 0.002, false, {0.05, 0.03, 0, 0}}}, mat);
+  } else {
+    for (std::size_t c = 0; c < mat.size(); c += 3)
+      mat[c] = 1;
+    s.setMaterials({{1.0, 0.0, false}, {4.4, 0.02, false}}, mat);
+  }
   if (pml)
     s.enableCpml({.cells = pml});
   s.addLumpedPort({3, 2, 1, fdtd::Z, 50.0, [](double t) { return 1e9 * t; }, 0.0, 2e-9});
@@ -313,6 +326,170 @@ SCENARIO("The GPU state header refuses a checkpoint of another format, grid, por
         REQUIRE(back[4 + 7] == -1.5f);
         REQUIRE(v2 == v);
         REQUIRE(vs2 == vs);
+      }
+    }
+  }
+}
+
+// The wideband dielectric on the GPU (out/dispersion-plan-20261225/PLAN.md, Phase 3): what DeviceModel adds
+// for a run with poles, and that a run without them is laid out exactly as before.
+SCENARIO("A constant-model run packs and lays out exactly as before the wideband model",
+         "[device_model][dispersion]") {
+  GIVEN("the two-material run with no poles") {
+    const auto s = smallRun(2);
+    const auto l = fdtd_gpu::layoutOf(s);
+    THEN("it has no dispersion table and no pole state") {
+      REQUIRE(l.dispCoefFloats == 0);
+      REQUIRE(l.dispStateFloats == 0);
+    }
+    WHEN("its materials are packed with and without a dispersion output") {
+      std::vector<std::uint32_t> a(l.nodes, 0xFFFFFFFFu), b(l.nodes, 0xFFFFFFFFu);
+      std::vector<std::array<float, core::kMaxPoles>> d;
+      const auto plain = fdtd_gpu::packMaterials(s, a);
+      const auto withD = fdtd_gpu::packMaterials(s, b, &d);
+      THEN("the words and the (ca, cb) pairs are the same, the top byte is clear and every d is 0") {
+        REQUIRE(a == b);
+        REQUIRE(plain == withD);
+        for (const std::uint32_t w : a)
+          REQUIRE((w >> 24) == 0);
+        REQUIRE(d.size() == plain.size());
+        for (const auto& entry : d)
+          for (const float v : entry)
+            REQUIRE(v == 0.0f);
+      }
+    }
+  }
+}
+
+SCENARIO("A wideband run marks its dispersive edges and gets a dispersion table and a pole state",
+         "[device_model][dispersion]") {
+  GIVEN("the run with a two-pole block of material") {
+    const auto s = smallRun(2, true);
+    REQUIRE(s.dispersive());
+    const fdtd::NodeBox& box = s.dispersionBox();
+    const auto l = fdtd_gpu::layoutOf(s);
+    THEN("the layout holds the 1040-float table and 3 components x 2 poles x the box's nodes of state") {
+      REQUIRE(l.dispCoefFloats == fdtd_gpu::kDispHeader + core::kMaxPoles * fdtd_gpu::kMaxPalette);
+      REQUIRE(l.dispCoefFloats == 1040);
+      REQUIRE(l.dispStateFloats == 3 * 2 * box.nodes());
+    }
+    WHEN("its materials are packed with the dispersion output") {
+      std::vector<std::uint32_t> mat(l.nodes, 0xFFFFFFFFu);
+      std::vector<std::array<float, core::kMaxPoles>> d;
+      const auto pal = fdtd_gpu::packMaterials(s, mat, &d);
+      THEN(
+          "bit 24 + c is set exactly on the dispersive component-c edges and the palette carries each edge's "
+          "(ca, cb) and d_p") {
+        const fdtd::Grid& g = s.grid();
+        std::size_t marked = 0;
+        for (std::size_t k = 0; k < g.nodes(fdtd::Z); ++k)
+          for (std::size_t j = 0; j < g.nodes(fdtd::Y); ++j)
+            for (std::size_t i = 0; i < g.nodes(fdtd::X); ++i) {
+              const std::size_t n = g.nodeIndex(i, j, k);
+              for (fdtd::Axis a : {fdtd::X, fdtd::Y, fdtd::Z}) {
+                const bool in = box.contains(i, j, k);
+                const bool flag = in && s.dispersiveEdges(a)[box.local(i, j, k)] != 0;
+                REQUIRE(((mat[n] >> (24 + a)) & 1u) == (flag ? 1u : 0u));
+                const std::uint32_t entry = (mat[n] >> (8 * a)) & 0xFFu;
+                REQUIRE(pal[entry][0] == s.ca(a)[n]);
+                REQUIRE(pal[entry][1] == s.cb(a)[n]);
+                for (std::size_t p = 0; p < core::kMaxPoles; ++p)
+                  REQUIRE(d[entry][p] == (flag && p < 2 ? s.dispersionD(a, p)[box.local(i, j, k)] : 0.0f));
+                marked += flag ? 1 : 0;
+              }
+              REQUIRE((mat[n] >> 27) == 0);
+            }
+        REQUIRE(marked > 0);
+      }
+      AND_WHEN("the dispersion table is written") {
+        std::vector<float> coef(l.dispCoefFloats, -1.0f);
+        fdtd_gpu::writeDispersion(s, d, coef);
+        // A header word read back as the unsigned integer it holds.
+        const auto word = [&](std::size_t w) {
+          std::uint32_t u;
+          std::memcpy(&u, &coef[w], 4);
+          return u;
+        };
+        THEN("the header holds N, the box corner and size, its node count, g_p and c_p, then d_p per entry") {
+          REQUIRE(word(0) == 2);
+          for (std::size_t a = 0; a < 3; ++a) {
+            REQUIRE(word(1 + a) == box.lo[a]);
+            REQUIRE(word(4 + a) == box.size[a]);
+          }
+          REQUIRE(word(7) == box.nodes());
+          for (std::size_t p = 0; p < core::kMaxPoles; ++p) {
+            REQUIRE(coef[8 + p] == s.dispersionG(p));
+            REQUIRE(coef[12 + p] == s.dispersionC(p));
+          }
+          REQUIRE(coef[8] > 0.0f);
+          REQUIRE(coef[10] == 0.0f); // past the pole count
+          for (std::size_t e = 0; e < fdtd_gpu::kMaxPalette; ++e)
+            for (std::size_t p = 0; p < core::kMaxPoles; ++p)
+              REQUIRE(coef[16 + 4 * e + p] == (e < d.size() ? d[e][p] : 0.0f));
+        }
+      }
+    }
+    WHEN("its materials are packed without a dispersion output (a back end with no dispersive kernel)") {
+      std::vector<std::uint32_t> mat(l.nodes, 0);
+      THEN("packing refuses, so no kernel ever runs the marked words without the pole terms") {
+        REQUIRE_THROWS_AS(fdtd_gpu::packMaterials(s, mat), std::logic_error);
+      }
+    }
+  }
+}
+
+SCENARIO("The GPU state format is version 4, holds the pole state's size and refuses version 3",
+         "[device_model][dispersion][checkpoint]") {
+  GIVEN("a header written for the wideband run") {
+    const auto wide = fdtd_gpu::layoutOf(smallRun(2, true));
+    core::ByteWriter w;
+    fdtd_gpu::writeStateHeader(w, wide, 77);
+    WHEN("it is read back for the same run") {
+      core::ByteReader r(w.bytes());
+      THEN("the step count comes back") {
+        REQUIRE(fdtd_gpu::readStateHeader(r, wide) == 77);
+      }
+    }
+    WHEN("it is read for a run with another pole state (here none)") {
+      auto other = wide;
+      other.dispStateFloats = 0;
+      other.dispCoefFloats = 0;
+      core::ByteReader r(w.bytes());
+      THEN("it is refused for its dielectric model") {
+        REQUIRE_THROWS_WITH(fdtd_gpu::readStateHeader(r, other), ContainsSubstring("dielectric"));
+      }
+    }
+    WHEN("its version word says 3") {
+      std::vector<std::uint8_t> old = w.bytes();
+      const std::uint32_t three = 3;
+      std::memcpy(old.data() + 4, &three, sizeof three); // the version follows the tag
+      core::ByteReader r(old);
+      THEN("it is refused with both version numbers") {
+        REQUIRE_THROWS_WITH(fdtd_gpu::readStateHeader(r, wide),
+                            ContainsSubstring("version 3") && ContainsSubstring("version 4"));
+      }
+    }
+  }
+}
+
+SCENARIO("A device with too few storage buffers per shader stage is refused with both numbers",
+         "[device_model][dispersion]") {
+  GIVEN("the step kernels' needs: 11 buffers, 13 with the wideband dielectric") {
+    REQUIRE(fdtd_gpu::stepStorageBuffers(false) == 11);
+    REQUIRE(fdtd_gpu::stepStorageBuffers(true) == 13);
+    WHEN("a device allows 12") {
+      THEN("a constant run passes and a wideband run is refused, naming 13, 12 and the way out") {
+        REQUIRE_NOTHROW(fdtd_gpu::requireStorageBuffers(12, false));
+        REQUIRE_THROWS_AS(fdtd_gpu::requireStorageBuffers(12, true), std::runtime_error);
+        REQUIRE_THROWS_WITH(fdtd_gpu::requireStorageBuffers(12, true),
+                            ContainsSubstring("13") && ContainsSubstring("12") && ContainsSubstring("--cpu"));
+      }
+    }
+    WHEN("a device allows 13, or only the Vulkan minimum of 4") {
+      THEN("13 runs both; 4 refuses even a constant run, naming 11 and 4") {
+        REQUIRE_NOTHROW(fdtd_gpu::requireStorageBuffers(13, true));
+        REQUIRE_THROWS_WITH(fdtd_gpu::requireStorageBuffers(4, false),
+                            ContainsSubstring("11") && ContainsSubstring("4"));
       }
     }
   }

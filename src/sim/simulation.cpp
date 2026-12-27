@@ -145,15 +145,6 @@ std::unique_ptr<Engine> makeCpuEngine(fdtd::Solver<float>& solver) {
   return std::make_unique<CpuEngine>(solver);
 }
 
-std::string_view engineRefusal(const board::Model& model, bool cpuEngine) {
-  if (cpuEngine || model.poleHz.empty())
-    return {};
-  return "dielectric_model = wideband runs on the CPU only for now: its GPU path is not built yet. Run it on "
-         "the "
-         "CPU with --cpu (or the setting backend = cpu), or set dielectric_model = constant to run on the "
-         "GPU.";
-}
-
 std::function<double(double)> bandPulse(double fMinHz, double fMaxHz) {
   const double f0 = 0.5 * (fMinHz + fMaxHz), bandwidth = fMaxHz - fMinHz;
   const double tau = 1.1 / bandwidth; // spectrum falls to ~5 % at the band edges
@@ -206,7 +197,9 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
   auto solver = buildSolver(model, opt, pulse);
   auto engine = makeEngine(solver);
   if (solver.dispersive() && !engine->runsDispersion()) // never run a wideband model without its poles
-    throw std::runtime_error(std::string(engineRefusal(model, false)));
+    throw std::runtime_error(
+        "this back end has no pole update for dielectric_model = wideband: run it on the "
+        "CPU with --cpu, or set dielectric_model = constant");
   const board::PortPlan& port = model.ports[0];
   RunResult r;
   r.dt = solver.dt();

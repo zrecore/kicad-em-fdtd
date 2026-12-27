@@ -1270,12 +1270,6 @@ int main(int argc, char** argv) {
     const std::string backendName = gpu ? "GPU" : "CPU reference";
 #endif
     auto est = app::estimate(prepared, gpu, deviceBytes);
-    // a model the chosen backend cannot run (wideband dielectric on a GPU, Vulkan or TinyGPU: gpu stays true
-    // for both): a dry run shows it, a run is refused below; judged on the backend actually chosen, so auto
-    // that lands on a GPU counts
-    const std::string backendRefusal(sim::engineRefusal(prepared.model, !gpu && !tinygpu));
-    if (!backendRefusal.empty())
-      prepared.model.notes.push_back("WARNING: " + backendRefusal);
     if (keepFields && plan.farField.mode == "resonance") { // two solves
       est.seconds *= 2;
       prepared.model.notes.emplace_back(
@@ -1347,8 +1341,6 @@ int main(int argc, char** argv) {
         emitJson(app::clijson::dryRun(FDTD_VERSION, facts));
       return 0;
     }
-    if (!backendRefusal.empty())
-      return fail(2, backendRefusal);
     if (est.exceedsMemory)
       throw std::runtime_error(
           "the model would not fit in device memory; choose a coarser mesh preset or a smaller region");
@@ -1356,16 +1348,33 @@ int main(int argc, char** argv) {
       std::printf("%s\n", w.c_str());
 
     sim::EngineFactory factory = sim::makeCpuEngine;
+    // The GPU step kernel a wideband run took, for the output and the summary (docs/lessons.md 52: a timing
+    // or a result is credited to the dispersive kernel only when the run says it ran); empty otherwise.
+    std::string gpuKernelLine;
 #ifdef FDTD_HAVE_TINYGPU
     if (tinygpu) {
       factory = [&](fdtd::Solver<float>& s) {
-        return std::make_unique<fdtd_tg::TinyGpuEngine>(*tgConfig, s);
+        auto e = std::make_unique<fdtd_tg::TinyGpuEngine>(*tgConfig, s);
+        if (e->dispersive() && gpuKernelLine.empty()) {
+          gpuKernelLine = "GPU step kernel: fdtd_e_disp (the TinyGPU E step with the wideband dielectric's " +
+                          std::to_string(prepared.model.poleHz.size()) + " pole terms)";
+          std::printf("%s\n", gpuKernelLine.c_str());
+        }
+        return e;
       };
       std::printf("backend: TinyGPU (%s, %s)\n", tgCard->name.c_str(), tgCard->arch.c_str());
     } else
 #endif
         if (gpu) {
-      factory = [&](fdtd::Solver<float>& s) { return std::make_unique<fdtd_vk::GpuEngine>(*ctx, s); };
+      factory = [&](fdtd::Solver<float>& s) {
+        auto e = std::make_unique<fdtd_vk::GpuEngine>(*ctx, s);
+        if (e->solver().kernel() == fdtd_vk::StepKernel::FoldDispersive && gpuKernelLine.empty()) {
+          gpuKernelLine = "GPU step kernel: FoldDispersive (the folded step with the wideband dielectric's " +
+                          std::to_string(prepared.model.poleHz.size()) + " pole terms)";
+          std::printf("%s\n", gpuKernelLine.c_str());
+        }
+        return e;
+      };
       std::printf("backend: GPU (%s)\n", ctx->properties().deviceName);
       if (!ctx->floatControls().empty())
         std::printf("float controls: %s\n", ctx->floatControls().c_str());
@@ -1659,6 +1668,8 @@ int main(int argc, char** argv) {
           << "\nCPU threads: " << core::threadBudgetText() << "\nsteps: " << r.steps << ", dt " << r.dt * 1e12
           << " ps, backend " << (tinygpu ? "TinyGPU" : (gpu ? "GPU" : "CPU")) << "\n";
       sum << app::hostMemoryLine(hostPeak) << "\n";
+      if (!gpuKernelLine.empty())
+        sum << gpuKernelLine << "\n";
       if (r.resumedFromStep)
         sum << "resumed at step " << r.resumedFromStep
             << " from a checkpoint (the earlier part ran on the same "

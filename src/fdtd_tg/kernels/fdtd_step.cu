@@ -1,7 +1,9 @@
 // The TinyGPU back end's kernels (docs/PLAN.md, "TinyGPU back end"): the production step of
-// shaders/fdtd_step_body.glsl (CPML_FOLD: H, E with the CPML terms folded in, PORTS, COUNTER) and the phasor
-// accumulator of shaders/phasor_accum.comp, in CUDA C++. The arithmetic and its order copy the Vulkan shaders,
-// not src/fdtd/solver.cpp (they differ on purpose: CPML terms one at a time, the port source in one float add).
+// shaders/fdtd_step_body.glsl (CPML_FOLD: H, E with the CPML terms folded in, PORTS, COUNTER), its E phase
+// with the wideband dielectric's pole terms (fdtd_e_disp: fdtd_step_disp.comp, CPML_FOLD and DISPERSION) and
+// the phasor accumulator of shaders/phasor_accum.comp, in CUDA C++. The arithmetic and its order copy the
+// Vulkan shaders, not src/fdtd/solver.cpp (they differ on purpose: CPML terms one at a time, the port source
+// in one float add).
 //
 // One source, two builds:
 //   - CUDA, through tinygrad's nvcc with --fmad=false (no a*b+c contraction), one kernel per module: the helper
@@ -145,11 +147,37 @@ KFN(fdtd_h)(float* ex, float* ey, float* ez, float* hx, float* hy, float* hz, co
 }
 #endif
 
-#if defined(FDTD_TG_ALL) || defined(FDTD_TG_KERNEL_E)
-// The E half-step at one node (phase E of the shader, with the CPML terms folded).
-KFN(fdtd_e)(float* ex, float* ey, float* ez, float* hx, float* hy, float* hz, const unsigned* mat,
-            const float* tab, const float* pal, float* psi, const StepParams* p TID_PARAM) {
-  const unsigned n = TID;
+#if defined(FDTD_TG_ALL) || defined(FDTD_TG_KERNEL_E) || defined(FDTD_TG_KERNEL_E_DISP)
+// The wideband dielectric's pole terms of a dispersive component-c edge at node (i, j, k) with material word
+// m and E^n = eOld (dispersion() of shaders/fdtd_step_body.glsl under DISPERSION, statement for statement):
+// returns sum_p c_p S_p^n and stores S_p^{n+1} = S_p^n + (d_p E^n - g_p S_p^n). The table `dc` and the pole
+// state `ds` are laid out as src/fdtd/device_model.hpp (kDispHeader = 16 header words, d_p of palette entry e
+// at 16 + 4 e + p, kMaxPoles = 4) says. Called only for an edge whose bit 24 + c is set, which is inside the
+// box.
+KDEV float poleTerms(const float* dc, float* ds, unsigned c, unsigned m, unsigned i, unsigned j, unsigned k,
+                     float eOld) {
+  const unsigned np = bitsOf(dc[0]);
+  const unsigned bx = bitsOf(dc[4]), by = bitsOf(dc[5]), boxNodes = bitsOf(dc[7]);
+  const unsigned local = (i - bitsOf(dc[1])) + bx * ((j - bitsOf(dc[2])) + by * (k - bitsOf(dc[3])));
+  const unsigned entry = (m >> (8u * c)) & 255u;
+  float sum = 0.0f;
+  for (unsigned q = 0u; q < np; ++q) {
+    const unsigned at = (q * 3u + c) * boxNodes + local;
+    const float s = ds[at];
+    sum += dc[12u + q] * s;
+    ds[at] = s + (dc[16u + 4u * entry + q] * eOld - dc[8u + q] * s);
+  }
+  return sum;
+}
+
+// The E half-step at node n (phase E of the shader, with the CPML terms folded). kDisp (fdtd_e_disp only):
+// an edge whose material word has bit 24 + c set adds its pole terms, ca dst + cb (curl + sum_p c_p S_p), as
+// the shader's E_UPDATE does under DISPERSION; every other edge, and every edge of fdtd_e, takes ca dst +
+// cb curl. dc and ds are null for fdtd_e (never read).
+template <bool kDisp>
+KDEV void eNode(float* ex, float* ey, float* ez, const float* hx, const float* hy, const float* hz,
+                const unsigned* mat, const float* tab, const float* pal, float* psi, const float* dc,
+                float* ds, const StepParams* p, unsigned n) {
   const unsigned nodes = p->nxn * p->nyn * p->nzn;
   if (n >= nodes)
     return;
@@ -163,7 +191,10 @@ KFN(fdtd_e)(float* ex, float* ey, float* ez, float* hx, float* hy, float* hz, co
   if (i < nx && j >= 1u && j < ny && k >= 1u && k < nz) {
     const float dy = tab[p->idy + j], dz = tab[p->idz + k];
     const float* c = &pal[2u * (m & 255u)];
-    float f = c[0] * ex[n] + c[1] * ((hz[n] - hz[n - sy]) * dy - (hy[n] - hy[n - sz]) * dz);
+    const float curl = (hz[n] - hz[n - sy]) * dy - (hy[n] - hy[n - sz]) * dz;
+    float f = kDisp && ((m >> 24u) & 1u) != 0u
+                  ? c[0] * ex[n] + c[1] * (curl + poleTerms(dc, ds, 0u, m, i, j, k, ex[n]))
+                  : c[0] * ex[n] + c[1] * curl;
     if (edge)
       f = fold(p, tab, pal, mat, psi, f, 1u, 0u, idx, n, (hz[n] - hz[n - sy]) * dy, 1.0f, false);
     if (edge)
@@ -173,7 +204,10 @@ KFN(fdtd_e)(float* ex, float* ey, float* ez, float* hx, float* hy, float* hz, co
   if (i >= 1u && i < nx && j < ny && k >= 1u && k < nz) {
     const float dx = tab[p->idx + i], dz = tab[p->idz + k];
     const float* c = &pal[2u * ((m >> 8) & 255u)];
-    float f = c[0] * ey[n] + c[1] * ((hx[n] - hx[n - sz]) * dz - (hz[n] - hz[n - 1u]) * dx);
+    const float curl = (hx[n] - hx[n - sz]) * dz - (hz[n] - hz[n - 1u]) * dx;
+    float f = kDisp && ((m >> 25u) & 1u) != 0u
+                  ? c[0] * ey[n] + c[1] * (curl + poleTerms(dc, ds, 1u, m, i, j, k, ey[n]))
+                  : c[0] * ey[n] + c[1] * curl;
     if (edge)
       f = fold(p, tab, pal, mat, psi, f, 0u, 0u, idx, n, (hz[n] - hz[n - 1u]) * dx, -1.0f, false);
     if (edge)
@@ -183,13 +217,34 @@ KFN(fdtd_e)(float* ex, float* ey, float* ez, float* hx, float* hy, float* hz, co
   if (i >= 1u && i < nx && j >= 1u && j < ny && k < nz) {
     const float dx = tab[p->idx + i], dy = tab[p->idy + j];
     const float* c = &pal[2u * ((m >> 16) & 255u)];
-    float f = c[0] * ez[n] + c[1] * ((hy[n] - hy[n - 1u]) * dx - (hx[n] - hx[n - sy]) * dy);
+    const float curl = (hy[n] - hy[n - 1u]) * dx - (hx[n] - hx[n - sy]) * dy;
+    float f = kDisp && ((m >> 26u) & 1u) != 0u
+                  ? c[0] * ez[n] + c[1] * (curl + poleTerms(dc, ds, 2u, m, i, j, k, ez[n]))
+                  : c[0] * ez[n] + c[1] * curl;
     if (edge)
       f = fold(p, tab, pal, mat, psi, f, 0u, 1u, idx, n, (hy[n] - hy[n - 1u]) * dx, 1.0f, false);
     if (edge)
       f = fold(p, tab, pal, mat, psi, f, 1u, 1u, idx, n, (hx[n] - hx[n - sy]) * dy, -1.0f, false);
     ez[n] = f;
   }
+}
+#endif
+
+#if defined(FDTD_TG_ALL) || defined(FDTD_TG_KERNEL_E)
+// The E half-step at one node, every edge without pole terms (the production step of a constant run).
+KFN(fdtd_e)(float* ex, float* ey, float* ez, float* hx, float* hy, float* hz, const unsigned* mat,
+            const float* tab, const float* pal, float* psi, const StepParams* p TID_PARAM) {
+  eNode<false>(ex, ey, ez, hx, hy, hz, mat, tab, pal, psi, nullptr, nullptr, p, TID);
+}
+#endif
+
+#if defined(FDTD_TG_ALL) || defined(FDTD_TG_KERNEL_E_DISP)
+// The E half-step of a wideband dielectric run (the Vulkan back end's FoldDispersive kernel): fdtd_e plus the
+// pole terms on the dispersive edges, with the dispersion table `dc` and the pole state `ds`.
+KFN(fdtd_e_disp)(float* ex, float* ey, float* ez, float* hx, float* hy, float* hz, const unsigned* mat,
+                 const float* tab, const float* pal, float* psi, const float* dc, float* ds,
+                 const StepParams* p TID_PARAM) {
+  eNode<true>(ex, ey, ez, hx, hy, hz, mat, tab, pal, psi, dc, ds, p, TID);
 }
 #endif
 
@@ -275,6 +330,13 @@ void run_fdtd_e(float* ex, float* ey, float* ez, float* hx, float* hy, float* hz
                 const float* tab, const float* pal, float* psi, const StepParams* p, unsigned elements) {
   for (unsigned t = 0; t < elements; ++t)
     fdtd_e_body(ex, ey, ez, hx, hy, hz, mat, tab, pal, psi, p, t);
+}
+// The E half-step with the pole terms over `elements` nodes.
+void run_fdtd_e_disp(float* ex, float* ey, float* ez, float* hx, float* hy, float* hz, const unsigned* mat,
+                     const float* tab, const float* pal, float* psi, const float* dc, float* ds,
+                     const StepParams* p, unsigned elements) {
+  for (unsigned t = 0; t < elements; ++t)
+    fdtd_e_disp_body(ex, ey, ez, hx, hy, hz, mat, tab, pal, psi, dc, ds, p, t);
 }
 // The ports over `elements` ports.
 void run_fdtd_ports(float* ex, float* ey, float* ez, const unsigned* mat, const float* pal, float* words,

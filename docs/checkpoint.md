@@ -19,7 +19,7 @@ Not allowed together with `--checkpoint-dir` (exit 2, with the reason): the wind
 
 ## What is saved
 
-- The six field arrays, the CPML auxiliary arrays, the lumped-port state (inductor current and previous E), the step counter. GPU and CPU backends have their own layouts of the CPML state.
+- The six field arrays, the CPML auxiliary arrays, a wideband dielectric run's pole state, the lumped-port state (inductor current and previous E), the step counter. GPU and CPU backends have their own layouts of the CPML state.
 - The driver's own state: steps, progress, the decay window, and the whole port voltage, source and strip histories (S11 is computed from them at the end; there are no partial sums to save).
 - Not saved, rebuilt from the same inputs: materials, update coefficients, CPML tables, PEC edges, port constants, the source waveform (a function of the step).
 
@@ -38,7 +38,7 @@ HOST: the driver state    ENGN: the backend state (fields, CPML, ports, historie
 
 Values are in the machine's own byte order. The **run hash** (128 bits, a change detector, not a security hash) covers the post-voxelizer model (grid edges, cell materials, material table, PEC edges, every port edge; with `dielectric_model = wideband` on a lossy board also the dielectric poles and each material's pole weights) and the resolved run options (frequency range, CPML cells, Courant factor, step limit, decay threshold, sample interval).
 
-The CPU backend's state inside ENGN has its own format version: 2 since 2026-12-25, when it gained the dielectric pole count, the box of dispersive edges and the pole state of a wideband run (empty for the constant model). A state of another version is refused with both version numbers, and a state of another dielectric model (pole count or box) with both described.
+The CPU backend's state inside ENGN has its own format version: 2 since 2026-12-25, when it gained the dielectric pole count, the box of dispersive edges and the pole state of a wideband run (empty for the constant model). A state of another version is refused with both version numbers, and a state of another dielectric model (pole count or box) with both described. The GPU backends' state ("GPUS", `src/fdtd/device_model.hpp`, shared by Vulkan and TinyGPU) is version 4 since 2026-12-26: its header holds the pole state's size (3 components x poles x box nodes, 0 for the constant model) and a wideband run's pole state follows the CPML state. A version-3 state is refused with both version numbers ("has format version 3; this build reads version 4"), a state of another dielectric model with both sizes; a wideband GPU resume is bit-identical like any other (`tests/gpu/checkpoint_gpu_test.cpp`, "A wideband GPU run that is checkpointed and resumed...").
 
 ## Refusals
 

@@ -1,0 +1,8 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fdtd_params.h"
+// Production step of a wideband dielectric run: the folded step plus the Debye pole terms on the dispersive E
+// edges (fdtd_step_body.glsl, DISPERSION; src/fdtd_vk/gpu_solver.hpp, StepKernel::FoldDispersive).
+#define CPML_FOLD
+#define DISPERSION
+#include "fdtd_step_body.glsl"

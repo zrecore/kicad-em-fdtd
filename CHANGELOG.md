@@ -20,6 +20,25 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   path: an intended change of error text only, so builds with and without ccache (which hands the compiler relative
   paths) give the same text and the same solver objects.
 
+### Added (the wideband dielectric on the GPUs, phases 3 and 3b, 2026-12-26)
+- `dielectric_model = wideband` runs on a Vulkan GPU and on a TinyGPU card, not only on the CPU. Vulkan: the
+  FoldDispersive step kernel (`shaders/fdtd_step_disp.comp`: the folded step plus the Debye pole terms on the
+  dispersive E edges), picked by itself for a run with poles; bits 24-26 of a node's material word mark its
+  dispersive edges, the dispersion table and the pole state are bindings 11 and 12 (13 storage buffers; a
+  constant run still binds 11). TinyGPU: the helper's `fdtd_e_disp` kernel, the same statements in CUDA
+  (`--fmad=false`), with the table and the pole state as two more buffers. A run prints and summarizes the
+  kernel it took ("GPU step kernel: FoldDispersive" or "fdtd_e_disp").
+- The GPU checkpoint state ("GPUS") is version 4: its header holds the pole state's size and a wideband run's
+  pole state follows the CPML state; a version-3 state is refused with both numbers.
+- `bench --board SNAPSHOT [--set K=V]... [--refine ...] [--steps N] [--repeats R] --out FILE`: one board's warm
+  GPU step time and device memory (the wideband model's cost).
+
+### Changed (the wideband dielectric on the farm, 2026-12-26)
+- The window no longer blocks a wideband run on "Run on: the farm" (nor anywhere else), and `sim::engineRefusal`
+  is gone: every back end runs the pole terms. A worker whose pinned solver predates the GPU path fails such a
+  GPU job cleanly with its own refusal (exit 2, or exit 1 "unknown setting" for a build older than the setting),
+  reported as a failed job and not retried; until the workers are re-pinned, choose "the farm, on a CPU".
+
 ### Added (TinyGPU phase 6: the eGPU on the farm, 2026-12-26)
 - A Mac worker offers its NVIDIA eGPU (TinyGPU back end) as a farm device of its own beside its Apple GPU
   (docs/farm.md, "An eGPU on a Mac"). The worker reads `emfdtd --list-devices --json` (stdout alone), so the

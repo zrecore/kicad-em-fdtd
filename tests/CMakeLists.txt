@@ -57,7 +57,7 @@ fdtd_sh_test(port_record_cli cpu_slow ${CMAKE_SOURCE_DIR}/scripts/port_record_ch
 add_test(NAME cpu_slow COMMAND tests_cpu "[slow]")
 set_tests_properties(cpu_slow PROPERTIES LABELS cpu_slow)
 
-add_executable(tests_gpu gpu/vkcore_test.cpp gpu/gpu_solver_test.cpp gpu/sweep_gpu_test.cpp gpu/volume_gpu_test.cpp gpu/slice_gpu_test.cpp gpu/line2d_gpu_test.cpp gpu/checkpoint_gpu_test.cpp)
+add_executable(tests_gpu gpu/vkcore_test.cpp gpu/gpu_solver_test.cpp gpu/sweep_gpu_test.cpp gpu/volume_gpu_test.cpp gpu/slice_gpu_test.cpp gpu/line2d_gpu_test.cpp gpu/checkpoint_gpu_test.cpp gpu/dispersion_gpu_test.cpp)
 target_link_libraries(tests_gpu PRIVATE fdtd_vk viz_vk vkcore appcore fdtd_options fdtd_shaders Catch2::Catch2WithMain)
 add_test(NAME gpu COMMAND tests_gpu)
 set_tests_properties(gpu PROPERTIES LABELS gpu)
@@ -90,13 +90,16 @@ if(APPLE)
                              FDTD_TINYGPU_TEST_PYTHON="${FDTD_TINYGPU_TEST_PYTHON}"
                              FDTD_TINYGPU_PACKAGE="${CMAKE_SOURCE_DIR}/src/fdtd_tg/py"
                              FDTD_TG_WATCHDOG_DRIVER="$<TARGET_FILE:tinygpu_watchdog_driver>")
-  # Timeouts about 7 times the measured runs (tg_ref: 11 s release, 83 s under the ci sanitizers; tg_card: about
-  # 90 s, mostly the card's GSP boot per engine), so a hung helper fails the test instead of holding the queue.
+  # Timeouts about 7 times the measured runs, so a hung helper fails the test instead of holding the queue. With
+  # the wideband scenarios (2026-12-26): tg_ref 32 s release, 166 s under the ci sanitizers; tg_card 327 s on the
+  # RTX 4060 Ti, mostly the card's GSP boot (about 6 s per engine); tg_cross 13 s on the reference device, 53 s
+  # on the card. A ctest timeout also counts the wait for emfdtd's TinyGPU lock, and killing a card test
+  # mid-kernel is what leaves the card unopenable (docs/tinygpu.md), so the card's margin is the wider one.
   add_test(NAME tg_ref COMMAND tests_tinygpu "~[cross]~[watchdog]")
-  set_tests_properties(tg_ref PROPERTIES LABELS tg_ref TIMEOUT 600 ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=reference")
+  set_tests_properties(tg_ref PROPERTIES LABELS tg_ref TIMEOUT 1200 ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=reference")
   add_test(NAME tg_card COMMAND tests_tinygpu "~[cross]~[watchdog]")
   # Catch2 exits with 4 when every test case was skipped (no eGPU configured): ctest shows that as skipped
-  set_tests_properties(tg_card PROPERTIES LABELS tg_card TIMEOUT 900 SKIP_RETURN_CODE 4
+  set_tests_properties(tg_card PROPERTIES LABELS tg_card TIMEOUT 2400 SKIP_RETURN_CODE 4
                        ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=tinygpu")
   # The helper watchdog's scenarios (tag watchdog: they kill and hang helpers) in entries of their own under the
   # same labels, so a killed helper never runs between the bit-identical scenarios above. Each scenario waits

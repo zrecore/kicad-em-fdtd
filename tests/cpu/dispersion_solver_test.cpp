@@ -1,8 +1,9 @@
 // BDD scenarios for the wideband dielectric model in the CPU solver and the app (the plan,
-// out/dispersion-plan-20261225/PLAN.md, section 5: S5 to S8, S10, the CPU parts of S12, and the GPU refusal
-// of phases 1 and 2). The solver advances each Debye pole by the S-form auxiliary equation; a run with no
-// poles never enters that code (bit-identical to every earlier build, checked by scripts/bit_identical.sh).
-// Each THEN states its tolerance; CAPTURE shows the measured value when a check is read with -s.
+// out/dispersion-plan-20261225/PLAN.md, section 5: S5 to S8, S10, the CPU parts of S12, and the refusal on a
+// back end without the pole terms; the GPU scenarios are in tests/gpu/dispersion_gpu_test.cpp). The solver
+// advances each Debye pole by the S-form auxiliary equation; a run with no poles never enters that code
+// (bit-identical to every earlier build, checked by scripts/bit_identical.sh). Each THEN states its
+// tolerance; CAPTURE shows the measured value when a check is read with -s.
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -39,27 +40,17 @@
 #include "fdtd/solver.hpp"
 #include "sim/simulation.hpp"
 
+#include "../dispersion_model.hpp"
+
 using Catch::Approx;
 using Catch::Matchers::ContainsSubstring;
 using fdtd::units::kEps0;
 
+using namespace dispersion_test;
+
 namespace {
 
-constexpr double kLowHz = 1e3, kHighHz = 1e12; // the D-S corners of data/fab_profiles.json, passed explicitly
 constexpr double kTwoPi = 2 * std::numbers::pi;
-
-// The shipped catalog (radio profiles and fab_profiles.json with its wideband_dielectric block).
-const app::Catalog& catalog() {
-  static const app::Catalog c = app::Catalog::load(std::string(FDTD_DATA_DIR) + "/radio_profiles.json");
-  return c;
-}
-
-// A solver material from a pole material.
-fdtd::Material toMaterial(const core::PoleMaterial& pm) {
-  fdtd::Material m{pm.epsInf, pm.sigma, false};
-  m.deltaEps = pm.deltaEps;
-  return m;
-}
 
 // The phasor (relative to sin(w t)) of a series sampled at t = n dt over its last whole periods of the second
 // half, as the plan's zero_d_g.py takes it: X = 2 mean(x e^{-j w t}) / (-j).
@@ -144,16 +135,7 @@ struct RingDown {
 RingDown cavityRingDown(const core::DebyeShape& shape, const core::PoleMaterial& m, bool poles, int mode) {
   const std::size_t n = 20;
   const double h = 1e-3;
-  const fdtd::Grid grid = fdtd::Grid::uniform({n, 1, n}, {n * h, h, n * h});
-  fdtd::Solver<float> s(grid, 0.99);
-  if (poles)
-    s.setPoles(shape.poleHz);
-  s.setMaterials({toMaterial(m)}, std::vector<std::uint8_t>(grid.cellCount(), 0));
-  auto ey = s.mutableField(fdtd::Kind::E, fdtd::Y);
-  for (std::size_t k = 0; k <= n; ++k)
-    for (std::size_t i = 0; i <= n; ++i)
-      ey[grid.nodeIndex(i, 0, k)] = static_cast<float>(std::sin(mode * std::numbers::pi * i / n) *
-                                                       std::sin(mode * std::numbers::pi * k / n));
+  fdtd::Solver<float> s = cavitySolver(shape, m, poles, mode);
   std::vector<double> probe;
   const auto skip = static_cast<std::size_t>(0.5e-9 / s.dt());
   for (std::size_t step = 0; step < 6000; ++step) {
@@ -172,70 +154,13 @@ double dsTanD(double er, double tanD, double refHz, double fHz) {
   return -e.imag() / e.real();
 }
 
-// A 30 mm two-layer board with a 1.6 mm core of loss tangent tanD and relative permittivity er (4.5 unless
-// given) and a vertical port (as the loss-note tests).
-board::Snapshot twoLayerBoard(double tanD, double er = 4.5) {
-  return board::parseSnapshot(
-      R"({"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"t"},
-      "outline":[[0,0],[0.03,0],[0.03,0.03],[0,0.03]],
-      "stackup":[{"name":"F.Cu","kind":"copper"},
-                 {"name":"core","kind":"dielectric","thickness":0.0016,"epsilon_r":)" +
-      std::to_string(er) + R"(,"loss_tangent":)" + std::to_string(tanD) + R"(},
-                 {"name":"B.Cu","kind":"copper"}],
-      "copper":[{"layer":"B.Cu","owner":"","net":"G","polygon":[[-0.001,-0.001],[0.031,-0.001],[0.031,0.031],[-0.001,0.031]]},
-                {"layer":"F.Cu","owner":"","net":"S","polygon":[[0.010,0.010],[0.020,0.010],[0.020,0.020],[0.010,0.020]]}],
-      "vias":[],"components":[],
-      "ports":[{"name":"P1","layer":"F.Cu","layer_b":"B.Cu","a":[0.015,0.012],"width":0,"impedance":50}]})");
-}
-
-// The two-layer board of loss tangent tanD prepared with the band [loGhz, hiGhz] (no sweep margin, coarse
-// mesh) and the given dielectric model; made once per combination (Catch2 reruns a scenario's body for each
-// THEN).
-const app::Prepared& prepareWith(double tanD, const std::string& model, double loGhz, double hiGhz) {
-  static std::map<std::tuple<double, std::string, double, double>, app::Prepared> cache;
-  const auto key = std::make_tuple(tanD, model, loGhz, hiGhz);
-  if (const auto it = cache.find(key); it != cache.end())
-    return it->second;
-  app::Settings s(catalog());
-  s.set("band_min_ghz", loGhz);
-  s.set("band_max_ghz", hiGhz);
-  s.set("sweep_margin_fraction", 0.0);
-  s.set("mesh_preset", std::string("coarse"));
-  s.set("dielectric_model", model);
-  return cache.emplace(key, app::prepare(twoLayerBoard(tanD), s, board::Selection{})).first->second;
-}
-
-// A small dispersive solver with CPML, a lumped port and a slab of fitted FR-4 (0.5-5 GHz, N = 3) through its
-// middle: 16 x 16 x 16 cells of 1 mm, the slab in z cells 6 to 9 of x, y 3 to 12.
-fdtd::Solver<float> slabSolver(const std::vector<double>& poles, const core::PoleMaterial& pm) {
-  const fdtd::Grid grid = fdtd::Grid::uniform({16, 16, 16}, {0.016, 0.016, 0.016});
-  fdtd::Solver<float> s(grid, 0.95);
-  s.setPoles(poles);
-  std::vector<std::uint8_t> cells(grid.cellCount(), 0);
-  for (std::size_t k = 6; k < 10; ++k)
-    for (std::size_t j = 3; j < 13; ++j)
-      for (std::size_t i = 3; i < 13; ++i)
-        cells[grid.cellIndex(i, j, k)] = 1;
-  s.setMaterials({fdtd::Material{}, toMaterial(pm)}, std::move(cells));
-  s.enableCpml({.cells = 4});
-  const auto pulse = sim::bandPulse(0.5e9, 5e9);
-  s.addLumpedPort({8, 8, 7, fdtd::Z, 50.0, pulse});
-  return s;
-}
-
-// The fitted FR-4 of the plan (4.5 / 0.02 at 2.75 GHz) over 0.5-5 GHz: shape and material.
-std::pair<core::DebyeShape, core::PoleMaterial> fr4Wide() {
-  const std::vector<std::pair<double, double>> m{{4.5, 0.02}};
-  const core::DebyeShape shape = core::fitDebyeShape(0.5e9, 5e9, 2.75e9, m, kLowHz, kHighHz);
-  return {shape, core::poleMaterial(shape, 4.5, 0.02)};
-}
-
 // Byte equality of two float arrays.
 bool sameBits(std::span<const float> a, std::span<const float> b) {
   return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
 }
 
-// An engine that is not the CPU reference and runs no dispersion (a GPU back end of phases 1 and 2).
+// An engine that is not the CPU reference and runs no dispersion (as the TinyGPU back end, until it mirrors
+// the pole terms).
 class NoDispersionEngine : public sim::Engine {
 public:
   void advance(std::uint32_t) override {}
@@ -793,23 +718,8 @@ SCENARIO("The wideband update coefficients are the same bytes at any thread coun
   }
 }
 
-SCENARIO(
-    "A wideband run on an engine without the dispersive update is refused, saying how to run it on the CPU",
-    "[dispersion]") {
-  GIVEN("a model with poles and the same model without") {
-    board::Model wide{fdtd::Grid::uniform({4, 4, 4}, {4e-3, 4e-3, 4e-3})};
-    wide.materials = {fdtd::Material{}};
-    wide.cellMaterial.assign(wide.grid.cellCount(), 0);
-    board::Model constant = wide;
-    wide.poleHz = {1e9, 5e9};
-    THEN("engineRefusal names the GPU and --cpu for a GPU engine, and is empty for the CPU or no poles") {
-      const std::string why(sim::engineRefusal(wide, false));
-      CHECK_THAT(why,
-                 ContainsSubstring("GPU") && ContainsSubstring("--cpu") && ContainsSubstring("not built"));
-      CHECK(sim::engineRefusal(wide, true).empty());
-      CHECK(sim::engineRefusal(constant, false).empty());
-    }
-  }
+SCENARIO("A wideband run is refused by an engine without the pole update, saying to use the CPU",
+         "[dispersion]") {
   GIVEN("a prepared lossy board run wideband") {
     const app::Prepared& w = prepareWith(0.02, "wideband", 0.5, 5.0);
     REQUIRE_FALSE(w.model.poleHz.empty());
