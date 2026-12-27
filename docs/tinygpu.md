@@ -22,6 +22,7 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | The wideband dielectric (`dielectric_model = wideband`): the `fdtd_e_disp` kernel, the pole state in checkpoints | built (2026-12-26, phase 3b): on the RTX 4060 Ti bit-identical to the kernels' C++ build, within 4.6e-7 of the CPU's S11 and 2e-7 of the Vulkan back end's on the test boards, a resume bit-identical; about 22-24 % more time than the constant model where the board's box is a quarter of the grid (docs/PLAN.md, the wideband dielectric). A constant run stays bit-identical to the build before. New kernels need the compile step again |
 | Each card's own identity, setup record and checks (uuid from its enclosure, `--device` refuses an ambiguous prefix, a run refuses another card, more than one card flagged) | built (2026-12-26, late): see "Which card is which"; checked on stand-ins and on the RTX 4060 Ti (one card); two cards at once not tried |
 | The Blackwell overrides (GSP firmware 570.190; the GSP left running at exit) | built, **off by default, never run on a Blackwell card** (2026-12-26): see "Blackwell overrides" |
+| The quiesce: a card whose boot did not complete is stopped (bus mastering off, GSP and SEC2 held in reset) before the helper exits | built (2026-12-27), **tested with fakes only, no hardware run yet**: see "The quiesce" |
 | A farm eGPU that fails to open twice in a row is stood down until a person re-enables it | built (2026-12-26): on the stub solver; see "The eGPU on the farm" |
 
 ## What you need
@@ -320,6 +321,54 @@ A test hook makes a helper hang or die on purpose: `EMFDTD_TINYGPU_TEST_HOOK=han
 after its kernels are queued, holding Python's GIL as a call stuck inside tinygrad might) or `crash:STEP:3`
 (the helper kills itself). The helper refuses the hook unless `EMFDTD_TINYGPU_TESTING=1` is also set, so a
 stray variable cannot hang a real run.
+
+## The quiesce: stopping a card whose boot did not complete (built 2026-12-27; tested with fakes only)
+
+After a failed GSP boot tinygrad 0.14.0 leaves the card running: it raises inside its own device setup, so its
+exit handler has nothing to tear down, bus mastering stays on and the card's GSP and SEC2 processors keep running,
+while the TinyGPU server frees every host buffer the card was given as soon as the helper's connection closes. A
+processor that keeps running can then DMA into memory that now belongs to someone else. A public report (tinygrad
+discussion 18213) saw a GSP left resident keep writing into unmapped host memory and panic macOS; the Intel Mac
+crash above may be the same thing (not shown).
+
+**What the helper does now** (`src/fdtd_tg/py/tinygpu_helper/quiesce.py`): when the boot does not complete
+(tinygrad's `Device["NV"]` raises), before the helper exits and while it still holds the card's memory:
+1. clears Bus Master Enable in the card's PCI command register (the other bits kept), so the card cannot start a
+   DMA to host memory;
+2. on GA10x and AD10x (RTX 30 and 40), holds the GSP and SEC2 processors in reset (1 written to their reset
+   registers, the first half of tinygrad's own reset; the next open releases them). Not on GB20x (RTX 50), whose
+   boot through its FSP never touches those registers, so nothing would release them; the log says so;
+3. then exits as before. Each step that fails is logged and the next still runs; the error emfdtd gets is the
+   boot's own, unchanged. The log lines start `tinygpu_helper: quiesce:`.
+
+**When it does not run (decided 2026-12-27):** every failure after a good open is left as it was, to tinygrad's own
+teardown at exit and its clean GSP unload: the card refused after opening (another card answered, the wrong
+architecture), a program that will not load, a device error during a run. Holding a healthy card's processors in
+reset instead of unloading its GSP might leave it unopenable for a while (as a killed helper did); that stays so
+until a card has been shown to reopen after a quiesce.
+
+**Signals during the open:** SIGTERM and SIGINT are held while the card opens, so no handler runs in the middle of
+one of tinygrad's requests to the TinyGPU server (a half-sent request or an unread reply would make the quiesce read
+or write the wrong thing). A held signal acts the moment the open returns or fails, after the quiesce. What bounds
+that wait: a good open took 5.6 s on the RTX 4060 Ti (recovery probes, 2026-12-26); a boot that fails stops at the
+first of tinygrad's own timeouts, 10 s each (`wait_cond`, an RPC reply), so a failed open is that step's time plus
+10 s. emfdtd sends SIGTERM only from its teardown of a helper (`HelperProcess::abandon`, after up to 30 s waiting for
+a reply to QUIT and 30 s for the helper to exit), and SIGKILL 10 s later; the watcher sends only SIGKILL, 30 s after
+emfdtd dies. So a held SIGTERM normally acts within seconds; an open stuck in a server request (tinygrad has no
+timeout on that socket) is still ended by emfdtd's SIGKILL or the watcher's, and in any case by the 300 s start
+deadline, none of which can quiesce.
+
+**What it does not cover:** a helper killed by SIGKILL or stopped by its deadline runs no Python, so it cannot
+quiesce. On Apple silicon with the signed TinyGPU driver nothing covers those ends. A driver-extension patch that
+clears Bus Master Enable when the helper's connection ends exists only for self-built drivers (out/tinygpu-quiesce-20261227/,
+private; not built or tested). On GB20x a boot that failed before the GSP's protected memory (WPR2) was set up gets
+no reset at the next open before bus mastering comes back (tinygrad resets the card only when WPR2 is up), so
+whatever the card was still doing can reach memory again until its boot restarts (read in tinygrad, not shown on
+hardware; quiesce.py says more).
+
+**Tested with fakes only, no hardware run yet:** 12 scenarios in `src/fdtd_tg/py/tests/features/quiesce.feature`
+run the helper's own open on a stand-in for tinygrad and a fake card that records every access in order; a check
+against the installed tinygrad 0.14.0 with a fake card confirmed the register offsets and the order of the writes.
 
 ## Tests
 

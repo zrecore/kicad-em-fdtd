@@ -1,11 +1,16 @@
-"""Step definitions for features/quiesce.feature (tinygpu_helper/quiesce.py and the places that call it): a
-fake card records, in one ordered list, every config read and write, every register write and read, its close
-and the helper's replies, so the order of the quiesce's steps is checked without a card, a GPU or tinygrad.
-The fake ops_nv module stands for tinygrad's (the one name the guard replaces, NVDev); the run scenarios drive
-the real EngineServer over real pipes."""
+"""Step definitions for features/quiesce.feature (tinygpu_helper/quiesce.py and the places that call it). A
+fake card records, in one ordered list, every config read and write, every register write and read, its close,
+the helper's replies and the SIGTERM handler, so the order of the quiesce's steps is checked without a card, a
+GPU or tinygrad. The card scenarios run the helper's real TinyGpuDevice (devices.py) against a stand-in for
+the parts of tinygrad 0.14.0 it imports (put in sys.modules for the scenario only): Device["NV"] builds the
+card's NVDev through ops_nv.NVDev, as PCIIface does, and lists the device for the exit teardown only once it
+is built, as tinygrad's Device does (device.py:33-37). The run scenarios drive the real EngineServer over real
+pipes."""
 
 import os
+import signal
 import struct
+import sys
 import types
 
 import numpy as np
@@ -13,6 +18,7 @@ import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 from tinygpu_helper import __main__ as M
 from tinygpu_helper import devices as D
+from tinygpu_helper import kernels as K
 from tinygpu_helper import protocol as P
 from tinygpu_helper import quiesce as Q
 from tinygpu_helper import server as S
@@ -22,20 +28,29 @@ from support import Run
 scenarios("features/quiesce.feature")
 
 WRITES = ("config write", "register write")
+ADA_UUID = "746710de2803c51d"  # an RTX 4060 Ti (AD106, 10de:2803) in a box whose UID ends c51d
+BLACKWELL_UUID = "746710de2c05ab12"  # an RTX 5070 Ti (GB203, 10de:2c05)
+SUBSYSTEM = 0x1427196E  # subsystem 1427, subsystem vendor 196e (config offset 0x2c)
 
 
 class FakePci:
-    """tinygrad's PCI device object as the guard uses it: config space reads and writes (write_config_flush
-    writes, then reads back, as tinygrad's PCIDevice does), and close() for the end of the connection."""
+    """tinygrad's PCI device object as the helper uses it: config reads (PCI ids at 0x00 and 0x2c, PCI_COMMAND
+    at 0x04), write_config_flush (writes, then reads back, as tinygrad's PCIDevice does) and close() for the
+    end of the connection. Every access lands in the shared ordered list."""
 
-    def __init__(self, events, command, config_fails=False):
-        """`events` is the shared ordered list; `command` what PCI_COMMAND reads; `config_fails` makes every
-        config write raise (a server that refuses it)."""
-        self.events, self.command, self.config_fails = events, command, config_fails
+    def __init__(self, events, command, device_id, config_fails=False):
+        """`command` is what PCI_COMMAND reads, `device_id` the PCI device id the card answers with;
+        `config_fails` makes every config write raise (a server that refuses it)."""
+        self.events, self.command, self.device_id = events, command, device_id
+        self.config_fails = config_fails
 
     def read_config(self, offset, size):
-        """PCI_COMMAND's value (the only register the guard reads)."""
+        """The register at `offset`."""
         self.events.append(("config read", offset, size))
+        if offset == 0x00:
+            return (self.device_id << 16) | 0x10DE
+        if offset == 0x2C:
+            return SUBSYSTEM
         return self.command
 
     def write_config_flush(self, offset, value, size):
@@ -51,15 +66,21 @@ class FakePci:
 
 
 class FakeNVDev:
-    """The base the guard subclasses, standing for tinygrad's NVDev: maps BAR0 (mmio) and then boots, which
-    raises `boot_error` when the scenario set one; wreg and rreg record into the card's ordered list."""
+    """Stands for tinygrad's NVDev: maps BAR0 (mmio) and then boots. The boot runs the scenario's
+    `during_boot` (a SIGTERM in the middle of a request) and raises the scenario's `boot_error`, if any; wreg
+    and rreg record into the card's ordered list, fini() is tinygrad's GSP unload."""
 
     boot_error = None
+    during_boot = None
     fmc_boot = False
+    chip_name = "AD106"
+    vram_size = 16 << 30
 
     def __init__(self, pci_dev):
-        """Keeps the PCI device and a register file, then boots (raising boot_error when set)."""
+        """Keeps the PCI device and a register file, then boots."""
         self.pci_dev, self.mmio, self.regs = pci_dev, object(), {}
+        if self.during_boot is not None:
+            self.during_boot(pci_dev.events)
         if self.boot_error is not None:
             raise self.boot_error
 
@@ -78,46 +99,98 @@ class FakeNVDev:
         self.pci_dev.events.append(("gsp unload",))
 
 
-class FakeCardDevice(D.Device):
-    """A helper device for EngineServer on a fake card that opened under the guard: buffers in host memory,
-    run() does nothing except raise at the `fail_at`-th call, quiesce() goes to the guard as TinyGpuDevice's
-    does."""
+class FakeNVDevice:
+    """Stands for tinygrad's NVDevice after a good open: iface (pci_dev, dev_impl), arch, runtime() and the
+    renderer cache TinyGpuDevice fills."""
 
-    backend = "fake"
+    def __init__(self, impl, arch):
+        """A device around `impl` (the card's NVDev) reporting `arch`."""
+        self.iface = types.SimpleNamespace(pci_dev=impl.pci_dev, dev_impl=impl)
+        self.arch = arch
+        self.cached_renderer = {}
 
-    def __init__(self, guard, fail_at=None):
-        """Serves through `guard` (already bound to the fake card); run number `fail_at` (1-based) raises."""
-        self.guard, self.fail_at, self.runs = guard, fail_at, 0
+    @property
+    def renderer(self):
+        """The one renderer TinyGpuDevice put in the cache."""
+        return next(iter(self.cached_renderer.values()))
 
-    def alloc(self, nbytes, host=False):
-        """A zeroed bytearray."""
-        return bytearray(max(int(nbytes), 4))
+    def runtime(self, elf):
+        """A loaded program (no thread limit below 1024)."""
+        return types.SimpleNamespace(max_threads=1024)
 
-    def write(self, handle, data, offset=0):
-        """Copies bytes in."""
-        b = bytes(memoryview(data).cast("B"))
-        handle[offset : offset + len(b)] = b
 
-    def read(self, handle, nbytes):
-        """The first nbytes."""
-        return bytes(handle[: int(nbytes)])
+class FakeRegistry:
+    """Stands for tinygrad's Device: Device["NV"] builds the card's NVDev through ops_nv.NVDev (the guard's
+    recording class during a boot), then the device, and only then lists it for the exit teardown."""
 
-    def run(self, launches):
-        """Counts the submission; raises a device fault at the fail_at-th."""
-        self.runs += 1
-        if self.runs == self.fail_at:
-            raise RuntimeError("Device fault detected")
+    def __init__(self, st, ops_nv):
+        """Opens the card in `st` through `ops_nv`."""
+        self.st, self.ops_nv = st, ops_nv
+        self._opened_devices = set()
 
-    def quiesce(self, why):
-        """As TinyGpuDevice.quiesce."""
-        self.guard.quiesce(why)
+    def __getitem__(self, name):
+        """The NV device; raises what the boot raises."""
+        impl = self.ops_nv.NVDev(self.st["pci"])
+        self.last_impl = impl  # what tinygrad's teardown would call fini() on
+        dev = FakeNVDevice(impl, self.st["arch"])
+        self._opened_devices.add(name)
+        return dev
+
+
+def install_fake_tinygrad(monkeypatch, st):
+    """Puts a stand-in for the tinygrad 0.14.0 modules TinyGpuDevice and the guard import into sys.modules
+    (for this scenario only); returns the fake Device registry."""
+    ops_nv = types.ModuleType("tinygrad.runtime.ops_nv")
+    during = staticmethod(st["during"]) if st["during"] else None  # a plain function, not a method
+    ops_nv.NVDev = type("NVDev", (FakeNVDev,), {"boot_error": st["boot_error"], "during_boot": during})
+    registry = FakeRegistry(st, ops_nv)
+    mods = {
+        "tinygrad": types.ModuleType("tinygrad"),
+        "tinygrad.device": types.ModuleType("tinygrad.device"),
+        "tinygrad.helpers": types.ModuleType("tinygrad.helpers"),
+        "tinygrad.runtime": types.ModuleType("tinygrad.runtime"),
+        "tinygrad.runtime.ops_nv": ops_nv,
+        "tinygrad.renderer": types.ModuleType("tinygrad.renderer"),
+        "tinygrad.renderer.cstyle": types.ModuleType("tinygrad.renderer.cstyle"),
+    }
+    mods["tinygrad.device"].Device = registry
+    mods["tinygrad.device"].BufferSpec = object
+    mods["tinygrad.device"].TinyELF = lambda *a: a
+    mods["tinygrad.helpers"].Target = lambda *a: a
+    mods["tinygrad.helpers"].DEV = types.SimpleNamespace(target=lambda *a, **k: (a, tuple(sorted(k.items()))))
+    mods["tinygrad.runtime"].ops_nv = ops_nv
+    mods["tinygrad.renderer.cstyle"].CUDARenderer = type("CUDARenderer", (), {})
+    for name, mod in mods.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+    st["ops_nv"] = ops_nv
+    return registry
+
+
+def kernel_cache_for(path, uuid):
+    """A kernel cache in which setup recorded card `uuid` as sm_89 and left a (fake) cubin for every
+    kernel."""
+    K.update_card_record(path, uuid, {"arch": "sm_89", "pci": f"10de:{uuid[8:12]}"})
+    for name in K.KERNELS:
+        K.cubin_path(path, name, "sm_89", K.source()).write_bytes(b"not a real cubin")
+    return path
 
 
 @pytest.fixture
-def st():
-    """The scenario's state: the card's ordered events, the helper's log lines, the fake ops_nv module and
-    whether tinygrad's exit teardown was skipped."""
-    s = {"events": [], "log": [], "forgot": [], "blackwell": False, "boot_error": None, "config_fails": False}
+def st(tmp_path):
+    """The scenario's state: the card's ordered events, the helper's log lines and what the scenario sets."""
+    s = {
+        "events": [],
+        "log": [],
+        "forgot": [],
+        "tmp": tmp_path,
+        "uuid": ADA_UUID,
+        "attached": True,
+        "boot_error": None,
+        "during": None,
+        "config_fails": False,
+        "answer_id": None,
+        "arch": "sm_89",
+    }
     yield s
     for fd in s.get("fds", ()):
         os.close(fd)
@@ -125,13 +198,7 @@ def st():
 
 def _guard(st):
     """A guard logging into the state, with the fake card's teardown switch."""
-    return Q.Guard(say=st["log"].append, blackwell=st["blackwell"], forget=lambda: st["forgot"].append(1))
-
-
-def _ops(st):
-    """A fake ops_nv module whose NVDev boots as the scenario says."""
-    base = type("NVDev", (FakeNVDev,), {"boot_error": st["boot_error"]})
-    return types.SimpleNamespace(NVDev=base)
+    return Q.Guard(say=st["log"].append, forget=lambda: st["forgot"].append(1))
 
 
 def _logged(st, text):
@@ -140,15 +207,46 @@ def _logged(st, text):
 
 
 def _writes(st):
-    """The writes and the close, in order (reads left out)."""
-    return [e for e in st["events"] if e[0] in WRITES + ("close", "frame")]
+    """The writes, the close, the replies and the SIGTERM handler, in order (reads left out)."""
+    return [e for e in st["events"] if e[0] in WRITES + ("close", "frame", "SIGTERM handler")]
+
+
+def _make_pci(st):
+    """The fake card of the scenario."""
+    device_id = st["answer_id"] or int(st["uuid"][8:12], 16)
+    st["pci"] = FakePci(st["events"], st["command"], device_id, st["config_fails"])
+    return st["pci"]
+
+
+def _open_tinygpu(st, monkeypatch):
+    """Builds the helper's TinyGpuDevice on the fake card; returns it, or keeps what it raised in
+    st["raised"]."""
+    install_fake_tinygrad(monkeypatch, st)
+    cache = kernel_cache_for(st["tmp"] / "cache", st["uuid"])
+    listing = [
+        {"uuid": st["uuid"], "device": st["uuid"][8:12], "subsystem_vendor": "196e", "subsystem": "1427"}
+    ]
+    monkeypatch.setattr(Q, "forget_tinygrad_device", lambda name="NV": st["forgot"].append(1))
+
+    class SeenGuard(Q.Guard):
+        """The helper's Guard, kept in the state so a step can reach it."""
+
+        def __init__(self, *args, **kwargs):
+            """Q.Guard's, then remembered."""
+            super().__init__(*args, **kwargs)
+            st["guard"] = self
+
+    monkeypatch.setattr(Q, "Guard", SeenGuard)
+    return D.TinyGpuDevice(
+        cache, st["uuid"], say=st["log"].append, lister=lambda: listing if st["attached"] else []
+    )
 
 
 # ---- givens --------------------------------------------------------------------------------
 @given(parsers.re(r"a fake (?P<kind>Ada|Blackwell) card whose PCI_COMMAND reads (?P<value>0x[0-9a-f]+)"))
 def _g_card(st, kind, value):
-    """An Ada (AD10x) or Blackwell (GB20x) card with that PCI_COMMAND value."""
-    st["blackwell"] = kind == "Blackwell"
+    """An Ada (AD106) or Blackwell (GB203) card with that PCI_COMMAND value."""
+    st["uuid"] = BLACKWELL_UUID if kind == "Blackwell" else ADA_UUID
     st["command"] = int(value, 16)
 
 
@@ -158,9 +256,10 @@ def _g_boot_fails(st, message):
     st["boot_error"] = RuntimeError(message)
 
 
-@given("its GSP boot is interrupted by a SIGTERM")
-def _g_boot_sigterm(st):
-    """The helper's SIGTERM handler raises SystemExit(143) in the middle of the boot."""
+@given("its GSP boot is interrupted by a SystemExit")
+def _g_boot_exit(st):
+    """A SystemExit(143) raised in the middle of the boot, as the SIGTERM handler would without held
+    signals."""
     st["boot_error"] = SystemExit(143)
 
 
@@ -170,62 +269,91 @@ def _g_config_fails(st):
     st["config_fails"] = True
 
 
+@given("the card answers with another card's PCI device id")
+def _g_other_id(st):
+    """The open succeeds, but the card reads as 10de:2c05 where its uuid says 10de:2803."""
+    st["answer_id"] = 0x2C05
+
+
 @given("no card is attached")
 def _g_no_card(st):
-    """No card: nothing will be built."""
-    st["command"] = None
+    """The listing finds no card."""
+    st["attached"], st["command"] = False, 0x0406
+
+
+@given("a SIGTERM arrives in the middle of one of the boot's requests to the server")
+def _g_sigterm_mid_request(st):
+    """During the boot: a request is sent, the process gets SIGTERM, and only then does the reply come."""
+
+    def during(events):
+        """One request with a SIGTERM between its send and its reply."""
+        events.append(("request sent",))
+        os.kill(os.getpid(), signal.SIGTERM)
+        for _ in range(1000):  # bytecodes run here; a handler that raised would stop this request
+            pass
+        events.append(("reply read",))
+
+    st["during"] = during
 
 
 @given(parsers.parse("a helper serving a fake Ada card that opened cleanly, whose PCI_COMMAND reads {value}"))
-def _g_serving(st, value):
-    """A fake card opened under the guard without error, and pipes for one EngineServer."""
+def _g_serving(st, value, monkeypatch):
+    """A fake card opened through tinygrad's Device["NV"] under the guard without error."""
     st["command"] = int(value, 16)
-    guard = _guard(st)
-    st["pci"] = FakePci(st["events"], st["command"])
-    ops = _ops(st)
-    with guard.watch("open", ops_nv=ops):
-        ops.NVDev(st["pci"])
-    st["guard"] = guard
+    registry = install_fake_tinygrad(monkeypatch, st)
+    _make_pci(st)
+    st["guard"] = _guard(st)
+    st["guard"].boot(lambda: registry["NV"])
+    st["registry"] = registry
 
 
 # ---- whens ---------------------------------------------------------------------------------
-@when("the helper opens it under the quiesce guard")
-def _w_open(st):
-    """Opens the fake card as TinyGpuDevice does (the guard around the open), keeps what is raised, and closes
-    the card afterwards, as the helper's exit does."""
-    guard = _guard(st)
-    st["guard"] = guard
-    pci = FakePci(st["events"], st["command"], st["config_fails"])
-    ops = _ops(st)
+@when("the helper opens it as a run does")
+def _w_open(st, monkeypatch):
+    """TinyGpuDevice on the fake card, then the card closed, as the helper's exit does."""
+    pci = _make_pci(st)
     try:
-        with guard.watch("the card failed while it was being opened", ops_nv=ops):
-            ops.NVDev(pci)
+        st["device"] = _open_tinygpu(st, monkeypatch)
     except BaseException as e:  # noqa: BLE001 (the scenario checks what came out)
         st["raised"] = e
     finally:
         pci.close()
-    assert ops.NVDev.__name__ == "NVDev", "the guard must give tinygrad its class back"
+    st["registry"] = sys.modules["tinygrad.device"].Device
+    assert st["ops_nv"].NVDev.__name__ == "NVDev", "the guard must give tinygrad its class back"
 
 
-@when(parsers.parse('the helper\'s open fails with "{message}" before reaching the card'))
-def _w_open_fails_early(st, message):
-    """An open that fails before tinygrad builds anything (as preflight's CardMismatch would)."""
-    guard = _guard(st)
-    st["guard"] = guard
+@when("the helper opens it with signals held, as --serve does")
+def _w_open_held(st, monkeypatch):
+    """__main__.open_held around TinyGpuDevice, with the helper's own SIGTERM handler installed (it raises
+    SystemExit(143), recorded in the card's list); keeps what came out."""
+    pci = _make_pci(st)
+
+    def handler(signum, frame):
+        """The helper's SIGTERM handler (__main__._exit_on_sigterm), recorded."""
+        st["events"].append(("SIGTERM handler",))
+        M._exit_on_sigterm(signum, frame)
+
+    previous = signal.signal(signal.SIGTERM, handler)
+    stderr = []
+    monkeypatch.setattr(M, "_say", lambda text: stderr.append(text))
+    st["stderr"] = stderr
     try:
-        with guard.watch("the card failed while it was being opened", ops_nv=_ops(st)):
-            raise D.CardMismatch(message)
-    except D.CardMismatch as e:
+        st["result"] = M.open_held(lambda: _open_tinygpu(st, monkeypatch))
+    except SystemExit as e:
         st["raised"] = e
-    st["expected"] = M.describe_error(D.CardMismatch(message))
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        pci.close()
+    st["registry"] = sys.modules["tinygrad.device"].Device
 
 
 @when("the helper quiesces the card a second time")
 def _w_again(st):
-    """A second quiesce, after the card was closed (only "already done" may happen)."""
+    """A second quiesce through the open's own guard (only "already done" may happen)."""
     events_before = len(st["events"])
     st["guard"].quiesce("again")
     assert len(st["events"]) == events_before
+    assert st["log"][-1] == "quiesce: already done"
 
 
 def _serve(st, requests, fail_at=None):
@@ -247,7 +375,7 @@ def _serve(st, requests, fail_at=None):
 
     S.P.write_frame = recording
     try:
-        S.EngineServer(FakeCardDevice(st["guard"], fail_at)).serve(c2h_r, h2c_w)
+        S.EngineServer(FakeCardDevice(fail_at)).serve(c2h_r, h2c_w)
     finally:
         S.P.write_frame = real
         os.close(h2c_w)
@@ -257,6 +385,36 @@ def _serve(st, requests, fail_at=None):
             st["replies"].append(P.read_frame(h2c_r))
         except EOFError:
             break
+
+
+class FakeCardDevice(D.Device):
+    """A helper device for EngineServer: buffers in host memory, run() does nothing except raise at the
+    `fail_at`-th call."""
+
+    backend = "fake"
+
+    def __init__(self, fail_at=None):
+        """Run number `fail_at` (1-based) raises."""
+        self.fail_at, self.runs = fail_at, 0
+
+    def alloc(self, nbytes, host=False):
+        """A zeroed bytearray."""
+        return bytearray(max(int(nbytes), 4))
+
+    def write(self, handle, data, offset=0):
+        """Copies bytes in."""
+        b = bytes(memoryview(data).cast("B"))
+        handle[offset : offset + len(b)] = b
+
+    def read(self, handle, nbytes):
+        """The first nbytes."""
+        return bytes(handle[: int(nbytes)])
+
+    def run(self, launches):
+        """Counts the submission; raises a device fault at the fail_at-th."""
+        self.runs += 1
+        if self.runs == self.fail_at:
+            raise RuntimeError("Device fault detected")
 
 
 def _run_requests(steps):
@@ -272,7 +430,7 @@ def _run_requests(steps):
 
 @when(parsers.parse('the second STEP of a run fails on the card with "{message}"'))
 def _w_run_fails(st, message):
-    """HELLO, INIT, two STEPs; the second STEP's submission raises (fake card's run number 2)."""
+    """HELLO, INIT, two STEPs; the second STEP's submission raises (run number 2)."""
     _serve(st, _run_requests(2), fail_at=2)
 
 
@@ -283,11 +441,13 @@ def _w_run_ok(st):
 
 
 # ---- thens ---------------------------------------------------------------------------------
-_ORDER = {
-    "bus master off": ("config write", Q.PCI_COMMAND),
-    "gsp": ("register write", Q.GSP_FALCON_ENGINE, 1),
-    "sec2": ("register write", Q.SEC2_FALCON_ENGINE, 1),
-}
+_GSP = ("register write", Q.GSP_FALCON_ENGINE, 1)
+_SEC2 = ("register write", Q.SEC2_FALCON_ENGINE, 1)
+
+
+def _bus_master(value):
+    """The PCI_COMMAND write expected."""
+    return ("config write", Q.PCI_COMMAND, int(value, 16), 2)
 
 
 @then(
@@ -298,43 +458,58 @@ _ORDER = {
 )
 def _t_full_order(st, value):
     """Bus master off (the other bits kept), GSP reset, SEC2 reset, close: in that order and nothing else."""
-    assert _writes(st) == [
-        ("config write", Q.PCI_COMMAND, int(value, 16), 2),
-        _ORDER["gsp"],
-        _ORDER["sec2"],
-        ("close",),
-    ]
+    assert _writes(st) == [_bus_master(value), _GSP, _SEC2, ("close",)]
 
 
 @then("the card saw 1 written to 0x1103c0, then 1 written to 0x8403c0, then its close")
 def _t_falcons_only(st):
     """No config write got through; both falcon resets did, before the close."""
-    assert _writes(st) == [_ORDER["gsp"], _ORDER["sec2"], ("close",)]
+    assert _writes(st) == [_GSP, _SEC2, ("close",)]
 
 
 @then(parsers.re(r"the card saw PCI_COMMAND written as (?P<value>0x[0-9a-f]+), then its close"))
 def _t_bus_master_only(st, value):
     """Bus master off and the close, no register write."""
-    assert _writes(st) == [("config write", Q.PCI_COMMAND, int(value, 16), 2), ("close",)]
+    assert _writes(st) == [_bus_master(value), ("close",)]
 
 
 @then(
     parsers.re(
         r"the card saw PCI_COMMAND written as (?P<value>0x[0-9a-f]+), then 1 written to 0x1103c0, "
-        r"then 1 written to 0x8403c0, then the ERROR reply"
+        r"then 1 written to 0x8403c0, then the SIGTERM handler"
     )
 )
-def _t_run_order(st, value):
-    """The replies before the failure, then bus master off, GSP reset, SEC2 reset, then the ERROR frame."""
-    tail = _writes(st)[-4:]
-    assert tail[:3] == [("config write", Q.PCI_COMMAND, int(value, 16), 2), _ORDER["gsp"], _ORDER["sec2"]]
-    assert tail[3][:2] == ("frame", P.ERROR)
-    assert all(e[0] == "frame" and e[1] == P.OK for e in _writes(st)[:-4])
+def _t_order_then_signal(st, value):
+    """The quiesce's three writes, then the held SIGTERM's handler, then the close."""
+    assert _writes(st) == [_bus_master(value), _GSP, _SEC2, ("SIGTERM handler",), ("close",)]
+
+
+@then("the request finished before anything else touched the card")
+def _t_request_whole(st):
+    """Between the request's send and its reply nothing happened: no access, no handler."""
+    i = st["events"].index(("request sent",))
+    assert st["events"][i + 1] == ("reply read",), st["events"]
+
+
+@then("the helper exits with status 143, having printed the boot's error")
+def _t_exit_143_failed(st):
+    """SystemExit(143) out of the open, after the boot's error went to stderr."""
+    assert isinstance(st.get("raised"), SystemExit) and st["raised"].code == 143
+    assert st["stderr"] == ["RuntimeError: " + str(st["boot_error"])]
+
+
+@then("the helper exits with status 143 after the open returned, with tinygrad's teardown still to run")
+def _t_exit_143_opened(st):
+    """SystemExit(143) once the device was built: tinygrad lists it, so its exit teardown unloads the GSP."""
+    assert isinstance(st.get("raised"), SystemExit) and st["raised"].code == 143
+    assert "NV" in st["registry"]._opened_devices and st["forgot"] == []
+    assert st["events"][-1] == ("close",)
+    assert ("SIGTERM handler",) in st["events"]
 
 
 @then(parsers.parse('the ERROR reply reads "{text}"'))
 def _t_error_text(st, text):
-    """The reply emfdtd gets is the device error's own text (the farm's markers read it), nothing added."""
+    """The reply emfdtd gets is the device error's own text (the farm's markers read it), as before."""
     status, payload = st["replies"][-1]
     assert status == P.ERROR
     assert payload.decode() == text
@@ -347,10 +522,17 @@ def _t_boot_error(st):
     assert M.describe_error(st["raised"]) == "RuntimeError: " + str(st["boot_error"])
 
 
-@then("the error the helper reports is the open's own, unchanged")
-def _t_open_error(st):
-    """The open's own error, described as before."""
-    assert M.describe_error(st["raised"]) == st["expected"]
+@then("the error the helper reports is a CardMismatch")
+def _t_mismatch(st):
+    """check_identity's refusal, naming the device id the card answered with."""
+    assert isinstance(st["raised"], D.CardMismatch)
+    assert "device 2c05 (expected 2803)" in str(st["raised"])
+
+
+@then("the error the helper reports is the listing's refusal")
+def _t_listing_error(st):
+    """preflight's CardMismatch: no card attached."""
+    assert isinstance(st["raised"], D.CardMismatch) and "no TinyGPU card is attached" in str(st["raised"])
 
 
 @then(parsers.parse('the helper logged "{first}" and "{second}"'))
@@ -359,19 +541,25 @@ def _t_logged_two(st, first, second):
     assert _logged(st, first) and _logged(st, second), st["log"]
 
 
-@then("tinygrad's own exit teardown of the card is skipped")
-def _t_teardown_skipped(st):
-    """The card was taken out of tinygrad's exit teardown once."""
-    assert st["forgot"] == [1]
+@then("tinygrad never listed the card for its exit teardown")
+def _t_never_listed(st):
+    """The boot raised, so tinygrad's Device never listed it (its teardown would do nothing anyway)."""
+    assert "NV" not in st["registry"]._opened_devices
 
 
 @then("tinygrad's own exit teardown of the card still runs")
 def _t_teardown_runs(st):
-    """The card stays in tinygrad's exit teardown, and the recorded NVDev's fini still unloads the GSP."""
-    assert st["forgot"] == []
-    assert not st["guard"].quiesced
-    st["guard"].impl.fini()
+    """tinygrad lists the card, nothing took it out, and the card's NVDev still unloads the GSP at exit."""
+    registry = st["registry"]
+    assert "NV" in registry._opened_devices and st["forgot"] == []
+    registry.last_impl.fini()
     assert st["events"][-1] == ("gsp unload",)
+
+
+@then("the card saw its close only, with no write")
+def _t_close_no_write(st):
+    """Reads (the PCI ids) but no write at all, then the close."""
+    assert _writes(st) == [("close",)]
 
 
 @then("the helper logged why bus master could not be turned off")
@@ -384,13 +572,6 @@ def _t_logged_bm_failed(st):
 def _t_nothing_written(st):
     """No config or register write at all (replies may be there)."""
     assert [e for e in st["events"] if e[0] in WRITES] == []
-
-
-@then("the helper logged that the quiesce was skipped because no card was opened")
-def _t_logged_skipped(st):
-    """The skip is said, with the reason."""
-    assert _logged(st, "quiesce: skipped, no card was opened"), st["log"]
-    assert st["forgot"] == []
 
 
 @then("the helper logged why the falcons were not held in reset")
@@ -407,8 +588,9 @@ def _t_logged_absent(st):
 
 @then("the card saw its close only")
 def _t_close_only(st):
-    """Not a single config or register access, read or write: only the close."""
-    assert st["events"] == [("close",)]
+    """Not a single config or register access, read or write, after the boot began: only the close."""
+    assert _writes(st) == [("close",)]
+    assert not any(e[0] == "config read" and e[1] == Q.PCI_COMMAND for e in st["events"])
 
 
 @then("the SystemExit is what the helper raises, unchanged")
@@ -420,6 +602,6 @@ def _t_sigterm_raised(st):
 @then("the helper logged that the quiesce was not attempted and why")
 def _t_logged_not_attempted(st):
     """The skip names the interruption and the untrusted socket; tinygrad's teardown is left as it was."""
-    assert _logged(st, "quiesce: not attempted: SystemExit interrupted the open"), st["log"]
+    assert _logged(st, "quiesce: not attempted: SystemExit interrupted the boot"), st["log"]
     assert _logged(st, "its socket cannot be trusted"), st["log"]
-    assert st["forgot"] == [] and not st["guard"].quiesced
+    assert st["forgot"] == []

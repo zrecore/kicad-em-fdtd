@@ -5,6 +5,14 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (TinyGPU: stopping a card whose boot did not complete, 2026-12-27)
+- TinyGPU: a card whose boot did not complete is now stopped before the helper exits: bus mastering off,
+  then (RTX 30 and 40) the GSP and SEC2 held in reset, while the helper still holds the card's memory. Before, a
+  failed boot left the card running while the TinyGPU server freed the memory it had been given. Failures after a
+  good open keep tinygrad's own clean teardown. SIGTERM and Ctrl-C are held while the card opens and act once it
+  has returned or failed. Tested with fakes only; no hardware run yet ([docs/tinygpu.md](docs/tinygpu.md), "The
+  quiesce").
+
 ## [0.2.0-rc.1] - 2026-12-27
 
 A pre-release of everything since 0.1.0, for testing before 0.2.0. It is still a working prototype for macOS on

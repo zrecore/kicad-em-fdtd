@@ -80,10 +80,6 @@ class Device:
     def close(self):
         """Gives the device back (the GPU's GSP is torn down when the process exits)."""
 
-    def quiesce(self, why):
-        """Stops a device that failed before the helper exits (quiesce.py); `why` names the failure in the
-        log. Never raises. Nothing to stop here: only a card does DMA."""
-
 
 class ReferenceDevice(Device):
     """The kernels' C++ build on host memory (ctypes arrays: no numpy, so any Python 3.9+ runs it), launched
@@ -139,28 +135,20 @@ class TinyGpuDevice(Device):
         the one attached alone (preflight; `lister` replaces the IOKit listing). Then applies the card's
         opt-in overrides (overrides.py), opens the card (boots its GSP; one process at a time), checks that
         the card that opened is the one asked for (check_identity: CardMismatch) and loads the cubins. Raises
-        RuntimeError if the card is not the architecture setup compiled for. Any error once the card has been
-        reached (a boot that raises, a refusal after it opened) first quiesces the card (quiesce.py: bus
-        master off, falcons held in reset) and is then raised unchanged; a SIGTERM meanwhile (SystemExit) is
-        not quiesced, only logged (Guard.watch says why)."""
+        RuntimeError if the card is not the architecture setup compiled for. A boot that does not complete
+        (tinygrad's Device["NV"] raises) quiesces the card first (quiesce.py) and is raised unchanged; every
+        failure after a good open is left to tinygrad's own teardown at exit, as before."""
         card, listed, record, arch = resolve_card(cache, card, lister or iokit.list_cards)
         libs = K.load_cubins(cache, arch)
         self.card = card
-        self._guard = Q.Guard(say=say, blackwell=O.is_blackwell_pci(listed["device"]))
-        with self._guard.watch("the card failed while it was being opened"):
-            self._open(record, arch, libs, listed, say)
-
-    def _open(self, record, arch, libs, listed, say):
-        """__init__'s part that touches the card, run under the quiesce guard: the overrides, the open, the
-        identity checks and the programs. Raises what __init__ documents."""
-        card = self.card
         self.overrides = O.install(record.get("overrides"), listed["device"], say=say)
         from tinygrad.device import BufferSpec, TinyELF
         from tinygrad.device import Device as TgDevice
         from tinygrad.helpers import Target
 
         self._spec = BufferSpec
-        self.dev = TgDevice["NV"]
+        guard = Q.Guard(say=say, blackwell=O.is_blackwell_pci(listed["device"]))
+        self.dev = guard.boot(lambda: TgDevice["NV"])
         impl = self.dev.iface.dev_impl
         self.arch = self.dev.arch
         got = dict(read_pci_identity(self.dev), arch=self.arch)
@@ -199,10 +187,6 @@ class TinyGpuDevice(Device):
         self.dev.cached_renderer[(CUDARenderer, DEV.target("NV", arch=self.arch))] = placeholder
         if self.dev.renderer is not placeholder:
             raise RuntimeError("tinygrad chose another renderer for NV (is DEV or an NV_* variable set?)")
-
-    def quiesce(self, why):
-        """Stops the card after a failure during a run, before the helper exits (quiesce.py); never raises."""
-        self._guard.quiesce(why)
 
     def info(self):
         """HELLO's dict, with tinygrad's version, the card's uuid and GPU UUID (None when not asked) and the
