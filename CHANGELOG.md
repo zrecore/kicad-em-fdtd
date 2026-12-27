@@ -18,6 +18,12 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - `bench --board SNAPSHOT [--set K=V]... [--refine ...] [--steps N] [--repeats R] --out FILE`: one board's warm
   GPU step time and device memory (the wideband model's cost).
 
+### Changed (the wideband dielectric on the farm, 2026-12-26)
+- The window no longer blocks a wideband run on "Run on: the farm" (nor anywhere else), and `sim::engineRefusal`
+  is gone: every back end runs the pole terms. A worker whose pinned solver predates the GPU path fails such a
+  GPU job cleanly with its own refusal (exit 2, or exit 1 "unknown setting" for a build older than the setting),
+  reported as a failed job and not retried; until the workers are re-pinned, choose "the farm, on a CPU".
+
 ### Added (TinyGPU phase 6: the eGPU on the farm, 2026-12-26)
 - A Mac worker offers its NVIDIA eGPU (TinyGPU back end) as a farm device of its own beside its Apple GPU
   (docs/farm.md, "An eGPU on a Mac"). The worker reads `emfdtd --list-devices --json` (stdout alone), so the

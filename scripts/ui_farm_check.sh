@@ -105,18 +105,21 @@ echo '{"run_on":"farm-cpu"}' > "$OUT/farm-home/window.json"
 run preview_farm_cpu Preview 720x520
 need preview_farm_cpu 'combobox "Where the run goes" = "a farm CPU"' "the Run-on choice remembered as a farm CPU"
 need preview_farm_cpu 'button "Run on the farm"' "the Run button names where it goes"
-# The wideband dielectric runs on a CPU or this machine's Vulkan GPU, not yet on the farm's GPUs
-# (sim::engineRefusal): a farm CPU slot may take it, so Run stays enabled with no refusal; the farm's GPUs may
-# not, so the refusal shows and names the farm CPU choice. Found 2026-12-26: the window judged it by this
-# machine's back end, so a farm CPU run was blocked too.
+# The wideband dielectric runs on the CPU, Vulkan and TinyGPU (2026-12-26), so neither a farm CPU slot nor the
+# farm's GPUs block it: Run stays enabled with no refusal for both (a worker whose pinned solver predates the GPU
+# path fails the job with its own refusal; docs/ux.md).
 run preview_farm_cpu_wb Preview 720x520 --set dielectric_model=wideband
 if grep -q "dielectric_model = wideband does not run" "$OUT/preview_farm_cpu_wb.txt"; then
   echo "ui_farm_check: a wideband run to a farm CPU was refused" >&2; exit 1
 fi
+need preview_farm_cpu_wb 'button "Run on the farm"' "Run on the farm offered for a wideband run to a farm CPU"
 echo '{"run_on":"farm"}' > "$OUT/farm-home/window.json"
 run preview_farm_wb Preview 720x520 --set dielectric_model=wideband
-need preview_farm_wb "status \"dielectric_model = wideband does not run on the farm's GPUs yet.*the farm, on a CPU" \
-  "the refusal of a wideband run on the farm's GPUs, naming the farm CPU choice"
+if grep -q "dielectric_model = wideband does not run" "$OUT/preview_farm_wb.txt"; then
+  echo "ui_farm_check: a wideband run to the farm's GPUs was refused" >&2; exit 1
+fi
+need preview_farm_wb 'button "Run on the farm"' "Run on the farm offered for a wideband run to the farm's GPUs"
+need preview_farm_wb 'status "Ready."' "no blocked reason for a wideband run to the farm's GPUs"
 rm -f "$OUT/farm-home/window.json"
 # A worker's CPU slot (docs/farm.md): the device row, a CPU run and a finished dry run, and the Agent section.
 (EMFDTD_FARM_STUB_CPU=1; export EMFDTD_FARM_STUB_CPU; run farm_cpu Farm 720x1400)

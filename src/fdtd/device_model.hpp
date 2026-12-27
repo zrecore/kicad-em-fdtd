@@ -107,8 +107,8 @@ private:
 // PaletteKey), returned in `poleWeights` (one per entry, all 0 for a constant run) when it is not null. Two
 // passes, so `mat` is only written, never read: on a discrete GPU the staging copy is uncached and a
 // read-modify-write per axis cost 26 s of a 92 s setup (docs/lessons.md 47). Throws std::runtime_error past
-// kMaxPalette entries, and std::logic_error for a dispersive run without `poleWeights` (a back end with no
-// dispersive kernel must never run the marked words: sim::engineRefusal refuses it first).
+// kMaxPalette entries, and std::logic_error for a dispersive run without `poleWeights` (a caller without a
+// dispersive kernel must never run the marked words; both GPU back ends pass it since 2026-12-26).
 std::vector<std::array<float, 2>>
 packMaterials(const fdtd::Solver<float>& s, std::span<std::uint32_t> mat,
               std::vector<std::array<float, core::kMaxPoles>>* poleWeights = nullptr);

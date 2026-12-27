@@ -1270,13 +1270,6 @@ int main(int argc, char** argv) {
     const std::string backendName = gpu ? "GPU" : "CPU reference";
 #endif
     auto est = app::estimate(prepared, gpu, deviceBytes);
-    // a model the chosen backend cannot run (none since the TinyGPU kernels have the pole terms, 2026-12-26;
-    // only a farm GPU job is refused, by the window): a dry run shows it, a run is refused below; judged on
-    // the backend actually chosen, so auto that lands on a card counts
-    const std::string backendRefusal(sim::engineRefusal(
-        prepared.model, tinygpu ? sim::Backend::TinyGpu : (gpu ? sim::Backend::Vulkan : sim::Backend::Cpu)));
-    if (!backendRefusal.empty())
-      prepared.model.notes.push_back("WARNING: " + backendRefusal);
     if (keepFields && plan.farField.mode == "resonance") { // two solves
       est.seconds *= 2;
       prepared.model.notes.emplace_back(
@@ -1348,8 +1341,6 @@ int main(int argc, char** argv) {
         emitJson(app::clijson::dryRun(FDTD_VERSION, facts));
       return 0;
     }
-    if (!backendRefusal.empty())
-      return fail(2, backendRefusal);
     if (est.exceedsMemory)
       throw std::runtime_error(
           "the model would not fit in device memory; choose a coarser mesh preset or a smaller region");

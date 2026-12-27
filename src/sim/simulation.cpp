@@ -145,14 +145,6 @@ std::unique_ptr<Engine> makeCpuEngine(fdtd::Solver<float>& solver) {
   return std::make_unique<CpuEngine>(solver);
 }
 
-std::string_view engineRefusal(const board::Model& model, Backend backend) {
-  if (backend != Backend::FarmGpu || model.poleHz.empty())
-    return {};
-  return "dielectric_model = wideband does not run on the farm's GPUs yet: a job may go to a worker whose "
-         "pinned solver predates the GPU path. Run it on this machine's GPU or a CPU, or set "
-         "dielectric_model = constant.";
-}
-
 std::function<double(double)> bandPulse(double fMinHz, double fMaxHz) {
   const double f0 = 0.5 * (fMinHz + fMaxHz), bandwidth = fMaxHz - fMinHz;
   const double tau = 1.1 / bandwidth; // spectrum falls to ~5 % at the band edges

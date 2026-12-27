@@ -680,30 +680,8 @@ SCENARIO("The wideband CPU solver gives the same fields at any thread count", "[
   }
 }
 
-SCENARIO(
-    "A wideband run is refused on the farm's GPUs, saying where it runs, and runs on the CPU, Vulkan and "
-    "a TinyGPU card",
-    "[dispersion]") {
-  GIVEN("a model with poles and the same model without") {
-    board::Model wide{fdtd::Grid::uniform({4, 4, 4}, {4e-3, 4e-3, 4e-3})};
-    wide.materials = {fdtd::Material{}};
-    wide.cellMaterial.assign(wide.grid.cellCount(), 0);
-    board::Model constant = wide;
-    wide.poleHz = {1e9, 5e9};
-    THEN("engineRefusal is empty for the CPU, Vulkan, a TinyGPU card (2026-12-26) or no poles") {
-      CHECK(sim::engineRefusal(wide, sim::Backend::Cpu).empty());
-      CHECK(sim::engineRefusal(wide, sim::Backend::Vulkan).empty());
-      CHECK(sim::engineRefusal(wide, sim::Backend::TinyGpu).empty());
-      for (const sim::Backend b :
-           {sim::Backend::Cpu, sim::Backend::Vulkan, sim::Backend::TinyGpu, sim::Backend::FarmGpu})
-        CHECK(sim::engineRefusal(constant, b).empty());
-    }
-    THEN("for the farm's GPUs it says why (an older worker solver) and names this machine's GPU") {
-      const std::string why(sim::engineRefusal(wide, sim::Backend::FarmGpu));
-      CHECK_THAT(why, ContainsSubstring("farm's GPUs") && ContainsSubstring("predates") &&
-                          ContainsSubstring("this machine's GPU"));
-    }
-  }
+SCENARIO("A wideband run is refused by an engine without the pole update, saying to use the CPU",
+         "[dispersion]") {
   GIVEN("a prepared lossy board run wideband") {
     const app::Prepared& w = prepareWith(0.02, "wideband", 0.5, 5.0);
     REQUIRE_FALSE(w.model.poleHz.empty());
