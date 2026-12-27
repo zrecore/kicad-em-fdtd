@@ -13,6 +13,7 @@ Status: working prototype on macOS (Apple silicon, KiCAD 10). A board snapshot g
 ```
 scripts/check.sh                 # build, CPU tests, clang-format, ruff, pytest
 scripts/check.sh --fast          # the same without the slow solver suite (for UI, farm and plugin changes)
+                                 # check.sh compiles through ccache when it is installed; EMFDTD_NO_CCACHE=1 turns it off
 cmake --preset release && cmake --build --preset release
 build/release/apps/emfdtd/emfdtd SNAPSHOT.json --ui     # the window: setup, settings, run, results
 build/release/apps/emfdtd/emfdtd --list-settings        # every setting, with help
