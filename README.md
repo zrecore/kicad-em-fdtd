@@ -2,6 +2,18 @@
 
 [![ci](https://github.com/zrecore/kicad-em-fdtd/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zrecore/kicad-em-fdtd/actions/workflows/ci.yml) [![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-support%20the%20plugin-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/zrecore)
 
+**See the radio waves on your own KiCad board.** Free, open source (MIT) electromagnetic simulation that runs from inside KiCad, shows how the fields move across your PCB as an animation, and gives you S11 for antennas and RF traces.
+
+### Why choose it (each point is backed by a check you can rerun)
+- **Your board, as drawn.** The plugin exports the open board: outline, cutouts, arcs, vias and stackup. In a read-back test on a complex antenna board, the exported copper area per layer matched to six digits ([docs/trust.md](docs/trust.md)).
+- **Physics checked against exact answers.** A closed cavity resonates within 0.17 % of its exact frequency, and a permittivity change moves it +3.48 to +3.56 % against the exact +3.51 %.
+- **The same answer everywhere.** Three GPUs from three vendors (Apple, NVIDIA, AMD) agree within 5e-8 on S11. The threaded CPU solver is byte-identical at any thread count, and a paused and resumed run is bit-identical.
+- **Fast on hardware you have.** It runs on your Mac's own GPU, optionally on an NVIDIA eGPU (about 3 billion cell updates a second measured on an RTX 4060 Ti, [docs/tinygpu.md](docs/tinygpu.md)), and can share work across the GPUs on your network ([docs/farm.md](docs/farm.md)).
+- **Honest about what it knows.** [docs/trust.md](docs/trust.md) lists what is established, provisional and open. Comparisons with real boards are written down and frozen *before* the measurement, so a result can't be tuned to fit.
+- **Accessible.** Every control has a name a screen reader can announce, and an automatic check fails the build if one doesn't. The window follows your system's contrast, motion and text-size settings.
+
+**Limits today:** a working prototype for macOS on Apple silicon with KiCad 10, installed from source. It has not yet been judged against a bench measurement (the test boards are built, and the session is being redone). The test antenna's simulated resonance carries a mesh uncertainty of about 0.73 %, and board materials such as FR-4 vary more than that from fab to fab.
+
 **Support the plugin's development:** donations on [Ko-fi (ko-fi.com/zrecore)](https://ko-fi.com/zrecore) help cover the cost of equipment (GPUs for the solver, test boards, measurement gear), software development tools, and testing.
 
 Real-time 3D electromagnetic wave simulator for KiCAD boards: an FDTD solver of Maxwell's equations (Vulkan GPU, on macOS through a Vulkan-on-Metal driver: KosmicKrisp, with MoltenVK as the fallback; plus a CPU reference) with an animated field viewer, packaged as a cross-platform (macOS, Windows, Linux) KiCAD IPC plugin.
