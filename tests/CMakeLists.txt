@@ -57,7 +57,7 @@ fdtd_sh_test(port_record_cli cpu_slow ${CMAKE_SOURCE_DIR}/scripts/port_record_ch
 add_test(NAME cpu_slow COMMAND tests_cpu "[slow]")
 set_tests_properties(cpu_slow PROPERTIES LABELS cpu_slow)
 
-add_executable(tests_gpu gpu/vkcore_test.cpp gpu/gpu_solver_test.cpp gpu/sweep_gpu_test.cpp gpu/volume_gpu_test.cpp gpu/slice_gpu_test.cpp gpu/line2d_gpu_test.cpp gpu/checkpoint_gpu_test.cpp)
+add_executable(tests_gpu gpu/vkcore_test.cpp gpu/gpu_solver_test.cpp gpu/sweep_gpu_test.cpp gpu/volume_gpu_test.cpp gpu/slice_gpu_test.cpp gpu/line2d_gpu_test.cpp gpu/checkpoint_gpu_test.cpp gpu/dispersion_gpu_test.cpp)
 target_link_libraries(tests_gpu PRIVATE fdtd_vk viz_vk vkcore appcore fdtd_options fdtd_shaders Catch2::Catch2WithMain)
 add_test(NAME gpu COMMAND tests_gpu)
 set_tests_properties(gpu PROPERTIES LABELS gpu)

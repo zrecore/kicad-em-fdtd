@@ -28,6 +28,17 @@ constexpr std::uint32_t kMaxStepsPerSubmit = 64;
 // Invocations per workgroup (local_size_x of shaders/fdtd_step_body.glsl; the CUDA kernels' block size).
 constexpr std::uint32_t kLocalSize = 256;
 
+// The wideband dielectric (docs/PLAN.md, "Defaults and editable attributes"; out/dispersion-plan-20261225,
+// Phase 3). A node's material word sets bit kDispersiveBit + c when its component-c edge is dispersive (the
+// three palette bytes use bits 0-23). The dispersion table (binding 11 of the dispersive kernel,
+// shaders/fdtd_step_body.glsl under DISPERSION) is a kDispHeader-word header, words 0-7 as u32 bits: [0] the
+// pole count N, [1-3] the box's first node (i0, j0, k0), [4-6] its node counts (bx, by, bz), [7] its node
+// count, then floats [8-11] g_p and [12-15] c_p; then d_p of palette entry e at kDispHeader + 4 e + p. The
+// pole state (binding 12) holds S of pole p and component c at node `local` of the box (x fastest) at (3 p +
+// c) * boxNodes + local.
+constexpr std::uint32_t kDispersiveBit = 24;
+constexpr std::size_t kDispHeader = 16;
+
 // Word layout of the ports buffer (shaders/fdtd_step_body.glsl, binding 10): a 4-word header whose word 0 is
 // the device step counter, then kPortStride words per port, then the waveform table [kMaxStepsPerSubmit][P],
 // then the E log [kMaxStepsPerSubmit][P].
@@ -54,35 +65,67 @@ struct Layout {
   std::size_t portCount = 0;        // lumped ports
   std::size_t portWords = 0;        // the ports buffer: header, table, waveform, log
   std::uint32_t stepsPerSubmit = 1; // steps per submission, sized so one stays near 25 ms (macOS watchdog)
+  std::size_t dispCoefFloats = 0;   // the dispersion table: kDispHeader + 4 * kMaxPalette, 0 without poles
+  std::size_t dispStateFloats = 0;  // the pole state: 3 components x N poles x box nodes, 0 without poles
 };
 
 // The layout of `s`'s run. Keeps one submission near 25 ms at the measured ~2000 Mcells/s: steps = 5e7 /
-// nodes, clamped to 1..kMaxStepsPerSubmit.
+// nodes, clamped to 1..kMaxStepsPerSubmit. A dispersive run (s.dispersive()) also gets the dispersion table
+// and the pole state.
 Layout layoutOf(const fdtd::Solver<float>& s);
 
-// Numbers distinct (ca, cb) pairs in the order they are first seen. Neighboring nodes mostly share a
-// material, so the last pair found is tried before the map.
+// One palette entry's key: (ca, cb, d_0 .. d_3). A constant run's d are all 0, so its entries are numbered
+// exactly as the (ca, cb) pairs were before the wideband model.
+using PaletteKey = std::array<float, 2 + core::kMaxPoles>;
+
+// Numbers distinct palette keys in the order they are first seen. Neighboring nodes mostly share a material,
+// so the last key found is tried before the map.
 class PaletteBuilder {
 public:
-  // The index of (a, b), adding the pair when `add` is true. Throws std::runtime_error past kMaxPalette
-  // pairs and std::logic_error when `add` is false and the pair is new.
-  std::uint32_t index(float a, float b, bool add);
-  // The pairs in index order.
+  // The index of `key`, adding it when `add` is true. Throws std::runtime_error past kMaxPalette keys and
+  // std::logic_error when `add` is false and the key is new.
+  std::uint32_t index(const PaletteKey& key, bool add);
+  // The same for a key with no pole weights: (a, b, 0, 0, 0, 0).
+  std::uint32_t index(float a, float b, bool add) { return index(PaletteKey{a, b}, add); }
+  // The (ca, cb) pairs in index order.
   const std::vector<std::array<float, 2>>& pairs() const { return pairs_; }
+  // The d_p of each entry in index order.
+  const std::vector<std::array<float, core::kMaxPoles>>& poleWeights() const { return d_; }
 
 private:
-  std::map<std::pair<float, float>, std::uint32_t> map_;
+  std::map<PaletteKey, std::uint32_t> map_;
   std::vector<std::array<float, 2>> pairs_;
-  std::pair<float, float> lastKey_{};
+  std::vector<std::array<float, core::kMaxPoles>> d_;
+  PaletteKey lastKey_{};
   std::uint32_t lastIndex_ = 0;
   bool haveLast_ = false;
 };
 
-// Packs each node's three edge materials into `mat` (layout.nodes words: x index | y << 8 | z << 16) and
-// returns the palette, numbered X, then Y, then Z by first appearance. Two passes, so `mat` is only written,
-// never read: on a discrete GPU the staging copy is uncached and a read-modify-write per axis cost 26 s of a
-// 92 s setup (docs/lessons.md 47). Throws std::runtime_error past kMaxPalette pairs.
-std::vector<std::array<float, 2>> packMaterials(const fdtd::Solver<float>& s, std::span<std::uint32_t> mat);
+// Packs each node's three edge materials into `mat` (layout.nodes words: x index | y << 8 | z << 16, plus bit
+// kDispersiveBit + c on a dispersive component-c edge) and returns the (ca, cb) of each palette entry,
+// numbered X, then Y, then Z by first appearance. A dispersive edge's entry also carries its d_p (the key is
+// PaletteKey), returned in `poleWeights` (one per entry, all 0 for a constant run) when it is not null. Two
+// passes, so `mat` is only written, never read: on a discrete GPU the staging copy is uncached and a
+// read-modify-write per axis cost 26 s of a 92 s setup (docs/lessons.md 47). Throws std::runtime_error past
+// kMaxPalette entries, and std::logic_error for a dispersive run without `poleWeights` (a back end with no
+// dispersive kernel must never run the marked words: sim::engineRefusal refuses it first).
+std::vector<std::array<float, 2>>
+packMaterials(const fdtd::Solver<float>& s, std::span<std::uint32_t> mat,
+              std::vector<std::array<float, core::kMaxPoles>>* poleWeights = nullptr);
+
+// Writes the dispersion table (layout.dispCoefFloats floats; the layout above kDispHeader) of the dispersive
+// run `s` from the entries' d_p that packMaterials returned. Throws std::invalid_argument when `s` is not
+// dispersive, `coef` has another size or there are more entries than kMaxPalette.
+void writeDispersion(const fdtd::Solver<float>& s,
+                     std::span<const std::array<float, core::kMaxPoles>> poleWeights, std::span<float> coef);
+
+// Storage buffers one stage of the step kernel binds: 11 (fields, materials, tables, palette, psi, ports),
+// 13 with the wideband dielectric's table and pole state.
+std::uint32_t stepStorageBuffers(bool dispersive);
+// Throws std::runtime_error naming both numbers when a device's maxPerStageDescriptorStorageBuffers
+// (`deviceLimit`) is below stepStorageBuffers(dispersive); for a wideband run the message says how to run it
+// (the CPU, or the constant model). Vulkan guarantees only 4.
+void requireStorageBuffers(std::uint32_t deviceLimit, bool dispersive);
 
 // Writes the spacing and CPML tables into `tables` (layout.tableFloats floats) and returns the step
 // parameters that point at them (phase H, the port count and kMaxStepsPerSubmit filled in).
@@ -122,11 +165,13 @@ std::vector<std::uint32_t> phasorListWords(const std::vector<fdtd::PhasorChannel
 void phasorTrig(std::span<const double> frequencies, std::uint64_t stepsDone, double dt, double weight,
                 std::span<float> trig);
 
-// The "GPUS" checkpoint format (version 3): a header, then the six fields and psi (each back end writes those
-// from its own buffers), then the port state and the histories below.
+// The "GPUS" checkpoint format (version 4): a header, then the six fields and psi, then, for a wideband run
+// only (layout.dispStateFloats > 0), the pole state S (each back end writes those from its own buffers), then
+// the port state and the histories below.
 void writeStateHeader(core::ByteWriter& w, const Layout& layout, std::uint64_t stepsDone);
 // Reads and checks the header against `layout`; returns the step count. Throws std::runtime_error naming
-// what differs (format, grid size, port count, CPML layers).
+// what differs (format and version, grid size, port count, CPML layers, the pole state of the dielectric
+// model).
 std::uint64_t readStateHeader(core::ByteReader& r, const Layout& layout);
 // Each port's inductor current and previous E, from the ports buffer `words`.
 void writePortState(core::ByteWriter& w, std::size_t portCount, std::span<const float> words);

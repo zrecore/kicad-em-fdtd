@@ -107,6 +107,11 @@ public:
   // false: the E update every earlier build ran, unchanged.
   bool dispersive() const { return dispersive_; }
   const std::vector<double>& dispersionPoles() const { return poles_; }
+  // Pole p's step constants as the update uses them: g_p = 2 h_p / (1 + h_p) and c_p = g_p / dt (1/s), each
+  // computed in double and cast to T once (setPoles); 0 past the pole count. The GPU back ends upload these
+  // exact values, so their pole update rounds as this one does.
+  T dispersionG(std::size_t pole) const { return dispG_.at(pole); }
+  T dispersionC(std::size_t pole) const { return dispC_.at(pole); }
   // The node box holding every dispersive edge (empty when not dispersive); the pole state lives on it.
   const NodeBox& dispersionBox() const { return box_; }
   void addSource(SoftSource s);

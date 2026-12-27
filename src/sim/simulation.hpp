@@ -74,12 +74,19 @@ fdtd::Solver<float> buildSolver(const board::Model& model, const RunOptions& opt
 using EngineFactory = std::function<std::unique_ptr<Engine>(fdtd::Solver<float>&)>;
 std::unique_ptr<Engine> makeCpuEngine(fdtd::Solver<float>& solver);
 
+// Where a run goes, for engineRefusal: the CPU reference, this machine's Vulkan GPU, a TinyGPU card
+// (docs/tinygpu.md), or the farm's GPU queue (any worker's GPU, TinyGPU cards included).
+enum class Backend { Cpu, Vulkan, TinyGpu, FarmGpu };
+
 // Why a model cannot run on a backend, or "" if it can: a model with dielectric poles (dielectric_model =
-// wideband on a lossy board) runs only on the CPU reference so far. The text names the GPU, says its path is
-// not built yet and how to run on the CPU (--cpu). The command line refuses with it before a run, the window
-// shows it as the reason the run cannot start, and runOnePort throws it for an engine without
+// wideband on a lossy board) runs on the CPU reference and on Vulkan (the FoldDispersive kernel), not yet on
+// a TinyGPU card, whose kernels have no pole terms (out/dispersion-plan-20261225/PLAN.md, "What the TinyGPU
+// back end must mirror later"). The farm's GPUs are refused too: a job may land on a TinyGPU card or on a
+// worker whose pinned build predates the GPU path. The text names the backend and how to run it instead
+// (--cpu, a Vulkan GPU, a farm CPU). The command line refuses with it before a run, the window shows it as
+// the reason the run cannot start, and runOnePort throws the TinyGPU text for an engine without
 // Engine::runsDispersion.
-std::string_view engineRefusal(const board::Model& model, bool cpuEngine);
+std::string_view engineRefusal(const board::Model& model, Backend backend);
 
 struct RunResult {
   fdtd::SParam1 s;

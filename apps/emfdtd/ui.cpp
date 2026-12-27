@@ -896,11 +896,14 @@ std::string Ui::blockedReason() const {
     return "A sweep is running: wait for it to end.";
   if (estimate_.exceedsMemory)
     return "The model would not fit in memory: choose a coarser mesh quality or reduce the free space.";
-  // a wideband dielectric model on a GPU: the same text the command line refuses with. Judged by where the
-  // run goes, not by this machine's back end: a farm CPU slot runs it, the farm's GPUs do not (2026-12-26).
+  // a wideband dielectric model where it cannot run: the same text the command line refuses with. Judged by
+  // where the run goes, not by this machine's back end: this machine's GPU (Vulkan) and a farm CPU slot run
+  // it, the farm's GPUs do not yet (a job may land on a TinyGPU card; 2026-12-26). The window never runs on
+  // a TinyGPU card.
   const bool toFarm = clientOn_ && (runOn_ == "farm" || runOn_ == "farm-cpu");
-  const bool cpuEngine = toFarm ? runOn_ == "farm-cpu" : !backend_.gpu;
-  if (std::string why(sim::engineRefusal(prepared_->model, cpuEngine)); !why.empty())
+  const sim::Backend where = toFarm ? (runOn_ == "farm-cpu" ? sim::Backend::Cpu : sim::Backend::FarmGpu)
+                                    : (backend_.gpu ? sim::Backend::Vulkan : sim::Backend::Cpu);
+  if (std::string why(sim::engineRefusal(prepared_->model, where)); !why.empty())
     return toFarm ? why + " On the farm: choose Run on: the farm, on a CPU." : why;
   return "";
 }
