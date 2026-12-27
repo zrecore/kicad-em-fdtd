@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -58,6 +59,9 @@ std::vector<std::string> helperEnvironment(const HelperConfig& c) {
   // forwarded so the scenarios can arm it through emfdtd (docs/PLAN.md, "Helper watchdog").
   keep("EMFDTD_TINYGPU_TEST_HOOK");
   keep("EMFDTD_TINYGPU_TESTING");
+  // the identity test hook (the reference device answers as another card), refused the same way without
+  // EMFDTD_TINYGPU_TESTING
+  keep("EMFDTD_TINYGPU_TEST_IDENTITY");
   env.push_back("TMPDIR=" + userTempDir());
   env.push_back("PYTHONPATH=" + c.package.string());
   env.emplace_back("PYTHONUNBUFFERED=1");
@@ -275,21 +279,63 @@ std::vector<Card> listCards(const HelperConfig& config) {
     return j.is_object() && j.contains(key) && j[key].is_string() ? j[key].get<std::string>() : std::string();
   };
   for (const auto& c : list) {
-    const std::string vendor = text(c, "vendor"), device = text(c, "device");
-    if (vendor.size() != 4 || device.size() != 4)
+    const std::string device = text(c, "device"), uuid = text(c, "uuid");
+    // the helper names the card (iokit.py); a row without a whole uuid is not one emfdtd can select
+    if (uuid.size() != 16 || !isCardSelector(uuid))
       continue;
     Card card;
-    card.uuid = kCardUuidPrefix;
-    card.uuid += vendor;
-    card.uuid += device;
-    card.uuid += "0000";
+    card.uuid = uuid;
     card.name = text(c, "name").empty() ? "NVIDIA " + device + " (TinyGPU)" : text(c, "name");
     card.arch = text(c, "arch");
     card.vramBytes =
         c.contains("vram_bytes") && c["vram_bytes"].is_number() ? c["vram_bytes"].get<double>() : 0.0;
+    card.root = text(c, "root_name");
+    card.enclosure = text(c, "enclosure_name");
+    card.note = text(c, "note");
+    card.duplicate = c.contains("duplicate") && c["duplicate"].is_boolean() && c["duplicate"].get<bool>();
     cards.push_back(card);
   }
   return cards;
+}
+
+// See the header.
+Card selectCard(const std::vector<Card>& cards, const std::string& selector) {
+  auto lower = [](std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return std::tolower(ch); });
+    return s;
+  };
+  const std::string want = lower(selector);
+  std::vector<const Card*> hits;
+  for (const auto& c : cards)
+    if (lower(c.uuid).starts_with(want))
+      hits.push_back(&c);
+  auto names = [&](const std::vector<const Card*>& list) {
+    std::string out;
+    for (const Card* c : list)
+      out += (out.empty() ? "" : ", ") + c->uuid + " (" + c->name + (c->root.empty() ? "" : ", " + c->root) +
+             ")";
+    return out;
+  };
+  if (hits.empty()) {
+    std::vector<const Card*> all;
+    for (const auto& c : cards)
+      all.push_back(&c);
+    throw CardSelectionError(
+        "no TinyGPU card with uuid " + selector +
+        (all.empty() ? std::string(" (none is listed: emfdtd --list-devices)") : "; listed: " + names(all)));
+  }
+  // Several matches with different uuids: a longer prefix chooses. One uuid on several cards is the duplicate
+  // case below, which no prefix can resolve.
+  const bool oneUuid = std::all_of(hits.begin(), hits.end(),
+                                   [&](const Card* c) { return lower(c->uuid) == lower(hits[0]->uuid); });
+  if (!oneUuid)
+    throw CardSelectionError("--device " + selector + " matches " + std::to_string(hits.size()) +
+                             " TinyGPU cards: " + names(hits) + "; give more of the uuid");
+  if (hits[0]->duplicate || hits.size() > 1)
+    throw CardSelectionError("the TinyGPU card " + hits[0]->uuid +
+                             " shares its uuid with another attached card (" + hits[0]->note +
+                             "): unplug all but one");
+  return *hits[0];
 }
 
 // See the header.
@@ -368,6 +414,10 @@ HelperProcess::HelperProcess(const HelperConfig& config, void (*onWait)(const st
                                 "--start-deadline", std::to_string(startDeadline),
                                 "--backend",        config.backend,
                                 "--cache",          config.cache.string()};
+  if (!config.card.empty()) {
+    argv.emplace_back("--card");
+    argv.push_back(config.card);
+  }
   try {
     pid_ = spawnHelper(argv, helperEnvironment(config), req[0], rep[1], -1, lockFd_, lifeRead);
   } catch (...) {

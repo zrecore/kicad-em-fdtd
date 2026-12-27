@@ -128,6 +128,33 @@ SCENARIO("The device list matches what --device accepts") {
       }
     }
   }
+  GIVEN("two TinyGPU cards, one set up for sm_120 and one not set up") {
+    std::vector<cj::DeviceRow> rows(2);
+    for (auto& r : rows) {
+      r.backend = "tinygpu";
+      r.discrete = true;
+    }
+    rows[0].uuid = "746710de2c05aaaa";
+    rows[0].arch = "sm_120";
+    rows[0].usable = true;
+    rows[0].root = "Slot-0";
+    rows[0].enclosure = "Box A";
+    rows[1].uuid = "746710de2803bbbb";
+    rows[1].note = "the uuid follows the port, not the box";
+    WHEN("they are listed") {
+      const Json j = Json::parse(cj::devicesList("9.9.9", rows));
+      THEN("each row says its own arch or that it needs setup, where it is, and the helper's note") {
+        const auto& d = j.at("devices");
+        REQUIRE(d[0].at("arch") == "sm_120");
+        REQUIRE(d[0].at("needs_setup") == false);
+        REQUIRE(d[0].at("root") == "Slot-0");
+        REQUIRE(d[0].at("enclosure") == "Box A");
+        REQUIRE(d[1].at("arch").is_null());
+        REQUIRE(d[1].at("needs_setup") == true);
+        REQUIRE(d[1].at("note") == "the uuid follows the port, not the box");
+      }
+    }
+  }
   GIVEN("no devices") {
     THEN("the list is an empty array, not missing") {
       const Json j = Json::parse(cj::devicesList("9.9.9", {}));

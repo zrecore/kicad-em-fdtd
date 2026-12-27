@@ -26,6 +26,9 @@ struct Device {
   // How the worker runs it: "vulkan", "tinygpu" (an NVIDIA eGPU on a Mac: docs/tinygpu.md) or "cpu"; empty
   // from a coordinator older than the field (the window then says nothing about it).
   std::string backend;
+  // Why the worker stood this device down until a person re-enables it (an eGPU that failed to open twice in
+  // a row: docs/farm.md, "An eGPU on a Mac"); empty when it is offered.
+  std::string stoodDown;
 };
 // The words the Farm tab shows for a device's backend ("Vulkan", "TinyGPU eGPU"); empty when it is not known
 // or is the CPU slot (whose row already says "CPU slot").

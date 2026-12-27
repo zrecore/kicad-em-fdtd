@@ -9,10 +9,13 @@ if [ -n "$EMFDTD_FARM_STUB_CPU" ]; then
   CPUDEV=',{"worker":"win-egpu","uuid":"cpu","name":"CPU (16 threads)","kind":"cpu","mcells_per_s":80.0,"state":"idle","ok":true}'
   MORE=',{"job":"c0c0c0c01111222233334444aaaacccc","owner":"client:mac-main","label":"box-control","state":"queued","attempts":0,"worker":null,"device":null,"progress":"","percent":null,"started":null,"reason":"","cpu":true},{"job":"d1d1d1d01111222233334444aaaadddd","owner":"client:mac-main","label":"box-check","state":"done","attempts":1,"worker":"win-egpu","device":"cpu","progress":"","percent":null,"started":null,"reason":"","cpu":true,"dry_run":true}'
 fi
-# EMFDTD_FARM_STUB_TINYGPU=1: mac-studio also offers an NVIDIA eGPU through TinyGPU (docs/tinygpu.md), busy with a job
+# EMFDTD_FARM_STUB_TINYGPU=1: mac-studio also offers an NVIDIA eGPU through TinyGPU (docs/tinygpu.md), busy with a job;
+# =stood: that eGPU is stood down by its worker (it failed to open twice in a row: docs/farm.md)
 TGDEV=""
-if [ -n "$EMFDTD_FARM_STUB_TINYGPU" ]; then
-  TGDEV=',{"worker":"mac-studio","uuid":"746710de28030000","name":"NVIDIA AD106 (TinyGPU)","driver":"tinygrad TinyGPU","kind":"gpu","backend":"tinygpu","mcells_per_s":3075.0,"state":"busy","ok":true}'
+if [ "$EMFDTD_FARM_STUB_TINYGPU" = stood ]; then
+  TGDEV=',{"worker":"mac-studio","uuid":"746710de2803abcd","name":"NVIDIA AD106 (TinyGPU)","driver":"tinygrad TinyGPU","kind":"gpu","backend":"tinygpu","mcells_per_s":3075.0,"state":"idle","ok":false,"stood_down":"failed to open 2 times in a row; switch its enclosure off and on, then re-enable it: emfdtd-farm agent configure --enable-device 746710de2803abcd"}'
+elif [ -n "$EMFDTD_FARM_STUB_TINYGPU" ]; then
+  TGDEV=',{"worker":"mac-studio","uuid":"746710de2803abcd","name":"NVIDIA AD106 (TinyGPU)","driver":"tinygrad TinyGPU","kind":"gpu","backend":"tinygpu","mcells_per_s":3075.0,"state":"busy","ok":true}'
 fi
 if [ -n "$EMFDTD_FARM_STUB_MANY" ]; then
   i=1

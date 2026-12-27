@@ -82,7 +82,7 @@ if(APPLE)
   target_link_libraries(tinygpu_watchdog_driver PRIVATE fdtd_tg fdtd_options)
   target_include_directories(tinygpu_watchdog_driver PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests)
   add_executable(tests_tinygpu tinygpu/tinygpu_engine_test.cpp tinygpu/tinygpu_cross_test.cpp
-                               tinygpu/tinygpu_watchdog_test.cpp)
+                               tinygpu/tinygpu_watchdog_test.cpp tinygpu/tinygpu_card_test.cpp)
   add_dependencies(tests_tinygpu tinygpu_watchdog_driver)
   target_link_libraries(tests_tinygpu PRIVATE fdtd_tg fdtd_vk vkcore fdtd_shaders sim appcore fdtd_options
                                               Catch2::Catch2WithMain)
@@ -111,6 +111,11 @@ if(APPLE)
   # the GPU lock; the TinyGPU side runs on EMFDTD_TINYGPU_BACKEND's device (reference by default, tinygpu = card).
   add_test(NAME tg_cross COMMAND tests_tinygpu "[cross]")
   set_tests_properties(tg_cross PROPERTIES LABELS tg_cross TIMEOUT 900)
+  # How emfdtd chooses a TinyGPU card (docs/tinygpu.md, "Which card is which"), against a stand-in for the helper
+  # that lists two identical cards: no card, no GPU (label tg_ref, so check.sh runs it)
+  fdtd_sh_test(tg_cli_card tg_ref ${CMAKE_SOURCE_DIR}/scripts/tinygpu/cli_card_check.sh $<TARGET_FILE:emfdtd>
+               ${CMAKE_BINARY_DIR}/test-tmp/tg_cli_card)
+  set_tests_properties(tg_cli_card PROPERTIES TIMEOUT 300)
 endif()
 
 # ThreadSanitizer's canary: a deliberate race the sanitizer must report (tests/tsan_canary.cpp). Built in every
