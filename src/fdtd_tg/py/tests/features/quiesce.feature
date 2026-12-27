@@ -63,3 +63,11 @@ Feature: A card that failed is stopped before the helper lets go of its memory
     When a run of two STEPs succeeds and emfdtd sends QUIT
     Then nothing was written to any card
     And tinygrad's own exit teardown of the card still runs
+
+  Scenario: A SIGTERM during the open is not quiesced, because it may have cut a server request in half
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its GSP boot is interrupted by a SIGTERM
+    When the helper opens it under the quiesce guard
+    Then the card saw its close only
+    And the SystemExit is what the helper raises, unchanged
+    And the helper logged that the quiesce was not attempted and why

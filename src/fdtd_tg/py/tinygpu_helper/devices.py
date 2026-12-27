@@ -139,9 +139,10 @@ class TinyGpuDevice(Device):
         the one attached alone (preflight; `lister` replaces the IOKit listing). Then applies the card's
         opt-in overrides (overrides.py), opens the card (boots its GSP; one process at a time), checks that
         the card that opened is the one asked for (check_identity: CardMismatch) and loads the cubins. Raises
-        RuntimeError if the card is not the architecture setup compiled for. Any failure once the card has
-        been reached (a boot that raises, a refusal after it opened, a SIGTERM meanwhile) first quiesces the
-        card (quiesce.py: bus master off, falcons held in reset) and is then raised unchanged."""
+        RuntimeError if the card is not the architecture setup compiled for. Any error once the card has been
+        reached (a boot that raises, a refusal after it opened) first quiesces the card (quiesce.py: bus
+        master off, falcons held in reset) and is then raised unchanged; a SIGTERM meanwhile (SystemExit) is
+        not quiesced, only logged (Guard.watch says why)."""
         card, listed, record, arch = resolve_card(cache, card, lister or iokit.list_cards)
         libs = K.load_cubins(cache, arch)
         self.card = card

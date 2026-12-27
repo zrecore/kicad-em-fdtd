@@ -35,8 +35,10 @@ tinygrad's runs, and the guard's references keep the server socket, and with it 
 quiesce has run. Tests pass fakes for both objects.
 
 Not covered: a helper killed by SIGKILL, or stopped by the request deadline (faulthandler's _exit on its own C
-thread, watchdog.arm), runs no Python, so it cannot quiesce; the driver-extension patch in
-out/tinygpu-quiesce-20261227/ clears Bus Master Enable from the kernel side when the helper's connection ends.
+thread, watchdog.arm), runs no Python, so it cannot quiesce; a SIGTERM or Ctrl-C during the open is not
+quiesced either, because it may have cut a request to the TinyGPU server in half (Guard.watch). For these ends
+the driver-extension patch in out/tinygpu-quiesce-20261227/ clears Bus Master Enable from the kernel side when
+the helper's connection ends.
 """
 
 import contextlib
@@ -119,17 +121,32 @@ class Guard:
     @contextlib.contextmanager
     def watch(self, why, ops_nv=None):
         """For the block that opens and checks a card: tinygrad's ops_nv module (`ops_nv`, imported when None)
-        builds the card's NVDev through recording_class() for the block's length, and any exception leaving
-        the block, SystemExit and KeyboardInterrupt included (a SIGTERM during a boot is a SystemExit), first
-        quiesces the card (`why` names the failure in the log) and is then re-raised unchanged."""
+        builds the card's NVDev through recording_class() for the block's length, and an Exception leaving the
+        block first quiesces the card (`why` names the failure in the log) and is then re-raised unchanged.
+
+        A SystemExit or KeyboardInterrupt (the helper's SIGTERM handler raises SystemExit) is re-raised
+        without touching the card, and the log says so: a signal raises wherever the main thread is, which
+        during a boot is almost always inside one of tinygrad's requests to the TinyGPU server
+        (RemotePCIDevice._rpc, system.py:374-383: sendall, then the reply read; _bulk_write, :397, a sendall
+        alone). Its reply may still be on the socket, so a config read would take it for PCI_COMMAND and write
+        back a wrong value; or the request was only partly sent, so the server would read the quiesce's own
+        request as the rest of it (for a BAR write: bytes written to the card). No read can prove the stream
+        is in step without that risk, so this end is left to the driver extension
+        (out/tinygpu-quiesce-20261227/README.md). tinygrad raises its own errors between whole requests, so an
+        Exception's quiesce finds the stream in step."""
         if ops_nv is None:
             from tinygrad.runtime import ops_nv
         original = ops_nv.NVDev
         ops_nv.NVDev = self.recording_class(original)
         try:
             yield self
-        except BaseException:
+        except Exception:
             self.quiesce(why)
+            raise
+        except BaseException as e:
+            self.skip(
+                f"{type(e).__name__} interrupted the open, possibly inside a request to the TinyGPU server"
+            )
             raise
         finally:
             ops_nv.NVDev = original  # the device built keeps its class; later opens are tinygrad's own
@@ -143,6 +160,13 @@ class Guard:
         except Exception as e:  # noqa: BLE001 (a fault in the logging must not hide the caller's error)
             with contextlib.suppress(Exception):
                 self._say(f"quiesce: stopped by {_words(e)}")
+
+    def skip(self, why):
+        """Logs that the card is not quiesced and why (`why`), when a card was reached; writes nothing and
+        leaves tinygrad's exit teardown as it was. Never raises."""
+        if self.pci is not None and not self.quiesced:
+            with contextlib.suppress(Exception):
+                self._say(f"quiesce: not attempted: {why}; its socket cannot be trusted (left to the dext)")
 
     def _quiesce(self, why):
         """quiesce()'s steps, each in its own try."""

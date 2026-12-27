@@ -158,6 +158,12 @@ def _g_boot_fails(st, message):
     st["boot_error"] = RuntimeError(message)
 
 
+@given("its GSP boot is interrupted by a SIGTERM")
+def _g_boot_sigterm(st):
+    """The helper's SIGTERM handler raises SystemExit(143) in the middle of the boot."""
+    st["boot_error"] = SystemExit(143)
+
+
 @given("its config writes fail")
 def _g_config_fails(st):
     """Every config write raises."""
@@ -397,3 +403,23 @@ def _t_logged_blackwell(st):
 def _t_logged_absent(st):
     """The all-ones read is said, and nothing was written to PCI_COMMAND."""
     assert _logged(st, "the card did not answer its config read (0xffff)"), st["log"]
+
+
+@then("the card saw its close only")
+def _t_close_only(st):
+    """Not a single config or register access, read or write: only the close."""
+    assert st["events"] == [("close",)]
+
+
+@then("the SystemExit is what the helper raises, unchanged")
+def _t_sigterm_raised(st):
+    """The very SystemExit, so the helper still exits with status 143."""
+    assert st["raised"] is st["boot_error"] and st["raised"].code == 143
+
+
+@then("the helper logged that the quiesce was not attempted and why")
+def _t_logged_not_attempted(st):
+    """The skip names the interruption and the untrusted socket; tinygrad's teardown is left as it was."""
+    assert _logged(st, "quiesce: not attempted: SystemExit interrupted the open"), st["log"]
+    assert _logged(st, "its socket cannot be trusted"), st["log"]
+    assert st["forgot"] == [] and not st["guard"].quiesced
