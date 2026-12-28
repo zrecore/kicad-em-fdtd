@@ -156,7 +156,11 @@ export EMFDTD_CPU_CORES=4
 rm -f "$T/log"
 launch "" "$W" -c 1 "$(job A 1.5)"; pa=$last
 launch "" "$W" "$(job B 0.1)"; pb=$last
-launch "" "$W" -c 1 "$(job C 0.1)"; pc=$last
+# C queues the moment A has ended, as in the log of 2026-12-28 (22:42:38): with the old script A's exit removed B's
+# ticket (same number) and C, finding no ticket ahead, joined the still-open group before B put its ticket back
+n=0
+while ! grep -q '^EA$' "$T/log" 2>/dev/null && [ "$n" -lt 200 ]; do sleep 0.02; n=$((n + 1)); done
+eval "env \"$W\" -c 1 $(job C 0.1)" & pc=$!
 wait $pa $pb $pc
 [ "$(flat)" = "SA EA SB EB SC EC " ] || fail "a sharer overtook a waiting exclusive job: order was $(flat)"
 nums=$(sed -n 's/.* queued .*ticket=\([0-9]*\).*/\1/p' "$EMFDTD_CPU_LOCK.log" | sed 's/^0*//')
