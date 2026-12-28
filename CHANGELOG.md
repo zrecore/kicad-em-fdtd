@@ -22,7 +22,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   through by emfdtd) the helper appends one JSON line per phase (start, before and after the card open, each boot
   override's old and new values, before and after the first kernel submission, the first result, QUIT, before and
   after tinygrad's unload, the flush cleared, the guard's counters, exit) and syncs each with `F_FULLFSYNC`
-  ([docs/tinygpu.md](docs/tinygpu.md), "Tracing a freeze"). Tested with fakes only.
+  ([docs/tinygpu.md](docs/tinygpu.md), "Tracing a freeze"). Inside the boot: after tinygrad's PCI reset, immediately
+  before the booter (with every host buffer's size and bus address ranges so far) and after it, and when the GSP's
+  status queue comes up; a progress line about every 5 s during a run; local wall-clock time on every line. Tested
+  with fakes only.
+- TinyGPU: on an Intel Mac the helper refuses to open a card unless `guard_card_access` is on for it.
 
 ### Fixed (TinyGPU: the quiesce, 2026-12-27)
 - TinyGPU: the quiesce no longer touches a card that has left the bus. When the card's PCI command register or

@@ -30,6 +30,7 @@ import argparse  # noqa: E402 (after the fork, on purpose)
 import json  # noqa: E402
 import signal  # noqa: E402
 
+from . import boot_trace as BT  # noqa: E402
 from . import checks as C  # noqa: E402
 from . import devices as D  # noqa: E402
 from . import kernels as K  # noqa: E402
@@ -120,6 +121,7 @@ def setup(cache, arch, card=None, compile_kernels=True, lister=None):
             from tinygrad.device import Device as TgDevice
 
             guard = Q.Guard(say=_say, blackwell=O.is_blackwell_pci(listed["device"]))
+            BT.install()  # the trace's lines inside the boot (only when EMFDTD_TINYGPU_TRACE is set)
             with Q.HeldSignals() as held:
                 try:
                     d = D.traced_boot(guard, lambda: TgDevice["NV"], card=uuid, overrides=O.enabled(flags))

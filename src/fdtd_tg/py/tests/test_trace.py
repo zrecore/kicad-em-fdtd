@@ -2,6 +2,7 @@
 with a recording sync (it notes how many bytes the file held at each sync) and, for the run scenarios, the
 real EngineServer over real pipes on a fake device. No card, GPU or tinygrad is needed."""
 
+import datetime
 import json
 import os
 import struct
@@ -41,8 +42,16 @@ def _sync(st):
 
 
 def _start(st):
-    """trace.start with the scenario's environment, the recording sync and no atexit hook."""
-    return T.start(environ=st["env"], sync=_sync(st), say=st["stderr"].append, at_exit=False, mode="test")
+    """trace.start with the scenario's environment, the recording sync, the scenario's clock (if any) and no
+    atexit hook."""
+    return T.start(
+        environ=st["env"],
+        sync=_sync(st),
+        say=st["stderr"].append,
+        at_exit=False,
+        clock=st.get("clock"),
+        mode="test",
+    )
 
 
 def _lines(st):
@@ -67,6 +76,15 @@ def _g_set(st):
     """FILE in the scenario's folder."""
     st["path"] = st["tmp"] / "trace.jsonl"
     st["env"] = {T.ENV: str(st["path"])}
+
+
+@given("EMFDTD_TINYGPU_TRACE names a file in the scenario's folder, on a clock each STEP moves by 2 seconds")
+def _g_clock(st):
+    """FILE, and a clock the fake device moves by 2 s per submission."""
+    _g_set(st)
+    st["now"] = [100.0]
+    st["clock"] = lambda: st["now"][0]
+    st["tick"] = 2.0
 
 
 @given("EMFDTD_TINYGPU_TRACE names a file whose writes fail")
@@ -125,6 +143,8 @@ class FakeCardDevice(D.Device):
     def run(self, launches):
         """Counts the submission; keeps the trace's phases and synced size at the first one."""
         self.runs += 1
+        if "tick" in self.st:
+            self.st["now"][0] += self.st["tick"]
         if self.runs == 1:
             self.st["at_first_run"] = ([r["phase"] for r in _lines(self.st)], list(self.st["syncs"]))
         if self.runs == self.fail_at:
@@ -169,6 +189,12 @@ def _w_run_ok(st):
     _serve(st, _requests(2) + [(P.QUIT, b"")])
 
 
+@when("a helper serves a run of eight STEPs and emfdtd sends QUIT")
+def _w_run_eight(st):
+    """HELLO, INIT, eight one-step STEPs, QUIT."""
+    _serve(st, _requests(8) + [(P.QUIT, b"")])
+
+
 @when(parsers.parse('a helper serves a run whose first STEP fails on the card with "{message}"'))
 def _w_run_fails(st, message):
     """HELLO, INIT, one STEP whose submission raises."""
@@ -209,6 +235,20 @@ def _t_ms(st):
     ms = [r["ms"] for r in rows]
     assert ms == sorted(ms) and ms[0] >= 0, ms
     assert rows[0]["pid"] == os.getpid() and rows[0]["mode"] == "test"
+
+
+@then("every line has a local ISO wall-clock time with its UTC offset")
+def _t_wall(st):
+    """ "wall" parses as an ISO time with an offset (local time, so a freeze can be matched to other logs)."""
+    for r in _lines(st):
+        when_ = datetime.datetime.fromisoformat(r["wall"])
+        assert when_.utcoffset() is not None, r
+
+
+@then(parsers.parse("the progress lines count {a:d} and {b:d} steps"))
+def _t_progress(st, a, b):
+    """Steps submitted before each progress line."""
+    assert [r["steps"] for r in _lines(st) if r["phase"] == "progress"] == [a, b], _lines(st)
 
 
 @then("a full sync of that file uses F_FULLFSYNC when fcntl has it, and os.fsync when it does not")

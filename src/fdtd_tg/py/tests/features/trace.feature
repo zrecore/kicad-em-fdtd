@@ -21,6 +21,17 @@ Feature: An opt-in synced trace of the helper's phases, for finding where a host
     And each line was synced as soon as it was written
     And the milliseconds since start never go down and the start line names the helper's pid
 
+  Scenario: Every line has the local wall-clock time next to ms
+    Given EMFDTD_TINYGPU_TRACE names a file in the scenario's folder
+    When the helper starts its trace and passes three phases
+    Then every line has a local ISO wall-clock time with its UTC offset
+
+  Scenario: A long run writes a progress line about every 5 seconds of wall time, with the step count
+    Given EMFDTD_TINYGPU_TRACE names a file in the scenario's folder, on a clock each STEP moves by 2 seconds
+    When a helper serves a run of eight STEPs and emfdtd sends QUIT
+    Then the trace's phases after start are first_submit, first_launch, first_result, progress, progress and quit
+    And the progress lines count 3 and 6 steps
+
   Scenario: The sync is F_FULLFSYNC where the system has it, and os.fsync where it does not
     Given EMFDTD_TINYGPU_TRACE names a file in the scenario's folder
     Then a full sync of that file uses F_FULLFSYNC when fcntl has it, and os.fsync when it does not

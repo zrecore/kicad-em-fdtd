@@ -294,6 +294,58 @@ def _g_cache(st, ada, bw):
 
 
 # ---- whens ---------------------------------------------------------------------------------
+INTEL_MAC, APPLE_SILICON, LINUX_X86 = ("Darwin", "x86_64"), ("Darwin", "arm64"), ("Linux", "x86_64")
+
+
+def guard_system():
+    """A stand-in for tinygrad's system module as far as guard_card_access wraps it."""
+
+    def request(*args, **kwargs):
+        """A request (never sent here)."""
+
+    names = ("read_config", "write_config", "reset", "_bulk_read", "_bulk_write")
+    remote = type("RemotePCIDevice", (), dict.fromkeys(names, request))
+    return types.SimpleNamespace(
+        RemotePCIDevice=remote, RemoteCmd=types.SimpleNamespace(MMIO_READ=6, MMIO_WRITE=7)
+    )
+
+
+def _install_on(st, flags, host):
+    """overrides.install for an AD106 on `host` (system, machine); returns the names or the OverrideError."""
+    try:
+        return O.install(
+            flags,
+            "2803",
+            ip=st["ip"],
+            nvdev=st["nvdev"],
+            ops_nv=st["ops_nv"],
+            system=guard_system(),
+            files_ok=True,
+            host=host,
+        )
+    except O.OverrideError as e:
+        return e
+
+
+@when("the overrides of a card with none on are installed on an Intel Mac")
+def _w_intel(st):
+    """No switch on, on an x86_64 Mac."""
+    got = _install_on(st, {}, INTEL_MAC)
+    st["error"] = got if isinstance(got, O.OverrideError) else None
+
+
+@then("with guard_card_access on the same card is accepted on an Intel Mac")
+def _t_intel_guarded(st):
+    """The guard is what the refusal asks for."""
+    assert _install_on(st, {"guard_card_access": True}, INTEL_MAC) == ["guard_card_access"]
+
+
+@then("with none on it is accepted on Apple silicon and on Linux x86_64")
+def _t_other_hosts(st):
+    """Only an Intel Mac is refused (CI's Linux runners are x86_64 too)."""
+    assert _install_on(st, {}, APPLE_SILICON) == [] and _install_on(st, {}, LINUX_X86) == []
+
+
 @when(parsers.parse("{name} is installed for PCI device {dev} on a tinygrad whose files are not 0.14.0's"))
 def _w_install_bad_files(st, name, dev):
     """One switch on, tinygrad's files differing."""
@@ -312,7 +364,7 @@ def _w_boot(st, name):
     started as NVDev.__init__ does (nvdev.py:85-86); keeps the falcon and what was raised."""
     card = st["card"]
     st["ip"], st["nvdev"], st["ops_nv"] = fake_modules(card)
-    _install(st, {n.strip(): True for n in name.split(" and ")}, st["device"])
+    _install(st, dict.fromkeys((n.strip() for n in name.split(" and ")), True), st["device"])
     assert st["error"] is None, st["error"]
     dev = types.SimpleNamespace(
         pci_dev=card, wreg=card.wreg, rreg=card.rreg, chip_name=st["chip"], fmc_boot=st["chip"] == "GB203"
@@ -620,7 +672,16 @@ guarded = all(is_guard(system.RemotePCIDevice, n) for n in G.GUARDED + G.REFUSE_
 apl = system.APLRemotePCIDevice
 inherited = not any(n in apl.__dict__ for n in G.GUARDED) and is_guard(apl, "alloc_sysmem")
 cmds = [int(system.RemoteCmd.MMIO_READ), int(system.RemoteCmd.MMIO_WRITE)]
+import inspect
+own = lambda cls, n: n in cls.__dict__
+hs = inspect.signature(ip.NV_FLCN.execute_hs).parameters
+q = inspect.signature(ip.NVRpcQueue.__init__).parameters
+bt = (own(ip.NV_FLCN, "execute_hs") and list(hs)[:2] == ["self", "base"] and "mailbox" in hs
+      and own(ip.NVRpcQueue, "__init__") and list(q) == ["self", "gsp", "view", "completion_q_view"]
+      and own(system.RemotePCIDevice, "reset") and own(system.APLRemotePCIDevice, "alloc_sysmem")
+      and "self.sec2" in inspect.getsource(ip.NV_FLCN.init_hw))
 print(json.dumps({"bad": bad, "names": names, "guarded": guarded, "inherited": inherited, "cmds": cmds,
+                  "bt": bt,
                   "flcn": sub(nvdev.NV_FLCN, ip.NV_FLCN), "cot": sub(nvdev.NV_FLCN_COT, ip.NV_FLCN_COT),
                   "nvdev": sub(ops_nv.NVDev, nvdev.NVDev), "early": callable(nvdev.NVDev._early_ip_init),
                   "wpr2": nv_regs.dev_fb.tu102["NV_PFB_PRI_MMU_WPR2_ADDR_HI"][1]}))
@@ -664,6 +725,9 @@ def _t_real(st):
     assert r["flcn"] and r["cot"] and r["nvdev"] and r["early"], r
     # the guard wraps RemotePCIDevice, whose five methods TinyGPU's APLRemotePCIDevice inherits unchanged
     assert r["guarded"] and r["inherited"] and r["cmds"] == [6, 7], r
+    # boot_trace.py's hook targets: execute_hs(self, base, ...), the queue's completion view, the reset,
+    # TinyGPU's own alloc_sysmem, and init_hw naming self.sec2 (how the booter is told from FWSEC)
+    assert r["bt"], r
 
 
 @then("RemotePCIDevice's requests are the card-access guard's, inherited unchanged by TinyGPU's device")

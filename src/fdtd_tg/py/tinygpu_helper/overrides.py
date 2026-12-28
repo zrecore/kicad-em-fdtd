@@ -52,6 +52,7 @@ meaningful, and a different tinygrad stops the run instead of half-applying an o
 import hashlib
 import importlib.util
 import pathlib
+import platform
 
 from . import access_guard, iokit
 from . import trace as T
@@ -498,8 +499,36 @@ def warm_refusing_class(base, say=None):
     return EmfdtdNVDev
 
 
+def is_intel_mac(host=None):
+    """Whether `host` ((system, machine); default this one, from platform) is an Intel Mac."""
+    system, machine = host or (platform.system(), platform.machine())
+    return system == "Darwin" and machine == "x86_64"
+
+
+def require_guard_on_intel_mac(names, host=None):
+    """Raises OverrideError on an Intel Mac (is_intel_mac(host)) unless guard_card_access is among `names`:
+    the Intel Mac's card drops off the bus intermittently, and the CPU's next access to the missing card froze
+    the Mac (docs/trust.md, the Intel row), so there a card is opened only behind the guard. Apple silicon and
+    Linux are unchanged."""
+    if is_intel_mac(host) and "guard_card_access" not in names:
+        raise OverrideError(
+            "on an Intel Mac a TinyGPU card is opened only with guard_card_access on: its card drops off the "
+            "bus intermittently, and without the guard the next access to it can freeze the Mac; turn it on "
+            "with scripts/tinygpu/setup.sh --card UUID --override guard_card_access=on --skip-compile"
+        )
+
+
 def install(
-    flags, pci_device, ip=None, nvdev=None, fetch=None, files_ok=None, say=None, ops_nv=None, system=None
+    flags,
+    pci_device,
+    ip=None,
+    nvdev=None,
+    fetch=None,
+    files_ok=None,
+    say=None,
+    ops_nv=None,
+    system=None,
+    host=None,
 ):
     """Applies the switches that are on in `flags` for a card whose PCI device id is `pci_device` (4 hex
     digits), before it is opened; returns the names applied ([] when all are off, and then nothing is
@@ -509,6 +538,7 @@ def install(
     switch that is on needs it); `files_ok` to check_files() == [] (tests pass their own).
     """
     names = enabled(flags)
+    require_guard_on_intel_mac(names, host)
     if not names:
         return []
     wrong = arch_problems(names, pci_device)

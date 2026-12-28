@@ -15,6 +15,9 @@ from . import protocol as P
 from . import trace as T
 from . import watchdog as W
 
+# How often a long run writes a progress line to the trace (seconds of wall time).
+PROGRESS_INTERVAL_S = 5.0
+
 STEP_PARAMS_BYTES = 104  # sizeof(fdtd_gpu::StepParams), static_assert in src/shared/fdtd_params.h
 PALETTE_FLOATS = 2 * 256  # (ca, cb) x kMaxPalette
 
@@ -35,6 +38,7 @@ class EngineServer:
         self.lists = []
         self.queued = []
         self.first_traced = False  # the trace's first_submit/first_launch/first_result lines are written once
+        self.steps_done = 0  # steps submitted so far, for the trace's progress lines
 
     # ---- commands --------------------------------------------------------------------------------
     def hello(self, payload):
@@ -122,6 +126,8 @@ class EngineServer:
         words = memoryview(payload)[4:]
         if len(words) != 4 * int(lay["portWords"]):
             raise RunError(f"STEP: {len(words)} bytes of port words, expected {4 * int(lay['portWords'])}")
+        # about every 5 s of wall time a synced line with the steps so far (trace.py; checked per request)
+        T.periodic("progress", PROGRESS_INTERVAL_S, steps=self.steps_done)
         self.dev.write(self.words, words)
         launches = self._queued_launches()
         nodes, ports = int(lay["nodes"]), int(lay["portCount"])
@@ -142,6 +148,7 @@ class EngineServer:
             self.first_traced = True
             T.phase("first_submit", steps=steps, launches=len(launches))
         self.dev.run(launches)
+        self.steps_done += steps
         if first:
             T.phase("first_launch")
         if self.hook:  # the kernels are queued and not yet waited for: a hang here is a hang mid-kernel

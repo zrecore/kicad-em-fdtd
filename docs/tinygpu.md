@@ -35,6 +35,8 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 > off the bus soon after the GSP starts (inferred; docs/trust.md, Open). Work on the cause continues privately; a working
 > Intel setup, if one comes, will ship with its own warnings and tooling.
 > After a failed open on any Mac, shut the Mac down before switching the eGPU box off.
+> On an Intel Mac the helper refuses to open a card unless `guard_card_access` is on for it (its card drops off
+> the bus intermittently, and without the guard the next access can freeze the Mac; "Boot overrides").
 
 - An Apple silicon Mac with a Thunderbolt 4/5 or USB4 port, macOS 13 or later.
 - An NVIDIA card of the Ampere generation or newer (RTX 30, 40, 50) in a Thunderbolt eGPU enclosure with its own
@@ -295,14 +297,21 @@ there is none). After a reboot, the last line names the last phase reached.
 EMFDTD_TINYGPU_TRACE=out/trace-$(date +%Y%m%d-%H%M%S).jsonl emfdtd BOARD.json --gpu --device <uuid> ...
 ```
 
-Each line has `phase`, `ms` (monotonic milliseconds since the helper started), `pid` and, with `guard_card_access`
-on, the guard's counters (`guard`). The phases, in order: `start` (mode, card, its overrides); `open_begin`
-(immediately before the card open); `refuse_warm_open`, `sysmem_flush_page` (old and new `_HI` and `_ADDR`, the page),
-`pcie_link_pin` (old and new Link Control 2, Link Status), or their `..._refused` lines; `quiesce_done` after a boot
-that did not complete; `open_done` or `open_failed`; `first_submit` (immediately before the first kernel submission),
-`first_launch`, `first_result`; `quit`, `eof` or `device_error`; `unload_begin` (immediately before tinygrad's GSP
-unload), `flush_cleared`, `unload_done` (the guard's counters there include the unload's requests) or
-`unload_failed`; `guard_stats` and `exit`. Lines come immediately before the open, the first submission and the
+Each line has `phase`, `ms` (monotonic milliseconds since the helper started), `wall` (local ISO time with its
+offset, to match other logs), `pid` and, with `guard_card_access` on, the guard's counters (`guard`). The phases, in
+order: `start` (mode, card, its overrides); `open_begin` (immediately before the card open); `refuse_warm_open`,
+`sysmem_flush_page` (old and new `_HI` and `_ADDR`, the page), `pcie_link_pin` (old and new Link Control 2, Link
+Status), or their `..._refused` lines; inside the boot (`tinygpu_helper/boot_trace.py`): `pci_reset_done` (after
+tinygrad's PCI reset of a warm card returns), `booter_begin` (immediately before the booter, the SEC2's HS ucode in
+`NV_FLCN.init_hw`; it carries every host buffer allocated so far: size, bus address ranges, tinygrad's call site),
+`booter_done`, `gsp_status_queue_up` (the GSP has initialized its status queue); `quiesce_done` after a boot that did
+not complete; `open_done` or `open_failed` (with the open's later buffers); `first_submit` (immediately before the
+first kernel submission), `first_launch`, `first_result`; `progress` about every 5 s of wall time during STEP
+requests, with the steps submitted (checked per request, no thread); `quit`, `eof` or `device_error`; `unload_begin`
+(immediately before tinygrad's GSP unload), `flush_cleared`, `unload_done` (the guard's counters there include the
+unload's requests) or `unload_failed`; `guard_stats` and `exit` (with the count of host buffers allocated after the
+open). Each sync costs 10 to 60 ms on the Intel Mac and shifts the stage it brackets, so inside the boot there are
+only those four lines (FWSEC-FRTS before the booter gets none) and the buffers ride on them instead of a line each. Lines come immediately before the open, the first submission and the
 unload, so a freeze falls between two synced lines. Only phase lines, never one per request: each costs one write
 and one sync. A file that cannot be opened or written is said once on stderr and the run goes on without it. A
 helper ended by SIGKILL or its deadline writes no `exit` line; that absence is itself the answer.

@@ -22,6 +22,7 @@ import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 from tinygpu_helper import __main__ as M
 from tinygpu_helper import access_guard as G
+from tinygpu_helper import boot_trace as BT
 from tinygpu_helper import devices as D
 from tinygpu_helper import kernels as K
 from tinygpu_helper import overrides as O
@@ -349,6 +350,7 @@ def _g_warm(st, value):
 def _g_trace(st, monkeypatch):
     """EMFDTD_TINYGPU_TRACE names a file in the scenario's folder (no atexit hook; os.fsync as the sync)."""
     monkeypatch.setattr(G, "CURRENT", None)
+    monkeypatch.setattr(BT, "install", lambda **kwargs: False)  # the stand-in tinygrad has no ip module
     st["trace"] = st["tmp"] / "trace.jsonl"
     T.start(environ={T.ENV: str(st["trace"])}, sync=os.fsync, at_exit=False, mode="test")
 

@@ -13,6 +13,7 @@ import ctypes
 import json
 import os
 
+from . import boot_trace as BT
 from . import iokit
 from . import kernels as K
 from . import overrides as O
@@ -149,6 +150,7 @@ class TinyGpuDevice(Device):
 
         self._spec = BufferSpec
         guard = Q.Guard(say=say, blackwell=O.is_blackwell_pci(listed["device"]))
+        BT.install()  # the trace's lines inside the boot (only when EMFDTD_TINYGPU_TRACE is set)
         self.dev = traced_boot(guard, lambda: TgDevice["NV"], card=card, overrides=self.overrides)
         impl = self.dev.iface.dev_impl
         self.arch = self.dev.arch
@@ -245,14 +247,19 @@ class TinyGpuDevice(Device):
 def traced_boot(guard, opener, **fields):
     """guard.boot(opener) (the card open and GSP boot) between synced trace lines: open_begin with `fields`
     immediately before, then open_done, or open_failed naming the error (after the quiesce, which runs inside
-    the boot) before the error is raised again (trace.py; nothing is written when the trace is off)."""
+    the boot) before the error is raised again; both carry the open's host buffers that no stage line inside
+    the boot carried (boot_trace.py). Nothing is written when the trace is off (trace.py)."""
     T.phase("open_begin", **fields)
+    BT.take_buffers()  # a stale list from an earlier open is not this one's
+    T.boot_window(True)  # boot_trace records the host buffers until the open is over
     try:
         dev = guard.boot(opener)
     except Exception as e:
-        T.phase("open_failed", error=f"{type(e).__name__}: {e}")
+        T.boot_window(False)
+        T.phase("open_failed", error=f"{type(e).__name__}: {e}", buffers=BT.take_buffers())
         raise
-    T.phase("open_done", arch=getattr(dev, "arch", None))
+    T.boot_window(False)
+    T.phase("open_done", arch=getattr(dev, "arch", None), buffers=BT.take_buffers())
     return dev
 
 

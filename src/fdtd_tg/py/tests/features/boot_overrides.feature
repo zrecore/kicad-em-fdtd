@@ -31,6 +31,13 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
       | refuse_warm_open  |
       | guard_card_access |
 
+  Scenario: On an Intel Mac a card is opened only with guard_card_access on
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    When the overrides of a card with none on are installed on an Intel Mac
+    Then it is refused naming "guard_card_access" and "freeze", and every module is unchanged
+    And with guard_card_access on the same card is accepted on an Intel Mac
+    And with none on it is accepted on Apple silicon and on Linux x86_64
+
   Scenario: Only the boot overrides that are on are installed, each at its own seam
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
     When pcie_link_pin is installed for PCI device 2803
