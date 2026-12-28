@@ -15,6 +15,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   once on the RTX 4060 Ti on an M1: forced failure, quiesce read-backs, then a normal open with no power cycle ([docs/tinygpu.md](docs/tinygpu.md), "The
   quiesce").
 
+### Fixed (tests, 2026-12-27)
+- `ctest -L tg_card` now runs the TinyGPU card scenarios with the configuration emfdtd finds (the setup's
+  tinygpu.json, or the variables) and reports skipped when there is none; before, it reported a pass in 0.01 s with
+  nothing run. The card-selection scenarios that need no card run under `tg_ref` only.
+
 ## [0.2.0-rc.1] - 2026-12-27
 
 A pre-release of everything since 0.1.0, for testing before 0.2.0. It is still a working prototype for macOS on
