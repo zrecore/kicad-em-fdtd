@@ -435,7 +435,14 @@ def flcn_class(base, flush, pin, say=None):
             if flush:
                 point_flush(self.nvdev, self.flush_page_addr, say)
             if pin:
-                pin_link(self.nvdev.pci_dev, say)
+                try:
+                    pin_link(self.nvdev.pci_dev, say)
+                except OverrideError:
+                    # a refused pin (e.g. a warm card below 8 GT/s) must not leave the flush aimed at a page
+                    # the TinyGPU server frees when this helper exits; nothing has started yet
+                    if flush:
+                        clear_flush(self.nvdev, say)
+                    raise
             super().init_hw()
 
         def fini_hw(self):
