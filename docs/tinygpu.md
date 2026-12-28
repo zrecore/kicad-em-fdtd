@@ -451,7 +451,7 @@ A cache set up on this Mac before 2026-12-27 holds the card under `746710de2803c
 **Recovering a lost card.** A run fails because the card has left the bus (the guard logs it; config reads give all
 ones). Then: wait until the helper has exited **and** the TinyGPU server is stopped (stop it by a pid you have checked
 is `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU server ...`: `lsof $TMPDIR/tinygpu.sock`), then switch the box off
-and on. The Mac may stay running. Hot power-offs were clean 4 of 4 times on the Intel Mac (one lost card, three healthy idle
+and on. The Mac may stay running. Hot power-offs were clean 5 of 5 times on the Intel Mac (one lost card, four healthy idle
 cards), all with no helper and the server stopped; with the server running or mid-job it is untested. One stale driver process stays
 behind after each removal.
 
@@ -475,14 +475,14 @@ power-cycle the box, and run `scripts/tinygpu/intel-setup.sh --i-accept-the-risk
 - **Recommended:** let any run finish, shut the Mac down, wait until it is completely off, then switch the box off and
   unplug it. Nothing can be using the card then, and macOS shows no notice.
 - **With the Mac running:** only when no run is going, the helper has exited and the TinyGPU server is stopped; then the
-  box off, then unplug. 4 of 4 such removals were clean on the one Intel Mac tested, none with a helper or the server
+  box off, then unplug. 5 of 5 such removals were clean on the one Intel Mac tested, none with a helper or the server
   connected.
 
 macOS may show "GPU Not Disconnected Properly. Disconnect safely from the menu before unplugging or turning off." when
 you switch the box off with the Mac running. macOS probably shows it because it has no graphics driver for this card, so its own
 menu cannot disconnect it (Apple's `SafeEjectGPU` does not list the card). If you followed the steps above, the card was
-already idle and you can dismiss the notice. If a run was going, the notice is right: that run is lost. Seen on the Intel
-Mac at 2 of 4 removals (both after simulations had run since power-on); not seen on the M1 Pro in several.
+already idle and you can dismiss the notice. If a run was going, the notice is right: that run is lost. On the Intel Mac
+macOS logged 3 of 5 removals as unsafe, its flag for this notice (the notice was seen at two; the third was not asked); all three came after simulations had run since power-on, and the two without it had no run and a short attach time, so which of the two matters is not known; not seen on the M1 Pro in several.
 
 **Undoing everything (UNTESTED: neither this order nor another has been tried on the Intel Mac).** The plan, every
 step before SIP goes back on: `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU uninstall`; check that
