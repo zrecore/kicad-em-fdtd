@@ -10,7 +10,7 @@ install(DIRECTORY ${CMAKE_BINARY_DIR}/shaders/ DESTINATION share/emfdtd/shaders 
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/plugin/ DESTINATION share/emfdtd/plugin
         PATTERN ".venv" EXCLUDE PATTERN "__pycache__" EXCLUDE PATTERN ".pytest_cache" EXCLUDE
         PATTERN ".ruff_cache" EXCLUDE PATTERN "tests" EXCLUDE PATTERN "probe" EXCLUDE
-        PATTERN "*.egg-info" EXCLUDE)
+        PATTERN "*.egg-info" EXCLUDE PATTERN ".coverage" EXCLUDE) # a local pytest run's data (found packing 0.2.0)
 if(APPLE) # the TinyGPU back end's helper and its kernel source (docs/tinygpu.md), found through resourceDir("tinygpu")
   install(DIRECTORY ${CMAKE_SOURCE_DIR}/src/fdtd_tg/py/tinygpu_helper DESTINATION share/emfdtd/tinygpu
           PATTERN "__pycache__" EXCLUDE)
