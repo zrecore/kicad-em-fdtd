@@ -4,7 +4,7 @@
   [--backend tinygpu|reference] [--cache DIR] [--card UUID] python -m tinygpu_helper --setup [--card UUID]
   [--arch sm_89] [--no-compile] [--cache DIR] # compile the kernels once (Docker), record the card python -m
   tinygpu_helper --adopt --card UUID       # give a cache's pre-2026-12-26 record to that card python -m
-  tinygpu_helper --override NAME=on|off --card UUID   # the Blackwell overrides (overrides.py) python -m
+  tinygpu_helper --override NAME=on|off --card UUID   # the per-card overrides (overrides.py) python -m
   tinygpu_helper --probe [--cache DIR]     # list the cards without opening them (JSON) python -m
   tinygpu_helper --check [--cache DIR]     # is this Mac ready? (JSON; opens no card) python -m tinygpu_helper
   --prefetch                # seed tinygrad's TinyGPU.app zip cache
@@ -157,8 +157,9 @@ def adopt(cache, card, lister=None):
 def set_overrides(cache, card, settings, prefetch=O.prefetch_firmware):
     """Turns the named overrides on or off for card `card` (settings: ["NAME=on|off", ...]) in its record;
     turning gsp_fw_570_190 on first downloads its firmware (so runs work offline). Returns the card's
-    overrides. Raises OverrideError (an unknown name or value, a card that is not GB20x) or what the download
-    raises."""
+    overrides. Raises OverrideError (an unknown name or value, a switch the card is not for: the Blackwell
+    switches on a card that is not GB20x, sysmem_flush_page on one that is; overrides.arch_problems) or what
+    the download raises; nothing is recorded then."""
     flags = dict(K.card_record(cache, card).get("overrides") or {})
     for s in settings:
         name, _, value = s.partition("=")
@@ -166,8 +167,9 @@ def set_overrides(cache, card, settings, prefetch=O.prefetch_firmware):
             raise O.OverrideError(f"--override takes NAME=on or NAME=off, not {s!r}")
         O.parse_flags({name: True})
         flags[name] = value == "on"
-    if O.enabled(flags) and not O.is_blackwell_pci(card[8:12]):
-        raise O.OverrideError(f"the TinyGPU overrides are for GB20x (RTX 50) cards only; {card} is not one")
+    wrong = O.arch_problems(O.enabled(flags), card[8:12])
+    if wrong:
+        raise O.OverrideError(f"card {card} (PCI device {card[8:12]}): {'; '.join(wrong)}")
     if flags.get("gsp_fw_570_190"):
         prefetch()
     return K.update_card_record(cache, card, {"overrides": flags})["overrides"]

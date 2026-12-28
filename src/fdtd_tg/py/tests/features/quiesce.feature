@@ -4,7 +4,8 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
   keeps DMA-ing then writes into freed and reused memory (out/tinygpu-intel-research-20261227/FINDINGS.md,
   "Safety"). So when the boot does not complete the helper first clears Bus Master Enable in PCI_COMMAND, then
   holds the GSP and SEC2 falcons in reset, and only then exits (tinygpu_helper/quiesce.py). Every failure after a
-  good open is left to tinygrad's own teardown, as before. SIGTERM and SIGINT are held while the card opens. Every
+  good open is left to tinygrad's own teardown, as before. A card whose PCI_COMMAND or vendor ID reads all ones has
+  left the bus and is not touched again. SIGTERM and SIGINT are held while the card opens. Every
   scenario uses a fake card that records its config and register accesses in order, and the card scenarios run
   the helper's real TinyGpuDevice on a stand-in for tinygrad; no card, no GPU and no tinygrad are needed.
 
@@ -47,12 +48,45 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     And the error the helper reports is the boot's own, unchanged
     And the helper logged why bus master could not be turned off
 
-  Scenario: A card that no longer answers config reads is not written all ones
-    Given a fake Ada card whose PCI_COMMAND reads 0xffff
+  Scenario: A card whose PCI_COMMAND reads all ones has left the bus, and nothing more touches it
+    Given a fake Ada card that has left the bus
     And its GSP boot fails with "RPC call 4097 failed with result 101"
     When the helper opens it as a run does
-    Then the card saw 1 written to 0x1103c0, then 1 written to 0x8403c0, then its close
-    And the helper logged that the card did not answer its config read
+    Then after the first all-ones config read the card saw nothing but its close
+    And the helper logged that the card has left the bus and is not touched again
+    And tinygrad never listed the card for its exit teardown
+
+  Scenario: A card that reads back all ones after its PCI_COMMAND write gets no register access
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And the card leaves the bus when its PCI_COMMAND is written
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then the card saw PCI_COMMAND written as 0x0402, then its close
+    And after the first all-ones config read the card saw nothing but its close
+    And the helper logged that the card has left the bus and is not touched again
+
+  Scenario: A card that leaves the bus after the GSP's reset write gets no SEC2 write
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And the card leaves the bus when its GSP reset is written
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then the card saw PCI_COMMAND written as 0x0402, then 1 written to 0x1103c0, then its close
+    And after the first all-ones config read the card saw nothing but its close
+    And the helper logged that the card has left the bus and is not touched again
+
+  Scenario: Each falcon reset write comes right after a vendor-ID config read
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then each register write came right after a vendor-ID config read
+
+  Scenario: A warm card refused by refuse_warm_open is stopped, and never reset
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its record has refuse_warm_open on and its WPR2 reads 0x12340
+    When the helper opens it as a run does
+    Then the card saw PCI_COMMAND written as 0x0402, then 1 written to 0x1103c0, then 1 written to 0x8403c0, then its close
+    And the card was never reset and tinygrad's early init never ran
+    And the error the helper reports says "power-cycle the enclosure"
 
   Scenario: Quiescing twice writes once
     Given a fake Ada card whose PCI_COMMAND reads 0x0406

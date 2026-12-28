@@ -1,0 +1,630 @@
+"""Step definitions for features/boot_overrides.feature: the opt-in boot overrides sysmem_flush_page,
+pcie_link_pin and refuse_warm_open (tinygpu_helper/overrides.py) against stand-ins for tinygrad 0.14.0's ip,
+nvdev and ops_nv modules. A fake card records every config read and write, every BAR0 register read and write,
+the flush page's allocation and zeroing, its PCI reset and the falcon base class's first reset in one ordered
+list, so the order the overrides promise is checked without a card, a GPU or tinygrad. The last scenario reads
+the installed tinygrad without opening a card (skipped without EMFDTD_TINYGPU_PYTHON)."""
+
+import gc
+import json
+import os
+import subprocess
+import types
+import weakref
+
+import pytest
+from pytest_bdd import given, parsers, scenarios, then, when
+from tinygpu_helper import __main__ as M
+from tinygpu_helper import kernels as K
+from tinygpu_helper import overrides as O
+
+from support import PKG_ROOT
+
+scenarios("features/boot_overrides.feature")
+
+CAP = 0x68  # where the fake card's PCI Express capability sits (after a power-management one at 0x60)
+LNKSTA = CAP + O.PCI_EXP_LNKSTA
+LNKCTL2 = CAP + O.PCI_EXP_LNKCTL2
+FLUSH_HI, FLUSH_LO = O.NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI, O.NV_PFB_NISO_FLUSH_SYSMEM_ADDR
+
+
+class FakePage:
+    """The host page alloc_sysmem hands out: starts non-zero (tinygrad's TinyGPU mapping begins with its
+    address table, system.py:443-445) and records a slice assignment that zeroes it whole."""
+
+    def __init__(self, events, size):
+        """A page of `size` bytes of 0xab."""
+        self.events, self.buf = events, bytearray(b"\xab" * size)
+
+    def __setitem__(self, key, value):
+        """view[a:b] = data, as tinygrad's MMIOInterface takes it; records a zeroing of the whole page."""
+        self.buf[key] = value
+        if not any(self.buf):
+            self.events.append(("page zeroed",))
+
+
+class FakeCard:
+    """A card's config space, BAR0 registers and host page, every access recorded in `events` in order."""
+
+    def __init__(self, page=0x123456789000, lnksta=0x1043, lnkctl2=0x0004, has_pcie=True):
+        """Config space: vendor 10de, PCI_COMMAND 0x0406, status with the capability list bit, the capability
+        list 0x60 (power management) -> 0x68 (PCI Express, or MSI when `has_pcie` is False)."""
+        self.events, self.page_addr, self.regs = [], page, {}
+        self.config = {
+            0x00: 0x10DE,
+            0x02: 0x2803,
+            0x04: 0x0406,
+            0x06: 0x0010,
+            0x34: 0x0060,
+            0x60: 0x6801,
+            CAP: 0x0010 if has_pcie else 0x0005,
+            LNKSTA: lnksta,
+            LNKCTL2: lnkctl2,
+        }
+        self.flush_ignores = self.lnkctl2_ignores = self.retrain = False
+        self.pages = []
+
+    # config space (tinygrad's PCI device object)
+    def read_config(self, offset, size):
+        """A 2- or 4-byte config read."""
+        self.events.append(("config read", offset, size))
+        value = self.config.get(offset, 0)
+        if size == 4:
+            value |= self.config.get(offset + 2, 0) << 16
+        return value
+
+    def write_config_flush(self, offset, value, size):
+        """A config write (then a read back, as tinygrad's PCIDevice does)."""
+        self.events.append(("config write", offset, value, size))
+        if offset == LNKCTL2 and self.lnkctl2_ignores:
+            return
+        self.config[offset] = value
+        if offset == LNKCTL2 and self.retrain:
+            self.config[LNKSTA] = (self.config[LNKSTA] & ~0xF) | 1  # retrained to 2.5 GT/s
+
+    def alloc_sysmem(self, size, vaddr=0, contiguous=False):
+        """A host page and its bus address, as tinygrad's alloc_sysmem returns them."""
+        self.events.append(("alloc sysmem", size))
+        page = FakePage(self.events, size)
+        self.pages.append(page)
+        return page, [self.page_addr]
+
+    def reset(self):
+        """tinygrad's full PCI reset of the card."""
+        self.events.append(("pci reset",))
+
+    # BAR0 (tinygrad's NVDev.wreg and rreg)
+    def wreg(self, addr, value):
+        """A register write (ignored by the flush registers when `flush_ignores`)."""
+        self.events.append(("register write", addr, value))
+        if not (self.flush_ignores and addr in (FLUSH_HI, FLUSH_LO)):
+            self.regs[addr] = value
+
+    def rreg(self, addr):
+        """A register read: what was last written, else 0."""
+        self.events.append(("register read", addr))
+        return self.regs.get(addr, 0)
+
+
+def fake_modules(card):
+    """Stand-ins for ip (NV_FLCN, NV_FLCN_COT, NV_GSP, fetch_fw, nv), nvdev (the same names and NVDev) and
+    ops_nv (NVDev). The falcon classes record tinygrad's init_sw and, as the first thing init_hw does, the
+    first falcon reset (ip.py:189) or the FSP boot (ip.py:311-327); NVDev maps BAR0 and runs its early init,
+    which resets a card whose WPR2 is up (nvdev.py:105-109)."""
+
+    class NvIp:
+        """tinygrad's NV_IP."""
+
+        def __init__(self, nvdev):
+            """An IP of a device."""
+            self.nvdev = nvdev
+
+        def fini_hw(self):
+            """NV_IP's: nothing."""
+
+    class NvFlcn(NvIp):
+        """tinygrad's NV_FLCN as far as the overrides touch it."""
+
+        def init_sw(self):
+            """tinygrad's preparation (VBIOS read, booter fetch)."""
+            card.events.append(("tinygrad init_sw",))
+
+        def init_hw(self):
+            """Its first statement: the GSP falcon's reset."""
+            card.events.append(("falcon reset",))
+
+    class NvFlcnCot(NvFlcn):
+        """tinygrad's NV_FLCN_COT (GB20x): the boot goes through the FSP."""
+
+        def init_hw(self):
+            """The FSP boot."""
+            card.events.append(("fsp boot",))
+
+    class NvGsp(NvIp):
+        """tinygrad's NV_GSP (untouched by these switches)."""
+
+    class NvDev:
+        """tinygrad's NVDev up to its early init."""
+
+        def __init__(self, pci_dev):
+            """Maps BAR0, then the early init."""
+            self.pci_dev, self.mmio = pci_dev, object()
+            self._early_ip_init()
+
+        def rreg(self, addr):
+            """A BAR0 read."""
+            return card.rreg(addr)
+
+        def wreg(self, addr, value):
+            """A BAR0 write."""
+            card.wreg(addr, value)
+
+        def _early_ip_init(self):
+            """tinygrad's: a card whose WPR2 is up gets bus master off and a full reset."""
+            card.events.append(("tinygrad early init",))
+            if self.rreg(O.NV_PFB_PRI_MMU_WPR2_ADDR_HI) != 0:
+                self.pci_dev.write_config_flush(0x04, 0x0402, 2)
+                self.pci_dev.reset()
+
+    def fetch_fw(path, name, sha256):
+        """0.14.0's firmware fetch (never reached here)."""
+        return b""
+
+    ip = types.SimpleNamespace(
+        NV_FLCN=NvFlcn, NV_FLCN_COT=NvFlcnCot, NV_GSP=NvGsp, fetch_fw=fetch_fw, nv=None
+    )
+    nvdev = types.SimpleNamespace(NV_FLCN=NvFlcn, NV_FLCN_COT=NvFlcnCot, NV_GSP=NvGsp, NVDev=NvDev)
+    ops_nv = types.SimpleNamespace(NVDev=NvDev)
+    return ip, nvdev, ops_nv
+
+
+def _seams(st):
+    """What install() may replace, in one tuple."""
+    ip, nvdev, ops_nv = st["ip"], st["nvdev"], st["ops_nv"]
+    return (ip.fetch_fw, nvdev.NV_GSP, nvdev.NV_FLCN, nvdev.NV_FLCN_COT, ops_nv.NVDev)
+
+
+@pytest.fixture
+def st(tmp_path):
+    """The scenario's state: the card, the helper's log lines, what was raised."""
+    return {"tmp": tmp_path, "log": [], "error": None}
+
+
+def _install(st, flags, device, files_ok=True):
+    """overrides.install on the stand-ins; keeps the OverrideError."""
+    try:
+        st["applied"] = O.install(
+            flags,
+            device,
+            ip=st["ip"],
+            nvdev=st["nvdev"],
+            ops_nv=st["ops_nv"],
+            fetch=lambda *a, **k: pytest.fail("no download for these switches"),
+            files_ok=files_ok,
+            say=st["log"].append,
+        )
+    except O.OverrideError as e:
+        st["applied"], st["error"] = None, e
+
+
+def _logged(st, text):
+    """Whether a log line is `text` exactly."""
+    return text in st["log"]
+
+
+# ---- givens --------------------------------------------------------------------------------
+@given("a card record with sysmem_flush_page on and pcie_link_pin off")
+def _g_record(st):
+    """A record's overrides dict."""
+    st["flags"] = {"sysmem_flush_page": True, "pcie_link_pin": False}
+
+
+@given("stand-ins for tinygrad's ip, nvdev and ops_nv modules")
+def _g_fakes(st):
+    """Fresh stand-ins on a fake card, and what they hold before anything is installed."""
+    st["card"] = FakeCard()
+    st["ip"], st["nvdev"], st["ops_nv"] = fake_modules(st["card"])
+    st["before"] = _seams(st)
+
+
+@given(parsers.parse("a fake Ada card whose flush page is at host address {address}"))
+def _g_flush_card(st, address):
+    """An AD106 card whose alloc_sysmem returns that bus address."""
+    st["card"] = FakeCard(page=int(address, 16))
+    st["device"], st["chip"] = "2803", "AD106"
+
+
+@given("its flush registers ignore writes")
+def _g_flush_ignores(st):
+    """Both flush registers keep reading 0."""
+    st["card"].flush_ignores = True
+
+
+@given(
+    parsers.re(
+        r"a fake (?P<kind>Ada|Blackwell) card whose Link Status reads (?P<sta>0x[0-9a-f]+) "
+        r"and Link Control 2 reads (?P<ctl>0x[0-9a-f]+)"
+    )
+)
+def _g_link_card(st, kind, sta, ctl):
+    """An AD106 (2803) or GB203 (2c05) card with that link."""
+    st["card"] = FakeCard(lnksta=int(sta, 16), lnkctl2=int(ctl, 16))
+    st["device"], st["chip"] = ("2c05", "GB203") if kind == "Blackwell" else ("2803", "AD106")
+
+
+@given("its Link Control 2 ignores writes")
+def _g_lnkctl2_ignores(st):
+    """The pin does not take."""
+    st["card"].lnkctl2_ignores = True
+
+
+@given("its link retrains to 2.5 GT/s when Link Control 2 is written")
+def _g_retrain(st):
+    """Link Status changes under the write."""
+    st["card"].retrain = True
+
+
+@given("a fake Ada card with no PCI Express capability")
+def _g_no_pcie(st):
+    """The capability list holds power management and MSI only."""
+    st["card"] = FakeCard(has_pcie=False)
+    st["device"], st["chip"] = "2803", "AD106"
+
+
+@given(parsers.parse("a fake Ada card whose WPR2 reads {value}"))
+def _g_wpr2(st, value):
+    """NV_PFB_PRI_MMU_WPR2_ADDR_HI reads `value` (non-zero: the card was booted before)."""
+    st["card"] = FakeCard()
+    st["card"].regs[O.NV_PFB_PRI_MMU_WPR2_ADDR_HI] = int(value, 16)
+    st["device"], st["chip"] = "2803", "AD106"
+
+
+@given(
+    parsers.parse(
+        "a kernel cache with an Ada card {ada} and a Blackwell card {bw} set up",
+    )
+)
+def _g_cache(st, ada, bw):
+    """Two card records."""
+    st["cache"] = st["tmp"] / "cache"
+    K.update_card_record(st["cache"], ada, {"arch": "sm_89"})
+    K.update_card_record(st["cache"], bw, {"arch": "sm_120"})
+    st["ada"], st["bw"], st["downloads"] = ada, bw, []
+
+
+# ---- whens ---------------------------------------------------------------------------------
+@when(parsers.parse("{name} is installed for PCI device {dev} on a tinygrad whose files are not 0.14.0's"))
+def _w_install_bad_files(st, name, dev):
+    """One switch on, tinygrad's files differing."""
+    _install(st, {name: True}, dev, files_ok=False)
+
+
+@when(parsers.re(r"(?P<name>\w+) is installed for PCI device (?P<dev>[0-9a-f]{4})$"))
+def _w_install(st, name, dev):
+    """One switch on."""
+    _install(st, {name: True}, dev)
+
+
+@when(parsers.parse("the card boots with {name} on"))
+def _w_boot(st, name):
+    """install() for the card, then the falcon nvdev builds (NV_FLCN, or NV_FLCN_COT on GB20x) prepared and
+    started as NVDev.__init__ does (nvdev.py:85-86); keeps the falcon and what was raised."""
+    card = st["card"]
+    st["ip"], st["nvdev"], st["ops_nv"] = fake_modules(card)
+    _install(st, {name: True}, st["device"])
+    assert st["error"] is None, st["error"]
+    dev = types.SimpleNamespace(
+        pci_dev=card, wreg=card.wreg, rreg=card.rreg, chip_name=st["chip"], fmc_boot=st["chip"] == "GB203"
+    )
+    cls = st["nvdev"].NV_FLCN_COT if dev.fmc_boot else st["nvdev"].NV_FLCN
+    st["flcn"] = cls(dev)
+    st["booted_at"] = None
+    try:
+        st["flcn"].init_sw()
+        st["flcn"].init_hw()
+        st["booted_at"] = len(card.events)
+    except O.OverrideError as e:
+        st["error"] = e
+
+
+@when("tinygrad unloads the card cleanly at exit")
+def _w_unload(st):
+    """NVDev.fini's order (nvdev.py:89): the GSP's unload, then the falcon's fini_hw."""
+    st["card"].events.append(("gsp unload",))
+    st["flcn"].fini_hw()
+
+
+@when("tinygrad's GSP unload at exit fails")
+def _w_unload_fails(st):
+    """NVDev.fini's loop (nvdev.py:89, `for ip in [self.gsp, self.flcn]: ip.fini_hw()`) with a GSP whose
+    unload raises, as tinygrad's does when the GSP does not answer (ip.py:87-91)."""
+
+    def gsp_unload():
+        """The GSP's fini_hw, timing out."""
+        raise RuntimeError("Timeout waiting for RPC response for command 4097")
+
+    with pytest.raises(RuntimeError):
+        for fini_hw in (gsp_unload, st["flcn"].fini_hw):
+            fini_hw()
+
+
+@when("the card's device is built with refuse_warm_open on")
+def _w_build(st):
+    """install() with refuse_warm_open, then ops_nv's NVDev built on the card, as PCIIface does."""
+    card = st["card"]
+    st["ip"], st["nvdev"], st["ops_nv"] = fake_modules(card)
+    _install(st, {"refuse_warm_open": True}, st["device"])
+    assert st["error"] is None, st["error"]
+    try:
+        st["built"] = st["ops_nv"].NVDev(card)
+    except O.OverrideError as e:
+        st["error"] = e
+
+
+@when("sysmem_flush_page, pcie_link_pin and refuse_warm_open are turned on for the Ada card")
+def _w_turn_on(st):
+    """--override for the three switches, with a recording download."""
+    M.set_overrides(
+        st["cache"],
+        st["ada"],
+        ["sysmem_flush_page=on", "pcie_link_pin=on", "refuse_warm_open=on"],
+        prefetch=lambda: st["downloads"].append(1),
+    )
+
+
+# ---- thens ---------------------------------------------------------------------------------
+@then(
+    "its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, "
+    "pcie_link_pin off and refuse_warm_open off"
+)
+def _t_describe(st):
+    """All five, in OVERRIDES' order."""
+    assert O.describe(st["flags"]) == (
+        "gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, "
+        "refuse_warm_open off"
+    )
+    assert O.enabled(st["flags"]) == ["sysmem_flush_page"]
+
+
+@then(parsers.parse('it is refused naming "{a}" and "{b}", and every module is unchanged'))
+def _t_refused(st, a, b):
+    """Refused before any seam changed."""
+    assert st["error"] is not None and a in str(st["error"]) and b in str(st["error"]), st["error"]
+    assert _seams(st) == st["before"]
+
+
+@then("nvdev builds both falcon classes from the overrides' subclasses")
+def _t_falcons(st):
+    """NV_FLCN and NV_FLCN_COT replaced by subclasses of tinygrad's."""
+    ip, nvdev = st["ip"], st["nvdev"]
+    assert nvdev.NV_FLCN is not ip.NV_FLCN and issubclass(nvdev.NV_FLCN, ip.NV_FLCN)
+    assert nvdev.NV_FLCN_COT is not ip.NV_FLCN_COT and issubclass(nvdev.NV_FLCN_COT, ip.NV_FLCN_COT)
+
+
+@then("nvdev's GSP class, ip's firmware fetch and ops_nv's NVDev are unchanged")
+def _t_rest_unchanged(st):
+    """Only the falcon seams moved."""
+    before, now = st["before"], _seams(st)
+    assert (now[0], now[1], now[4]) == (before[0], before[1], before[4])
+
+
+@then("its record says all three on and nothing was downloaded")
+def _t_record(st):
+    """Recorded per card; no firmware fetch for these switches."""
+    assert K.card_record(st["cache"], st["ada"])["overrides"] == {
+        "sysmem_flush_page": True,
+        "pcie_link_pin": True,
+        "refuse_warm_open": True,
+    }
+    assert st["downloads"] == []
+
+
+@then("turning sysmem_flush_page on for the Blackwell card is refused")
+def _t_bw_flush_refused(st):
+    """GB20x flushes through other registers."""
+    with pytest.raises(O.OverrideError, match="GB20x"):
+        M.set_overrides(st["cache"], st["bw"], ["sysmem_flush_page=on"], prefetch=lambda: None)
+    assert not K.card_record(st["cache"], st["bw"]).get("overrides")
+
+
+@then("turning pcie_link_pin and refuse_warm_open on for the Blackwell card is recorded")
+def _t_bw_ok(st):
+    """Neither depends on the architecture."""
+    got = M.set_overrides(
+        st["cache"], st["bw"], ["pcie_link_pin=on", "refuse_warm_open=on"], prefetch=lambda: None
+    )
+    assert got == {"pcie_link_pin": True, "refuse_warm_open": True}
+
+
+def _boot_events(st):
+    """The card's events up to the end of the boot (or all of them after a refusal)."""
+    ev = st["card"].events
+    return ev if st["booted_at"] is None else ev[: st["booted_at"]]
+
+
+@then(
+    "the card saw the page allocated and zeroed in init_sw, then 0x12 written to 0x100c40, then 0x34567890 "
+    "written to 0x100c10, then both read back, then the first falcon reset"
+)
+def _t_flush_order(st):
+    """tinygrad's init_sw, the page, then in init_hw: the old values read, _HI then _ADDR written, both read
+    back, and only then tinygrad's init_hw (its first falcon reset)."""
+    assert st["error"] is None, st["error"]
+    assert _boot_events(st) == [
+        ("tinygrad init_sw",),
+        ("alloc sysmem", 0x1000),
+        ("page zeroed",),
+        ("register read", FLUSH_HI),
+        ("register read", FLUSH_LO),
+        ("register write", FLUSH_HI, 0x12),
+        ("register write", FLUSH_LO, 0x34567890),
+        ("register read", FLUSH_HI),
+        ("register read", FLUSH_LO),
+        ("falcon reset",),
+    ]
+
+
+@then(parsers.parse('the helper logged "{text}"'))
+def _t_logged(st, text):
+    """That exact line."""
+    assert _logged(st, text), st["log"]
+
+
+@then("the page is still referenced after the falcon object is gone")
+def _t_kept(st):
+    """The module keeps the page: a falcon (or NVDev) dropped by a failed boot does not free it."""
+    ref = weakref.ref(st["card"].pages[0])
+    st["card"].pages.clear()
+    del st["flcn"]
+    gc.collect()
+    assert ref() is not None
+
+
+@then(parsers.parse('the boot is refused naming "{a}" and "{b}"'))
+def _t_boot_refused2(st, a, b):
+    """The OverrideError names both."""
+    assert st["error"] is not None and a in str(st["error"]) and b in str(st["error"]), st["error"]
+
+
+@then(parsers.re(r'the boot is refused naming "(?P<a>[^"]+)"$'))
+def _t_boot_refused1(st, a):
+    """The OverrideError names it."""
+    assert st["error"] is not None and a in str(st["error"]), st["error"]
+
+
+@then("the first falcon reset never happened")
+def _t_no_reset(st):
+    """tinygrad's init_hw was not reached."""
+    assert ("falcon reset",) not in st["card"].events
+
+
+@then("no register was written")
+def _t_no_register_write(st):
+    """No BAR0 write at all."""
+    assert not [e for e in st["card"].events if e[0] == "register write"], st["card"].events
+
+
+@then("no config register was written")
+def _t_no_config_write(st):
+    """No config write at all."""
+    assert not [e for e in st["card"].events if e[0] == "config write"], st["card"].events
+
+
+@then("after the GSP's unload the card saw 0 written to 0x100c40, then 0 written to 0x100c10")
+def _t_zeroed(st):
+    """The writes after the unload: _HI then _ADDR back to 0."""
+    ev = st["card"].events
+    after = ev[ev.index(("gsp unload",)) + 1 :]
+    assert [e for e in after if e[0] == "register write"] == [
+        ("register write", FLUSH_HI, 0),
+        ("register write", FLUSH_LO, 0),
+    ], after
+
+
+@then("no register was written after the boot")
+def _t_nothing_after(st):
+    """The flush registers keep the page's address (the falcon's fini_hw never ran)."""
+    assert st["card"].events[st["booted_at"] :] == []
+    assert st["card"].regs[FLUSH_LO] == 0x34567890
+
+
+@then(
+    parsers.re(
+        r"the card saw (?P<value>0x[0-9a-f]+) written to Link Control 2 before "
+        r"(?P<what>the first falcon reset|its FSP boot), and read back with Link Status"
+    )
+)
+def _t_pinned(st, value, what):
+    """The capability walked, Link Status and Link Control 2 read, the pin written, both read back, then
+    tinygrad's init_hw."""
+    assert st["error"] is None, st["error"]
+    first = ("falcon reset",) if what == "the first falcon reset" else ("fsp boot",)
+    ev = _boot_events(st)
+    i = ev.index(("config write", LNKCTL2, int(value, 16), 2))
+    assert ev[i + 1 :] == [("config read", LNKCTL2, 2), ("config read", LNKSTA, 2), first], ev
+    assert ev[i - 2 : i] == [("config read", LNKSTA, 2), ("config read", LNKCTL2, 2)], ev
+    assert [e for e in ev if e[0].endswith("write")] == [("config write", LNKCTL2, int(value, 16), 2)]
+
+
+@then("the helper logged that the link is pinned at 2.5 GT/s, as a warm card's link sits there")
+def _t_warm_link(st):
+    """One line says so."""
+    assert any("2.5 GT/s" in line and "warm card" in line for line in st["log"]), st["log"]
+
+
+@then(parsers.parse('the build is refused naming "{a}" and "{b}"'))
+def _t_build_refused(st, a, b):
+    """The OverrideError names both."""
+    assert st["error"] is not None and a in str(st["error"]) and b in str(st["error"]), st["error"]
+
+
+@then("the card was neither reset nor had its PCI_COMMAND written, and tinygrad's early init never ran")
+def _t_untouched_warm(st):
+    """Only the WPR2 read reached the card."""
+    assert st["card"].events == [("register read", O.NV_PFB_PRI_MMU_WPR2_ADDR_HI)], st["card"].events
+
+
+@then("tinygrad's early init ran")
+def _t_early_init(st):
+    """The WPR2 read, then tinygrad's own early init."""
+    ev = st["card"].events
+    assert ev[:2] == [("register read", O.NV_PFB_PRI_MMU_WPR2_ADDR_HI), ("tinygrad early init",)], ev
+    assert ("pci reset",) not in ev
+
+
+REAL_CHECK = """
+import json
+from tinygpu_helper import overrides as O
+from tinygrad.runtime.support.nv import ip, nvdev
+from tinygrad.runtime import ops_nv
+from tinygrad.runtime.autogen import nv_regs
+bad = O.check_files()
+names = O.install({"sysmem_flush_page": True, "pcie_link_pin": True, "refuse_warm_open": True}, "2803")
+sub = lambda a, b: a is not b and issubclass(a, b)
+print(json.dumps({"bad": bad, "names": names,
+                  "flcn": sub(nvdev.NV_FLCN, ip.NV_FLCN), "cot": sub(nvdev.NV_FLCN_COT, ip.NV_FLCN_COT),
+                  "nvdev": sub(ops_nv.NVDev, nvdev.NVDev), "early": callable(nvdev.NVDev._early_ip_init),
+                  "wpr2": nv_regs.dev_fb.tu102["NV_PFB_PRI_MMU_WPR2_ADDR_HI"][1]}))
+"""
+
+
+@given("the helper's Python with tinygrad 0.14.0 (EMFDTD_TINYGPU_PYTHON) for the boot overrides")
+def _g_real(st):
+    """Skipped without it (CI has no tinygrad)."""
+    st["python"] = os.environ.get("EMFDTD_TINYGPU_PYTHON")
+    if not st["python"]:
+        pytest.skip("needs EMFDTD_TINYGPU_PYTHON (a Python with tinygrad 0.14.0); no card is opened")
+
+
+@when("the boot overrides are installed there for an AD106 PCI id without opening a card")
+def _w_real(st):
+    """In a process of its own, from an empty folder (a tinygrad folder in the working directory would shadow
+    the package)."""
+    env = dict(os.environ, PYTHONPATH=str(PKG_ROOT), PYTHONNOUSERSITE="1")
+    p = subprocess.run(
+        [st["python"], "-c", REAL_CHECK],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=str(st["tmp"]),
+        env=env,
+    )
+    assert p.returncode == 0, p.stderr
+    st["real"] = json.loads(p.stdout.strip().splitlines()[-1])
+
+
+@then(
+    "nvdev builds NV_FLCN and NV_FLCN_COT from the overrides' subclasses and ops_nv builds the "
+    "overrides' NVDev"
+)
+def _t_real(st):
+    """The seams exist as the overrides expect, and tinygrad's files are 0.14.0's."""
+    r = st["real"]
+    assert r["bad"] == [] and r["names"] == ["sysmem_flush_page", "pcie_link_pin", "refuse_warm_open"], r
+    assert r["flcn"] and r["cot"] and r["nvdev"] and r["early"], r
+
+
+@then("tinygrad's own WPR2 register is at 0x1fa828")
+def _t_real_wpr2(st):
+    """The address the warm refusal reads is the one tinygrad's own check reads (nvdev.py:105)."""
+    assert st["real"]["wpr2"] == O.NV_PFB_PRI_MMU_WPR2_ADDR_HI == 0x1FA828

@@ -29,7 +29,8 @@ APP_ZIP = f"TinyGPU_{APP_COMMIT}.zip"
 APP_PATH = pathlib.Path("/Applications/TinyGPU.app")
 SETUP_FIX = "run scripts/tinygpu/setup.sh (docs/tinygpu.md, Setup)"
 OVERRIDE_FIX = (
-    "scripts/tinygpu/setup.sh --card UUID --override NAME=off (docs/tinygpu.md, Blackwell overrides)"
+    "scripts/tinygpu/setup.sh --card UUID --override NAME=off "
+    "(docs/tinygpu.md, Blackwell overrides, Boot overrides)"
 )
 
 
@@ -180,9 +181,10 @@ def check_card(probe, app_commit=APP_COMMIT):
 
 
 def check_overrides(cache, cards, files_bad=None):
-    """The Blackwell overrides (overrides.py) of every attached card, named with their state. Passes when all
-    are off, or when the ones that are on can apply: a GB20x card and tinygrad 0.14.0's files (`files_bad`:
-    the differing files; None: checked here)."""
+    """The overrides (overrides.py: the Blackwell and the boot overrides) of every attached card, named with
+    their state. Passes when all are off, or when the ones that are on can apply: a card they are for
+    (overrides.arch_problems) and tinygrad 0.14.0's files (`files_bad`: the differing files; None: checked
+    here)."""
     try:
         records = K.read_records(cache)["cards"]
         rows, problems = [], []
@@ -190,8 +192,7 @@ def check_overrides(cache, cards, files_bad=None):
             flags = records.get(c["uuid"], {}).get("overrides")
             rows.append(f"{c['uuid']}: {O.describe(flags)}")
             if O.enabled(flags):
-                if not O.is_blackwell_pci(c["device"]):
-                    problems.append(f"{c['uuid']} is not a GB20x card")
+                problems.extend(f"{c['uuid']}: {w}" for w in O.arch_problems(O.enabled(flags), c["device"]))
                 bad = O.check_files() if files_bad is None else files_bad
                 problems.extend(f"tinygrad's {f} is not 0.14.0's" for f, _w, _g in bad)
     except (OSError, ValueError, O.OverrideError) as e:

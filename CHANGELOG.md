@@ -5,6 +5,23 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (TinyGPU: boot overrides, 2026-12-27)
+- TinyGPU: three opt-in per-card overrides, off by default and refused unless tinygrad's files are 0.14.0's
+  (`scripts/tinygpu/setup.sh --card UUID --override NAME=on|off`): `sysmem_flush_page` points the card's sysmem
+  flush at a zeroed host page before the first falcon reset and back at 0 after a clean unload (RTX 30 and 40 only;
+  refused on RTX 50), `pcie_link_pin` pins the card's PCIe link at its current speed before the GSP starts, and
+  `refuse_warm_open` refuses a card whose WPR2 is up instead of letting tinygrad reset it ("power-cycle the
+  enclosure"). Each refuses the boot when its registers do not read back as written, and logs the old and new
+  values. From an Intel Mac on which one cold GSP start came up with the first two (which of them mattered is
+  unknown). Tested with fakes only; TinyGPU is still Apple silicon only ([docs/tinygpu.md](docs/tinygpu.md), "Boot
+  overrides").
+
+### Fixed (TinyGPU: the quiesce, 2026-12-27)
+- TinyGPU: the quiesce no longer touches a card that has left the bus. When the card's PCI command register or
+  vendor ID reads all ones (the vendor ID is now read before each falcon reset write), it makes no further config
+  write and no register access; before, a card whose command register read 0xffff still got both falcon reset
+  writes. Tested with fakes only.
+
 ## [0.2.0] - 2026-12-27
 
 The release of everything since 0.1.0: the contents of [0.2.0-rc.1](https://github.com/zrecore/kicad-em-fdtd/blob/v0.2.0/CHANGELOG.md#020-rc1---2026-12-27)

@@ -22,7 +22,8 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | The wideband dielectric (`dielectric_model = wideband`): the `fdtd_e_disp` kernel, the pole state in checkpoints | built (2026-12-26, phase 3b): on the RTX 4060 Ti bit-identical to the kernels' C++ build, within 4.6e-7 of the CPU's S11 and 2e-7 of the Vulkan back end's on the test boards, a resume bit-identical; about 22-24 % more time than the constant model where the board's box is a quarter of the grid (docs/PLAN.md, the wideband dielectric). A constant run stays bit-identical to the build before. New kernels need the compile step again |
 | Each card's own identity, setup record and checks (uuid from its enclosure, `--device` refuses an ambiguous prefix, a run refuses another card, more than one card flagged) | built (2026-12-26, late): see "Which card is which"; checked on stand-ins and on the RTX 4060 Ti (one card); two cards at once not tried |
 | The Blackwell overrides (GSP firmware 570.190; the GSP left running at exit) | built, **off by default, never run on a Blackwell card** (2026-12-26): see "Blackwell overrides" |
-| The quiesce: a card whose boot did not complete is stopped (bus mastering off, GSP and SEC2 held in reset) before the helper exits | built (2026-12-27), tested with fakes and one forced failure on the RTX 4060 Ti on the M1 (2026-12-27): bus master 0x0007 -> 0x0003 read back, GSP and SEC2 reset registers read back 0x1, then a normal run opened with no power cycle: see "The quiesce" |
+| The quiesce: a card whose boot did not complete is stopped (bus mastering off, GSP and SEC2 held in reset) before the helper exits | built (2026-12-27), tested with fakes and one forced failure on the RTX 4060 Ti on the M1 (2026-12-27): bus master 0x0007 -> 0x0003 read back, GSP and SEC2 reset registers read back 0x1, then a normal run opened with no power cycle: see "The quiesce". A card that reads all ones in config space is not touched again (2026-12-27, fakes only) |
+| The boot overrides (sysmem flush page, PCIe link pin, refusing a warm card), from the Intel Mac investigation | built (2026-12-27), **off by default, tested with fakes only, never run on a card**; one Intel cold start came up with the first two, which of them mattered is unknown; TinyGPU stays Apple silicon only: see "Boot overrides" |
 | A farm eGPU that fails to open twice in a row is stood down until a person re-enables it | built (2026-12-26): on the stub solver; see "The eGPU on the farm" |
 
 ## What you need
@@ -97,7 +98,8 @@ scripts/tinygpu/setup.sh [--venv DIR] [--cache DIR] [--config FILE | --no-config
 ```
 With `--card UUID` it sets up that card (each card has its own record in the cache, so one cache serves an sm_89 and an
 sm_120 card side by side; without it, the one attached card); `--card UUID --adopt` is the one-time migration of a cache
-set up before per-card records (below); `--card UUID --override NAME=on|off` sets the Blackwell overrides (below).
+set up before per-card records (below); `--card UUID --override NAME=on|off` sets the per-card overrides (below:
+"Blackwell overrides", "Boot overrides").
 It checks TinyGPU.app and its driver (exit 3 with the step to do by hand when one is missing; it never installs or
 ships the app), makes the Python 3.12 venv and installs `requirements.txt` by hash, puts tinygrad's TinyGPU.app zip
 in tinygrad's download cache through tinygrad's own fetch (checked against the pinned SHA-256; without it tinygrad
@@ -111,7 +113,7 @@ variables), then asks the helper's Python (`python -m tinygpu_helper --check`, w
 tinygrad (0.14.0), app (TinyGPU.app in /Applications), driver (`systemextensionsctl` says `[activated enabled]`),
 app_zip (in tinygrad's cache), kernels (compiled for each attached card's own recorded arch from this emfdtd's kernel
 source), card (macOS's listings see exactly one card, each named by uuid, PCIe root and enclosure; more than one fails)
-and overrides (each attached card's Blackwell switches, named with their state). Exit 0 only when all pass; each failure
+and overrides (each attached card's override switches, named with their state). Exit 0 only when all pass; each failure
 has a fix. The farm agent's doctor runs it.
 
 ## Running (built: command line, macOS)
@@ -238,6 +240,42 @@ reopen after a resident exit fails with BAR reads of all ones, stop and take it 
   (macOS 27), which is why Ada always unloads. This Mac is an M1 Pro on macOS 27: whether its IOMMU tolerates it with a
   Blackwell card is unknown until tried. Try the switch only with the Mac's other work saved.
 
+## Boot overrides (built 2026-12-27; opt-in, off by default, tested with fakes only)
+
+Three more per-card switches, from the Intel Mac investigation (see "What you need": an RTX 4060 Ti crashed an Intel
+MacBook Pro 2018 at every GSP start). **TinyGPU is still Apple silicon only; these switches do not change that.** One
+cold GSP start on that Intel Mac came up when the first two were done before the boot (both are things tinygrad 0.14.0
+leaves out); **which of the two mattered is unknown**, and it came up once. In this repository they are **tested with
+fakes only**: no card has booted through this code. All three are off by default, recorded per card like the Blackwell
+switches, refused unless tinygrad's files are 0.14.0's, and named by `--tinygpu-check`.
+
+| Switch | What it does | Cards |
+|---|---|---|
+| `sysmem_flush_page` | Before the first falcon reset, points the card's sysmem flush at a zeroed 4 KiB host page that the helper takes from tinygrad's own allocator and holds for its whole life: `NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI` (BAR0 0x100c40, address bits 46:40) then `NV_PFB_NISO_FLUSH_SYSMEM_ADDR` (0x100c10, bits 39:8), both read back; a mismatch refuses the boot. After a clean unload both go back to 0. NVIDIA's driver does this in GSP-client mode (open-gpu-kernel-modules 570.144, `kern_mem_sys_ga100.c`: the flush reads host memory at that address, which "does have to be valid"); tinygrad leaves the register at 0 (read 0x0 on the M1 after a good open). | RTX 30, 40 (GA10x, AD10x). Refused on RTX 50, which flushes through other registers and boots through its FSP. |
+| `pcie_link_pin` | Before the GSP starts, sets the card's own PCIe Link Control 2 (capability + 0x30): target speed = the link's current speed (Link Status, capability + 0x12), Hardware Autonomous Speed Disable on, other bits kept; read back, and the boot is refused if the pin did not take or the link's speed or width changed. Only the card's end: the bridge above it belongs to macOS. A warm card's link sits at 2.5 GT/s (after a previous session), and is then pinned at 2.5 GT/s; the log says so. That may change after measurement. | Any. |
+| `refuse_warm_open` | A card whose WPR2 is up (booted since it was last powered on) is refused before tinygrad's full PCI reset of it, with "power-cycle the enclosure". Because the refusal is a failed boot, the quiesce runs: bus mastering off, GSP and SEC2 held in reset. | Any. |
+
+```
+scripts/tinygpu/setup.sh --card <uuid> --override sysmem_flush_page=on --override pcie_link_pin=on   # or =off
+emfdtd --tinygpu-check                                                    # the overrides row names every switch
+```
+
+**What the log says** (helper stderr, `tinygpu_helper: ...`): `sysmem_flush_page: NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI
+0x100c40 0x0 -> 0x12, NV_PFB_NISO_FLUSH_SYSMEM_ADDR 0x100c10 0x0 -> 0x34567890 (page 0x123456789000), read back`;
+`pcie_link_pin: Link Control 2 0x0004 -> 0x0023 (target 8 GT/s, hardware autonomous speed changes off), Link Status
+0x1043`; `refuse_warm_open: WPR2 is down (...): a cold card, opened as usual`.
+
+**How:** `tinygpu_helper/overrides.py` puts subclasses of tinygrad's `NV_FLCN` and `NV_FLCN_COT` where `nvdev.py`
+looks them up (the page is allocated in `init_sw`; the pin and the flush registers come first in `init_hw`, whose
+first statement is the GSP falcon's reset; the registers are cleared in `fini_hw`, which tinygrad runs only after the
+GSP's unload succeeds), and a subclass of `NVDev` where `ops_nv.py` builds the device (its `_early_ip_init` reads WPR2
+before tinygrad's own test). Only the switches that are on are installed. On a warm card that is not refused,
+tinygrad's own full reset, the bus-master enable, the wait for the card and the VBIOS read all come before these hooks.
+
+**Not covered:** a boot that fails after the flush page was set leaves the register pointing at the page until the
+card is reset; the TinyGPU server frees the page when the helper's connection closes (after the quiesce, which holds
+the GSP and SEC2 in reset first).
+
 ## When an RTX 50 card arrives
 
 The order of out/tinygpu-multi-20261226/PLAN.md, section 8, with the commands this build adds. One card on the Mac at a
@@ -341,6 +379,11 @@ crash above may be the same thing (not shown).
 3. then exits as before. Each step that fails is logged and the next still runs; the error emfdtd gets is the
    boot's own, unchanged. The log lines start `tinygpu_helper: quiesce:`.
 
+**A card that has left the bus is left alone (added 2026-12-27, tested with fakes only):** if the PCI command
+register reads all ones (0xffff), before or after its write, or the vendor ID does (it is read before each reset
+write of step 2), the card is gone: the helper logs it and makes no further config write and no register read or
+write. A register read of 0xbadf.... is different: the card answered and refused the read.
+
 **When it does not run (decided 2026-12-27):** every failure after a good open is left as it was, to tinygrad's own
 teardown at exit and its clean GSP unload: the card refused after opening (another card answered, the wrong
 architecture), a program that will not load, a device error during a run. Holding a healthy card's processors in
@@ -373,7 +416,7 @@ no reset at the next open before bus mastering comes back (tinygrad resets the c
 whatever the card was still doing can reach memory again until its boot restarts (read in tinygrad, not shown on
 hardware; quiesce.py says more).
 
-**Tested with fakes, and once on a card (2026-12-27):** 17 scenarios in `src/fdtd_tg/py/tests/features/quiesce.feature`
+**Tested with fakes, and once on a card (2026-12-27):** 21 scenarios in `src/fdtd_tg/py/tests/features/quiesce.feature` (the card that has left the bus and the warm refusal: fakes only)
 run the helper's own open on a stand-in for tinygrad and a fake card that records every access in order; a check
 against the installed tinygrad 0.14.0 with a fake card confirmed the register offsets and the order of the writes.
 

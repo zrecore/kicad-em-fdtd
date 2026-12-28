@@ -45,6 +45,12 @@ Feature: The helper says whether this Mac is ready to run the TinyGPU back end, 
     When the helper's checks run
     Then the overrides check passes and names gsp_fw_570_190 off and gsp_resident_at_exit off
 
+  Scenario: The boot overrides pass the overrides check on an Ada card, and the flush page fails it on a Blackwell card
+    Given a Mac with tinygrad 0.14.0, TinyGPU.app, its driver enabled, the app zip cached, the kernels compiled and a card attached
+    When the attached Ada card has sysmem_flush_page, pcie_link_pin and refuse_warm_open on and tinygrad's files are 0.14.0's
+    Then the overrides check passes and names sysmem_flush_page on, pcie_link_pin on and refuse_warm_open on
+    And the same switches on a Blackwell card fail the overrides check naming sysmem_flush_page and GB20x
+
   Scenario: Setup's card turn waits for the run that holds emfdtd's TinyGPU lock and says who it is
     Given emfdtd's TinyGPU lock file held by "emfdtd pid 4242"
     When the card turn is asked for
