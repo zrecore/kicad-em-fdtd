@@ -307,11 +307,35 @@ def main(argv):
     if failure is not None:  # no setup, no card, a card that will not boot: say why, then stop
         refuse_first_request(a.fd_in, a.fd_out, failure)
         return 1
-    EngineServer(device, hook).serve(a.fd_in, a.fd_out)
+    server = EngineServer(device, hook)
+    server.serve(a.fd_in, a.fd_out)
+    # the close steps (card_power_page's ordered stop: controls and a 2.5 s check) run with SIGTERM and SIGINT
+    # held, so a signal cannot cut them short between "polling off" and "unlinked"; a held signal acts after
+    with Q.HeldSignals(say=lambda text: Q._stderr_line(CLOSE_WAITING)):
+        finish_serving(server, device)
     # Serving is over and the interpreter's exit (tinygrad giving the card back) follows: a SIGTERM now would
     # raise inside those exit handlers, so it is ignored (emfdtd's last resort is SIGKILL, 10 s later).
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     return 0
+
+
+CLOSE_WAITING = (
+    "waiting for the card's close steps to finish; press Ctrl-C again to abort now (the card's firmware may "
+    "then go on writing its shared data page)"
+)
+
+
+def finish_serving(server, device):
+    """After serving: the device's before_close(how it ended) when the run ended normally (QUIT, or emfdtd
+    closed the request pipe: the device then keeps it short), never after a device error or a closed reply
+    pipe (the card may be gone, or emfdtd killed the run). Returns whether it was called."""
+    if server.ended not in ("quit", "eof"):
+        return False
+    try:
+        device.before_close(server.ended)
+    except Exception as e:  # noqa: BLE001 (a sensor never fails the exit: tinygrad's unload must still run)
+        _say(f"card sensors: the close steps failed ({type(e).__name__}: {e})")
+    return True
 
 
 def start_trace(a):

@@ -537,13 +537,13 @@ def _w_turn_on(st):
 # ---- thens ---------------------------------------------------------------------------------
 @then(
     "its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, "
-    "pcie_link_pin off, refuse_warm_open off and guard_card_access off"
+    "pcie_link_pin off, refuse_warm_open off, guard_card_access off, card_sensors off and card_power_page off"
 )
 def _t_describe(st):
-    """All six, in OVERRIDES' order."""
+    """All eight, in OVERRIDES' order."""
     assert O.describe(st["flags"]) == (
         "gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, "
-        "refuse_warm_open off, guard_card_access off"
+        "refuse_warm_open off, guard_card_access off, card_sensors off, card_power_page off"
     )
     assert O.enabled(st["flags"]) == ["sysmem_flush_page"]
 
@@ -819,3 +819,42 @@ def _t_real_guard(st):
 def _t_real_wpr2(st):
     """The address the warm refusal reads is the one tinygrad's own check reads (nvdev.py:105)."""
     assert st["real"]["wpr2"] == O.NV_PFB_PRI_MMU_WPR2_ADDR_HI == 0x1FA828
+
+
+@then(
+    "after the GSP's unload the card saw PCI_COMMAND written 0x0402 and read back, and no flush register was "
+    "written"
+)
+def _t_power_close(st):
+    """card_power_page's close: bus master off (read, written with bit 2 clear, read back) after the unload,
+    and no register write at all (no flush page to clear)."""
+    after = _after_unload(st)
+    writes = [e for e in after if e[0] in ("config write", "register write")]
+    assert writes == [("config write", 0x04, 0x0402, 2)], after
+    i = after.index(("config write", 0x04, 0x0402, 2))
+    assert after[i - 1] == ("config read", 0x04, 2) and after[i + 1] == ("config read", 0x04, 2), after
+
+
+@when("card_power_page and guard_card_access are installed on an Intel Mac")
+def _w_power_intel(st):
+    """Both on (the guard, so only card_power_page can be refused), on an x86_64 Mac."""
+    got = _install_on(st, {"card_power_page": True, "guard_card_access": True}, INTEL_MAC)
+    st["error"] = got if isinstance(got, O.OverrideError) else None
+
+
+@when("card_power_page and gsp_resident_at_exit are installed for a Blackwell card")
+def _w_power_resident(st):
+    """Both on, for a GB203 (2c05), on Apple silicon."""
+    try:
+        O.install(
+            {"card_power_page": True, "gsp_resident_at_exit": True},
+            "2c05",
+            ip=st["ip"],
+            nvdev=st["nvdev"],
+            ops_nv=st["ops_nv"],
+            files_ok=True,
+            host=APPLE_SILICON,
+        )
+        st["error"] = None
+    except O.OverrideError as e:
+        st["error"] = e

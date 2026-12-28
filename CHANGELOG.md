@@ -5,6 +5,21 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (TinyGPU: card sensors, stage 1, 2026-12-28)
+- `card_sensors`, a per-card TinyGPU switch (off by default): the helper reads the card's current P-state from its
+  GSP firmware just after the open and again after a run that ended normally, before the unload, and logs it
+  (`card sensors at open: P-state P0`) and traces it. Read-only: nothing is written to the card and the close is
+  unchanged; a failed reading never fails a run. The fan cannot be read or set with this firmware
+  ([docs/tinygpu.md](docs/tinygpu.md), "Card sensors"). Measured on the M1: an open, idle RTX 4060 Ti stays at P0
+  for at least 15 minutes (tinygrad asks for maximum clocks at every open; whether that is what holds it at P0
+  is not shown, and it says nothing about the card after the close).
+- `card_power_page`, a second per-card switch (off by default; refused on an Intel Mac and with
+  `gsp_resident_at_exit`): the card's GSP keeps a shared host page with board power, temperature, P-state and the
+  reasons clocks were cut; the helper logs a line a minute and the run's peaks. The close stops the firmware's
+  writes in order (polling off, the page unlinked and checked still, the unload, bus mastering off) before the page
+  is freed. Measured on the M1 (RTX 4060 Ti): about 25.5 W at idle (open, P0) and about 105 W in a short solve;
+  polling off is what stops the firmware's writes (the documented unlink with address 0 did not).
+
 ### Fixed (farm doctor: a configured GPU that was never recorded, 2026-12-28)
 - `agent doctor`'s `devices` check now fails when a configured device matches none of the recorded ones (a GPU
   added with `agent configure --device` but not yet recorded by `devices --save`), naming it and the fix; it passed

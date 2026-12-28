@@ -39,6 +39,9 @@ class EngineServer:
         self.queued = []
         self.first_traced = False  # the trace's first_submit/first_launch/first_result lines are written once
         self.steps_done = 0  # steps submitted so far, for the trace's progress lines
+        # how serving ended: "quit", "eof" (emfdtd closed the pipe), "device_error", "reply_pipe_closed"
+        # (None while serving); the helper touches the card again before its exit only after quit or eof
+        self.ended = None
 
     # ---- commands --------------------------------------------------------------------------------
     def hello(self, payload):
@@ -295,9 +298,18 @@ class EngineServer:
         if self.hook and code != P.STEP:  # STEP's hook point is inside step(), mid-kernel
             self.hook.reached(P.NAMES[code])
         try:
-            return P.OK, getattr(self, name)(payload)
+            reply = P.OK, getattr(self, name)(payload)
         except RunError as e:
             return P.ERROR, [str(e).encode()]
+        try:  # card_power_page's samples (a host memory read): a sensor never ends a run
+            self.dev.poll_sensors()
+        except Exception as e:  # noqa: BLE001 (logged; the reply goes out as if nothing happened)
+            with contextlib.suppress(OSError):
+                print(
+                    f"tinygpu_helper: card sensors: a sample failed ({type(e).__name__}: {e})",
+                    file=sys.stderr,
+                )
+        return reply
 
     def serve(self, fd_in, fd_out):
         """Answers frames until QUIT or the client closes the pipe. A device error (the eGPU gone, a hang) is
@@ -311,6 +323,7 @@ class EngineServer:
         try:
             self._serve(fd_in, fd_out)
         except BrokenPipeError:
+            self.ended = "reply_pipe_closed"
             with contextlib.suppress(OSError):  # emfdtd's stderr may be gone too
                 print("tinygpu_helper: emfdtd closed the reply pipe; exiting", file=sys.stderr)
 
@@ -321,9 +334,11 @@ class EngineServer:
                 code, deadline_ms, payload = P.read_request(fd_in)
             except EOFError:
                 T.phase("eof")
+                self.ended = "eof"
                 return
             if code == P.QUIT:
                 T.phase("quit")
+                self.ended = "quit"
                 P.write_frame(fd_out, P.OK)
                 return
             W.arm(deadline_ms / 1000.0)
@@ -334,6 +349,7 @@ class EngineServer:
                     T.phase(
                         "device_error", request=P.NAMES.get(code, str(code)), error=f"{type(e).__name__}: {e}"
                     )
+                    self.ended = "device_error"
                     P.write_frame(fd_out, P.ERROR, (f"device error: {type(e).__name__}: {e}").encode())
                     return
                 P.write_frame(fd_out, status, *parts)
