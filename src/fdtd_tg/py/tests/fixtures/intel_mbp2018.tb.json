@@ -1,0 +1,24 @@
+{
+ "SPThunderboltDataType": [
+  {
+   "_name": "thunderbolt_bus_1",
+   "device_name_key": "MacBook Pro",
+   "vendor_name_key": "Apple Inc.",
+   "switch_uid_key": "0x1111222233334401",
+   "_items": [
+    {
+     "_name": "eGFX Breakaway Box 650 OC",
+     "device_name_key": "eGFX Breakaway Box 650 OC",
+     "vendor_name_key": "Sonnet Technologies, Inc.",
+     "switch_uid_key": "0x0008000012345600"
+    }
+   ]
+  },
+  {
+   "_name": "thunderbolt_bus_0",
+   "device_name_key": "MacBook Pro",
+   "vendor_name_key": "Apple Inc.",
+   "switch_uid_key": "0x1111222233334400"
+  }
+ ]
+}

@@ -319,3 +319,47 @@ def _t_got(mac):
     assert f"pid {os.getpid()}" in mac["lock"].read_text()
     mac["release"].set()
     mac["thread"].join(5)
+
+
+INTEL = ("Darwin", "x86_64")
+
+
+def _run_as(mac, host):
+    """run_checks with the fake inputs as on the Mac `host` ((system, machine))."""
+    mac["report"] = C.run_checks(
+        mac["cache"],
+        lambda: mac["cards"],
+        app=mac["app"],
+        listing=mac["listing"],
+        downloads=mac["downloads"],
+        version_of=lambda name: mac["version"],
+        host=host,
+    )
+
+
+@when("the helper's checks run as on an Intel Mac")
+def _w_run_intel(mac):
+    """The same checks, the host an Intel Mac."""
+    _run_as(mac, INTEL)
+
+
+@when("the card's guard_card_access is on and the helper's checks run as on an Intel Mac")
+def _w_guard_on(mac):
+    """guard_card_access recorded on for the attached card, then the checks as on an Intel Mac."""
+    K.update_card_record(mac["cache"], CARD["uuid"], {"overrides": {"guard_card_access": True}})
+    _run_as(mac, INTEL)
+
+
+@then(parsers.parse('the last check is "{cid}", {state}, saying "{a}" and "{b}"'))
+def _t_last_row(mac, cid, state, a, b):
+    """The row, its result and its detail."""
+    row = mac["report"]["checks"][-1]
+    assert row["id"] == cid and row["ok"] is (state == "passing"), row
+    assert a in row["detail"] and b in row["detail"], row
+
+
+@then("on Apple silicon there is no intel_mac check")
+def _t_no_intel_row(mac):
+    """The row exists only on an Intel Mac."""
+    _run_as(mac, ("Darwin", "arm64"))
+    assert "intel_mac" not in [c["id"] for c in mac["report"]["checks"]]

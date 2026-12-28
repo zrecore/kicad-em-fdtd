@@ -42,9 +42,12 @@ if args[:1] == ["--list-devices"] and "--json" in args:
     print(json.dumps({"schema": 1, "tool": "emfdtd", "version": "0.0.0", "devices": rows}, indent=2))
     sys.exit(0)
 if args[:1] == ["--tinygpu-check"]:
-    # STUB_TINYGPU_CHECK: "ok", or "fail:ID" (that check fails with a fix), as the real solver's document
+    # STUB_TINYGPU_CHECK: "ok", or "fail:ID" (that check fails with a fix), as the real solver's document;
+    # "intel" adds the passing intel_mac row an Intel Mac's helper ends with (docs/cli-json.md)
     want = os.environ.get("STUB_TINYGPU_CHECK", "ok")
     ids = ["config", "python", "tinygrad", "app", "driver", "app_zip", "kernels", "card"]
+    if want == "intel" or want == "fail:intel_mac":
+        ids.append("intel_mac")
     bad = want.split(":", 1)[1] if want.startswith("fail:") else ""
     fixes = {
         "driver": "System Settings > General > Login Items & Extensions > Driver Extensions: turn TinyGPU on"
@@ -53,7 +56,11 @@ if args[:1] == ["--tinygpu-check"]:
         {
             "id": i,
             "ok": i != bad,
-            "detail": f"stub {i}",
+            "detail": (
+                "Intel Mac: experimental TinyGPU path; guard_card_access required: on for 746710de2803c51d"
+                if i == "intel_mac"
+                else f"stub {i}"
+            ),
             "fix": fixes.get(i, "run scripts/tinygpu/setup.sh") if i == bad else "",
         }
         for i in ids

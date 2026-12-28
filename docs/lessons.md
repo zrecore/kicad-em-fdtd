@@ -502,3 +502,22 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     `-fno-sanitize-recover`). *Rule:* undefined behaviour must fail the test, not print. *Enforced:*
     `-fno-sanitize-recover=undefined` in `CMakeLists.txt` for `FDTD_SANITIZE` (the ci and debug presets); the
     whole fast CPU suite was clean with it before it was turned on (out/ubsan-fatal-20261226).
+
+61. **A clean close left the card one stray read away from the next boot's death (2026-12-27).** On the Intel Mac
+    warm reruns lost the card 2 of 3 times during the booter; PCI Status had Received Master Abort set before both
+    losses and not before the good run (measured); the M1's DART never set the bit. The likely mechanism (inferred,
+    not shown): the close pointed the card's sysmem flush address back at 0 while bus mastering was still on, so a
+    late flush read (or DMA into a buffer the server was about to free) hit address 0, which VT-d refused. *Rule:* at any close, turn bus
+    mastering off before changing where the card may read or write, and record PCI Status around the close.
+    *Enforced:* `bus_master_off_at_close` in src/fdtd_tg/py/tinygpu_helper/overrides.py (scenarios in
+    boot_overrides.feature check the order) and the trace's `open_pci_status`/`unload_*` status fields; 0 of 94
+    warm losses after the change (measured; the cause above stays inferred) (out/tinygpu-intel-20261227/SESSION.md, sessions 10-11).
+
+62. **A real hardware ID reached a public branch through a scrubber's usage example (2026-12-27).** The tool that
+    scrubbed ioreg fixtures had a real Thunderbolt UID of the Intel Mac in its docstring, and a fragment of the eGPU
+    box's UID sat in another docstring; the fixtures themselves were clean. The branch history was rewritten twice;
+    GitHub keeps the old commits by hash until its support purges them. *Rule:* examples, comments and fixtures use
+    obviously synthetic IDs; before pushing a branch that touched ioreg/system_profiler data, grep EVERY commit of it
+    (not only the tip) for the machine's real identifiers, fragments included. *Enforced:* by this entry and the
+    pre-push check (out/private-ids/, never committed), and by telling subagents the rule in their brief.
+

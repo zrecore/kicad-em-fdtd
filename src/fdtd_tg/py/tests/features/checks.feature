@@ -51,6 +51,15 @@ Feature: The helper says whether this Mac is ready to run the TinyGPU back end, 
     Then the overrides check passes and names sysmem_flush_page on, pcie_link_pin on and refuse_warm_open on
     And the same switches on a Blackwell card fail the overrides check naming sysmem_flush_page and GB20x
 
+  Scenario: On an Intel Mac a last row warns that the path is experimental and fails while guard_card_access is off
+    Given a Mac with tinygrad 0.14.0, TinyGPU.app, its driver enabled, the app zip cached, the kernels compiled and a card attached
+    When the helper's checks run as on an Intel Mac
+    Then the last check is "intel_mac", failing, saying "Intel Mac: experimental TinyGPU path" and "guard_card_access required: off"
+    And its fix says "intel-setup.sh --i-accept-the-risks configure"
+    When the card's guard_card_access is on and the helper's checks run as on an Intel Mac
+    Then the last check is "intel_mac", passing, saying "Intel Mac: experimental TinyGPU path" and "guard_card_access required: on"
+    And on Apple silicon there is no intel_mac check
+
   Scenario: Setup's card turn waits for the run that holds emfdtd's TinyGPU lock and says who it is
     Given emfdtd's TinyGPU lock file held by "emfdtd pid 4242"
     When the card turn is asked for

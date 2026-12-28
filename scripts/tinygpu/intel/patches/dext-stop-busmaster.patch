@@ -1,0 +1,102 @@
+diff -ru a/extra/usbgpu/tbgpu/installer/TinyGPUDriverExtension/TinyGPUDriver.cpp b/extra/usbgpu/tbgpu/installer/TinyGPUDriverExtension/TinyGPUDriver.cpp
+--- a/extra/usbgpu/tbgpu/installer/TinyGPUDriverExtension/TinyGPUDriver.cpp	2026-12-27 11:36:56
++++ b/extra/usbgpu/tbgpu/installer/TinyGPUDriverExtension/TinyGPUDriver.cpp	2026-12-27 11:37:45
+@@ -6,6 +6,7 @@
+ struct TinyGPUDriver_IVars
+ {
+ 	IOPCIDevice *pci = nullptr;
++	uint32_t clients = 0; // user clients started and not yet stopped (emfdtd local patch)
+ };
+ 
+ bool TinyGPUDriver::init()
+@@ -71,6 +72,7 @@
+ 
+ kern_return_t TinyGPUDriver::Stop_Impl(IOService* in_provider)
+ {
++	ClearBusMaster("driver stopping");
+ 	ivars->pci->Close(this, 0);
+ 	return 0;
+ }
+@@ -195,4 +197,45 @@
+ IOPCIDevice* TinyGPUDriver::GetPCI()
+ {
+ 	return ivars->pci;
++}
++
++// emfdtd local patch (not for upstream). A helper that crashes, is SIGKILLed or hits its deadline cannot stop
++// the card itself, and the user client's Stop then completes every DMA command, so the host pages a running GSP
++// or falcon still holds become free for reuse. Clearing Bus Master Enable first stops the card from starting any
++// further DMA to host memory. Start (above) sets the bit and tinygrad sets it again on every open (nvdev.py:111),
++// so clearing it here never stops a later session.
++
++// The count is atomic: a user client's Start and another one's Stop may run on different dispatch queues.
++void TinyGPUDriver::ClientStarted()
++{
++	__atomic_add_fetch(&ivars->clients, 1, __ATOMIC_SEQ_CST);
++}
++
++// Returns how many user clients are still started after this one (never below zero).
++uint32_t TinyGPUDriver::ClientStopped()
++{
++	uint32_t n = __atomic_load_n(&ivars->clients, __ATOMIC_SEQ_CST);
++	while (n > 0 && !__atomic_compare_exchange_n(&ivars->clients, &n, n - 1, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {}
++	return n > 0 ? n - 1 : 0;
++}
++
++// Clears Bus Master Enable in PCI_COMMAND, keeping the other bits, and reads the register back; `why` goes to the log.
++void TinyGPUDriver::ClearBusMaster(const char* why)
++{
++	if (!ivars->pci) return;
++
++	uint16_t commandRegister = 0;
++	ivars->pci->ConfigurationRead16(kIOPCIConfigurationOffsetCommand, &commandRegister);
++	if (commandRegister == 0xffff) {
++		// ConfigurationRead16 writes -1 on error, and a card that left the bus reads all ones: writing back
++		// 0xfffb would turn every other command bit on.
++		os_log(OS_LOG_DEFAULT, "tinygpu: %{public}s: command register unreadable (0xffff), bus master left", why);
++		return;
++	}
++	uint16_t cleared = commandRegister & ~kIOPCICommandBusMaster;
++	if (cleared != commandRegister) ivars->pci->ConfigurationWrite16(kIOPCIConfigurationOffsetCommand, cleared);
++
++	uint16_t readBack = 0;
++	ivars->pci->ConfigurationRead16(kIOPCIConfigurationOffsetCommand, &readBack); // a non-posted read: the write has landed
++	os_log(OS_LOG_DEFAULT, "tinygpu: %{public}s: bus master off (command 0x%04x -> 0x%04x)", why, commandRegister, readBack);
+ }
+diff -ru a/extra/usbgpu/tbgpu/installer/TinyGPUDriverExtension/TinyGPUDriver.iig b/extra/usbgpu/tbgpu/installer/TinyGPUDriverExtension/TinyGPUDriver.iig
+--- a/extra/usbgpu/tbgpu/installer/TinyGPUDriverExtension/TinyGPUDriver.iig	2026-12-27 11:36:56
++++ b/extra/usbgpu/tbgpu/installer/TinyGPUDriverExtension/TinyGPUDriver.iig	2026-12-27 11:37:22
+@@ -35,6 +35,11 @@
+ 	kern_return_t CfgWrite(uint32_t off, uint32_t size, uint32_t val) LOCALONLY;
+ 	kern_return_t ResetDevice() LOCALONLY;
+ 	IOPCIDevice* GetPCI() LOCALONLY;
++
++	// emfdtd local patch (not for upstream): Bus Master Enable off when the last user client or the driver stops.
++	void ClientStarted() LOCALONLY;
++	uint32_t ClientStopped() LOCALONLY;
++	void ClearBusMaster(const char* why) LOCALONLY;
+ };
+ 
+ #endif /* TinyGPUDriver_h */
+diff -ru a/extra/usbgpu/tbgpu/installer/TinyGPUDriverExtension/TinyGPUDriverUserClient.cpp b/extra/usbgpu/tbgpu/installer/TinyGPUDriverExtension/TinyGPUDriverUserClient.cpp
+--- a/extra/usbgpu/tbgpu/installer/TinyGPUDriverExtension/TinyGPUDriverUserClient.cpp	2026-12-27 11:36:56
++++ b/extra/usbgpu/tbgpu/installer/TinyGPUDriverExtension/TinyGPUDriverUserClient.cpp	2026-12-27 11:37:22
+@@ -68,6 +68,7 @@
+ 	}
+ 
+ 	ivars->provider = OSSharedPtr(OSDynamicCast(TinyGPUDriver, in_provider), OSRetain);
++	if (ivars->provider) ivars->provider->ClientStarted();
+ 	return 0;
+ 
+ error:
+@@ -79,6 +80,10 @@
+ {
+ 	// release all DMA allocations for this client
+ 	if (ivars) {
++		// emfdtd local patch: the card may still be running what this client started (a helper that died cannot
++		// stop it), so Bus Master Enable goes off before the DMA commands below complete and free their pages.
++		// Not while another client is open: its session owns the card and has bus mastering on.
++		if (ivars->provider && ivars->provider->ClientStopped() == 0) ivars->provider->ClearBusMaster("user client stopped");
+ 		for (size_t i = 0; i < ivars->dmaCount; i++) {
+ 			auto &d = ivars->dmas[i];
+ 			if (d.dmaCmd) {

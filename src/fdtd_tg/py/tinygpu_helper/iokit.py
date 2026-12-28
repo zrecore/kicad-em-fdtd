@@ -5,14 +5,31 @@ Two listings, both read-only:
 - `ioreg -a -r -c IOPCIDevice`: the PCI tree as a plist. An NVIDIA display device (class 0x03) whose device id
   tinygrad 0.14.0 accepts is a card; its PCIe root is the ancestor port named "Slot-N" (pcicN-bridge), one per
   Thunderbolt port on Apple silicon (out/tinygpu-multi-20261226/PLAN.md, section 1, measured).
-- `system_profiler SPThunderboltDataType -json`: the Thunderbolt buses, "..._bus_N", and the devices on each.
-  The enclosure on bus N is the box whose PCIe tunnel ends at root N (the same N: seen on one Thunderbolt 3
-  box only, 2026-12-26; check it with two).
+- `system_profiler SPThunderboltDataType -json`: the Thunderbolt buses, "..._bus_N", each with its host
+  switch's UID and the devices on it. On Apple silicon the enclosure on bus N is the box whose PCIe tunnel
+  ends at root N (the same N: seen on one Thunderbolt 3 box only, 2026-12-26; check it with two).
+
+Which enclosure holds the card; the first join that answers wins (each seen in one real listing, scrubbed
+copies in tests/fixtures/):
+1. Tunnel GUID. The enclosure's own upstream PCI bridge above the card carries "Tunnel Endpoint GUID": 8
+   bytes, little-endian, the enclosure's Thunderbolt UID (Intel MacBook Pro 2018, macOS 15.8.5: on UPS0 above
+   the card; absent on the M1 Pro under macOS 27). It names the box itself, so a dock in front of it should
+   not hide it (not tried: no dock was in the chain).
+2. Host bus. The card's nearest "Thunderbolt Path" (on the host's downstream port above it) runs through the
+   host's NHI, whose "ThunderboltDROM" holds the host switch's UID in bytes 1 to 8 (little-endian); that UID
+   is one Thunderbolt bus's own `switch_uid_key`, and the single device on that bus is the enclosure (the same
+   Intel Mac). There the slot names repeat on each of its two controllers ("Slot- 1", "Slot- 2", with a
+   space), so a slot number is not a bus number and those names are deliberately not read as roots.
+3. Root number. Root "Slot-N" to bus N (Apple silicon, where the Thunderbolt controller is not a PCI device).
+On the Intel Mac joins 1 and 2 agree; when both answer and differ, 1 wins and the card's note says so. A UID
+of all zeros or all ones counts as missing at every join (NO_UID), so the next join answers.
 
 The card's uuid (B2): "7467" (ASCII "tg"), the PCI vendor and device ids, then 4 hex digits of a hash of the
-enclosure's Thunderbolt UID (stable per box: the card normally stays in its box), or of the root's number when
-the bus holds no single enclosure (stable per port only). Registry entry ids and PCI bus numbers change on
-every re-enumeration and repeat across roots, so they are never part of it.
+enclosure's Thunderbolt UID (stable per box: the card normally stays in its box, and one box gives one uuid on
+Apple silicon and on Intel), or of the root's number when no enclosure is found (stable per port only; before
+joins 1 and 2 the Intel Mac hashed "root:None", which named the RTX 4060 Ti 746710de2803cb02 there instead of
+...c51d). Registry entry ids and PCI bus numbers change on every re-enumeration and repeat across roots, so
+they are never part of it.
 
 A listing that fails or times out fails the probe: falling back to the port would change a card's uuid between
 two calls, and the farm keys a device's speed and turn by its uuid.
@@ -59,7 +76,9 @@ def matches(device_id, table):
 
 
 def _root_of(entry):
-    """(root number, root name) of a PCIe root port entry ("Slot-2" or "pcic2-bridge" gives 2), else None."""
+    """(root number, root name) of a PCIe root port entry ("Slot-2" or "pcic2-bridge" gives 2), else None. The
+    Intel Mac's downstream ports "Slot- 1" and "Slot- 2" (with a space) do not match, on purpose: each of its
+    two Thunderbolt controllers has both, so their number names no bus (the module docstring, join 2)."""
     slot = entry.get("AAPL,slot-name")
     if isinstance(slot, (bytes, bytearray)):
         slot = bytes(slot).split(b"\x00", 1)[0].decode("ascii", "replace")
@@ -70,10 +89,47 @@ def _root_of(entry):
     return None
 
 
+# UIDs that name no device: a property left blank (all zero) or read from a device that has gone (all ones).
+# Hashing them would give every such box the same uuid (746710de28032f91 and ...af62 for an RTX 4060 Ti, the
+# mbp-intel review), so they count as missing and the next join answers.
+NO_UID = ("0" * 16, "f" * 16)
+
+
+def _uid_hex(value):
+    """8 little-endian bytes (a Thunderbolt UID as IOKit stores it) as 16 lower-case hex digits; None when
+    missing, short, all zero or all ones (NO_UID)."""
+    if isinstance(value, (bytes, bytearray)) and len(value) >= 8:
+        uid = f"{int.from_bytes(bytes(value[:8]), 'little'):016x}"
+        return None if uid in NO_UID else uid
+    return None
+
+
+def _drom_uid(entry):
+    """The host switch's UID in an NHI entry's "ThunderboltDROM" (bytes 1 to 8, after the CRC byte,
+    little-endian; equal to its bus's `switch_uid_key` on the Intel MacBook Pro 2018), else None."""
+    drom = entry.get("ThunderboltDROM")
+    if isinstance(drom, (bytes, bytearray)) and len(drom) >= 9:
+        return _uid_hex(bytes(drom[1:9]))
+    return None
+
+
+def _path_names(path):
+    """The entry names along an IOService path ("IOService:/A/PEG2@1,2/IOPP" gives ["A", "PEG2", "IOPP"])."""
+    return [seg.split("@", 1)[0] for seg in str(path or "").split("/")[1:] if seg]
+
+
+def _contains(seq, sub):
+    """Whether the list `sub` occurs in the list `seq` as a contiguous run (an empty `sub` never does)."""
+    n = len(sub)
+    return n > 0 and any(seq[i : i + n] == sub for i in range(len(seq) - n + 1))
+
+
 def parse_pci(plist_bytes):
     """The NVIDIA cards in an `ioreg -a -r -c IOPCIDevice` plist: a list of dicts with vendor, device,
     subsystem_vendor, subsystem (4 hex digits each), registry_id (int), link_status (int or None), root (int
-    or None) and root_name. Raises ListingError when the text is not that plist."""
+    or None), root_name, tunnel_uid (the nearest "Tunnel Endpoint GUID" above the card as 16 hex digits, or
+    None: join 1 of the module docstring) and host_uid (the host switch UID of the one NHI on the card's
+    "Thunderbolt Path", or None: join 2). Raises ListingError when the text is not that plist."""
     try:
         roots = plistlib.loads(plist_bytes)
     except Exception as e:  # noqa: BLE001 (any parse failure is a failed listing)
@@ -82,13 +138,19 @@ def parse_pci(plist_bytes):
         roots = [roots]
     if not isinstance(roots, list):
         raise ListingError("ioreg's PCI listing is not a list of entries")
-    cards = []
+    cards, nhis = [], []
 
-    def walk(entry, root):
-        """Visits `entry` and its children, carrying the nearest root port seen above."""
+    def walk(entry, root, names, tunnel, tb_path):
+        """Visits `entry` and its children, carrying the nearest root port, the entry names from the listing's
+        top down to `entry`, and the nearest tunnel GUID and Thunderbolt path seen above."""
         if not isinstance(entry, dict):
             return
         root = _root_of(entry) or root
+        names = names + [str(entry.get("IORegistryEntryName") or "")]
+        tunnel = _uid_hex(entry.get("Tunnel Endpoint GUID")) or tunnel
+        tb_path = entry.get("Thunderbolt Path") or tb_path
+        if _drom_uid(entry):
+            nhis.append((names, _drom_uid(entry)))
         vendor, device = _le_int(entry.get("vendor-id")), _le_int(entry.get("device-id"))
         klass = _le_int(entry.get("class-code"))
         if (
@@ -109,13 +171,21 @@ def parse_pci(plist_bytes):
                     "link_status": entry.get("IOPCIExpressLinkStatus"),
                     "root": root[0] if root else None,
                     "root_name": root[1] if root else None,
+                    "tunnel_uid": tunnel,
+                    "_tb_path": tb_path,
                 }
             )
         for child in entry.get("IORegistryEntryChildren") or []:
-            walk(child, root)
+            walk(child, root, names, tunnel, tb_path)
 
     for r in roots:
-        walk(r, None)
+        walk(r, None, [], None, None)
+    for card in cards:
+        # join 2: the NHIs whose own chain of entry names lies on the card's Thunderbolt path; exactly one
+        # counts
+        path = _path_names(card.pop("_tb_path"))
+        hosts = {uid for chain, uid in nhis if _contains(path, chain)}
+        card["host_uid"] = hosts.pop() if len(hosts) == 1 else None
     return cards
 
 
@@ -129,9 +199,19 @@ def _flatten(items):
     return out
 
 
-def parse_thunderbolt(json_text):
-    """Bus number -> the devices on it ([{"uid", "name", "vendor"}]) from `system_profiler
-    SPThunderboltDataType -json`. Raises ListingError when the text is not that document."""
+def _norm_uid(text):
+    """A Thunderbolt UID as system_profiler spells it ("0x0008000012345600") as 16 lower-case hex digits; ""
+    when missing, not hex, all zero or all ones (NO_UID)."""
+    try:
+        uid = f"{int(str(text or '').strip(), 16):016x}"
+    except ValueError:
+        return ""
+    return "" if uid in NO_UID or len(uid) != 16 else uid
+
+
+def _tb_buses(json_text):
+    """The bus entries of `system_profiler SPThunderboltDataType -json`, as (bus number, entry) pairs. Raises
+    ListingError when the text is not that document."""
     try:
         doc = json.loads(json_text)
         buses = doc["SPThunderboltDataType"]
@@ -139,12 +219,19 @@ def parse_thunderbolt(json_text):
         raise ListingError(
             f"system_profiler's Thunderbolt listing does not parse: {type(e).__name__}: {e}"
         ) from None
-    out = {}
+    out = []
     for bus in buses if isinstance(buses, list) else []:
         m = re.search(r"_bus_(\d+)$", str(bus.get("_name", "")))
-        if not m:
-            continue
-        out[int(m.group(1))] = [
+        if m:
+            out.append((int(m.group(1)), bus))
+    return out
+
+
+def parse_thunderbolt(json_text):
+    """Bus number -> the devices on it ([{"uid", "name", "vendor"}]) from `system_profiler
+    SPThunderboltDataType -json`. Raises ListingError when the text is not that document."""
+    return {
+        n: [
             {
                 "uid": str(d.get("switch_uid_key") or ""),
                 "name": str(d.get("device_name_key") or d.get("_name") or ""),
@@ -152,7 +239,19 @@ def parse_thunderbolt(json_text):
             }
             for d in _flatten(bus.get("_items"))
         ]
-    return out
+        for n, bus in _tb_buses(json_text)
+    }
+
+
+def parse_thunderbolt_hosts(json_text):
+    """Host switch UID (lower-case hex, no 0x) -> bus number, from each bus entry's own `switch_uid_key` in
+    the same listing (join 2 of the module docstring). Raises ListingError when the text is not that
+    document."""
+    return {
+        _norm_uid(bus.get("switch_uid_key")): n
+        for n, bus in _tb_buses(json_text)
+        if _norm_uid(bus.get("switch_uid_key"))
+    }
 
 
 def _suffix(key):
@@ -160,27 +259,44 @@ def _suffix(key):
     return hashlib.sha256(key.encode()).hexdigest()[:4]
 
 
-def identify(pci_cards, buses):
-    """Joins the cards with their enclosures and gives each its uuid. A card on root N takes the single
-    Thunderbolt device on bus N as its enclosure ("enclosure_uid", "enclosure_name"); with none or several
-    there it has no enclosure and a note, and its uuid hashes the port. Cards that would share a uuid are all
-    marked "duplicate" (a run or setup refuses them). Returns new dicts."""
+def _enclosure(card, buses, hosts):
+    """(enclosure UID, its listed name or None, note) of one parsed card, by the joins of the module docstring
+    in order; (None, None, note) when none names a single enclosure."""
+    by_host = hosts.get(card["host_uid"]) if card.get("host_uid") else None
+    on_host = buses.get(by_host, []) if by_host is not None else None
+    if card.get("tunnel_uid"):
+        uid, note = card["tunnel_uid"], ""
+        named = [d for devs in buses.values() for d in devs if _norm_uid(d["uid"]) == uid]
+        if on_host is not None and not any(_norm_uid(d["uid"]) == uid for d in on_host):
+            note = f"the enclosure {uid} is not listed on Thunderbolt bus {by_host}, the card's host bus"
+        return uid, (named[0]["name"] if named else None), note
+    if on_host is not None:
+        listed, where = on_host, f"bus {by_host}"
+    else:
+        listed = buses.get(card["root"], []) if card.get("root") is not None else []
+        where = f"bus {card['root']}" if card.get("root") is not None else "its port"
+    if len(listed) == 1 and _norm_uid(listed[0]["uid"]):
+        return _norm_uid(listed[0]["uid"]), listed[0]["name"], ""
+    note = (
+        f"{len(listed)} Thunderbolt devices on {where}: the uuid follows the port, not the box"
+        if listed
+        else f"no Thunderbolt enclosure found on {where}: the uuid follows the port, not the box"
+    )
+    return None, None, note
+
+
+def identify(pci_cards, buses, hosts=None):
+    """Joins the cards with their enclosures and gives each its uuid. The enclosure ("enclosure_uid",
+    "enclosure_name") comes from the card's tunnel GUID, else from the single device on its host's bus
+    (`hosts`: host switch UID -> bus number, parse_thunderbolt_hosts), else from the single device on the bus
+    of its root's number (the module docstring); with none it has no enclosure and a note, and its uuid hashes
+    the port. Cards that would share a uuid are all marked "duplicate" (a run or setup refuses them). Returns
+    new dicts."""
     out = []
     for c in pci_cards:
-        card = dict(c, enclosure_uid=None, enclosure_name=None, note="")
-        on_bus = buses.get(c["root"], []) if c.get("root") is not None else []
-        if len(on_bus) == 1 and on_bus[0]["uid"]:
-            card["enclosure_uid"] = on_bus[0]["uid"].lower().replace("0x", "")
-            card["enclosure_name"] = on_bus[0]["name"]
-            key = "enclosure:" + card["enclosure_uid"]
-        else:
-            where = f"bus {c['root']}" if c.get("root") is not None else "its port"
-            card["note"] = (
-                f"{len(on_bus)} Thunderbolt devices on {where}: the uuid follows the port, not the box"
-                if on_bus
-                else f"no Thunderbolt enclosure found on {where}: the uuid follows the port, not the box"
-            )
-            key = f"root:{c.get('root')}"
+        uid, name, note = _enclosure(c, buses, hosts or {})
+        card = dict(c, enclosure_uid=uid, enclosure_name=name, note=note)
+        key = "enclosure:" + uid if uid else f"root:{c.get('root')}"
         card["uuid"] = UUID_PREFIX + c["vendor"] + c["device"] + _suffix(key)
         out.append(card)
     seen = {}
@@ -218,5 +334,6 @@ def list_cards(run=subprocess.run, timeout=LISTING_TIMEOUT_S):
     cards = parse_pci(_run([tool("ioreg"), "-a", "-r", "-c", "IOPCIDevice"], run, timeout))
     if not cards:
         return []
-    out = _run([tool("system_profiler"), "SPThunderboltDataType", "-json"], run, timeout)
-    return identify(cards, parse_thunderbolt(out.decode("utf-8", "replace")))
+    text = _run([tool("system_profiler"), "SPThunderboltDataType", "-json"], run, timeout)
+    text = text.decode("utf-8", "replace")
+    return identify(cards, parse_thunderbolt(text), parse_thunderbolt_hosts(text))

@@ -3,7 +3,7 @@
   python -m tinygpu_helper --serve --fd-in N --fd-out M [--fd-life L [--orphan-grace G]] [--start-deadline S]
   [--backend tinygpu|reference] [--cache DIR] [--card UUID] python -m tinygpu_helper --setup [--card UUID]
   [--arch sm_89] [--no-compile] [--cache DIR] # compile the kernels once (Docker), record the card python -m
-  tinygpu_helper --adopt --card UUID       # give a cache's pre-2026-12-26 record to that card python -m
+  tinygpu_helper --adopt --card UUID [--from OLD]  # a pre-2026-12-26 record (or OLD's) to that card python -m
   tinygpu_helper --override NAME=on|off --card UUID   # the per-card overrides (overrides.py) python -m
   tinygpu_helper --probe [--cache DIR]     # list the cards without opening them (JSON) python -m
   tinygpu_helper --check [--cache DIR]     # is this Mac ready? (JSON; opens no card) python -m tinygpu_helper
@@ -146,13 +146,15 @@ def setup(cache, arch, card=None, compile_kernels=True, lister=None):
     return {"card": uuid, "record": K.update_card_record(cache, uuid, record)}
 
 
-def adopt(cache, card, lister=None):
-    """The one-time migration of a cache set up before per-card records: gives its single record to card
-    `card` (which must be the one attached card, so the record is not handed to another card) and checks that
-    the cubins for its arch are there; returns {"card", "record"}. Raises RuntimeError or FileNotFoundError.
-    """
+def adopt(cache, card, lister=None, old=None):
+    """A one-time migration: gives card `card` (which must be the one attached card, so a record is never
+    handed to another card) the cache's record from before per-card records, or with `old` (a uuid) the record
+    made under that uuid when it followed the port (kernels.rekey_record: the Intel Mac's cb02 to c51d), and
+    checks that the cubins for its arch are there; returns {"card", "record"}. Nothing is compiled and the
+    card is not opened; its first run checks the recorded GPU UUID after opening. Raises RuntimeError,
+    FileNotFoundError or ValueError."""
     listed = D.preflight(card, (lister or D.probe)())
-    rec = K.adopt_legacy(cache, card)
+    rec = K.rekey_record(cache, old, card) if old else K.adopt_legacy(cache, card)
     K.load_cubins(cache, rec.get("arch", "?"))
     return {"card": card, "record": K.update_card_record(cache, card, _where(listed))}
 
@@ -182,8 +184,9 @@ def probe(cache, lister=None):
     """The cards the IOKit listings find (no card is opened), each with what setup recorded under its uuid
     (its name, architecture, memory, overrides) and "needs_setup" when nothing is."""
     records = K.read_records(cache)
+    cards = (lister or D.probe)()
     out = []
-    for card in (lister or D.probe)():
+    for card in cards:
         rec = records["cards"].get(card["uuid"], {})
         row = dict(card)
         row.update({k: rec[k] for k in ("name", "arch", "vram_bytes", "gpu_uuid", "overrides") if k in rec})
@@ -194,8 +197,28 @@ def probe(cache, lister=None):
                 + card["uuid"]
                 + " --adopt"
             )
+        elif row["needs_setup"] and card.get("enclosure_uid"):
+            # a record of the same model kept under a uuid that followed the port (the Intel Mac's ...cb02,
+            # before the enclosure joins): named, never adopted silently
+            olds = K.port_keyed_records(cache, card["uuid"], [c["uuid"] for c in cards])
+            if olds:
+                row["note"] = (row.get("note", "") + "; " if row.get("note") else "") + (
+                    "the cache has a record of the same model under a uuid that followed the port ("
+                    + ", ".join(olds)
+                    + f"): if it is this card's, scripts/tinygpu/setup.sh --card {card['uuid']} --adopt"
+                    + f" --from {olds[0]}"
+                )
         out.append(row)
     return out
+
+
+def _check_record_args(ap, a):
+    """Stops with the parser's usage error (exit 2) when --adopt or --override lacks a whole --card uuid, or
+    when --from is not a whole uuid given with --adopt."""
+    if (a.adopt or a.override) and not is_card_uuid(a.card):
+        ap.error("--adopt and --override need --card UUID (a whole uuid: emfdtd --list-devices)")
+    if a.adopt_from is not None and not (a.adopt and is_card_uuid(a.adopt_from)):
+        ap.error("--from takes a whole card uuid and goes with --adopt")
 
 
 def main(argv):
@@ -215,6 +238,7 @@ def main(argv):
     ap.add_argument("--cache", default=str(K.default_cache_dir()))
     ap.add_argument("--arch")
     ap.add_argument("--card")  # a card uuid: --serve, --setup, --adopt, --override
+    ap.add_argument("--from", dest="adopt_from")  # --adopt: the uuid whose record moves to --card
     ap.add_argument("--no-compile", action="store_true")  # --setup records the card only
     ap.add_argument("--fd-life", type=int)  # used by watchdog.start() before this parser runs
     ap.add_argument("--orphan-grace", type=float)  # likewise (watchdog.DEFAULT_GRACE_SECONDS when absent)
@@ -230,12 +254,11 @@ def main(argv):
     if a.check:
         print(json.dumps(C.run_checks(a.cache, lambda: probe(a.cache))))
         return 0
-    if (a.adopt or a.override) and not is_card_uuid(a.card):
-        ap.error("--adopt and --override need --card UUID (a whole uuid: emfdtd --list-devices)")
+    _check_record_args(ap, a)
     if a.adopt or a.override:
         try:
             out = (
-                adopt(a.cache, a.card)
+                adopt(a.cache, a.card, old=a.adopt_from)
                 if a.adopt
                 else {"overrides": set_overrides(a.cache, a.card, a.override)}
             )

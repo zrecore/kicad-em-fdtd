@@ -727,6 +727,13 @@ def _g_check_ok(monkeypatch):
     monkeypatch.setattr(procs, "ENV_KEEP_EXACT", procs.ENV_KEEP_EXACT | {"STUB_TINYGPU_CHECK"})
 
 
+@given("the solver's TinyGPU check passes on an Intel Mac")
+def _g_check_intel(monkeypatch):
+    """The stub's document passes and ends with the intel_mac row."""
+    monkeypatch.setenv("STUB_TINYGPU_CHECK", "intel")
+    monkeypatch.setattr(procs, "ENV_KEEP_EXACT", procs.ENV_KEEP_EXACT | {"STUB_TINYGPU_CHECK"})
+
+
 @given(parsers.parse('the solver\'s TinyGPU check fails at "{cid}"'))
 def _g_check_fail(monkeypatch, cid):
     """The stub's document fails that one check."""

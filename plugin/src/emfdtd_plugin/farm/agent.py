@@ -1130,7 +1130,10 @@ def _tinygpu_check(cfg, recorded):
         more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
         return _check("tinygpu", False, (detail + more)[:300], str(first.get("fix") or fix))
     ids = ", ".join(str(c.get("id")) for c in rows if c.get("id") != "config")
-    return _check("tinygpu", True, f"{names}: {ids} pass (python {report.get('python', '?')})")
+    # an Intel Mac's experimental path keeps its warning visible even when every check passes (tinygpu.md)
+    intel = next((c for c in rows if c.get("id") == "intel_mac"), None)
+    warn = f"; {intel.get('detail')}" if intel else ""
+    return _check("tinygpu", True, f"{names}: {ids} pass (python {report.get('python', '?')}){warn}"[:400])
 
 
 def _read_json_list(path):
