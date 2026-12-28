@@ -21,7 +21,8 @@ copies in tests/fixtures/):
    Intel Mac). There the slot names repeat on each of its two controllers ("Slot- 1", "Slot- 2", with a
    space), so a slot number is not a bus number and those names are deliberately not read as roots.
 3. Root number. Root "Slot-N" to bus N (Apple silicon, where the Thunderbolt controller is not a PCI device).
-On the Intel Mac joins 1 and 2 agree; when both answer and differ, 1 wins and the card's note says so.
+On the Intel Mac joins 1 and 2 agree; when both answer and differ, 1 wins and the card's note says so. A UID
+of all zeros or all ones counts as missing at every join (NO_UID), so the next join answers.
 
 The card's uuid (B2): "7467" (ASCII "tg"), the PCI vendor and device ids, then 4 hex digits of a hash of the
 enclosure's Thunderbolt UID (stable per box: the card normally stays in its box, and one box gives one uuid on
@@ -88,10 +89,18 @@ def _root_of(entry):
     return None
 
 
+# UIDs that name no device: a property left blank (all zero) or read from a device that has gone (all ones).
+# Hashing them would give every such box the same uuid (746710de28032f91 and ...af62 for an RTX 4060 Ti, the
+# mbp-intel review), so they count as missing and the next join answers.
+NO_UID = ("0" * 16, "f" * 16)
+
+
 def _uid_hex(value):
-    """8 little-endian bytes (a Thunderbolt UID as IOKit stores it) as 16 lower-case hex digits, else None."""
+    """8 little-endian bytes (a Thunderbolt UID as IOKit stores it) as 16 lower-case hex digits; None when
+    missing, short, all zero or all ones (NO_UID)."""
     if isinstance(value, (bytes, bytearray)) and len(value) >= 8:
-        return f"{int.from_bytes(bytes(value[:8]), 'little'):016x}"
+        uid = f"{int.from_bytes(bytes(value[:8]), 'little'):016x}"
+        return None if uid in NO_UID else uid
     return None
 
 
@@ -191,9 +200,13 @@ def _flatten(items):
 
 
 def _norm_uid(text):
-    """A Thunderbolt UID as system_profiler spells it ("0x0008000012345600") in lower-case hex digits ("" when
-    missing)."""
-    return str(text or "").lower().replace("0x", "")
+    """A Thunderbolt UID as system_profiler spells it ("0x0008000012345600") as 16 lower-case hex digits; ""
+    when missing, not hex, all zero or all ones (NO_UID)."""
+    try:
+        uid = f"{int(str(text or '').strip(), 16):016x}"
+    except ValueError:
+        return ""
+    return "" if uid in NO_UID or len(uid) != 16 else uid
 
 
 def _tb_buses(json_text):
@@ -235,7 +248,9 @@ def parse_thunderbolt_hosts(json_text):
     the same listing (join 2 of the module docstring). Raises ListingError when the text is not that
     document."""
     return {
-        _norm_uid(bus["switch_uid_key"]): n for n, bus in _tb_buses(json_text) if bus.get("switch_uid_key")
+        _norm_uid(bus.get("switch_uid_key")): n
+        for n, bus in _tb_buses(json_text)
+        if _norm_uid(bus.get("switch_uid_key"))
     }
 
 
@@ -260,7 +275,7 @@ def _enclosure(card, buses, hosts):
     else:
         listed = buses.get(card["root"], []) if card.get("root") is not None else []
         where = f"bus {card['root']}" if card.get("root") is not None else "its port"
-    if len(listed) == 1 and listed[0]["uid"]:
+    if len(listed) == 1 and _norm_uid(listed[0]["uid"]):
         return _norm_uid(listed[0]["uid"]), listed[0]["name"], ""
     note = (
         f"{len(listed)} Thunderbolt devices on {where}: the uuid follows the port, not the box"

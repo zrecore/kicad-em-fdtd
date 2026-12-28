@@ -84,6 +84,7 @@ def env(tmp_path):
         "patches": tmp_path / "patches",
         "manifest": tmp_path / "provenance.json",
         "app": tmp_path / "Applications" / "TinyGPU.app",
+        "sysext": tmp_path / "sysext",
         "cache": tmp_path / "cache",
         "record": home / "Library" / "Application Support" / "kicad-em-fdtd" / "tinygpu-intel-build.json",
     }
@@ -242,10 +243,11 @@ def _g_source_changed(env):
     (env["src"] / "extra/usbgpu/tbgpu/kill_tinygpu.sh").write_text("changed\n")
 
 
-def _cdhash_map(env, built_dext=DEXT_CD):
-    """codesign's answers: the installed app and driver extension, and those of the build in the work
-    folder."""
+def _cdhash_map(env, built_dext=DEXT_CD, running=DEXT_CD):
+    """codesign's answers: the driver extension macOS runs (the system extension folder), the installed app
+    and driver extension, and those of the build in the work folder."""
     lines = [
+        f"sysext/ {running}",
         f"build/Debug/TinyGPU.app/Contents/Library {built_dext}",
         f"build/Debug/TinyGPU.app {APP_CD}",
         f"Applications/TinyGPU.app/Contents/Library {DEXT_CD}",
@@ -255,7 +257,11 @@ def _cdhash_map(env, built_dext=DEXT_CD):
 
 
 def _enabled(env):
-    """systemextensionsctl lists the self-built driver, version 1.0.0/4, enabled."""
+    """systemextensionsctl lists the self-built driver, version 1.0.0/4, enabled, and macOS keeps one copy of
+    it in the system extension folder."""
+    (env["sysext"] / "0A1B2C3D-0000-0000-0000-000000000000" / "org.tinygrad.tinygpu.driver2.dext").mkdir(
+        parents=True, exist_ok=True
+    )
     (env["fakes"] / "sext.txt").write_text(
         "*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/4)\tTinyGPUDriver\t[activated enabled]\n"
     )
@@ -310,13 +316,28 @@ def _g_replaced(env):
     )
 
 
-@given("the installed app is the recorded build but the enabled driver extension is version 1.0.0/3")
-def _g_other_driver(env):
-    """The app on disk matches the record, but macOS runs another build of the driver extension."""
+@given(
+    parsers.parse("the installed app is the recorded build but the enabled driver extension is version {v}")
+)
+def _g_other_driver(env, v):
+    """The app on disk matches the record, but macOS lists another version of the driver extension enabled."""
     _cdhash_map(env)
     (env["fakes"] / "sext.txt").write_text(
-        "*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/3)\tTinyGPUDriver\t[activated enabled]\n"
+        f"*\t*\t-\torg.tinygrad.tinygpu.driver2 {v}\tTinyGPUDriver\t[activated enabled]\n"
     )
+
+
+@given("the installed driver extension is the one built, but macOS runs another copy")
+def _g_built_running_other(env):
+    """The build folder and the installed app agree, the copy macOS runs does not."""
+    _cdhash_map(env, running="9" * 40)
+
+
+@given("the driver extension macOS runs is not the recorded build")
+def _g_running_other(env):
+    """The app on disk and the enabled version match, but the copy in the system extension folder differs."""
+    _enabled(env)
+    _cdhash_map(env, running="9" * 40)
 
 
 @given("the Intel Mac's card attached as 746710de28031b37")
@@ -334,6 +355,7 @@ def _run(env, action, accept):
     if accept:
         argv.append("--i-accept-the-risks")
     argv += ["--manifest", str(env["manifest"]), "--patches", str(env["patches"]), "--app", str(env["app"])]
+    argv += ["--sysext-dir", str(env["sysext"])]
     if action.split()[0] == "verify-source":
         argv += ["--tinygrad", str(env["src"]), "--work", str(env["work"])]
     if action.split()[0] == "record-build":
@@ -461,7 +483,9 @@ def _t_only_reads(env):
         assert name != "codesign" or args.startswith("-dvvv "), c
 
 
-@then('it exits 0 printing the removal order, the lost-card power cycle and "csrutil enable"')
+@then(
+    'it exits 0 printing the removal order, the lost-card power cycle and the UNTESTED undo ending "csrutil enable"'  # noqa: E501
+)
 def _t_undo(env):
     """The undo text, in order."""
     out = env["r"].stdout
@@ -472,3 +496,4 @@ def _t_undo(env):
     ]
     assert order == sorted(order), out
     assert "switch the box off and on; the Mac may stay running" in out and "csrutil enable" in out
+    assert "UNTESTED" in out and out.index("TinyGPU uninstall") < out.index("csrutil enable"), out

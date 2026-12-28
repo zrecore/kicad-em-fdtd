@@ -344,9 +344,12 @@ helper ended by SIGKILL or its deadline writes no `exit` line; that absence is i
 >   it (`allow-any-userclient-access`).
 > - **What was observed** (Intel MacBook Pro 2018, RTX 4060 Ti, 2026-12-27): before the fixes below, three GSP starts each
 >   crashed the Mac with a fatal CPU error (T2 report "x86 CPU CATERR", no macOS panic text); host memory corruption
->   after a failed start was not ruled out. Since the fixes the card still left the bus at 2 of 3 warm starts until the
->   close was reordered (75009c9); after that 0 of 30. With `guard_card_access` a lost card is a failed run that a power
->   cycle of the box repairs, not a frozen Mac; rare losses may still happen.
+>   after a failed start was not ruled out. After the first two fixes the card still left the bus at 2 of 3 warm starts;
+>   with the close fix (75009c9) 0 of 30 warm starts lost it in session 10, and 60 more runs passed in session 11 (as
+>   reported by the Intel Mac's session). Measured on one Mac, not promised.
+> - **With `guard_card_access` on, the Mac did not freeze in 2 of 2 card losses**, and a power cycle of the box brought
+>   the card back. The guard cannot stop a request already in flight when the card leaves, so a freeze is not ruled
+>   out.
 > - **Use only a machine you can afford to lose data on, and make a backup first.**
 > - Removal and undo are at the end of this section; `scripts/tinygpu/intel-setup.sh undo` prints them.
 
@@ -373,7 +376,7 @@ CDHashes, not by the built hashes below (rebuilds were never shown to be byte-re
 | Built app | `TinyGPU.app/Contents/MacOS/TinyGPU` sha256 `f83663a2ba1a76caa7d599816d61c08199df3f3d908c07c011a74c862796aa29`, CDHash `97d4610e9332fe942e4b9af5d477cecf00aa0537` |
 | Built driver extension | `org.tinygrad.tinygpu.driver2` 1.0.0 (4), binary sha256 `64ed42db0966d9c9286dc925a0e248a0a5efb65954bc9725e00200eadda0eb1a`, CDHash `5cbeffa27056e97eccfeef3651da02bc8e88e243`, Info.plist sha256 `f228445128af4f94ea90236191a448307cad800d1f396dc03e81076b96cbb93b` |
 | Machine | MacBookPro15,1, macOS 15.8.5 (24H350), SIP disabled, VT-d on (unchanged) |
-| emfdtd (x86_64 builds) | session 6: `1342226aa8a6`; sessions 7 and 8: not recorded in the session notes; session 9: `cb10c51`; session 10: `75009c9b6e46c935f91043d623e4dea3c96bf46f`. Sessions 4 and 5 ran stand-alone boot scripts, not emfdtd. Helper overrides `guard_card_access`, `sysmem_flush_page`, `pcie_link_pin`, `refuse_warm_open` (off for the warm runs) |
+| emfdtd (x86_64 builds) | sessions 6, 7 and 8: `1342226aa8a637794a3a5dc8b8f7580e2b0e350b` (sessions 7 and 8 from the build in pr13-build/src, per the Intel Mac's session); session 9: `cb10c51`; session 10: `75009c9b6e46c935f91043d623e4dea3c96bf46f`. Sessions 4 and 5 ran stand-alone boot scripts, not emfdtd. Helper overrides `guard_card_access`, `sysmem_flush_page`, `pcie_link_pin`, `refuse_warm_open` (off for the warm runs) |
 | Verified | 2026-12-27: driver build 2 ran sessions 4 to 10 on that Mac (hashes from its provenance notes) |
 
 Kernel cubins on that Mac (sm_89; from its provenance notes, which do not say which session's cache they were read
@@ -409,8 +412,9 @@ sudo. Every action needs `--i-accept-the-risks` and prints the warning first.
    `cp -R build/Debug/TinyGPU.app /Applications/` and `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU install`, and
    turn TinyGPU on in System Settings > General > Login Items & Extensions > Driver Extensions.
 6. **Record this Mac's build:** `intel-setup.sh --i-accept-the-risks record-build --source <the folder from step 4>`. It
-   checks that the installed app and driver extension are the ones built there (CDHash) and that `systemextensionsctl
-   list` shows `1.0.0/4 [activated enabled]`, then records their CDHashes
+   checks that the installed app and driver extension are the ones built there (CDHash), that `systemextensionsctl
+   list` shows `(1.0.0/4) [activated enabled]` and that the copy macOS runs (`/Library/SystemExtensions/*/
+   org.tinygrad.tinygpu.driver2.dext`, read with `codesign -dvvv`, no sudo) has the same CDHash, then records them
    (`~/Library/Application Support/kicad-em-fdtd/tinygpu-intel-build.json`).
 7. **The helper's venv, tinygrad's TinyGPU zip and the kernels, without opening the card:** `scripts/tinygpu/setup.sh
    --python /usr/local/opt/python@3.12/bin/python3.12 --card 746710de2803c51d --arch sm_89` (compiles in Docker; not
@@ -424,8 +428,9 @@ sudo. Every action needs `--i-accept-the-risks` and prints the warning first.
    `guard_card_access` (mandatory), `sysmem_flush_page`, `pcie_link_pin` and `refuse_warm_open` on, for a card the
    helper lists, without opening it. With `refuse_warm_open` on, the second run after a power-up is refused ("power-cycle
    the enclosure"); `--allow-warm-open` records it off, as for the 30 warm runs above.
-9. **Before each session:** `intel-setup.sh --i-accept-the-risks check` (the installed build is still the recorded one,
-   the driver is enabled, the zip is cached) and `emfdtd --tinygpu-check`, whose last row says
+9. **Before each session:** `intel-setup.sh --i-accept-the-risks check` (the installed app and the driver extension
+   macOS runs are still the recorded build, version `(1.0.0/4)` is enabled, the zip is cached; after a reinstall macOS
+   keeps the old copy until a restart, and the check refuses until then) and `emfdtd --tinygpu-check`, whose last row says
    `intel_mac  Intel Mac: experimental TinyGPU path ...; guard_card_access required: on for <uuid>`; the farm doctor's
    eGPU check shows the same line.
 10. **First run:** one short run (`--set max_steps=3000`) with `EMFDTD_TINYGPU_TRACE` set ("Tracing a freeze").
@@ -442,9 +447,11 @@ behind after each removal.
 
 **Removing the eGPU:** the card idle (no helper running, the TinyGPU server stopped), then the box off, then unplug.
 
-**Undoing everything:** uninstall the driver (turn TinyGPU off in System Settings > General > Login Items & Extensions >
-Driver Extensions, then delete `/Applications/TinyGPU.app`, which removes its driver extension), delete the build
-record and the folder from step 4, then turn SIP back on: macOS Recovery, Terminal, `csrutil enable`, restart.
+**Undoing everything (UNTESTED: neither this order nor another has been tried on the Intel Mac).** The plan, every
+step before SIP goes back on: `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU uninstall`; check that
+`systemextensionsctl list` no longer shows `org.tinygrad.tinygpu.driver2` as `[activated enabled]`; delete
+`/Applications/TinyGPU.app`, the build record and the folder from step 4; only then turn SIP back on (macOS Recovery,
+Terminal, `csrutil enable`, restart).
 
 ## When an RTX 50 card arrives
 
@@ -671,5 +678,5 @@ against the installed tinygrad 0.14.0 with a fake card confirmed the register of
 
 Turn TinyGPU off in System Settings > General > Login Items & Extensions > Driver Extensions, delete
 `/Applications/TinyGPU.app` (macOS removes its driver with it), and delete the venv.
-On an Intel Mac (experimental) also turn SIP back on afterwards (`csrutil enable` in macOS Recovery) and delete the
-build record: "Intel Mac (experimental)", Undoing everything.
+On an Intel Mac (experimental) follow "Intel Mac (experimental)", Undoing everything (untested): the driver is
+uninstalled and the app deleted while SIP is still off, then SIP goes back on.

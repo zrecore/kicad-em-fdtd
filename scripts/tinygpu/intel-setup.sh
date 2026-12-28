@@ -19,11 +19,12 @@
 #            (source_as_built); then prints the build and install steps for the user to run by hand
 #   record-build --source DIR
 #            (DIR: the folder verify-source made and printed) after the user built that folder's driver and
-#            installed it: checks that the installed app and driver extension are the ones built in DIR (CDHash) and that macOS runs version 1.0.0/4 enabled, then records
-#            their CDHashes in the record file. Rebuilds are not byte-reproducible, so a user's own build is checked
+#            installed it: checks that the installed app and driver extension are the ones built in DIR (CDHash),
+#            that macOS runs version (1.0.0/4) enabled and that the copy it runs from /Library/SystemExtensions has
+#            the same CDHash, then records their CDHashes in the record file. Rebuilds are not byte-reproducible, so a user's own build is checked
 #            by its source and by these recorded CDHashes, not by the hashes of the build tested here
 #   check    the gate before any card run (read-only): everything above, plus the installed app and driver extension
-#            still match the recorded CDHashes (tinygrad reinstalls its signed release app when its cached zip is
+#            and the driver extension macOS runs (/Library/SystemExtensions) still match the recorded CDHashes (tinygrad reinstalls its signed release app when its cached zip is
 #            missing, which would put the vendor-neutral release driver back), /Applications/TinyGPU.app present,
 #            the driver extension [activated enabled], and tinygrad's TinyGPU zip in its download cache
 #   configure --card UUID
@@ -38,7 +39,8 @@
 #   --python PY       the venv Python setup.sh made (default: "python" in tinygpu.json, else ~/emfdtd-tinygpu-venv)
 #   --cache DIR       the kernel cache (default: "cache" in tinygpu.json, else ~/Library/Caches/emfdtd/tinygpu)
 #   --package DIR     the folder holding tinygpu_helper (default: this source tree's src/fdtd_tg/py)
-#   --patches DIR, --app PATH   other patches or another app path than intel/patches and /Applications/TinyGPU.app
+#   --patches DIR, --app PATH, --sysext-dir DIR   other patches, app path or system extension folder than
+#                     intel/patches, /Applications/TinyGPU.app and /Library/SystemExtensions
 #                     (for this script's own tests: src/fdtd_tg/py/tests/features/intel_setup.feature)
 # Exit status: 0 done; 2 bad arguments or the risks not accepted; 3 a manual step is missing (the message says
 # which); 4 refused by a safety check (not an Intel Mac, SIP on, a placeholder, a hash or CDHash that does not
@@ -51,6 +53,8 @@ CONFIG_DIR="$HOME/Library/Application Support/kicad-em-fdtd"
 RECORD="$CONFIG_DIR/tinygpu-intel-build.json"
 APP=/Applications/TinyGPU.app
 DEXT_REL=Contents/Library/SystemExtensions/org.tinygrad.tinygpu.driver2.dext
+# where macOS keeps the driver extensions it runs (one folder per installed copy; readable without sudo)
+SYSEXT=/Library/SystemExtensions
 # tinygrad 0.14.0's pinned TinyGPU.app zip, by the commit that names it in tinygrad's download cache
 # (tinygpu_helper/checks.py APP_COMMIT; without it tinygrad's ensure_app() reinstalls the signed release app)
 APP_ZIP="${XDG_CACHE_HOME:-$HOME/Library/Caches}/tinygrad/downloads/TinyGPU_c0d024f9ff0e1dc8fdf217f255da7101d91e8323.zip"
@@ -67,8 +71,10 @@ warning() {
   What was observed (Intel MacBook Pro 2018, RTX 4060 Ti, 2026-12-27):
     - before the current fixes, three GSP starts each crashed the Mac (fatal CPU error, "x86 CPU CATERR");
       host memory corruption after a failed start was not ruled out;
-    - since the fixes the card still left the bus at some warm starts; guard_card_access turns that into a
-      failed run that a power cycle of the box repairs, instead of a frozen Mac. Rare losses may still happen.
+    - after the first two fixes the card still left the bus at 2 of 3 warm starts; with the close fix
+      (75009c9) 0 of 30 warm starts lost it, and 60 more runs passed in a later session. Measured, not promised.
+    - with guard_card_access on, the Mac did not freeze in 2 of 2 card losses; the guard cannot stop a request
+      already in flight when the card leaves, so a freeze is not ruled out.
   Use only a machine you can afford to lose data on. Make a backup first.
   Removal and undo: scripts/tinygpu/intel-setup.sh undo
 ==============================================================================================================
@@ -85,12 +91,14 @@ Removing the eGPU (the card idle: no helper running and the TinyGPU server stopp
 A lost card (runs fail, its config space reads all ones): same order (wait for the helper to exit AND stop the
 TinyGPU server), then switch the box off and on; the Mac may stay running (shown once for a lost card and once for a
 healthy idle card; with the server running or mid-job it is untested).
-Undoing everything:
-  1. remove the driver: turn TinyGPU off in System Settings > General > Login Items & Extensions > Driver Extensions,
-     then delete /Applications/TinyGPU.app (macOS removes its driver extension with it);
-  2. delete this Mac's build record (~/Library/Application Support/kicad-em-fdtd/tinygpu-intel-build.json) and the
-     folder verify-source made (under the folder you gave --work);
-  3. turn SIP back on: start up in macOS Recovery (hold Cmd-R at start-up), open Terminal, run `csrutil enable`, restart.
+Undoing everything (UNTESTED: neither this order nor another has been tried on the Intel Mac), all of 1-3 while
+SIP is still off:
+  1. /Applications/TinyGPU.app/Contents/MacOS/TinyGPU uninstall   (removes the driver extension);
+  2. check that `systemextensionsctl list` no longer shows org.tinygrad.tinygpu.driver2 as [activated enabled];
+  3. delete /Applications/TinyGPU.app, this Mac's build record
+     (~/Library/Application Support/kicad-em-fdtd/tinygpu-intel-build.json) and the folder verify-source made;
+  4. only then turn SIP back on: start up in macOS Recovery (hold Cmd-R at start-up), open Terminal, run
+     `csrutil enable`, restart.
 EOF
 }
 
@@ -125,6 +133,7 @@ while [ $# -gt 0 ]; do
   --package) PACKAGE=$2; shift 2 ;;
   --patches) PATCHES=$2; shift 2 ;;
   --app) APP=$2; shift 2 ;;
+  --sysext-dir) SYSEXT=$2; shift 2 ;;
   --allow-warm-open) WARM=1; shift ;;
   verify-source | record-build | check | configure | undo)
     [ -z "$ACTION" ] || usage "one action at a time"
@@ -188,6 +197,23 @@ say "provenance manifest and patches: checked"
 # cdhash PATH: the code directory hash codesign reports for a bundle (empty when it reports none)
 cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p' | head -1; }
 
+# running_dext CDHASH: every copy of the driver extension macOS keeps in $SYSEXT (the one it runs, and older ones
+# it removes at the next restart) has that CDHash; refuses otherwise. The app on disk says nothing about which driver
+# macOS is running (the mbp-intel review).
+running_dext() {
+  FOUND=0
+  for D in "$SYSEXT"/*/org.tinygrad.tinygpu.driver2.dext; do
+    [ -d "$D" ] || continue
+    FOUND=$((FOUND + 1))
+    GOT=$(cdhash "$D")
+    [ "$GOT" = "$1" ] || refuse "the driver extension macOS keeps at $D has CDHash ${GOT:-none}, not $1 (your recorded
+build): if you reinstalled, restart so macOS removes the old copy, then check again"
+  done
+  [ "$FOUND" -gt 0 ] || manual "macOS keeps no TinyGPU driver extension in $SYSEXT: approve TinyGPU in System Settings >
+General > Login Items & Extensions > Driver Extensions"
+  say "the driver extension macOS runs: CDHash $1 (copies kept in $SYSEXT: $FOUND)"
+}
+
 # The gate before a card run: the installed build is the one recorded on this Mac, and nothing will replace it
 gate() {
   [ -d "$APP" ] || manual "install your own build of TinyGPU.app (docs/tinygpu.md, Intel Mac (experimental), steps 4-6)"
@@ -206,14 +232,15 @@ release app, whose driver matches any display controller): reinstall your own bu
   # the enabled driver must be this build's version (1.0.0/4, dext-version-4.patch): an app on disk that matches the
   # record says nothing about which driver extension macOS is running
   SEXT=$(systemextensionsctl list 2>/dev/null | grep -i "org.tinygrad.tinygpu.driver2" || true)
-  if ! printf '%s\n' "$SEXT" | grep "1.0.0/4" | grep -q "\[activated enabled\]"; then
+  if ! printf '%s\n' "$SEXT" | grep -F "(1.0.0/4)" | grep -q "\[activated enabled\]"; then
     if printf '%s\n' "$SEXT" | grep -q "\[activated enabled\]"; then
       refuse "the enabled TinyGPU driver extension is not version 1.0.0/4 (your patched build): $SEXT"
     fi
     manual "turn TinyGPU on in System Settings > General > Login Items & Extensions > Driver Extensions
 (systemextensionsctl list must show org.tinygrad.tinygpu.driver2 (1.0.0/4) [activated enabled])"
   fi
-  say "driver extension 1.0.0/4 enabled"
+  say "driver extension (1.0.0/4) enabled"
+  running_dext "$DEXT_CD"
   [ -f "$APP_ZIP" ] || manual "tinygrad's TinyGPU zip is missing from its download cache ($APP_ZIP): without it tinygrad
 replaces your build with its signed release app at the next card open. Seed it with scripts/tinygpu/setup.sh (its
 prefetch step) before any card run"
@@ -306,9 +333,10 @@ record-build)
   [ -n "$APP_CD" ] && [ -n "$DEXT_CD" ] || refuse "codesign gives no CDHash for $APP or its driver extension"
   [ "$APP_CD" = "$(cdhash "$BUILT")" ] && [ "$DEXT_CD" = "$(cdhash "$BUILT/$DEXT_REL")" ] ||
     refuse "the installed TinyGPU.app is not the one built in $SRC (CDHash differs): install that build"
-  LINE=$(systemextensionsctl list 2>/dev/null | grep -i "org.tinygrad.tinygpu.driver2" | grep "1.0.0/4" | grep "\[activated enabled\]" || true)
+  LINE=$(systemextensionsctl list 2>/dev/null | grep -i "org.tinygrad.tinygpu.driver2" | grep -F "(1.0.0/4)" | grep "\[activated enabled\]" || true)
   [ -n "$LINE" ] || manual "macOS does not run driver version 1.0.0/4 enabled yet: approve TinyGPU in System Settings >
 General > Login Items & Extensions > Driver Extensions (systemextensionsctl list must show 1.0.0/4 [activated enabled])"
+  running_dext "$DEXT_CD"
   mkdir -p "$(dirname "$RECORD")"
   pyrun 'import json, os, sys, time
 rec = {"app_cdhash": sys.argv[2], "dext_cdhash": sys.argv[3], "systemextension": sys.argv[4].strip(),

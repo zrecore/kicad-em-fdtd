@@ -81,6 +81,48 @@ def _g_intel_no_guid(st):
     _strip(st["pci"], ["Tunnel Endpoint GUID"])
 
 
+FILL = {"all zeros": b"\x00" * 8, "all ones": b"\xff" * 8}
+
+
+def _set_all(entries, key, value, offset=0):
+    """Writes the 8 bytes `value` at `offset` of every `key` property in the entry tree, in place."""
+    for e in entries:
+        if key in e:
+            data = bytearray(e[key])
+            data[offset : offset + 8] = value
+            e[key] = bytes(data)
+        _set_all(e.get("IORegistryEntryChildren") or [], key, value, offset)
+
+
+@given(
+    parsers.parse("the scrubbed listings of the Intel MacBook Pro 2018 with the tunnel GUID set to {fill}")
+)
+def _g_intel_guid_fill(st, fill):
+    """Join 1's GUID blanked (zeros) or read from a gone device (ones)."""
+    st["pci"], st["tb"] = _load("intel_mbp2018")
+    _set_all(st["pci"], "Tunnel Endpoint GUID", FILL[fill])
+
+
+@given(parsers.parse("the scrubbed Intel listings without any tunnel GUID and with {what} set to {fill}"))
+def _g_intel_uid_fill(st, what, fill):
+    """Join 1 gone, and join 2's DROM UID (bytes 1 to 8) or the box's system_profiler UID set to a non-UID."""
+    st["pci"], st["tb"] = _load("intel_mbp2018")
+    _strip(st["pci"], ["Tunnel Endpoint GUID"])
+    if what == "the host NHIs' DROM UIDs":
+        _set_all(st["pci"], "ThunderboltDROM", FILL[fill], offset=1)
+    else:
+        hexed = "0x" + FILL[fill].hex().upper()
+        for bus in st["tb"]["SPThunderboltDataType"]:
+            for item in bus.get("_items") or []:
+                item["switch_uid_key"] = hexed
+
+
+@then("its tunnel GUID is missing")
+def _t_no_guid(st):
+    """The non-UID was not taken as the box's."""
+    assert st["cards"][0]["tunnel_uid"] is None, st["cards"][0]
+
+
 @given(
     'the scrubbed listings of the Intel MacBook Pro 2018 without any "Tunnel Endpoint GUID" or "ThunderboltDROM"'  # noqa: E501
 )

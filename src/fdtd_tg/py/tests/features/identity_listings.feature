@@ -37,6 +37,29 @@ Feature: One enclosure gives one card uuid on an Apple silicon Mac and on an Int
     When the helper identifies the cards
     Then the card is 746710de28031b37 and its note says "is not listed on Thunderbolt bus 1"
 
+  Scenario Outline: A tunnel GUID of all zeros or all ones counts as missing, so the host's bus answers
+    Given the scrubbed listings of the Intel MacBook Pro 2018 with the tunnel GUID set to <bytes>
+    When the helper identifies the cards
+    Then there is one card, 746710de28031b37, in the enclosure "eGFX Breakaway Box 650 OC" with no note
+    And its tunnel GUID is missing
+
+    Examples:
+      | bytes      |
+      | all zeros  |
+      | all ones   |
+
+  Scenario Outline: A DROM UID or a listed enclosure UID of all zeros or all ones names nothing
+    Given the scrubbed Intel listings without any tunnel GUID and with <what> set to <bytes>
+    When the helper identifies the cards
+    Then the card is 746710de2803cb02 and its note says "the uuid follows the port"
+
+    Examples:
+      | what                     | bytes     |
+      | the host NHIs' DROM UIDs | all zeros |
+      | the host NHIs' DROM UIDs | all ones  |
+      | the box's listed UID     | all zeros |
+      | the box's listed UID     | all ones  |
+
   Scenario: With neither Intel join the uuid follows the port, as before the change
     Given the scrubbed listings of the Intel MacBook Pro 2018 without any "Tunnel Endpoint GUID" or "ThunderboltDROM"
     When the helper identifies the cards

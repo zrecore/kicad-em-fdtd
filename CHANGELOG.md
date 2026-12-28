@@ -13,8 +13,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   driver source file for file against PR 17776's tree, applies our patches in a copy and checks the result, records
   the CDHashes of the user's own build and checks them before card runs (with tinygrad's TinyGPU zip cached, so
   tinygrad does not reinstall its release app), and records `guard_card_access` (mandatory), `sysmem_flush_page`,
-  `pcie_link_pin` and `refuse_warm_open` for a listed card without opening it. It never changes SIP, VT-d, Startup
-  Security or System Settings and installs nothing.
+  `pcie_link_pin` and `refuse_warm_open` for a listed card without opening it. Before card runs it also compares the
+  driver extension macOS runs (`/Library/SystemExtensions`) with the recorded build and requires version `(1.0.0/4)`
+  exactly. It never changes SIP, VT-d, Startup Security or System Settings and installs nothing.
+- The card uuid ignores a Thunderbolt UID of all zeros or all ones (a blank or a gone device), so such boxes no longer
+  share one uuid; the next join answers instead.
 - `scripts/tinygpu/intel/patches/`: the NVIDIA-only match, the driver turning bus mastering off at Stop and its
   project version 4, as patches to tinygrad's MIT driver source with tinygrad's license notice; no TinyGPU.app or
   built binary is shipped. `scripts/tinygpu/intel/provenance.json` holds the per-file hashes and the tested build's.
