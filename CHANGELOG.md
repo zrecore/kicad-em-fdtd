@@ -17,7 +17,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   `gsp_resident_at_exit`): the card's GSP keeps a shared host page with board power, temperature, P-state and the
   reasons clocks were cut; the helper logs a line a minute and the run's peaks. The close stops the firmware's
   writes in order (polling off, the page unlinked and checked still, the unload, bus mastering off) before the page
-  is freed. Not yet run on a card.
+  is freed. Measured on the M1 (RTX 4060 Ti): about 25.5 W at idle (open, P0) and about 105 W in a short solve;
+  polling off is what stops the firmware's writes (the documented unlink with address 0 did not).
 
 ### Fixed (farm doctor: a configured GPU that was never recorded, 2026-12-28)
 - `agent doctor`'s `devices` check now fails when a configured device matches none of the recorded ones (a GPU

@@ -310,7 +310,7 @@ tinygrad's own full reset, the bus-master enable, the wait for the card and the 
 card is reset; the TinyGPU server frees the page when the helper's connection closes (after the quiesce, which holds
 the GSP and SEC2 in reset first).
 
-## Card sensors (built 2026-12-28; opt-in, off by default; stage 1 run on the M1, stage 2 not yet on a card)
+## Card sensors (built 2026-12-28; opt-in, off by default; both stages run on the M1)
 
 TinyGPU has no `nvidia-smi`, so nothing reports what the card is doing: its performance state, power, temperature.
 The card's own GSP firmware knows, and the helper can ask it through the same control path it already uses for the
@@ -342,7 +342,7 @@ at the wall.
 **What is not available:** the fan. GSP firmware 570.144 (and the 570.190 that RTX 50 cards may boot) publishes no
 fan control or fan-speed reading (`ctrl2080fan.h` is empty; fan RPM appears in the shared data only from 575).
 
-**Stage 2 (built, not yet run on a card): power and temperature, `card_power_page`.** The firmware fills a
+**Stage 2 (built; run on the M1): power and temperature, `card_power_page`.** The firmware fills a
 shared page (RM user shared data, class `NV00DE`; `cl00de.h`, identical in 570.144 and 570.190) with average and
 instantaneous board power in mW, the GPU temperature (signed 24.8 fixed point, °C x 256), the P-state, the power
 limit and the reasons clocks were cut (power cap, thermal slowdown). With the switch on the helper gives the
@@ -371,9 +371,16 @@ the exit stays inside the watcher's 30 s; and a helper killed outright (SIGKILL,
 driver does not turn bus mastering off when its connection ends, so the firmware may then write a page the server
 has freed; only the IOMMU's unmapping would stop it (inferred, not shown). For this reason the switch is off by
 default, refused on an Intel Mac (until it has had its own warm series there) and refused with
-`gsp_resident_at_exit` (a GSP left running at exit would go on writing). Whether the link control with address 0
-really unlinks is checked once on a card with `EMFDTD_TINYGPU_TESTING=1 EMFDTD_TINYGPU_RUSD_ORDER=unlink-first`
-(unlink while polling is still on; the timestamps must stand still). Sources and the verified layout:
+`gsp_resident_at_exit` (a GSP left running at exit would go on writing). **Measured on the M1 (2026-12-28, RTX 4060 Ti 16 GB,
+kernel log recorded, no IOMMU fault or panic):** an open, idle card drew **25.4-25.8 W** (GPU board power,
+averaged) at P0 for 5 minutes, warming from 34.3 to 36.9 °C; the page's P-state matched the P-state control's,
+and its power limit read 165 W (the card's rated board power). Two short solves peaked at about 105 W and 46-48 °C
+with no clock cuts, S11 byte-identical to the reference. Every stop was "polling stopped", with the firmware
+clearing the timestamps to 0. **The link control with address 0 does not stop the writes:** sent first, with
+polling still on (`EMFDTD_TINYGPU_TESTING=1 EMFDTD_TINYGPU_RUSD_ORDER=unlink-first`, run twice), the firmware
+went on writing our page for the next 2.5 s (nothing reached address 0); only polling off stopped it. So the
+close relies on polling off and the stillness check, then bus mastering off; the unlink stays as NVIDIA's
+documented de-init, not as a guarantee. Sources and the verified layout:
 out/telemetry-20261228 (private).
 
 ## Tracing a freeze (built 2026-12-27; opt-in; used on the card in the 2026-12-27 sessions)

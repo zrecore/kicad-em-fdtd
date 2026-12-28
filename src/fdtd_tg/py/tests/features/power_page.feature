@@ -126,3 +126,8 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
       | stop                                   |
       | the page is stopped                    |
       | the page is stopped without confirming |
+
+  Scenario: A firmware that clears the page's timestamps to 0 as it stops counts as still
+    Given a started page on a fake card whose GSP is writing and clears the page when unlinked
+    When the page is stopped in the order unlink-first
+    Then the stop returned true and the helper logged "card_power_page: un-linked (timestamps still over 2.5 s)"

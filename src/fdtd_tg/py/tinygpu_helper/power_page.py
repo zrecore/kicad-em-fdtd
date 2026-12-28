@@ -11,13 +11,14 @@ to the card. This is what NVIDIA's own driver does in GSP-client mode (open-gpu-
 src/nvidia/src/kernel/gpu/gpu_user_shared_data.c: _gpushareddataInitGsp, _gpushareddataSendDataPollRpc).
 
 The stop, before the page may be freed: polling off (mask 0), then the page unlinked (INIT_USER_SHARED_DATA
-with physAddr 0, "0 to de-initialize", ctrl2080internal.h), then tinygrad's unload, then the card's bus
-mastering off (overrides.bus_master_off_at_close), and only then does the TinyGPU server free the page (the
-helper's exit). A GSP unload that fails at exit stops tinygrad's teardown before bus mastering goes off. A
-helper killed outright (SIGKILL, the watchdog's _exit) runs none of this, and the signed
-TinyGPU driver does not turn bus mastering off when its connection ends (watchdog.py), so the firmware may
-then write a page the server has freed; only the IOMMU's unmapping would stop it (inferred, not shown).
-This is why the switch is off by default and refused on an Intel Mac.
+with physAddr 0, "0 to de-initialize", ctrl2080internal.h; measured on the M1 2026-12-28: sent first with
+polling on, it did not stop the writes, so polling off and the stillness check are what is relied on), then
+tinygrad's unload, then the card's bus mastering off (overrides.bus_master_off_at_close), and only then does
+the TinyGPU server free the page (the helper's exit). A GSP unload that fails at exit stops tinygrad's
+teardown before bus mastering goes off. A helper killed outright (SIGKILL, the watchdog's _exit) runs none of
+this, and the signed TinyGPU driver does not turn bus mastering off when its connection ends (watchdog.py), so
+the firmware may then write a page the server has freed; only the IOMMU's unmapping would stop it (inferred,
+not shown). This is why the switch is off by default and refused on an Intel Mac.
 
 Layout (464 bytes, every section a volatile NvU64 lastModifiedTimestamp then its data): read with clang's
 offsetof against NVIDIA's own headers (cl00de.h, nvfixedtypes.h at 570.144; out/telemetry-20261228/build/
@@ -329,7 +330,9 @@ class PowerPage:
             before = watched_stamps(self._read)
             self.sleep(settle)
             after = watched_stamps(self._read)
-            still = before == after
+            # a write is a new valid timestamp; one gone to 0 (invalid) is the firmware clearing the section
+            # as it stops, which the M1 showed at every stop (2026-12-28: all five read 0 afterwards)
+            still = not any(data_valid(a) and a != b for a, b in zip(after, before))
         except Exception as e:  # noqa: BLE001 (logged)
             failed.append(f"reading the page: {type(e).__name__}: {e}")
             before = after = None
@@ -367,8 +370,9 @@ class PowerPage:
         else:
             self.say(
                 f"card_power_page: WARNING: the page may still be written ({what} not shown: "
-                f"timestamps {'still' if still else 'moved'}{'; ' + '; '.join(failed) if failed else ''}); "
-                "the close relies on bus mastering going off after the unload"
+                f"timestamps {'still' if still else 'moved'}{'; ' + '; '.join(failed) if failed else ''}; "
+                f"before {before}, after {after}); the close relies on bus mastering going off after the "
+                "unload"
             )
         self.polling = not ok
         return ok

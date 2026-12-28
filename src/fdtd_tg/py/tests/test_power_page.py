@@ -49,6 +49,8 @@ class FakeCard:
         # the firmware's state as the controls leave it: linked page, poll mask; `ignores_stop` keeps both as
         # they were when polling started (a firmware that goes on writing)
         self.linked, self.mask, self.ignores_stop = False, 0, False
+        self.clears_on_unlink = False  # zero the watched timestamps a moment after an unlink (as on the M1)
+        self.pending_clear = False
         self.subdevice = self.SUBDEVICE
         pci = types.SimpleNamespace(alloc_sysmem=lambda size: (self.view, [self.addr]))
         self.iface = types.SimpleNamespace(
@@ -68,6 +70,7 @@ class FakeCard:
         if not (stopping and self.ignores_stop):
             if cmd == LINK:
                 self.linked = bool(fields["physAddr"])
+                self.pending_clear = self.clears_on_unlink and not self.linked
             elif cmd == POLL:
                 self.mask = fields["polledDataMask"]
         return params
@@ -113,6 +116,11 @@ def _page(st):
         """Records the wait; the firmware writes meanwhile if it would."""
         st["sleeps"].append(seconds)
         card = st["card"]
+        if card.pending_clear:  # the firmware clears the page shortly after the unlink returned
+            card.pending_clear = False
+            for name in PP.WATCHED:
+                off = PP.SECTIONS[name][0]
+                card.view[off : off + 8] = bytes(8)
         if st.get("firmware_writes") and card.linked and card.mask:
             st["gsp"].write(50000, 60000, 15000, 1, 0)
 
@@ -155,6 +163,7 @@ def _g_started(st, rest):
     writes" (or nothing said): it never writes by itself (the scenario may write)."""
     st["card"] = FakeCard(0x123456789000)
     st["card"].ignores_stop = "keeps writing" in rest
+    st["card"].clears_on_unlink = "clears the page" in rest
     st["firmware_writes"] = "is writing" in rest or "keeps writing" in rest
     st["gsp"] = Gsp(st["card"].view)
     st["page"] = _page(st)
