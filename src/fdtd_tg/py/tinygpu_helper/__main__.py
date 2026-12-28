@@ -35,6 +35,7 @@ from . import devices as D  # noqa: E402
 from . import kernels as K  # noqa: E402
 from . import overrides as O  # noqa: E402
 from . import protocol as P  # noqa: E402
+from . import quiesce as Q  # noqa: E402
 from .server import EngineServer  # noqa: E402
 
 
@@ -87,7 +88,8 @@ def setup(cache, arch, card=None, compile_kernels=True, lister=None):
     them. `card` (a uuid) must then be that card; without `card` and with no card attached, `arch` only
     compiles. Opening applies the card's recorded overrides, as a run would. Returns {"card": uuid or None,
     "record": ...}. Raises RuntimeError (a card that is not attached, or more than one attached),
-    FileNotFoundError, what compiling raises."""
+    FileNotFoundError, what compiling raises; a boot that does not complete quiesces the card first
+    (quiesce.py), with SIGTERM and SIGINT held while it opens."""
     if card is not None and not is_card_uuid(card):
         raise ValueError(
             f"{card!r} is not a TinyGPU card uuid (16 hex digits starting 7467: emfdtd --list-devices)"
@@ -116,7 +118,14 @@ def setup(cache, arch, card=None, compile_kernels=True, lister=None):
             O.install(flags, listed["device"], say=_say)
             from tinygrad.device import Device as TgDevice
 
-            d = TgDevice["NV"]
+            guard = Q.Guard(say=_say, blackwell=O.is_blackwell_pci(listed["device"]))
+            with Q.HeldSignals() as held:
+                try:
+                    d = guard.boot(lambda: TgDevice["NV"])
+                except Exception as e:
+                    if held.pending:  # the held signal ends setup on leaving: its failure line goes first
+                        print(setup_failed_line(e), file=sys.stderr)
+                    raise
             impl = d.iface.dev_impl
             got = D.read_pci_identity(d)
             D.check_identity(uuid, D.expected_identity(uuid, {}, listed), got)
@@ -241,7 +250,7 @@ def main(argv):
         try:
             print(json.dumps(setup(a.cache, a.arch, a.card, compile_kernels=not a.no_compile)))
         except Exception as e:  # noqa: BLE001 (report and fail)
-            print(f"setup failed: {describe_error(e)}", file=sys.stderr)
+            print(setup_failed_line(e), file=sys.stderr)
             return 1
         return 0
     if a.fd_in is None or a.fd_out is None:
@@ -251,19 +260,64 @@ def main(argv):
     signal.signal(signal.SIGTERM, _exit_on_sigterm)
     try:
         hook = W.TestHook.from_environment(P.NAMES)
-        W.arm(a.start_deadline)  # opening boots the card's GSP: a dead card or a stalled server hangs here
+        apply_test_hook(hook, a.backend)
+    except Exception as e:  # noqa: BLE001 (a malformed or ungated test hook: say why, then stop)
+        refuse_first_request(a.fd_in, a.fd_out, describe_error(e))
+        return 1
+
+    def opener():
+        """Opens the device under the start deadline (opening boots the card's GSP: a dead card or a stalled
+        server hangs here)."""
+        W.arm(a.start_deadline)
         try:
-            device = D.open_device(a.backend, a.cache, a.card, say=_say)
+            return D.open_device(a.backend, a.cache, a.card, say=_say)
         finally:
             W.disarm()
-    except Exception as e:  # noqa: BLE001 (no setup, no card, a card that will not boot: say why, then stop)
-        refuse_first_request(a.fd_in, a.fd_out, describe_error(e))
+
+    device, failure = open_held(opener)
+    if failure is not None:  # no setup, no card, a card that will not boot: say why, then stop
+        refuse_first_request(a.fd_in, a.fd_out, failure)
         return 1
     EngineServer(device, hook).serve(a.fd_in, a.fd_out)
     # Serving is over and the interpreter's exit (tinygrad giving the card back) follows: a SIGTERM now would
     # raise inside those exit handlers, so it is ignored (emfdtd's last resort is SIGKILL, 10 s later).
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     return 0
+
+
+def apply_test_hook(hook, backend, ip=None):
+    """Arms what a test hook needs before the card is opened: for fail:BOOT the forced boot failure
+    (quiesce.force_boot_failure; `ip` replaces tinygrad's module in tests). Raises RuntimeError for fail:BOOT
+    on a backend that has no boot (the reference device) or without EMFDTD_TINYGPU_TESTING=1."""
+    if hook is None or hook.action != "fail":
+        return
+    if backend != "tinygpu":
+        raise RuntimeError(
+            f"the fail:BOOT test hook needs --backend tinygpu (not {backend}): only a card boots"
+        )
+    Q.force_boot_failure(_say, ip=ip)
+
+
+def setup_failed_line(e):
+    """The line --setup prints on stderr when it fails."""
+    return f"setup failed: {describe_error(e)}"
+
+
+def open_held(opener):
+    """Runs opener() (opening the device) with SIGTERM and SIGINT held (quiesce.HeldSignals: no handler runs
+    in the middle of one of tinygrad's requests); returns (device, None), or (None, the error described) when
+    it raised an Exception (a boot that did not complete has been quiesced by then, inside the open). A signal
+    that came meanwhile acts as the open returns, through the restored handler: SIGTERM raises SystemExit(143)
+    from here (the error, if the open failed, is printed first), Ctrl-C KeyboardInterrupt."""
+    device = failure = None
+    with Q.HeldSignals() as held:
+        try:
+            device = opener()
+        except Exception as e:  # noqa: BLE001 (reported to emfdtd by the caller)
+            failure = describe_error(e)
+            if held.pending:  # the held signal ends the helper on leaving: the reason goes to stderr first
+                _say(failure)
+    return device, failure
 
 
 def refuse_first_request(fd_in, fd_out, message):

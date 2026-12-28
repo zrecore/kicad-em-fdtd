@@ -16,6 +16,7 @@ import os
 from . import iokit
 from . import kernels as K
 from . import overrides as O
+from . import quiesce as Q
 
 LOCAL = 256  # threads per block, written into the kernels (blockDim reads 0 under tinygrad's NV runtime)
 # A test hook: JSON the reference device reports as its identity ({"gpu_uuid": ...}), so the scenario "a card
@@ -134,7 +135,9 @@ class TinyGpuDevice(Device):
         the one attached alone (preflight; `lister` replaces the IOKit listing). Then applies the card's
         opt-in overrides (overrides.py), opens the card (boots its GSP; one process at a time), checks that
         the card that opened is the one asked for (check_identity: CardMismatch) and loads the cubins. Raises
-        RuntimeError if the card is not the architecture setup compiled for."""
+        RuntimeError if the card is not the architecture setup compiled for. A boot that does not complete
+        (tinygrad's Device["NV"] raises) quiesces the card first (quiesce.py) and is raised unchanged; every
+        failure after a good open is left to tinygrad's own teardown at exit, as before."""
         card, listed, record, arch = resolve_card(cache, card, lister or iokit.list_cards)
         libs = K.load_cubins(cache, arch)
         self.card = card
@@ -144,7 +147,8 @@ class TinyGpuDevice(Device):
         from tinygrad.helpers import Target
 
         self._spec = BufferSpec
-        self.dev = TgDevice["NV"]
+        guard = Q.Guard(say=say, blackwell=O.is_blackwell_pci(listed["device"]))
+        self.dev = guard.boot(lambda: TgDevice["NV"])
         impl = self.dev.iface.dev_impl
         self.arch = self.dev.arch
         got = dict(read_pci_identity(self.dev), arch=self.arch)
