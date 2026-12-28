@@ -449,7 +449,7 @@ def _t_recorded(env):
     )
 )
 def _t_overrides_on(env, uuid):
-    """All four recorded on."""
+    """All four recorded on (--refuse-warm-open)."""
     assert env["r"].returncode == 0, _out(env)
     flags = K.card_record(env["cache"], uuid)["overrides"]
     names = ("guard_card_access", "sysmem_flush_page", "pcie_link_pin", "refuse_warm_open")
@@ -458,7 +458,7 @@ def _t_overrides_on(env, uuid):
 
 @then(parsers.parse("it exits 0 and card {uuid}'s refuse_warm_open is off and guard_card_access on"))
 def _t_warm(env, uuid):
-    """--allow-warm-open turns only refuse_warm_open off."""
+    """The default (since session 11): refuse_warm_open off, the guard on."""
     assert env["r"].returncode == 0, _out(env)
     flags = K.card_record(env["cache"], uuid)["overrides"]
     assert flags["refuse_warm_open"] is False and flags["guard_card_access"] is True, flags

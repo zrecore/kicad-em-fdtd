@@ -23,7 +23,7 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | Each card's own identity, setup record and checks (uuid from its enclosure, `--device` refuses an ambiguous prefix, a run refuses another card, more than one card flagged) | built (2026-12-26, late): see "Which card is which"; checked on stand-ins and on the RTX 4060 Ti (one card); two cards at once not tried |
 | The Blackwell overrides (GSP firmware 570.190; the GSP left running at exit) | built, **off by default, never run on a Blackwell card** (2026-12-26): see "Blackwell overrides" |
 | The quiesce: a card whose boot did not complete is stopped (bus mastering off, GSP and SEC2 held in reset) before the helper exits | built (2026-12-27), tested with fakes and one forced failure on the RTX 4060 Ti on the M1 (2026-12-27): bus master 0x0007 -> 0x0003 read back, GSP and SEC2 reset registers read back 0x1, then a normal run opened with no power cycle: see "The quiesce". A card that reads all ones in config space is not touched again (2026-12-27, fakes only) |
-| The boot overrides (sysmem flush page, PCIe link pin, refusing a warm card, a guard that sends nothing to a card that has left the bus), from the Intel Mac investigation | built (2026-12-27), **off by default**; run on the RTX 4060 Ti (2026-12-27; the flush page, the link pin and the guard on, `refuse_warm_open` on for cold starts only): on the M1 a control series of 1 cold + 30 warm runs, and on the Intel Mac 1 cold + 30 warm runs at 75009c9, every S11 byte-identical to the M1's; which switch matters for a cold start is unknown. TinyGPU stays **Apple silicon only**: see "Boot overrides" |
+| The boot overrides (sysmem flush page, PCIe link pin, refusing a warm card, a guard that sends nothing to a card that has left the bus), from the Intel Mac investigation | built (2026-12-27), **off by default**; run on the RTX 4060 Ti (2026-12-27; the flush page, the link pin and the guard on, `refuse_warm_open` on for cold starts only): on the M1 a control series of 1 cold + 30 warm runs, and on the Intel Mac 1 cold + 94 warm runs at 75009c9 (incl. one after 45 min idle and three 60,000-step runs), every S11 byte-identical to the M1's; which switch matters for a cold start is unknown. TinyGPU stays **Apple silicon only**: see "Boot overrides" |
 | The Intel Mac path: setup checks (`scripts/tinygpu/intel-setup.sh`), the driver patches with tinygrad's MIT notice, the build's provenance, a card uuid from its enclosure there too | **experimental, not supported** (2026-12-27): tested with stand-ins; the patched driver build it checks ran the Intel sessions 4 to 10. See "Intel Mac (experimental)" |
 | A farm eGPU that fails to open twice in a row is stood down until a person re-enables it | built (2026-12-26): on the stub solver; see "The eGPU on the farm" |
 
@@ -266,7 +266,7 @@ MacBook Pro 2018 at every GSP start). **TinyGPU is still Apple silicon only; the
 cold GSP start on that Intel Mac came up when the first two were done before the boot (both are things tinygrad 0.14.0
 leaves out); **which of the two mattered is unknown**. Through this code (the flush page, the link pin and the guard on; `refuse_warm_open` on for cold starts only) the RTX 4060 Ti then ran
 on the M1 (a control series of 1 cold + 30 warm runs) and on the Intel Mac (sessions 6 to 10: 3,000- and 60,000-step
-solves, then 1 cold + 30 warm runs at 75009c9), every S11 byte-identical to the M1's ("Intel Mac (experimental)").
+solves, then 1 cold + 30 warm runs at 75009c9; session 11: 64 more warm runs), every S11 byte-identical to the M1's ("Intel Mac (experimental)").
 All four are off by default, recorded per card like the Blackwell switches, refused unless tinygrad's files are
 0.14.0's, and named by `--tinygpu-check`.
 
@@ -345,7 +345,7 @@ helper ended by SIGKILL or its deadline writes no `exit` line; that absence is i
 > - **What was observed** (Intel MacBook Pro 2018, RTX 4060 Ti, 2026-12-27): before the fixes below, three GSP starts each
 >   crashed the Mac with a fatal CPU error (T2 report "x86 CPU CATERR", no macOS panic text); host memory corruption
 >   after a failed start was not ruled out. After the first two fixes the card still left the bus at 2 of 3 warm starts;
->   with the close fix (75009c9) 0 of 30 warm starts lost it in session 10, and 60 more runs passed in session 11 (as
+>   with the close fix (75009c9) 0 of 94 warm starts lost it (30 in session 10, 64 in session 11 incl. one after 45 min idle and three 60,000-step runs; 95 % upper bound 3.1 % per warm start; one Mac, one card, one box; not shown: ~20 cold starts, sleep, a power cut with a helper or the server connected, farm use) (as
 >   reported by the Intel Mac's session). Measured on one Mac, not promised.
 > - **With `guard_card_access` on, the Mac did not freeze in 2 of 2 card losses**, and a power cycle of the box brought
 >   the card back. The guard cannot stop a request already in flight when the card leaves, so a freeze is not ruled
@@ -358,7 +358,8 @@ with one RTX 4060 Ti in a Sonnet eGFX Breakaway Box 650 OC, on 2026-12-27 (evide
 SESSION.md): a full open and a 4 MiB copy (session 5); the patch test board for 3,000 steps through the helper with all
 four boot overrides, S11 byte-identical to the M1's (session 6; warm runs later with `refuse_warm_open` off); 60,000 steps, S11 SHA-256 equal to the M1's (session 7);
 then 1 cold + 30 warm runs back to back with the close of 75009c9 (bus mastering off before the flush registers go to 0),
-no card lost, every S11 byte-identical to the M1's (session 10; before that change warm starts lost the card 2 of 3
+no card lost, every S11 byte-identical to the M1's (session 10; session 11 added 64 more warm runs, among them one after
+45 min idle and three 60,000-step runs, again none lost: 94 of 94 warm; before that change warm starts lost the card 2 of 3
 times, each with PCI Status bit 13, Received Master Abort, set beforehand). 0 of 30 bounds the warm loss rate below
 about 9.5 % (95 %). **Not shown:** which of `sysmem_flush_page` and `pcie_link_pin` matters for a cold start, long jobs
 started warm, idle gaps, sleep, farm use, another Intel model, another card or box, a dock in the chain.
@@ -425,9 +426,9 @@ sudo. Every action needs `--i-accept-the-risks` and prints the warning first.
    with its signed release app at the next card open. setup.sh ends with the helper's checks and exits 1 here: the
    `intel_mac` row fails until step 8 turns `guard_card_access` on (and the kernels row until the cubins are there).
 8. **The card's overrides:** `intel-setup.sh --i-accept-the-risks configure --card 746710de2803c51d` records
-   `guard_card_access` (mandatory), `sysmem_flush_page`, `pcie_link_pin` and `refuse_warm_open` on, for a card the
-   helper lists, without opening it. With `refuse_warm_open` on, the second run after a power-up is refused ("power-cycle
-   the enclosure"); `--allow-warm-open` records it off, as for the 30 warm runs above.
+   `guard_card_access` (mandatory), `sysmem_flush_page` and `pcie_link_pin` on and `refuse_warm_open` off, for a card the
+   helper lists, without opening it (warm reopens through tinygrad's reset passed 94 of 94 times with these settings);
+   `--refuse-warm-open` records it on instead, so every run after the first needs a power cycle of the enclosure.
 9. **Before each session:** `intel-setup.sh --i-accept-the-risks check` (the installed app and the driver extension
    macOS runs are still the recorded build, version `(1.0.0/4)` is enabled, the zip is cached; after a reinstall macOS
    keeps the old copy until a restart, and the check refuses until then) and `emfdtd --tinygpu-check`, whose last row says

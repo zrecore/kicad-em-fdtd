@@ -30,8 +30,8 @@
 #   configure --card UUID
 #            check, then the card must be listed (the helper's --probe; no card is opened), then its overrides are
 #            recorded through the helper: guard_card_access=on (mandatory: the helper refuses an Intel Mac card
-#            without it), sysmem_flush_page=on, pcie_link_pin=on, refuse_warm_open=on (off with --allow-warm-open:
-#            30 warm reruns passed on the Intel Mac with 75009c9, docs/tinygpu.md), then the helper's own checks
+#            without it), sysmem_flush_page=on, pcie_link_pin=on, refuse_warm_open=off (on with --refuse-warm-open:
+#            94 of 94 warm starts passed on the Intel Mac with 75009c9, docs/tinygpu.md), then the helper's own checks
 # options
 #   --manifest FILE   provenance.json (default: the one next to this script)
 #   --record FILE     the record of this Mac's own build (default ~/Library/Application Support/kicad-em-fdtd/
@@ -72,7 +72,8 @@ warning() {
     - before the current fixes, three GSP starts each crashed the Mac (fatal CPU error, "x86 CPU CATERR");
       host memory corruption after a failed start was not ruled out;
     - after the first two fixes the card still left the bus at 2 of 3 warm starts; with the close fix
-      (75009c9) 0 of 30 warm starts lost it, and 60 more runs passed in a later session. Measured, not promised.
+      (75009c9) 0 of 94 warm starts lost it (sessions 10 and 11; 95 % upper bound 3.1 % per warm start; one
+      Mac, one card, one box). Measured, not promised.
     - with guard_card_access on, the Mac did not freeze in 2 of 2 card losses; the guard cannot stop a request
       already in flight when the card leaves, so a freeze is not ruled out.
   Use only a machine you can afford to lose data on. Make a backup first.
@@ -118,7 +119,7 @@ CARD=""
 PY=""
 CACHE=""
 PACKAGE=""
-WARM=0
+WARM=1  # refuse_warm_open off by default: 94 of 94 warm starts passed with 75009c9 (sessions 10-11)
 while [ $# -gt 0 ]; do
   case "$1" in
   --i-accept-the-risks) ACCEPT=1; shift ;;
@@ -134,7 +135,8 @@ while [ $# -gt 0 ]; do
   --patches) PATCHES=$2; shift 2 ;;
   --app) APP=$2; shift 2 ;;
   --sysext-dir) SYSEXT=$2; shift 2 ;;
-  --allow-warm-open) WARM=1; shift ;;
+  --allow-warm-open) WARM=1; shift ;;  # the default since session 11; kept as a no-op spelling
+  --refuse-warm-open) WARM=0; shift ;;
   verify-source | record-build | check | configure | undo)
     [ -z "$ACTION" ] || usage "one action at a time"
     ACTION=$1; shift ;;

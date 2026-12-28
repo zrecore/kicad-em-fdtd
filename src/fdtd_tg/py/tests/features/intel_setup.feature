@@ -96,9 +96,9 @@ Feature: The Intel Mac setup script checks and records, refuses when it should, 
     When the user runs "configure --card 746710de2803cb02" with --i-accept-the-risks
     Then it exits 4 saying "not listed"
     When the user runs "configure --card 746710de28031b37" with --i-accept-the-risks
-    Then it exits 0 and card 746710de28031b37's overrides are guard_card_access, sysmem_flush_page, pcie_link_pin and refuse_warm_open on
-    When the user runs "configure --card 746710de28031b37 --allow-warm-open" with --i-accept-the-risks
     Then it exits 0 and card 746710de28031b37's refuse_warm_open is off and guard_card_access on
+    When the user runs "configure --card 746710de28031b37 --refuse-warm-open" with --i-accept-the-risks
+    Then it exits 0 and card 746710de28031b37's overrides are guard_card_access, sysmem_flush_page, pcie_link_pin and refuse_warm_open on
     And no command but listings, hashes and the helper was run
 
   Scenario: The undo steps print without checks, in the order a lost card and a removal need
