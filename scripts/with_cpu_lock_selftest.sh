@@ -150,6 +150,42 @@ ok "the group holds the lock until its last member leaves, then frees it"
 unset EMFDTD_CPU_CORES
 ok "the child sees EMFDTD_CPU_CORES_GRANTED; a bad -c is refused"
 
+# 14. an exclusive job waiting behind a sharer is not overtaken by the next sharer when the first one exits, and
+#     ticket numbers never repeat (the bug of 2026-12-28: a granted job's exit removed a newer waiter's ticket 1)
+export EMFDTD_CPU_CORES=4
+rm -f "$T/log"
+launch "" "$W" -c 1 "$(job A 1.5)"; pa=$last
+launch "" "$W" "$(job B 0.1)"; pb=$last
+# C queues the moment A has ended, as in the log of 2026-12-28 (22:42:38): with the old script A's exit removed B's
+# ticket (same number) and C, finding no ticket ahead, joined the still-open group before B put its ticket back
+n=0
+while ! grep -q '^EA$' "$T/log" 2>/dev/null && [ "$n" -lt 200 ]; do sleep 0.02; n=$((n + 1)); done
+eval "env \"$W\" -c 1 $(job C 0.1)" & pc=$!
+wait $pa $pb $pc
+[ "$(flat)" = "SA EA SB EB SC EC " ] || fail "a sharer overtook a waiting exclusive job: order was $(flat)"
+nums=$(sed -n 's/.* queued .*ticket=\([0-9]*\).*/\1/p' "$EMFDTD_CPU_LOCK.log" | sed 's/^0*//')
+prev=0
+for n in $nums; do
+  [ "$n" -gt "$prev" ] || fail "ticket numbers repeat or go backwards: $(echo $nums)"
+  prev=$n
+done
+unset EMFDTD_CPU_CORES
+n=0 # the group's keeper ends it about a second after its last member: wait, so the next check sees a free lock
+while [ -d "$EMFDTD_CPU_LOCK.0" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+ok "a waiting exclusive job keeps its turn after a sharer exits; ticket numbers never repeat"
+
+# 15. a damaged ticket counter is ignored: text, an empty file, a number too wide for the ticket names (it would sort
+#     ahead of older tickets), or no file at all; the queue still runs and the next ticket keeps the 10-digit width
+for v in garbage "" 123456789012345; do
+  printf '%s' "$v" > "$EMFDTD_CPU_LOCK.seq"
+  [ "$("$W" echo ran)" = ran ] || fail "damaged counter '$v': the job did not run"
+  t=$(sed -n 's/.* queued .*ticket=\([0-9]*\).*/\1/p' "$EMFDTD_CPU_LOCK.log" | tail -1)
+  [ "${#t}" = 10 ] || fail "damaged counter '$v': ticket $t is not 10 digits"
+done
+unlink "$EMFDTD_CPU_LOCK.seq"
+[ "$("$W" echo ran)" = ran ] || fail "missing counter: the job did not run"
+ok "a damaged or missing ticket counter is ignored"
+
 # 13. the log records every ticket, grant, release and exit; status prints something sensible
 for e in queued granted released exited; do grep -q " $e " "$EMFDTD_CPU_LOCK.log" || fail "log has no '$e' line"; done
 "$W" --status | grep -q "slot 0: free" || fail "status"

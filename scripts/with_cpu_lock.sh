@@ -178,13 +178,23 @@ SHARE=0
 if [ -n "$CORES" ] && [ "$CORES" -lt "$BUDGET" ]; then SHARE=1; else CORES=$BUDGET; fi
 
 mkdir -p "$QUEUE" 2>/dev/null
+# Ticket numbers never repeat (version 3): the next number is past both the newest ticket in the queue and the last
+# number handed out ($LOCK.seq), so an empty queue does not restart at 1. Before this, a job granted ticket 1 removed
+# "its" ticket path again when it exited, by then a newer waiter's ticket 1, and the next sharer overtook that waiter
+# (reproduced 2026-12-28: an exclusive check.sh step waited behind sharers for 27 minutes).
 seq=$(ls "$QUEUE" 2>/dev/null | tail -1 | sed 's/^0*//')
+last=$(sed 's/^0*//' "$LOCK.seq" 2>/dev/null)
+# a damaged counter is ignored (the queue's own newest ticket still applies): names are compared as text, so a number
+# of 10 or more digits would print wider than %010d and sort ahead of older tickets
+case "$last" in '' | *[!0-9]* | ??????????*) last=0 ;; esac
+[ "$last" -gt "${seq:-0}" ] && seq=$last
 seq=$((${seq:-0} + 1))
 while :; do
   TICKET=$QUEUE/$(printf %010d "$seq")
   mkdir "$TICKET" 2>/dev/null && break
   seq=$((seq + 1))
 done
+echo "$seq" > "$LOCK.seq" 2>/dev/null || true
 mark $$ "$TICKET" "$LABEL"
 log queued "ticket=${TICKET##*/} cores=$CORES label=$LABEL"
 SLOT=
@@ -194,7 +204,7 @@ cleanup() {
   [ -z "$SLOT" ] || rm -rf "$SLOT"
   [ -z "$MEMBER" ] || rm -rf "$MEMBER"
   [ -z "$SLOT$MEMBER" ] || log released "label=$LABEL"
-  rm -rf "$TICKET"
+  [ -z "$TICKET" ] || rm -rf "$TICKET" # empty once granted: the path may by then be someone else's ticket
   SLOT= MEMBER=
 }
 trap 'cleanup' EXIT
@@ -310,6 +320,7 @@ done
 [ -z "$SLOT" ] || mark $$ "$SLOT" "$LABEL"
 log granted "${SLOT:+slot=${SLOT##*.}}${MEMBER:+shared} cores=$CORES label=$LABEL"
 rm -rf "$TICKET" # the next in line may now look for the lock
+TICKET= # and never remove that path again: a newer waiter may hold a ticket of the same name
 
 EMFDTD_CPU_HELD=1 EMFDTD_CPU_CORES_GRANTED=$CORES nice -n "$NICE" "$@" &
 child=$!
