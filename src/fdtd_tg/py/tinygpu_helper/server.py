@@ -12,7 +12,11 @@ import struct
 import sys
 
 from . import protocol as P
+from . import trace as T
 from . import watchdog as W
+
+# How often a long run writes a progress line to the trace (seconds of wall time).
+PROGRESS_INTERVAL_S = 5.0
 
 STEP_PARAMS_BYTES = 104  # sizeof(fdtd_gpu::StepParams), static_assert in src/shared/fdtd_params.h
 PALETTE_FLOATS = 2 * 256  # (ca, cb) x kMaxPalette
@@ -33,6 +37,8 @@ class EngineServer:
         self.layout = None
         self.lists = []
         self.queued = []
+        self.first_traced = False  # the trace's first_submit/first_launch/first_result lines are written once
+        self.steps_done = 0  # steps submitted so far, for the trace's progress lines
 
     # ---- commands --------------------------------------------------------------------------------
     def hello(self, payload):
@@ -120,6 +126,8 @@ class EngineServer:
         words = memoryview(payload)[4:]
         if len(words) != 4 * int(lay["portWords"]):
             raise RunError(f"STEP: {len(words)} bytes of port words, expected {4 * int(lay['portWords'])}")
+        # about every 5 s of wall time a synced line with the steps so far (trace.py; checked per request)
+        T.periodic("progress", PROGRESS_INTERVAL_S, steps=self.steps_done)
         self.dev.write(self.words, words)
         launches = self._queued_launches()
         nodes, ports = int(lay["nodes"]), int(lay["portCount"])
@@ -135,10 +143,20 @@ class EngineServer:
             if ports:
                 launches.append(("fdtd_ports", f[:3] + [self.mat, self.pal, self.words, self.params], ports))
                 launches.append(("fdtd_counter", [self.words], 1))
+        first = not self.first_traced
+        if first:  # synced before the first submission, so a freeze in it falls after this line
+            self.first_traced = True
+            T.phase("first_submit", steps=steps, launches=len(launches))
         self.dev.run(launches)
+        self.steps_done += steps
+        if first:
+            T.phase("first_launch")
         if self.hook:  # the kernels are queued and not yet waited for: a hang here is a hang mid-kernel
             self.hook.reached("STEP")
-        return [self.dev.read(self.words, 4 * int(lay["portWords"]))]
+        out = [self.dev.read(self.words, 4 * int(lay["portWords"]))]
+        if first:
+            T.phase("first_result")
+        return out
 
     def field(self, payload):
         """FIELD: one field component (0..5 = ex ey ez hx hy hz) as nodes floats."""
@@ -302,8 +320,10 @@ class EngineServer:
             try:
                 code, deadline_ms, payload = P.read_request(fd_in)
             except EOFError:
+                T.phase("eof")
                 return
             if code == P.QUIT:
+                T.phase("quit")
                 P.write_frame(fd_out, P.OK)
                 return
             W.arm(deadline_ms / 1000.0)
@@ -311,6 +331,9 @@ class EngineServer:
                 try:
                     status, parts = self.handle(code, payload)
                 except Exception as e:  # noqa: BLE001 (the device failed: say why, then stop)
+                    T.phase(
+                        "device_error", request=P.NAMES.get(code, str(code)), error=f"{type(e).__name__}: {e}"
+                    )
                     P.write_frame(fd_out, P.ERROR, (f"device error: {type(e).__name__}: {e}").encode())
                     return
                 P.write_frame(fd_out, status, *parts)

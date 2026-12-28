@@ -62,6 +62,8 @@ std::vector<std::string> helperEnvironment(const HelperConfig& c) {
   // the identity test hook (the reference device answers as another card), refused the same way without
   // EMFDTD_TINYGPU_TESTING
   keep("EMFDTD_TINYGPU_TEST_IDENTITY");
+  // the helper's synced phase trace (a file to find where a host froze; docs/tinygpu.md, "Tracing a freeze")
+  keep("EMFDTD_TINYGPU_TRACE");
   env.push_back("TMPDIR=" + userTempDir());
   env.push_back("PYTHONPATH=" + c.package.string());
   env.emplace_back("PYTHONUNBUFFERED=1");

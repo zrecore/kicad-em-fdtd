@@ -4,7 +4,8 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
   keeps DMA-ing then writes into freed and reused memory (out/tinygpu-intel-research-20261227/FINDINGS.md,
   "Safety"). So when the boot does not complete the helper first clears Bus Master Enable in PCI_COMMAND, then
   holds the GSP and SEC2 falcons in reset, and only then exits (tinygpu_helper/quiesce.py). Every failure after a
-  good open is left to tinygrad's own teardown, as before. SIGTERM and SIGINT are held while the card opens. Every
+  good open is left to tinygrad's own teardown, as before. A card whose PCI_COMMAND or vendor ID reads all ones has
+  left the bus and is not touched again. SIGTERM and SIGINT are held while the card opens. Every
   scenario uses a fake card that records its config and register accesses in order, and the card scenarios run
   the helper's real TinyGpuDevice on a stand-in for tinygrad; no card, no GPU and no tinygrad are needed.
 
@@ -47,12 +48,46 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     And the error the helper reports is the boot's own, unchanged
     And the helper logged why bus master could not be turned off
 
-  Scenario: A card that no longer answers config reads is not written all ones
-    Given a fake Ada card whose PCI_COMMAND reads 0xffff
+  Scenario: A card whose PCI_COMMAND reads all ones has left the bus, and nothing more touches it
+    Given a fake Ada card that has left the bus
     And its GSP boot fails with "RPC call 4097 failed with result 101"
     When the helper opens it as a run does
-    Then the card saw 1 written to 0x1103c0, then 1 written to 0x8403c0, then its close
-    And the helper logged that the card did not answer its config read
+    Then after the first all-ones config read the card saw nothing but its close
+    And the helper logged that the card has left the bus and is not touched again
+    And tinygrad never listed the card for its exit teardown
+
+  Scenario: A card that reads back all ones after its PCI_COMMAND write gets no register access
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And the card leaves the bus when its PCI_COMMAND is written
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then the card saw PCI_COMMAND written as 0x0402, then its close
+    And after the first all-ones config read the card saw nothing but its close
+    And the helper logged that the card has left the bus and is not touched again
+
+  Scenario: A card that leaves the bus after the GSP's reset write gets no read-back and no SEC2 write
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And the card leaves the bus when its GSP reset is written
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then the card saw PCI_COMMAND written as 0x0402, then 1 written to 0x1103c0, then its close
+    And after the first all-ones config read the card saw nothing but its close
+    And no register was read after the GSP's reset write
+    And the helper logged that the card has left the bus and is not touched again
+
+  Scenario: Each falcon reset write and its read-back come right after a vendor-ID config read
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then each register write and read came right after a vendor-ID config read
+
+  Scenario: A warm card refused by refuse_warm_open is stopped, and never reset
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its record has refuse_warm_open on and its WPR2 reads 0x12340
+    When the helper opens it as a run does
+    Then the card saw PCI_COMMAND written as 0x0402, then 1 written to 0x1103c0, then 1 written to 0x8403c0, then its close
+    And the card was never reset and tinygrad's early init never ran
+    And the error the helper reports says "power-cycle the enclosure"
 
   Scenario: Quiescing twice writes once
     Given a fake Ada card whose PCI_COMMAND reads 0x0406
@@ -60,6 +95,27 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     When the helper opens it as a run does
     And the helper quiesces the card a second time
     Then the card saw PCI_COMMAND written as 0x0402, then 1 written to 0x1103c0, then 1 written to 0x8403c0, then its close
+
+  Scenario: With the trace on, a boot that fails writes a line before the open, then the quiesce's, then the failure
+    Given the helper's trace is on
+    And a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its PCI Status reads 0x2010
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then the trace's phases after start are open_begin, open_pci_status, quiesce_done and open_failed
+    And the open_pci_status line has PCI Status 0x2010, read before tinygrad's own early init
+    And the open_failed line names "RPC call 4097 failed with result 101"
+
+  Scenario: With the trace on, a clean open and tinygrad's unload write lines before and after the unload, the guard's counters after it
+    Given the helper's trace is on
+    And a card-access guard counts the card's requests
+    And a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its PCI Status reads 0x2010
+    When the helper opens it as a run does
+    And tinygrad unloads the card at exit
+    Then the trace's phases after start are open_begin, open_pci_status, open_done, unload_begin and unload_done
+    And the unload_begin and unload_done lines have PCI Status 0x2010
+    And the unload_done line carries the guard's counters
 
   Scenario: A failure during a run is left to tinygrad's teardown, and its error text is unchanged
     Given a helper serving a fake Ada card that opened cleanly, whose PCI_COMMAND reads 0x0406

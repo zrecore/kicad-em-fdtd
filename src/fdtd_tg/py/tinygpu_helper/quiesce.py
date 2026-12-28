@@ -34,6 +34,12 @@ What, in this order, each step best-effort (a step that raises is logged and the
    wait up to 30 s for the queue (hcq.py:282-288, 500-503) and 10 s for a GSP unload reply (ip.py:87-91,
    611-614) from a GSP held in reset or cut off from the bus.
 
+A card that has left the bus is not touched again (added 2026-12-27, after an Intel Mac whose card appeared to
+drop off the bus after the GSP started): when a config read of PCI_COMMAND (step 1, before or after its write)
+or of the vendor ID (read before each BAR0 access of step 2) returns all ones, the guard records it and makes
+no further config write, BAR read or BAR write; step 3 still runs (it touches only tinygrad's bookkeeping). A
+BAR read of 0xbadfxxxx is different: an answering card refusing the read (a PRI error), not a missing one.
+
 Then the helper exits as before, and only then does the TinyGPU server free the memory.
 
 The next open after a quiesce, and why bus mastering does not come back to a running falcon with stale
@@ -76,6 +82,9 @@ Master Enable from the kernel side when the helper's connection ends.
 import contextlib
 import signal
 
+from . import trace as T
+from .access_guard import CardGone
+
 # tinygrad 0.14.0, tinygrad/runtime/autogen/pci.py:13 and :16 (Linux's pci_regs.h values).
 PCI_COMMAND = 0x04
 PCI_COMMAND_MASTER = 0x4
@@ -87,12 +96,30 @@ PCI_COMMAND_MASTER = 0x4
 GSP_FALCON_ENGINE = 0x1103C0
 SEC2_FALCON_ENGINE = 0x8403C0
 ENGINE_RESET = 0x1  # the `reset` field, bit 0 (NV_P*_FALCON_ENGINE_RESET_TRUE)
-CONFIG_ABSENT = 0xFFFF  # what a config read returns from a card that has left the bus
+CONFIG_ABSENT = 0xFFFF  # what a 2-byte config read returns from a card that has left the bus
+PCI_VENDOR_ID = 0x00  # tinygrad 0.14.0, tinygrad/runtime/autogen/pci.py:11
+# A BAR0 read of 0xbadfxxxx is an answering card refusing the read (a PRI error code), not a missing card:
+# only an all-ones config read says the card has left the bus.
+PRI_ERROR_PREFIX = 0xBADF
 
 
 def _words(e):
     """`Type: message` of an exception, for a log line."""
     return f"{type(e).__name__}: {e}"
+
+
+def all_ones(value, size):
+    """Whether a `size`-byte config read returned all ones (0xffff, 0xffffffff): the card has left the bus."""
+    return int(value) == (1 << (8 * size)) - 1
+
+
+def _pci_status(pci):
+    """PCI Status (config 0x06, 2 bytes) as "0x....", for the trace; None when the read raises (with
+    guard_card_access on it goes through the guard like any request)."""
+    try:
+        return f"{int(pci.read_config(0x06, 2)):#06x}"
+    except Exception:  # noqa: BLE001 (the trace must not change the open or the unload)
+        return None
 
 
 def forget_tinygrad_device(name="NV"):
@@ -120,6 +147,7 @@ class Guard:
         self.pci = None
         self.impl = None
         self.quiesced = False
+        self.gone = None  # what showed the card has left the bus (a config read of all ones), once it has
 
     def bind(self, pci, impl=None):
         """Records the card's PCI device object (read_config, write_config_flush) and its NVDev (wreg, rreg),
@@ -139,6 +167,8 @@ class Guard:
             def __init__(self, pci_dev, *args, **kwargs):
                 """Binds to the guard, then tinygrad's own __init__ (which boots the GSP and may raise)."""
                 guard.bind(pci_dev, self)
+                if T.active():  # the status the previous run left, before tinygrad's reset (nvdev.py:105-109)
+                    T.phase("open_pci_status", pci_status=_pci_status(pci_dev))
                 super().__init__(pci_dev, *args, **kwargs)
 
             def fini(self):
@@ -146,8 +176,17 @@ class Guard:
                 off from the bus and would never answer)."""
                 if guard.quiesced:
                     guard._say("quiesce: tinygrad's GSP unload at exit skipped (the card was quiesced)")
+                    T.phase("unload_skipped")
                     return
-                super().fini()
+                # synced before the unload, so a freeze in it falls after this line
+                T.phase("unload_begin", pci_status=_pci_status(self.pci_dev) if T.active() else None)
+                try:
+                    super().fini()
+                except Exception as e:
+                    T.phase("unload_failed", error=f"{type(e).__name__}: {e}")
+                    raise
+                # with guard_card_access on, its counters now include the unload
+                T.phase("unload_done", pci_status=_pci_status(self.pci_dev) if T.active() else None)
 
         return GuardedNVDev
 
@@ -212,7 +251,14 @@ class Guard:
             return
         self._say(f"quiesce: {why}")
         self._bus_master_off()
-        self._hold_falcons()
+        if self.gone is None:
+            self._hold_falcons()
+        T.phase("quiesce_done", why=why, gone=self.gone)
+        if self.gone is not None:
+            self._say(
+                f"quiesce: the card has left the bus ({self.gone}): no further access to it, no config "
+                "write, no register read or write"
+            )
         try:
             self._forget()
             self._say("quiesce: tinygrad's exit teardown of the card skipped")
@@ -221,17 +267,22 @@ class Guard:
 
     def _bus_master_off(self):
         """Step 1: PCI_COMMAND with Bus Master Enable cleared and every other bit kept, written and read back
-        (write_config_flush). A card that reads all ones has left the bus; it is not written (all ones would
-        turn every command bit on)."""
+        (write_config_flush). A card whose PCI_COMMAND reads all ones, before or after the write, has left the
+        bus: that is recorded (self.gone) and nothing more is done to it (a write of all ones would turn every
+        command bit on, and a BAR access to a missing card can stall or fault the host)."""
         try:
             cmd = int(self.pci.read_config(PCI_COMMAND, 2))
-            if cmd == CONFIG_ABSENT:
+            if all_ones(cmd, 2):
+                self.gone = "PCI_COMMAND reads 0xffff"
                 self._say("quiesce: bus master not changed: the card did not answer its config read (0xffff)")
                 return
             new = cmd & ~PCI_COMMAND_MASTER & 0xFFFF
             self.pci.write_config_flush(PCI_COMMAND, new, 2)
             back = int(self.pci.read_config(PCI_COMMAND, 2))  # logged, so a run on a card shows what stuck
-            if back & PCI_COMMAND_MASTER and back != CONFIG_ABSENT:
+            if all_ones(back, 2):
+                self.gone = f"PCI_COMMAND reads back 0xffff after {new:#06x} was written"
+                self._say(f"quiesce: PCI_COMMAND {cmd:#06x} -> {new:#06x} written, reads back 0xffff")
+            elif back & PCI_COMMAND_MASTER:
                 self._say(
                     f"quiesce: bus master still on after the write (PCI_COMMAND reads back {back:#06x})"
                 )
@@ -239,13 +290,36 @@ class Guard:
                 self._say(
                     f"quiesce: bus master off (PCI_COMMAND {cmd:#06x} -> {new:#06x}, reads back {back:#06x})"
                 )
+        except CardGone as e:  # guard_card_access had already seen the card leave: nothing was sent
+            self.gone = str(e)
         except Exception as e:  # noqa: BLE001 (best-effort: the falcon resets still follow)
             self._say(f"quiesce: bus master could not be turned off ({_words(e)}); the falcon resets follow")
+
+    def _card_answers(self, before):
+        """A vendor-ID config read before a BAR0 access (`before` names it): False, with the card recorded as
+        gone and nothing else done, when it reads all ones; True otherwise. A read that raises is logged and
+        counts as answering (best-effort: the server refusing a request is not the card leaving the bus),
+        except CardGone (guard_card_access: the card has left, and nothing was sent)."""
+        try:
+            vendor = int(self.pci.read_config(PCI_VENDOR_ID, 2))
+        except CardGone as e:
+            self.gone = str(e)
+            return False
+        except Exception as e:  # noqa: BLE001 (best-effort, logged)
+            self._say(f"quiesce: the vendor-ID read before {before} failed ({_words(e)}); going on")
+            return True
+        if all_ones(vendor, 2):
+            self.gone = f"its vendor ID reads 0xffff before {before}"
+            return False
+        return True
 
     def _hold_falcons(self):
         """Step 2: 1 written to the GSP's, then the SEC2's ENGINE register (each in its own try), each read
         back so the write has reached the card before the helper goes on (a BAR write through the TinyGPU
-        server is not answered; a read is). Skipped on GB20x and when tinygrad never mapped BAR0."""
+        server is not answered; a read is). Before each write and before each read-back the card's vendor ID
+        is read (_card_answers): one that reads all ones stops the step with no further BAR access (a card
+        that leaves during a write gets no read-back). A read-back of 0xbadfxxxx is the card
+        refusing the read, not a missing card. Skipped on GB20x and when tinygrad never mapped BAR0."""
         if self.blackwell or getattr(self.impl, "fmc_boot", False):
             self._say(
                 "quiesce: GSP and SEC2 not held in reset: a GB20x card boots through its FSP, and tinygrad "
@@ -257,14 +331,33 @@ class Guard:
             return
         held, backs = [], []
         for name, addr in (("GSP", GSP_FALCON_ENGINE), ("SEC2", SEC2_FALCON_ENGINE)):
+            if not self._card_answers(f"the {name} reset"):
+                if held:
+                    self._say(f"quiesce: only {held[0]} held in reset")
+                return
             try:
                 self.impl.wreg(addr, ENGINE_RESET)
+                if not self._card_answers(f"the {name} reset's read-back"):  # left during the write
+                    if held:
+                        self._say(f"quiesce: only {held[0]} held in reset")
+                    return
                 back = int(self.impl.rreg(addr))
-                if back & ENGINE_RESET:
+                if back == 0xFFFFFFFF:
+                    self._say(
+                        f"quiesce: {name} reset written, reads back 0xffffffff (the card may have left)"
+                    )
+                elif back >> 16 == PRI_ERROR_PREFIX:
+                    self._say(
+                        f"quiesce: {name} reset written, reads back {back:#x} (the card refused the read)"
+                    )
+                elif back & ENGINE_RESET:
                     held.append(name)
                     backs.append(f"{back:#x}")
                 else:
                     self._say(f"quiesce: {name} reset written, reads back {back:#x}")
+            except CardGone as e:  # guard_card_access saw the card leave: stop, nothing more is sent
+                self.gone = str(e)
+                return
             except Exception as e:  # noqa: BLE001 (best-effort: the next falcon still follows)
                 self._say(f"quiesce: {name} could not be held in reset ({_words(e)})")
         if held == ["GSP", "SEC2"]:

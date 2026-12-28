@@ -22,9 +22,11 @@
 #            which"). Without it: the one attached card.
 # --adopt    (with --card) the one-time migration of a cache set up before per-card records (2026-12-26): its
 #            single record becomes that card's; nothing is compiled and the card is not opened
-# --override NAME=on|off  (with --card) the opt-in Blackwell overrides, gsp_fw_570_190 and gsp_resident_at_exit,
-#            off by default and only for an RTX 50 card that fails its TinyGPU gates (docs/tinygpu.md, "Blackwell
-#            overrides"); recorded for that card before the compile step opens it; repeatable
+# --override NAME=on|off  (with --card) the opt-in per-card overrides, all off by default, recorded for that card
+#            before the compile step opens it; repeatable. gsp_fw_570_190 and gsp_resident_at_exit: only for an
+#            RTX 50 card that fails its TinyGPU gates (docs/tinygpu.md, "Blackwell overrides"); sysmem_flush_page
+#            and pcie_link_pin (not on RTX 50), refuse_warm_open and guard_card_access: boot changes from an
+#            Intel Mac investigation, tested with fakes only (docs/tinygpu.md, "Boot overrides")
 # Exit status: 0 ready; 3 a manual step is missing (the message says which); 1 a step failed.
 # The card is opened only by the compile step, under emfdtd's own TinyGPU lock (the helper takes it); on a Mac
 # where other work shares the GPU lock (CLAUDE.md), run this script under that lock too.

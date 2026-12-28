@@ -1,6 +1,8 @@
-"""Two opt-in changes to how tinygrad 0.14.0 boots and leaves a Blackwell (GB20x) card, for an RTX 50 card
-that fails its TinyGPU gates (docs/tinygpu.md, "Blackwell overrides"; approved by the user 2026-12-26, off by
-default, recorded per card in the kernel cache's devices.json):
+"""Opt-in changes to how tinygrad 0.14.0 boots and leaves a card, each off by default and recorded per card in
+the kernel cache's devices.json (docs/tinygpu.md, "Blackwell overrides" and "Boot overrides").
+
+Two for a Blackwell (GB20x) card, an RTX 50 card that fails its TinyGPU gates (approved by the user
+2026-12-26):
 
 - gsp_fw_570_190: GSP firmware 570.190 instead of 0.14.0's 570.144, and Blackwell's nonWprHeapSize 0x230000
   instead of 0x220000. These are upstream tinygrad's values (commit 16e34206b, 2026-11-07); an RTX 5060 Ti
@@ -14,28 +16,68 @@ default, recorded per card in the kernel cache's devices.json):
   Ada card kept reading host memory and macOS 27 panicked (same notes), so the chip is read before the GSP is
   left running.
 
-How (our own code; nothing of tinygrad is copied or patched on disk): a subclass of tinygrad's NV_GSP put
-where nvdev.py looks the class up when it builds a device, and a wrapper around ip.py's firmware fetch, both
-installed in this process before the card is opened. They rely on how those files behave, so install() refuses
-unless every file it relies on has the SHA-256 of tinygrad 0.14.0's wheel (the wheel's RECORD stays true, `pip
-check` stays meaningful, and a different tinygrad stops the run instead of half-applying an override).
+Three boot overrides, from an Intel MacBook Pro 2018 on which an RTX 4060 Ti (AD106) crashed the Mac at every
+GSP start; one cold start came up with the first two done before the boot, both of which tinygrad 0.14.0
+omits (which of them mattered is unknown; tested here with fakes only):
+
+- sysmem_flush_page (GA10x and AD10x only): NV_PFB_NISO_FLUSH_SYSMEM_ADDR and _HI pointed at a zeroed 4 KiB
+  host page before the first falcon reset, and back at 0 after a clean unload. NVIDIA's driver does this in
+  GSP-client mode at kmemsysConstructEngine (open-gpu-kernel-modules 570.144, kern_mem_sys.c:74-81,
+  kern_mem_sys_ga100.c:44-66 writes the registers, :98-125 allocates the page: the sysmembar flush does a
+  zero-byte read of sysmem at that address, and "the actual memory does have to be valid"); tinygrad leaves
+  the reset value 0 (read 0x0 on an M1 after a good open). A page address of 0 is refused (it cannot be told
+  from "not set"). The registers are ga100's (dev_fb.h); GB20x flushes through
+  NV_PFB_FBHUB0_PCIE_FLUSH_SYSMEM_ADDR and boots through its FSP (NV_FLCN_COT), so the switch is refused
+  there.
+- pcie_link_pin: the card's own PCIe Link Control 2 set to the link's current speed with Hardware
+  Autonomous Speed Disable on, before the GSP starts, so the card does not change the link's speed by itself
+  during the boot. Only the card's end: the bridge above it belongs to macOS. A link below 8 GT/s is not
+  pinned: the boot is refused with "power-cycle the enclosure" (a warm card's link sits at 2.5 GT/s after a
+  previous session; the Intel session's gsp_watch refuses the same, 2026-12-27).
+- refuse_warm_open: a card whose WPR2 is up (booted before and not power-cycled) is refused before tinygrad's
+  full PCI reset of it (nvdev.py:105-109), with "power-cycle the enclosure".
+
+And guard_card_access (any card): every request of tinygrad's RemotePCIDevice goes through a guard that stops
+them all once the card has left the bus, in the boot, a run and the unload (access_guard.py says how).
+
+How (our own code; nothing of tinygrad is copied or patched on disk): subclasses of tinygrad's classes put
+where tinygrad looks them up when it builds a device (NV_GSP, NV_FLCN and NV_FLCN_COT in nvdev.py, NVDev in
+ops_nv.py), a wrapper around ip.py's firmware fetch and one around RemotePCIDevice's requests (system.py),
+installed in this process before the card is opened
+and only for the switches that are on. They rely on how those files behave, so install() refuses unless every
+file it relies on has the SHA-256 of tinygrad 0.14.0's wheel (the wheel's RECORD stays true, `pip check` stays
+meaningful, and a different tinygrad stops the run instead of half-applying an override).
 """
 
 import hashlib
 import importlib.util
 import pathlib
+import platform
 
-from . import iokit
+from . import access_guard, iokit
+from . import trace as T
 
 # The switches, by the name devices.json and the command lines use, with what each does.
 OVERRIDES = {
     "gsp_fw_570_190": "GSP firmware 570.190 and Blackwell nonWprHeapSize 0x230000 (tinygrad 16e34206b)",
     "gsp_resident_at_exit": "leave a GB20x card's GSP running when the helper exits (never on Ada)",
+    "sysmem_flush_page": "point the sysmem flush at a zeroed host page before the GSP starts (not GB20x)",
+    "pcie_link_pin": "pin the card's PCIe link at its current speed before the GSP starts",
+    "refuse_warm_open": "refuse a card whose WPR2 is up instead of resetting it (power-cycle the enclosure)",
+    "guard_card_access": "send nothing more to a card that has left the bus (vendor ID read per BAR request)",
 }
+# Which cards each switch may touch, by the PCI device id (known before the card is opened).
+BLACKWELL_ONLY = ("gsp_fw_570_190", "gsp_resident_at_exit")
+NOT_BLACKWELL = ("sysmem_flush_page", "pcie_link_pin")  # flush: ga100 dev_fb.h registers, GB20x has its own;
+# pin: tried only on an AD106 (the Intel Mac, 2026-12-27); GB20x cards boot through their FSP, untested
 # tinygrad 0.14.0's files the overrides rely on (path in the package -> SHA-256 of the wheel's file, equal to
-# its RECORD; read 2026-12-26): ip.py (fetch_fw by name, NV_GSP.init_wpr_meta and fini_hw), nvdev.py (NV_GSP
-# looked up by name when a device is built; chip_name), system.py (the TinyGPU device) and ops_nv.py
-# (device_fini -> fini).
+# its RECORD; read 2026-12-26): ip.py (fetch_fw by name, NV_GSP.init_wpr_meta and fini_hw; NV_FLCN.init_sw,
+# NV_FLCN.init_hw whose first statement is the GSP falcon's reset, ip.py:189, NV_IP's empty fini_hw and
+# NV_FLCN_COT.init_hw), nvdev.py (NV_GSP, NV_FLCN and NV_FLCN_COT looked up by name when a device is built,
+# nvdev.py:118-119; chip_name; NVDev maps BAR0 at :76 before _early_ip_init, whose WPR2 test and full reset
+# are :105-109; fini unloads the GSP before the falcon's fini_hw, :89), system.py (the TinyGPU device:
+# alloc_sysmem, read_config, write_config_flush) and ops_nv.py (NVDev looked up by name, :15 and :561;
+# device_fini -> fini).
 TINYGRAD_FILES = {
     "runtime/support/nv/ip.py": "bab7e6b3c3a77d78ba7c90346cb6cea240a91eb2b4e049e17e960c9db9b0bbb1",
     "runtime/support/nv/nvdev.py": "5d2a670d2025e52be3189c1274cc545468bac36dbe8e89dbaf35fb123204efed",
@@ -63,11 +105,46 @@ FIRMWARE_570_190 = {
 NON_WPR_HEAP_0_14_0 = 0x220000  # what 0.14.0 writes for an FMC-booted (Blackwell) card
 NON_WPR_HEAP_570_190 = 0x230000
 
+# sysmem_flush_page: open-gpu-kernel-modules 570.144, src/common/inc/swref/published/ampere/ga100/dev_fb.h
+# (NV_PFB_NISO_FLUSH_SYSMEM_ADDR 0x00100C10, address bits 39:8; _HI 0x00100C40, address bits 46:40), written
+# as kern_mem_sys_ga100.c:44-66 writes them: _HI first, then _ADDR (:98-125 allocates the page). tinygrad
+# 0.14.0's register files do not define them.
+NV_PFB_NISO_FLUSH_SYSMEM_ADDR = 0x100C10
+NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI = 0x100C40
+FLUSH_PAGE_BYTES = 0x1000
+# refuse_warm_open: tinygrad 0.14.0's own WPR2 register (autogen/nv_regs/dev_fb.py, tu102:
+# 'NV_PFB_PRI_MMU_WPR2_ADDR_HI': (0x0, 0x001FA828, ...)), read whole as nvdev.py:105 does.
+NV_PFB_PRI_MMU_WPR2_ADDR_HI = 0x1FA828
+# pcie_link_pin: PCI config space (PCI Express Base Specification, the PCI Express Capability; the values of
+# Linux's pci_regs.h, which tinygrad's autogen/pci.py reproduces). Only 2-byte config reads are used, the size
+# tinygrad itself uses for PCI_COMMAND through the TinyGPU server.
+PCI_COMMAND = 0x04
+PCI_COMMAND_MASTER = 0x4  # Bus Master Enable
+PCI_STATUS = 0x06
+PCI_STATUS_CAP_LIST = 0x10
+PCI_CAPABILITY_LIST = 0x34
+PCI_CAP_ID_EXP = 0x10
+PCI_EXP_LNKSTA = 0x12  # Link Status: Current Link Speed 3:0, Negotiated Link Width 9:4
+PCI_EXP_LNKCTL2 = 0x30  # Link Control 2: Target Link Speed 3:0, Hardware Autonomous Speed Disable bit 5
+LNKSTA_SPEED = 0x000F
+LNKSTA_LINK = 0x03FF  # speed and width, what a retrain changes (bits 10-15 are status bits that come and go)
+LNKCTL2_TLS = 0x000F
+LNKCTL2_HASD = 0x0020
+LINK_SPEEDS = {1: "2.5 GT/s", 2: "5 GT/s", 3: "8 GT/s", 4: "16 GT/s", 5: "32 GT/s", 6: "64 GT/s"}
+# The slowest link the pin keeps: 8 GT/s, the speed of the one Intel start that came up; a slower link (a warm
+# card sits at 2.5 GT/s) refuses the boot, as the Intel session's gsp_watch does (2026-12-27).
+PIN_MIN_SPEED = 3
+CONFIG_ABSENT = 0xFFFF  # a 2-byte config read from a card that has left the bus
+# The flush pages handed to cards in this process, held for the process's life: a falcon or NVDev dropped by a
+# failed boot must not free a page the card may still flush to. The TinyGPU server frees them when the
+# helper's connection closes (after the quiesce, if any).
+KEPT_PAGES = []
+
 
 class OverrideError(RuntimeError):
-    """An override that cannot be applied: an unknown name, a card that is not GB20x, or a tinygrad whose
-    files
-    differ from 0.14.0's."""
+    """An override that cannot be applied or that refuses the boot: an unknown name, a card it is not for, a
+    tinygrad whose files differ from 0.14.0's, a register that does not read back what was written, a warm
+    card under refuse_warm_open."""
 
 
 def parse_flags(flags):
@@ -90,6 +167,23 @@ def describe(flags):
     """One line naming every switch and its state, for --check and the logs."""
     on = parse_flags(flags)
     return ", ".join(f"{n} {'on' if on.get(n) else 'off'}" for n in OVERRIDES)
+
+
+def arch_problems(names, device_hex):
+    """[why] for each switch in `names` that cannot apply to a card whose PCI device id is `device_hex` (4 hex
+    digits): a Blackwell switch on any other card, sysmem_flush_page or pcie_link_pin on a GB20x card. []
+    when all can."""
+    blackwell = is_blackwell_pci(device_hex)
+    bad = []
+    for name in names:
+        if name in BLACKWELL_ONLY and not blackwell:
+            bad.append(f"{name} is for GB20x (RTX 50) cards only")
+        if name in NOT_BLACKWELL and blackwell:
+            bad.append(
+                f"{name} is for GA10x and AD10x (RTX 30, 40) cards only, not GB20x (which flushes through "
+                "other registers, boots through its FSP, and has not been tried with the link pin)"
+            )
+    return bad
 
 
 def tinygrad_root():
@@ -184,20 +278,333 @@ def gsp_class(base, nv, heap, resident, say=None):
     return EmfdtdGsp
 
 
-def install(flags, pci_device, ip=None, nvdev=None, fetch=None, files_ok=None, say=None):
+def flush_fields(addr):
+    """(_ADDR value, _HI value) that point NV_PFB_NISO_FLUSH_SYSMEM_ADDR at a page whose bus address is
+    `addr`: bits 39:8 and bits 46:40 (kern_mem_sys_ga100.c:44-66). Raises OverrideError for an address that
+    is not 4 KiB aligned or that the two fields cannot hold (2^47 or more)."""
+    addr = int(addr)
+    if addr == 0:  # the registers' reset value: a flush pointed at 0 cannot be told from one never set
+        raise OverrideError(
+            "sysmem_flush_page: the page's bus address is 0, which cannot be told from 'not set'"
+        )
+    if addr & (FLUSH_PAGE_BYTES - 1):
+        raise OverrideError(f"sysmem_flush_page: the page's bus address {addr:#x} is not 4 KiB aligned")
+    lo, hi = (addr >> 8) & 0xFFFFFFFF, (addr >> 40) & 0x7F
+    if (hi << 40) | (lo << 8) != addr:
+        raise OverrideError(
+            f"sysmem_flush_page: the page's bus address {addr:#x} does not fit the flush registers' "
+            "47-bit address"
+        )
+    return lo, hi
+
+
+def point_flush(dev, addr, say):
+    """Points the card's sysmem flush at the page at bus address `addr`: _HI, then _ADDR written through `dev`
+    (tinygrad's NVDev: wreg, rreg), then both read back. Raises OverrideError, before the boot goes on, when
+    either reads back something else. `say(text)` logs the old and new values."""
+    lo, hi = flush_fields(addr)
+    a_hi, a_lo = NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI, NV_PFB_NISO_FLUSH_SYSMEM_ADDR
+    old_hi, old_lo = int(dev.rreg(a_hi)), int(dev.rreg(a_lo))
+    dev.wreg(a_hi, hi)
+    dev.wreg(a_lo, lo)
+    back_hi, back_lo = int(dev.rreg(a_hi)), int(dev.rreg(a_lo))
+    if (back_hi, back_lo) != (hi, lo):
+        raise OverrideError(
+            f"sysmem_flush_page: NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI {a_hi:#x} reads back {back_hi:#x} (written "
+            f"{hi:#x}), NV_PFB_NISO_FLUSH_SYSMEM_ADDR {a_lo:#x} reads back {back_lo:#x} (written {lo:#x}): "
+            "the card is not booted"
+        )
+    T.phase("sysmem_flush_page", page=addr, hi_old=old_hi, hi_new=hi, addr_old=old_lo, addr_new=lo)
+    say(
+        f"sysmem_flush_page: NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI {a_hi:#x} {old_hi:#x} -> {hi:#x}, "
+        f"NV_PFB_NISO_FLUSH_SYSMEM_ADDR {a_lo:#x} {old_lo:#x} -> {lo:#x} (page {addr:#x}), read back"
+    )
+
+
+def clear_flush(dev, say):
+    """After a clean unload: both flush registers back to 0 (_HI, then _ADDR), as nova does when it drops the
+    page, so nothing points at a page the TinyGPU server is about to free. Logs what reads back; never raises
+    (it runs in tinygrad's exit teardown)."""
+    try:
+        dev.wreg(NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI, 0)
+        dev.wreg(NV_PFB_NISO_FLUSH_SYSMEM_ADDR, 0)
+        hi = int(dev.rreg(NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI))
+        lo = int(dev.rreg(NV_PFB_NISO_FLUSH_SYSMEM_ADDR))
+        T.phase("flush_cleared", hi=hi, addr=lo)
+        say(
+            "sysmem_flush_page: flush registers back to 0 after the clean unload "
+            f"(read back {hi:#x}, {lo:#x})"
+        )
+    except Exception as e:  # noqa: BLE001 (logged; the exit teardown goes on)
+        say(f"sysmem_flush_page: the flush registers could not be put back to 0 ({type(e).__name__}: {e})")
+
+
+def pci_status_text(pci):
+    """PCI Status (config 0x06, 2 bytes) of `pci` as "0x....", for the trace; None when the read raises (with
+    guard_card_access on, the read goes through the guard like any request)."""
+    try:
+        return f"{int(pci.read_config(PCI_STATUS, 2)):#06x}"
+    except Exception:  # noqa: BLE001 (the trace must not change what the close does)
+        return None
+
+
+def bus_master_off_at_close(pci, say):
+    """At a clean close, before the flush registers go to 0: Bus Master Enable cleared in PCI_COMMAND (read,
+    written with bit 2 cleared and the other bits kept through tinygrad's write_config, read back), so no
+    sysmembar flush read or late DMA reaches host memory after that point; tinygrad turns it back on at the
+    next open (nvdev.py:111). Why: on the Intel Mac, before both warm runs that lost the card, PCI Status had
+    Received Master Abort set (0x2010), and the run that passed began at 0x0010 (session 9, 2026-12-27); the
+    suspect is a flush aimed at 0 (or at a buffer already unmapped) while the card could still master the bus.
+    Returns True when bit 2 reads back clear. A PCI_COMMAND that reads all ones is not written (the card has
+    left the bus) and False is returned; so is a read or write that raises. Logs, and writes the synced trace
+    line bus_master_off_at_close with the command before and after and PCI Status."""
+    try:
+        cmd = int(pci.read_config(PCI_COMMAND, 2))
+        if cmd == CONFIG_ABSENT:
+            say(
+                "sysmem_flush_page: bus mastering and the flush registers left as they are at close: "
+                "PCI_COMMAND reads 0xffff (the card has left the bus)"
+            )
+            T.phase("bus_master_off_at_close", command_before="0xffff", command_after=None, pci_status=None)
+            return False
+        new = cmd & ~PCI_COMMAND_MASTER & 0xFFFF
+        pci.write_config(PCI_COMMAND, new, 2)
+        back = int(pci.read_config(PCI_COMMAND, 2))
+    except Exception as e:  # noqa: BLE001 (logged; the flush registers are then left as they are)
+        say(f"sysmem_flush_page: bus master could not be turned off at close ({type(e).__name__}: {e})")
+        return False
+    status = pci_status_text(pci)
+    T.phase(
+        "bus_master_off_at_close",
+        command_before=f"{cmd:#06x}",
+        command_after=f"{back:#06x}",
+        pci_status=status,
+    )
+    off = back != CONFIG_ABSENT and not back & PCI_COMMAND_MASTER
+    say(
+        f"sysmem_flush_page: bus master {'off' if off else 'NOT off'} at close (PCI_COMMAND {cmd:#06x} -> "
+        f"{new:#06x}, reads back {back:#06x}, PCI Status {status})"
+    )
+    return off
+
+
+def find_pcie_capability(pci):
+    """The config-space offset of the card's PCI Express capability, found by walking its capability list from
+    0x34 (`pci`: tinygrad's PCI device object, read_config). Raises OverrideError when the card has none or a
+    read returns all ones (the card is not answering)."""
+    status = int(pci.read_config(PCI_STATUS, 2))
+    if status == CONFIG_ABSENT:
+        raise OverrideError("pcie_link_pin: the card does not answer config reads (status reads 0xffff)")
+    if not status & PCI_STATUS_CAP_LIST:
+        raise OverrideError("pcie_link_pin: the card has no capability list, so no PCI Express capability")
+    ptr, seen = int(pci.read_config(PCI_CAPABILITY_LIST, 2)) & 0xFC, set()
+    while ptr >= 0x40 and ptr not in seen:  # capabilities live after the 64-byte header; `seen` stops a loop
+        seen.add(ptr)
+        header = int(pci.read_config(ptr, 2))
+        if header == CONFIG_ABSENT:
+            raise OverrideError(
+                f"pcie_link_pin: the card does not answer config reads ({ptr:#x} reads 0xffff)"
+            )
+        if header & 0xFF == PCI_CAP_ID_EXP:
+            return ptr
+        ptr = (header >> 8) & 0xFC
+    raise OverrideError("pcie_link_pin: no PCI Express capability in the card's capability list")
+
+
+def pin_link(pci, say):
+    """Pins the card's end of its PCIe link at the speed it runs at now: Link Control 2's Target Link Speed
+    set to Link Status's Current Link Speed and Hardware Autonomous Speed Disable set, the other bits kept;
+    written, then Link Control 2 and Link Status read back. Raises OverrideError, before the boot goes on,
+    when the link is below 8 GT/s (PIN_MIN_SPEED; nothing is written then), when the pin did not take, when
+    the link's speed or width changed, or when the card has no PCI Express capability or does not answer.
+    `say(text)` logs the values."""
+    cap = find_pcie_capability(pci)
+    status = int(pci.read_config(cap + PCI_EXP_LNKSTA, 2))
+    control = int(pci.read_config(cap + PCI_EXP_LNKCTL2, 2))
+    if CONFIG_ABSENT in (status, control):
+        raise OverrideError(
+            f"pcie_link_pin: the card does not answer config reads (Link Status {status:#06x}, "
+            f"Link Control 2 {control:#06x})"
+        )
+    speed = status & LNKSTA_SPEED
+    if speed not in LINK_SPEEDS:
+        raise OverrideError(
+            f"pcie_link_pin: Link Status {status:#06x} names no link speed: the link is not up"
+        )
+    if speed < PIN_MIN_SPEED:
+        raise OverrideError(
+            f"pcie_link_pin: the link is at {LINK_SPEEDS[speed]} (Link Status {status:#06x}), below "
+            f"{LINK_SPEEDS[PIN_MIN_SPEED]}, and is not pinned there (a warm card's link sits at 2.5 GT/s "
+            "after a previous session): power-cycle the enclosure, then open it again"
+        )
+    keep = ~(LNKCTL2_TLS | LNKCTL2_HASD) & 0xFFFF
+    pinned = (control & keep) | speed | LNKCTL2_HASD
+    pci.write_config_flush(cap + PCI_EXP_LNKCTL2, pinned, 2)
+    back = int(pci.read_config(cap + PCI_EXP_LNKCTL2, 2))
+    after = int(pci.read_config(cap + PCI_EXP_LNKSTA, 2))
+    if back & ~keep & 0xFFFF != pinned & ~keep & 0xFFFF:
+        raise OverrideError(
+            f"pcie_link_pin: the pin did not take (Link Control 2 written {pinned:#06x}, reads back "
+            f"{back:#06x}): the card is not booted"
+        )
+    if after & LNKSTA_LINK != status & LNKSTA_LINK:
+        raise OverrideError(
+            f"pcie_link_pin: Link Status changed when the link was pinned ({status:#06x} -> {after:#06x}): "
+            "the card is not booted"
+        )
+    T.phase("pcie_link_pin", control_old=control, control_new=pinned, status=status, status_after=after)
+    say(
+        f"pcie_link_pin: Link Control 2 {control:#06x} -> {pinned:#06x} (target {LINK_SPEEDS[speed]}, "
+        f"hardware autonomous speed changes off), Link Status {status:#06x}"
+    )
+
+
+def flcn_class(base, flush, pin, say=None):
+    """A subclass of tinygrad's NV_FLCN or NV_FLCN_COT `base`: with `flush`, init_sw also takes a 4 KiB host
+    page (tinygrad's pci_dev.alloc_sysmem, so the page is in the session's own mappings), zeroes it and keeps
+    it for the process's life (KEPT_PAGES), init_hw points the sysmem flush at it before tinygrad's init_hw
+    (whose first statement is the first falcon reset, ip.py:189), and fini_hw puts the registers back to 0
+    after a clean unload (NVDev.fini unloads the GSP first, nvdev.py:89, so a failed unload never gets here);
+    with `pin`, init_hw first pins the PCIe link (pin_link). `say(text)` logs."""
+    say = say or (lambda text: None)
+
+    class EmfdtdFlcn(base):
+        """tinygrad's falcon boot with the switches given to flcn_class."""
+
+        flush_page_addr = None
+
+        def init_sw(self):
+            """tinygrad's preparation, then the flush page (allocated, kept, zeroed, its address checked)."""
+            super().init_sw()
+            if flush:
+                view, addrs = self.nvdev.pci_dev.alloc_sysmem(FLUSH_PAGE_BYTES)
+                KEPT_PAGES.append(view)
+                view[0:FLUSH_PAGE_BYTES] = bytes(
+                    FLUSH_PAGE_BYTES
+                )  # TinyGPU's mapping starts with its addresses
+                flush_fields(addrs[0])
+                self.flush_page_addr = int(addrs[0])
+
+        def init_hw(self):
+            """The flush pointed at the page, then the link pinned (the order of the one Intel start that came
+            up, gsp_watch.py v4, 2026-12-27), then tinygrad's boot."""
+            if flush:
+                try:
+                    point_flush(self.nvdev, self.flush_page_addr, say)
+                except OverrideError as e:
+                    T.phase("sysmem_flush_page_refused", error=str(e))
+                    raise
+            if pin:
+                try:
+                    pin_link(self.nvdev.pci_dev, say)
+                except OverrideError as e:
+                    T.phase("pcie_link_pin_refused", error=str(e))
+                    # a refused pin (e.g. a warm card below 8 GT/s) must not leave the flush aimed at a page
+                    # the TinyGPU server frees when this helper exits; nothing has started yet. Bus mastering
+                    # goes off first, as at a clean close, so the flush never points at 0 while the card can
+                    # still reach host memory (the Received Master Abort finding, bus_master_off_at_close)
+                    if flush and bus_master_off_at_close(self.nvdev.pci_dev, say):
+                        clear_flush(self.nvdev, say)
+                    raise
+            super().init_hw()
+
+        def fini_hw(self):
+            """tinygrad's (nothing for the falcon; the GSP was unloaded just before, nvdev.py:89), then bus
+            mastering off, then the flush registers back to 0: in that order, so no flush read or late DMA
+            reaches host memory once the flush aims at 0 (bus_master_off_at_close). When bus mastering cannot
+            be confirmed off, the flush registers are left as they are (and the log says why)."""
+            super().fini_hw()
+            if flush and self.flush_page_addr is not None:
+                if bus_master_off_at_close(self.nvdev.pci_dev, say):
+                    clear_flush(self.nvdev, say)
+                else:
+                    say("sysmem_flush_page: flush registers left as they are (bus master not confirmed off)")
+
+    return EmfdtdFlcn
+
+
+def warm_refusing_class(base, say=None):
+    """A subclass of tinygrad's NVDev `base` whose _early_ip_init first reads NV_PFB_PRI_MMU_WPR2_ADDR_HI
+    (BAR0 is mapped by then, nvdev.py:76) and raises OverrideError when it is not 0, before tinygrad's own
+    test of the same register would reset the card (nvdev.py:105-109); on a cold card tinygrad's runs
+    unchanged. All ones and a 0xbadf.... value are refused too, with what they mean. `say(text)` logs."""
+    say = say or (lambda text: None)
+
+    class EmfdtdNVDev(base):
+        """tinygrad's NVDev, refusing a warm card (refuse_warm_open)."""
+
+        def _early_ip_init(self):
+            """Refuses a card whose WPR2 is up; then tinygrad's early init."""
+            addr = NV_PFB_PRI_MMU_WPR2_ADDR_HI
+            wpr2 = int(self.rreg(addr))
+            T.phase("refuse_warm_open", wpr2_hi=wpr2, refused=wpr2 != 0)
+            if wpr2 != 0:
+                note = ""
+                if wpr2 == 0xFFFFFFFF:
+                    note = "; all ones: the card may have left the bus"
+                elif wpr2 >> 16 == 0xBADF:
+                    note = "; a 0xbadf value is the card refusing the read"
+                raise OverrideError(
+                    f"refuse_warm_open: the card's WPR2 is up (NV_PFB_PRI_MMU_WPR2_ADDR_HI {addr:#x} reads "
+                    f"{wpr2:#x}{note}), so tinygrad would reset the card, which this card's refuse_warm_open "
+                    "forbids: power-cycle the enclosure, then open it again"
+                )
+            say(
+                f"refuse_warm_open: WPR2 is down (NV_PFB_PRI_MMU_WPR2_ADDR_HI {addr:#x} reads 0x0): "
+                "a cold card, opened as usual"
+            )
+            super()._early_ip_init()
+
+    return EmfdtdNVDev
+
+
+def is_intel_mac(host=None):
+    """Whether `host` ((system, machine); default this one, from platform) is an Intel Mac."""
+    system, machine = host or (platform.system(), platform.machine())
+    return system == "Darwin" and machine == "x86_64"
+
+
+def require_guard_on_intel_mac(names, host=None):
+    """Raises OverrideError on an Intel Mac (is_intel_mac(host)) unless guard_card_access is among `names`:
+    the Intel Mac's card drops off the bus intermittently, and the CPU's next access to the missing card froze
+    the Mac (docs/trust.md, the Intel row), so there a card is opened only behind the guard. Apple silicon and
+    Linux are unchanged."""
+    if is_intel_mac(host) and "guard_card_access" not in names:
+        raise OverrideError(
+            "on an Intel Mac a TinyGPU card is opened only with guard_card_access on: its card drops off the "
+            "bus intermittently, and without the guard the next access to it can freeze the Mac; turn it on "
+            "with scripts/tinygpu/setup.sh --card UUID --override guard_card_access=on --skip-compile"
+        )
+
+
+def install(
+    flags,
+    pci_device,
+    ip=None,
+    nvdev=None,
+    fetch=None,
+    files_ok=None,
+    say=None,
+    ops_nv=None,
+    system=None,
+    host=None,
+):
     """Applies the switches that are on in `flags` for a card whose PCI device id is `pci_device` (4 hex
     digits), before it is opened; returns the names applied ([] when all are off, and then nothing is
-    touched). Raises OverrideError for a card that is not GB20x or a tinygrad whose files are not 0.14.0's.
-    `ip`, `nvdev` and `fetch` default to tinygrad's modules and fetch; `files_ok` to check_files() == []
-    (tests pass their own).
+    touched). Only the seams of the switches that are on are replaced. Raises OverrideError for a switch the
+    card is not for (arch_problems) or a tinygrad whose files are not 0.14.0's, before anything is replaced.
+    `ip`, `nvdev`, `ops_nv` and `fetch` default to tinygrad's modules and fetch (each imported only when a
+    switch that is on needs it); `files_ok` to check_files() == [] (tests pass their own).
     """
     names = enabled(flags)
+    require_guard_on_intel_mac(names, host)
     if not names:
         return []
-    if not is_blackwell_pci(pci_device):
+    wrong = arch_problems(names, pci_device)
+    if wrong:
         raise OverrideError(
-            f"the TinyGPU overrides {', '.join(names)} are for GB20x (RTX 50) cards only; this card is "
-            f"PCI device {pci_device}: turn them off (setup.sh --card UUID --override NAME=off)"
+            f"the TinyGPU overrides cannot apply to this card (PCI device {pci_device}): {'; '.join(wrong)}: "
+            "turn them off (setup.sh --card UUID --override NAME=off)"
         )
     bad = check_files() if files_ok is None else ([] if files_ok else [("tinygrad", "0.14.0", "other")])
     if bad:
@@ -206,16 +613,31 @@ def install(flags, pci_device, ip=None, nvdev=None, fetch=None, files_ok=None, s
             f"the TinyGPU overrides were written for tinygrad 0.14.0's files and these differ: {detail} "
             "(reinstall tinygrad by hash: scripts/tinygpu/setup.sh)"
         )
-    if ip is None or nvdev is None or fetch is None:
-        from tinygrad.helpers import fetch as tg_fetch
-        from tinygrad.runtime.support.nv import ip as tg_ip
-        from tinygrad.runtime.support.nv import nvdev as tg_nvdev
-
-        ip, nvdev, fetch = ip or tg_ip, nvdev or tg_nvdev, fetch or tg_fetch
-    fw = "gsp_fw_570_190" in names
+    fw, resident = "gsp_fw_570_190" in names, "gsp_resident_at_exit" in names
+    flush, pin, warm = "sysmem_flush_page" in names, "pcie_link_pin" in names, "refuse_warm_open" in names
+    if ip is None and (fw or resident or flush or pin):
+        from tinygrad.runtime.support.nv import ip
+    if nvdev is None:
+        from tinygrad.runtime.support.nv import nvdev
+    if fetch is None and fw:
+        from tinygrad.helpers import fetch
+    if ops_nv is None and warm:
+        from tinygrad.runtime import ops_nv
     if fw:
         ip.fetch_fw = firmware_fetch(fetch)
-    nvdev.NV_GSP = gsp_class(ip.NV_GSP, ip.nv, heap=fw, resident="gsp_resident_at_exit" in names, say=say)
+    if fw or resident:
+        nvdev.NV_GSP = gsp_class(ip.NV_GSP, ip.nv, heap=fw, resident=resident, say=say)
+    if flush or pin:  # built from ip's classes, tinygrad's own, so a second install does not stack
+        nvdev.NV_FLCN = flcn_class(ip.NV_FLCN, flush=flush, pin=pin, say=say)
+    if pin:  # GB20x boots through NV_FLCN_COT: the pin only (flush is refused there)
+        nvdev.NV_FLCN_COT = flcn_class(ip.NV_FLCN_COT, flush=False, pin=True, say=say)
+    if "guard_card_access" in names:  # system.py's RemotePCIDevice, which TinyGPU's device inherits
+        real = system is None
+        if real:
+            from tinygrad.runtime.support import system
+        access_guard.install(system, say=say, at_exit=real)
+    if warm:  # nvdev.NVDev is tinygrad's own class; ops_nv.py:561 builds the device from its own name
+        ops_nv.NVDev = warm_refusing_class(nvdev.NVDev, say=say)
     return names
 
 

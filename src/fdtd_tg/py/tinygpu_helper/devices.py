@@ -13,10 +13,12 @@ import ctypes
 import json
 import os
 
+from . import boot_trace as BT
 from . import iokit
 from . import kernels as K
 from . import overrides as O
 from . import quiesce as Q
+from . import trace as T
 
 LOCAL = 256  # threads per block, written into the kernels (blockDim reads 0 under tinygrad's NV runtime)
 # A test hook: JSON the reference device reports as its identity ({"gpu_uuid": ...}), so the scenario "a card
@@ -148,7 +150,8 @@ class TinyGpuDevice(Device):
 
         self._spec = BufferSpec
         guard = Q.Guard(say=say, blackwell=O.is_blackwell_pci(listed["device"]))
-        self.dev = guard.boot(lambda: TgDevice["NV"])
+        BT.install()  # the trace's lines inside the boot (only when EMFDTD_TINYGPU_TRACE is set)
+        self.dev = traced_boot(guard, lambda: TgDevice["NV"], card=card, overrides=self.overrides)
         impl = self.dev.iface.dev_impl
         self.arch = self.dev.arch
         got = dict(read_pci_identity(self.dev), arch=self.arch)
@@ -239,6 +242,25 @@ class TinyGpuDevice(Device):
             if groups:
                 q.exec(prg, prg.fill_kernargs(tuple(bufs)), (groups, 1, 1), (LOCAL, 1, 1))
         q.signal(d.timeline_signal, d.next_timeline()).submit(d)
+
+
+def traced_boot(guard, opener, **fields):
+    """guard.boot(opener) (the card open and GSP boot) between synced trace lines: open_begin with `fields`
+    immediately before, then open_done, or open_failed naming the error (after the quiesce, which runs inside
+    the boot) before the error is raised again; both carry the open's host buffers that no stage line inside
+    the boot carried (boot_trace.py). Nothing is written when the trace is off (trace.py)."""
+    T.phase("open_begin", **fields)
+    BT.take_buffers()  # a stale list from an earlier open is not this one's
+    T.boot_window(True)  # boot_trace records the host buffers until the open is over
+    try:
+        dev = guard.boot(opener)
+    except Exception as e:
+        T.boot_window(False)
+        T.phase("open_failed", error=f"{type(e).__name__}: {e}", buffers=BT.take_buffers())
+        raise
+    T.boot_window(False)
+    T.phase("open_done", arch=getattr(dev, "arch", None), buffers=BT.take_buffers())
+    return dev
 
 
 def open_device(backend, cache, card=None, say=None):

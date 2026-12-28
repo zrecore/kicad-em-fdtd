@@ -175,6 +175,38 @@ def _t_overrides_row(mac):
     ), row
 
 
+BOOT_SWITCHES = {"sysmem_flush_page": True, "pcie_link_pin": True, "refuse_warm_open": True}
+
+
+@when(
+    "the attached Ada card has sysmem_flush_page, pcie_link_pin and refuse_warm_open on and tinygrad's files "
+    "are 0.14.0's"
+)
+def _w_boot_switches(mac):
+    """The three boot switches recorded for the AD106 card; the overrides check with no differing file."""
+    K.update_card_record(mac["cache"], CARD["uuid"], {"overrides": dict(BOOT_SWITCHES)})
+    mac["row"] = C.check_overrides(mac["cache"], mac["cards"], files_bad=[])
+
+
+@then("the overrides check passes and names sysmem_flush_page on, pcie_link_pin on and refuse_warm_open on")
+def _t_boot_row(mac):
+    """Passes, each switch named on."""
+    row = mac["row"]
+    assert row["ok"], row
+    for name in BOOT_SWITCHES:
+        assert f"{name} on" in row["detail"], row
+
+
+@then("the same switches on a Blackwell card fail the overrides check naming sysmem_flush_page and GB20x")
+def _t_boot_row_blackwell(mac):
+    """GB20x flushes through other registers: the flush page cannot apply there."""
+    other = dict(CARD, uuid="746710de2c055678", device="2c05")
+    K.update_card_record(mac["cache"], other["uuid"], {"arch": "sm_120", "overrides": dict(BOOT_SWITCHES)})
+    row = C.check_overrides(mac["cache"], [other], files_bad=[])
+    assert not row["ok"] and "sysmem_flush_page" in row["detail"] and "GB20x" in row["detail"], row
+    assert "--override NAME=off" in row["fix"], row
+
+
 @then("every check passes")
 def _t_all_pass(mac):
     """No failing row."""

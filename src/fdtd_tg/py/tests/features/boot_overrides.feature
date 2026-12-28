@@ -1,0 +1,183 @@
+Feature: Opt-in boot overrides for a card that crashes its host at the GSP start, off by default
+
+  On an Intel MacBook Pro 2018 an RTX 4060 Ti (AD106) crashed the Mac at every GSP start under tinygrad 0.14.0. One
+  cold start came up after two things tinygrad 0.14.0 omits were done before the boot: the card's sysmem flush
+  pointed at a valid, zeroed host page (NV_PFB_NISO_FLUSH_SYSMEM_ADDR, as NVIDIA's driver does at
+  kmemsysConstructEngine) and its PCIe link pinned at its current speed (Link Control 2). Which of the two mattered
+  is unknown. Each is a per-card switch, sysmem_flush_page and pcie_link_pin, with refuse_warm_open (refuse a card
+  whose WPR2 is up instead of letting tinygrad reset it). All are off by default and refused unless tinygrad's files
+  are 0.14.0's; sysmem_flush_page and pcie_link_pin are refused on GB20x (tinygpu_helper/overrides.py,
+  docs/tinygpu.md "Boot overrides"; guard_card_access has its own feature, card_access_guard.feature). These scenarios run against stand-ins for tinygrad's modules and a fake card that records every
+  config and register access, the page allocation and the first falcon reset in one ordered list; no card is opened.
+
+  Scenario: Every switch is named with its state, and all six parse
+    Given a card record with sysmem_flush_page on and pcie_link_pin off
+    Then its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, refuse_warm_open off and guard_card_access off
+
+  Scenario: The flush page on a Blackwell card is refused before the card is opened
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    When sysmem_flush_page is installed for PCI device 2c05
+    Then it is refused naming "sysmem_flush_page" and "GB20x", and every module is unchanged
+
+  Scenario Outline: A boot override on a tinygrad whose files differ is refused
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    When <name> is installed for PCI device 2803 on a tinygrad whose files are not 0.14.0's
+    Then it is refused naming "0.14.0" and "setup.sh", and every module is unchanged
+
+    Examples:
+      | name              |
+      | sysmem_flush_page |
+      | pcie_link_pin     |
+      | refuse_warm_open  |
+      | guard_card_access |
+
+  Scenario: On an Intel Mac a card is opened only with guard_card_access on
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    When the overrides of a card with none on are installed on an Intel Mac
+    Then it is refused naming "guard_card_access" and "freeze", and every module is unchanged
+    And with guard_card_access on the same card is accepted on an Intel Mac
+    And with none on it is accepted on Apple silicon and on Linux x86_64
+
+  Scenario: Only the boot overrides that are on are installed, each at its own seam
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    When pcie_link_pin is installed for PCI device 2803
+    Then nvdev builds both falcon classes from the overrides' subclasses
+    And nvdev's GSP class, ip's firmware fetch and ops_nv's NVDev are unchanged
+
+  Scenario: Turning the boot overrides on records them for the card, by its PCI id
+    Given a kernel cache with an Ada card 746710de2803aaaa and a Blackwell card 746710de2c05aaaa set up
+    When sysmem_flush_page, pcie_link_pin and refuse_warm_open are turned on for the Ada card
+    Then its record says all three on and nothing was downloaded
+    And turning sysmem_flush_page on for the Blackwell card is refused
+    And turning pcie_link_pin on for the Blackwell card is refused
+    And turning refuse_warm_open on for the Blackwell card is recorded
+
+  Scenario: The flush page is pointed at before the first falcon reset, _HI then _ADDR, and read back
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with sysmem_flush_page on
+    Then the card saw the page allocated and zeroed in init_sw, then 0x12 written to 0x100c40, then 0x34567890 written to 0x100c10, then both read back, then the first falcon reset
+    And the helper logged "sysmem_flush_page: NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI 0x100c40 0x0 -> 0x12, NV_PFB_NISO_FLUSH_SYSMEM_ADDR 0x100c10 0x0 -> 0x34567890 (page 0x123456789000), read back"
+    And the page is still referenced after the falcon object is gone
+
+  Scenario: A flush register that does not read back what was written refuses the boot
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    And its flush registers ignore writes
+    When the card boots with sysmem_flush_page on
+    Then the boot is refused naming "NV_PFB_NISO_FLUSH_SYSMEM_ADDR" and "reads back"
+    And the first falcon reset never happened
+
+  Scenario Outline: A page the two fields cannot hold is refused before any register write
+    Given a fake Ada card whose flush page is at host address <address>
+    When the card boots with sysmem_flush_page on
+    Then the boot is refused naming "<words>"
+    And no register was written
+
+    Examples:
+      | address          | words           |
+      | 0x123456789800   | 4 KiB aligned   |
+      | 0x800000000000   | 47-bit          |
+      | 0x0              | cannot be told  |
+
+  Scenario: A clean unload points the flush back at 0, after the GSP's unload
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with sysmem_flush_page on
+    And tinygrad unloads the card cleanly at exit
+    Then after the GSP's unload the card saw 0 written to 0x100c40, then 0 written to 0x100c10
+    And the helper logged "sysmem_flush_page: flush registers back to 0 after the clean unload (read back 0x0, 0x0)"
+
+  Scenario: At a clean close bus mastering goes off before the flush registers go to 0
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with sysmem_flush_page on
+    And tinygrad unloads the card cleanly at exit
+    Then after the GSP's unload the card saw PCI_COMMAND written 0x0402 and read back, then 0 written to 0x100c40, then 0 written to 0x100c10
+    And no flush register was written after the GSP's unload while bus mastering was on
+    And the helper logged "sysmem_flush_page: bus master off at close (PCI_COMMAND 0x0406 -> 0x0402, reads back 0x0402, PCI Status 0x0010)"
+
+  Scenario: At a close where PCI_COMMAND reads all ones nothing is written
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with sysmem_flush_page on
+    And the card leaves the bus before tinygrad unloads it cleanly at exit
+    Then nothing was written to the card after the GSP's unload
+    And the helper logged that bus mastering and the flush registers were left alone because PCI_COMMAND reads 0xffff
+
+  Scenario: With the trace on, the flush page, the pin and the clearing each write a line with old and new values
+    Given the helper's trace is on for the boot overrides
+    And a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with sysmem_flush_page and pcie_link_pin on
+    And tinygrad unloads the card cleanly at exit
+    Then the trace's boot override lines are sysmem_flush_page, pcie_link_pin, bus_master_off_at_close and flush_cleared
+    And the bus_master_off_at_close line has PCI_COMMAND 0x0406 before, 0x0402 after and PCI Status 0x0010
+    And the sysmem_flush_page line has _HI 0x0 -> 0x12 and _ADDR 0x0 -> 0x34567890, and the pin line 0x4 -> 0x23
+
+  Scenario: An unload that fails leaves the flush registers as they are
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with sysmem_flush_page on
+    And tinygrad's GSP unload at exit fails
+    Then no register was written after the boot
+
+  Scenario Outline: The link is pinned at its current speed before the first falcon reset
+    Given a fake Ada card whose Link Status reads <status> and Link Control 2 reads <control>
+    When the card boots with pcie_link_pin on
+    Then the card saw <pinned> written to Link Control 2 before the first falcon reset, and read back with Link Status
+    And the helper logged "pcie_link_pin: Link Control 2 <control> -> <pinned> (target <speed>, hardware autonomous speed changes off), Link Status <status>"
+
+    Examples:
+      | status | control | pinned | speed    |
+      | 0x1043 | 0x0004  | 0x0023 | 8 GT/s   |
+      | 0x1044 | 0x0044  | 0x0064 | 16 GT/s  |
+
+  Scenario Outline: A link below 8 GT/s is not pinned, and the boot is refused
+    Given a fake Ada card whose Link Status reads <status> and Link Control 2 reads 0x0004
+    When the card boots with pcie_link_pin on
+    Then the boot is refused naming "<speed>" and "power-cycle the enclosure"
+    And no config register was written
+    And the first falcon reset never happened
+
+    Examples:
+      | status | speed    |
+      | 0x1041 | 2.5 GT/s |
+      | 0x1042 | 5 GT/s   |
+
+  Scenario: A pin that does not take refuses the boot
+    Given a fake Ada card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
+    And its Link Control 2 ignores writes
+    When the card boots with pcie_link_pin on
+    Then the boot is refused naming "pcie_link_pin" and "did not take"
+    And the first falcon reset never happened
+
+  Scenario: A link that changes when it is pinned refuses the boot
+    Given a fake Ada card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
+    And its link retrains to 2.5 GT/s when Link Control 2 is written
+    When the card boots with pcie_link_pin on
+    Then the boot is refused naming "pcie_link_pin" and "Link Status changed"
+    And the first falcon reset never happened
+
+  Scenario: A card with no PCI Express capability refuses the pin
+    Given a fake Ada card with no PCI Express capability
+    When the card boots with pcie_link_pin on
+    Then the boot is refused naming "pcie_link_pin" and "PCI Express capability"
+    And no config register was written
+
+  Scenario: A Blackwell card's link is not pinned: the pin was tried only on an AD106
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    When pcie_link_pin is installed for PCI device 2c05
+    Then it is refused naming "pcie_link_pin" and "GB20x", and every module is unchanged
+
+  Scenario: A warm card is refused before tinygrad's reset, with the way out in the message
+    Given a fake Ada card whose WPR2 reads 0x12340
+    When the card's device is built with refuse_warm_open on
+    Then the build is refused naming "WPR2" and "power-cycle the enclosure"
+    And the card was neither reset nor had its PCI_COMMAND written, and tinygrad's early init never ran
+
+  Scenario: A cold card under refuse_warm_open opens as usual
+    Given a fake Ada card whose WPR2 reads 0x0
+    When the card's device is built with refuse_warm_open on
+    Then tinygrad's early init ran
+    And the helper logged "refuse_warm_open: WPR2 is down (NV_PFB_PRI_MMU_WPR2_ADDR_HI 0x1fa828 reads 0x0): a cold card, opened as usual"
+
+  Scenario: The installed tinygrad has the seams the boot overrides use
+    Given the helper's Python with tinygrad 0.14.0 (EMFDTD_TINYGPU_PYTHON) for the boot overrides
+    When the boot overrides are installed there for an AD106 PCI id without opening a card
+    Then nvdev builds NV_FLCN and NV_FLCN_COT from the overrides' subclasses and ops_nv builds the overrides' NVDev
+    And RemotePCIDevice's requests are the card-access guard's, inherited unchanged by TinyGPU's device
+    And tinygrad's own WPR2 register is at 0x1fa828
