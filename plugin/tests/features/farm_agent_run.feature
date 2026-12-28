@@ -105,6 +105,14 @@ Feature: The agent starts and stops a real worker and says what it is doing
       | the work folder has almost no free disk          | workdir     | GiB free                |
       | this Python has no TLS 1.3                       | tls13       | no TLS 1.3              |
 
+  Scenario: A start with one configured device not recorded still offers the recorded ones and says so
+    Given a second configured device is not recorded
+    When the user runs "agent start"
+    Then the agent is running
+    And the output says "configured but not in the recorded devices: 746710de0000ffff"
+    When the user runs "agent stop --json"
+    Then the output has exactly the keys was_running, stopped and forced and says it stopped a running agent
+
   Scenario: Start, stop and status have fixed JSON shapes
     When the user runs "agent start --json"
     Then the output is a status with the fixed keys and running true

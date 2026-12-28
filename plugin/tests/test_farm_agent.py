@@ -196,6 +196,19 @@ def _json_error(ctx, text):
     assert text in _json(ctx["out"])["error"]
 
 
+@then("the agent is running")
+def _agent_running(ctx):
+    """The start command succeeded and `status` sees a running agent."""
+    assert ctx["code"] == 0, ctx
+    assert agent.status()["running"] is True
+
+
+@then(parsers.parse('the output says "{text}"'))
+def _output_says(ctx, text):
+    """`text` appears in what the command printed."""
+    assert text in ctx["out"], ctx["out"]
+
+
 @then("the command fails")
 def _fails(ctx):
     assert ctx["code"] != 0
