@@ -804,7 +804,7 @@ def _t_real(st):
     names = ["sysmem_flush_page", "pcie_link_pin", "refuse_warm_open", "guard_card_access"]
     assert r["bad"] == [] and r["names"] == names, r
     assert r["flcn"] and r["cot"] and r["nvdev"] and r["early"], r
-    # with sysmem_flush_page on, NV_GSP is the overrides' subclass too (bus mastering off after a failed unload)
+    # with sysmem_flush_page on, NV_GSP is the overrides' subclass too (bus master off after a failed unload)
     assert r["gsp"], r
     # the guard wraps RemotePCIDevice, whose five methods TinyGPU's APLRemotePCIDevice inherits unchanged
     assert r["guarded"] and r["inherited"] and r["cmds"] == [6, 7], r
