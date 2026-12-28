@@ -173,8 +173,8 @@ def arm(seconds):
     stuck call waits on (tinygrad 0.14.0's RemotePCIDevice sends every request on self.sock,
     system.py:332-412), so the stuck call could take the quiesce's reply and the quiesce the stuck call's: a
     PCI_COMMAND written back from the wrong value. A deadline exit, like a SIGKILL, is left to the driver
-    extension, which clears Bus Master Enable when the helper's connection ends
-    (out/tinygpu-quiesce-20261227/README.md)."""
+    extension: a self-built driver with the Stop patch clears Bus Master Enable when the helper's connection
+    ends (out/tinygpu-quiesce-20261227/README.md); the signed TinyGPU driver does not (docs/tinygpu.md)."""
     import faulthandler
 
     faulthandler.cancel_dump_traceback_later()
