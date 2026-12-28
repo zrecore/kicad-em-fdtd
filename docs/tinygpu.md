@@ -23,20 +23,21 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | Each card's own identity, setup record and checks (uuid from its enclosure, `--device` refuses an ambiguous prefix, a run refuses another card, more than one card flagged) | built (2026-12-26, late): see "Which card is which"; checked on stand-ins and on the RTX 4060 Ti (one card); two cards at once not tried |
 | The Blackwell overrides (GSP firmware 570.190; the GSP left running at exit) | built, **off by default, never run on a Blackwell card** (2026-12-26): see "Blackwell overrides" |
 | The quiesce: a card whose boot did not complete is stopped (bus mastering off, GSP and SEC2 held in reset) before the helper exits | built (2026-12-27), tested with fakes and one forced failure on the RTX 4060 Ti on the M1 (2026-12-27): bus master 0x0007 -> 0x0003 read back, GSP and SEC2 reset registers read back 0x1, then a normal run opened with no power cycle: see "The quiesce". A card that reads all ones in config space is not touched again (2026-12-27, fakes only) |
-| The boot overrides (sysmem flush page, PCIe link pin, refusing a warm card, a guard that sends nothing to a card that has left the bus), from the Intel Mac investigation | built (2026-12-27), **off by default, tested with fakes only, never run on a card**; one Intel cold start came up with the first two, which of them mattered is unknown; TinyGPU stays Apple silicon only: see "Boot overrides" |
+| The boot overrides (sysmem flush page, PCIe link pin, refusing a warm card, a guard that sends nothing to a card that has left the bus), from the Intel Mac investigation | built (2026-12-27), **off by default**; run on the RTX 4060 Ti (2026-12-27; the flush page, the link pin and the guard on, `refuse_warm_open` on for cold starts only): on the M1 a control series of 1 cold + 30 warm runs, and on the Intel Mac 1 cold + 30 warm runs at 75009c9, every S11 byte-identical to the M1's; which switch matters for a cold start is unknown. TinyGPU stays **Apple silicon only**: see "Boot overrides" |
+| The Intel Mac path: setup checks (`scripts/tinygpu/intel-setup.sh`), the driver patches with tinygrad's MIT notice, the build's provenance, a card uuid from its enclosure there too | **experimental, not supported** (2026-12-27): tested with stand-ins; the patched driver build it checks ran the Intel sessions 4 to 10. See "Intel Mac (experimental)" |
 | A farm eGPU that fails to open twice in a row is stood down until a person re-enables it | built (2026-12-26): on the stub solver; see "The eGPU on the farm" |
 
 ## What you need
 
-> **Apple silicon only. Do not install TinyGPU on an Intel Mac.** On an Intel MacBook Pro 2018 (2026-12-27): the
-> signed TinyGPU driver's match rule takes any display controller, AMD included, so it would also match an Intel Mac's
-> internal GPU (not tried). With a self-built NVIDIA-only driver (SIP off) the card's DMA works there, but each of three
-> GSP starts crashed the Mac with a fatal CPU error (T2 report "x86 CPU CATERR"); the last trace suggests the card drops
-> off the bus soon after the GSP starts (inferred; docs/trust.md, Open). Work on the cause continues privately; a working
-> Intel setup, if one comes, will ship with its own warnings and tooling.
-> After a failed open on any Mac, shut the Mac down before switching the eGPU box off.
-> On an Intel Mac the helper refuses to open a card unless `guard_card_access` is on for it (its card drops off
-> the bus intermittently, and without the guard the next access can freeze the Mac; "Boot overrides").
+> **Apple silicon only. Do not install tinygrad's signed TinyGPU on an Intel Mac.** Its driver's match rule takes any
+> display controller, AMD included, so it would also match an Intel Mac's internal GPU (not tried). An Intel Mac path
+> exists only as an **experimental, unsupported** one, with SIP off, a self-built driver and its own warnings and
+> tooling: see "Intel Mac (experimental)" (before its fixes, three GSP starts crashed the Mac there).
+> After a failed open, never switch the eGPU box off while a helper or the TinyGPU server still has the card: wait until
+> the helper has exited and stop the TinyGPU server first ("Intel Mac (experimental)", Recovering a lost card, has what
+> was shown); if you cannot, shut the Mac down before switching the box off.
+> On an Intel Mac the helper refuses to open a card unless `guard_card_access` is on for it (its card has dropped off
+> the bus, and without the guard the next access can freeze the Mac; "Boot overrides").
 
 - An Apple silicon Mac with a Thunderbolt 4/5 or USB4 port, macOS 13 or later.
 - An NVIDIA card of the Ampere generation or newer (RTX 30, 40, 50) in a Thunderbolt eGPU enclosure with its own
@@ -258,14 +259,16 @@ reopen after a resident exit fails with BAR reads of all ones, stop and take it 
   (macOS 27), which is why Ada always unloads. This Mac is an M1 Pro on macOS 27: whether its IOMMU tolerates it with a
   Blackwell card is unknown until tried. Try the switch only with the Mac's other work saved.
 
-## Boot overrides (built 2026-12-27; opt-in, off by default, tested with fakes only)
+## Boot overrides (built 2026-12-27; opt-in, off by default)
 
 Four more per-card switches, from the Intel Mac investigation (see "What you need": an RTX 4060 Ti crashed an Intel
 MacBook Pro 2018 at every GSP start). **TinyGPU is still Apple silicon only; these switches do not change that.** One
 cold GSP start on that Intel Mac came up when the first two were done before the boot (both are things tinygrad 0.14.0
-leaves out); **which of the two mattered is unknown**, and it came up once. In this repository they are **tested with
-fakes only**: no card has booted through this code. All four are off by default, recorded per card like the Blackwell
-switches, refused unless tinygrad's files are 0.14.0's, and named by `--tinygpu-check`.
+leaves out); **which of the two mattered is unknown**. Through this code (the flush page, the link pin and the guard on; `refuse_warm_open` on for cold starts only) the RTX 4060 Ti then ran
+on the M1 (a control series of 1 cold + 30 warm runs) and on the Intel Mac (sessions 6 to 10: 3,000- and 60,000-step
+solves, then 1 cold + 30 warm runs at 75009c9), every S11 byte-identical to the M1's ("Intel Mac (experimental)").
+All four are off by default, recorded per card like the Blackwell switches, refused unless tinygrad's files are
+0.14.0's, and named by `--tinygpu-check`.
 
 | Switch | What it does | Cards |
 |---|---|---|
@@ -279,7 +282,8 @@ scripts/tinygpu/setup.sh --card <uuid> --override sysmem_flush_page=on --overrid
 emfdtd --tinygpu-check                                                    # the overrides row names every switch
 ```
 `--skip-compile` records the switches without opening the card. Without it the compile step opens the card (a GSP
-start) with the switches on; on an Intel Mac that is the step that crashed the Mac.
+start) with the switches on; on an Intel Mac, before these switches, a GSP start is what crashed the Mac (there use
+`scripts/tinygpu/intel-setup.sh configure`, which records them without opening the card).
 
 **A card that leaves the bus** is handled by the quiesce after a boot that did not complete ("The quiesce"),
 and during the boot, a run and the unload **only with `guard_card_access` on**. Without it tinygrad goes on sending
@@ -302,7 +306,7 @@ tinygrad's own full reset, the bus-master enable, the wait for the card and the 
 card is reset; the TinyGPU server frees the page when the helper's connection closes (after the quiesce, which holds
 the GSP and SEC2 in reset first).
 
-## Tracing a freeze (built 2026-12-27; opt-in, tested with fakes only)
+## Tracing a freeze (built 2026-12-27; opt-in; used on the card in the 2026-12-27 sessions)
 
 A freeze of the whole Mac leaves no log: the helper's stderr goes with it. With `EMFDTD_TINYGPU_TRACE=FILE` in
 emfdtd's environment (emfdtd passes it to the helper), the helper appends one JSON line per phase to FILE and makes
@@ -331,6 +335,113 @@ only those four lines (FWSEC-FRTS before the booter gets none) and the buffers r
 unload, so a freeze falls between two synced lines. Only phase lines, never one per request: each costs one write
 and one sync. A file that cannot be opened or written is said once on stderr and the run goes on without it. A
 helper ended by SIGKILL or its deadline writes no `exit` line; that absence is itself the answer.
+
+## Intel Mac (experimental)
+
+> **WARNING: EXPERIMENTAL AND NOT SUPPORTED. The supported TinyGPU path is Apple silicon only.**
+> - **What it weakens:** System Integrity Protection (SIP) stays **off** for as long as the driver is installed, and the
+>   driver is a self-built, ad hoc signed DriverKit extension whose development entitlements let any local process open
+>   it (`allow-any-userclient-access`).
+> - **What was observed** (Intel MacBook Pro 2018, RTX 4060 Ti, 2026-12-27): before the fixes below, three GSP starts each
+>   crashed the Mac with a fatal CPU error (T2 report "x86 CPU CATERR", no macOS panic text); host memory corruption
+>   after a failed start was not ruled out. Since the fixes the card still left the bus at 2 of 3 warm starts until the
+>   close was reordered (75009c9); after that 0 of 30. With `guard_card_access` a lost card is a failed run that a power
+>   cycle of the box repairs, not a frozen Mac; rare losses may still happen.
+> - **Use only a machine you can afford to lose data on, and make a backup first.**
+> - Removal and undo are at the end of this section; `scripts/tinygpu/intel-setup.sh undo` prints them.
+
+**What was shown** on one Intel MacBook Pro 2018 (MacBookPro15,1, T2, Thunderbolt 3, macOS 15.8.5, VT-d on, SIP off)
+with one RTX 4060 Ti in a Sonnet eGFX Breakaway Box 650 OC, on 2026-12-27 (evidence private: out/tinygpu-intel-20261227/
+SESSION.md): a full open and a 4 MiB copy (session 5); the patch test board for 3,000 steps through the helper with all
+four boot overrides, S11 byte-identical to the M1's (session 6; warm runs later with `refuse_warm_open` off); 60,000 steps, S11 SHA-256 equal to the M1's (session 7);
+then 1 cold + 30 warm runs back to back with the close of 75009c9 (bus mastering off before the flush registers go to 0),
+no card lost, every S11 byte-identical to the M1's (session 10; before that change warm starts lost the card 2 of 3
+times, each with PCI Status bit 13, Received Master Abort, set beforehand). 0 of 30 bounds the warm loss rate below
+about 9.5 % (95 %). **Not shown:** which of `sysmem_flush_page` and `pcie_link_pin` matters for a cold start, long jobs
+started warm, idle gaps, sleep, farm use, another Intel model, another card or box, a dock in the chain.
+
+**Provenance (as tested).** The same values are in `scripts/tinygpu/intel/provenance.json`; `intel-setup.sh` refuses
+while any value there starts with `PLACEHOLDER`. A user's own build is checked by its source and its own recorded
+CDHashes, not by the built hashes below (rebuilds were never shown to be byte-reproducible).
+
+| Input | Value |
+|---|---|
+| tinygrad release at run time | 0.14.0, PyPI wheel sha256 `d2a5bea33c637fdf105963632329876b3d3253d38295ac1ffd2ff81646d93be3` (tag `v0.14.0` = `6f87158d77f66a36d5f8bbe915170b24e2acabe8`) |
+| Driver source | tinygrad `extra/usbgpu/tbgpu` at PR 17776, commit `4ccc1000e692be577ab3d9fee191fdd0c5ae44f8`, tree `c543e0798e3b0ab3cbccb9f3b3b8756c1be2df6c` (base master `54d69f439fa371506e5daa6600067ec22a8e8f55`, whose `tbgpu` equals `v0.14.0`'s); per-file SHA-256 in provenance.json `source_pr17776` |
+| Our patches (`scripts/tinygpu/intel/patches/`, MIT with tinygrad's notice) | `nvidia-only.patch` `034fd1b48535db186f39f014ad5ac95925eb803b25b42f8556943023f737d5f8`; `dext-stop-busmaster.patch` `b0ecacaca56b49c349dcfbcb87c24dcef41867eaaa7e5e159b553123c1c10bcd`; `dext-version-4.patch` `03839f5ba7db8dad357c78ecaaa71c54dd1a725724600793ed8066a4b6d1c1fb`; the patched files' SHA-256 in provenance.json `source_as_built` (all 28 checked 2026-12-27) |
+| Build (build 2) | `./install_nosip.sh --build` in `installer/` (Debug, ad hoc signed), Xcode 26.3 (17C529; xip sha256 `cf87232e0419785170edcfa070b750f28808ec00b489ab540c08b7d197c79ae4`), DriverKit SDK 25.2, on macOS 15.8.5 (24H350); build log sha256 `203f24debc9e68e2374d9d2ad53154d512b0b9b26d354d4ae54b6230af8528b9` |
+| Built app | `TinyGPU.app/Contents/MacOS/TinyGPU` sha256 `f83663a2ba1a76caa7d599816d61c08199df3f3d908c07c011a74c862796aa29`, CDHash `97d4610e9332fe942e4b9af5d477cecf00aa0537` |
+| Built driver extension | `org.tinygrad.tinygpu.driver2` 1.0.0 (4), binary sha256 `64ed42db0966d9c9286dc925a0e248a0a5efb65954bc9725e00200eadda0eb1a`, CDHash `5cbeffa27056e97eccfeef3651da02bc8e88e243`, Info.plist sha256 `f228445128af4f94ea90236191a448307cad800d1f396dc03e81076b96cbb93b` |
+| Machine | MacBookPro15,1, macOS 15.8.5 (24H350), SIP disabled, VT-d on (unchanged) |
+| emfdtd | commit `75009c9b6e46c935f91043d623e4dea3c96bf46f` (x86_64 build), helper overrides `guard_card_access`, `sysmem_flush_page`, `pcie_link_pin`, `refuse_warm_open` (off for the warm runs) |
+| Verified | 2026-12-27, sessions 4 to 10 on that Mac (hashes from its provenance notes) |
+
+Kernel cubins of that run (sm_89; named by the kernel source's hash, so a later emfdtd has others):
+
+| Cubin | SHA-256 |
+|---|---|
+| `fdtd_accum_sm_89_e6ccc693dc3a6abe.cubin` | `3f2ff61ec9556173c9a6fb7105b22799be0952546796cd5ec4832f165fbaae38` |
+| `fdtd_counter_sm_89_397e4cb958a77c95.cubin` | `c7c9953ce2a4f7abdc35fe659b583a8edb314675df5bad42b2383479cfc79e8f` |
+| `fdtd_e_disp_sm_89_62115953e1798075.cubin` | `d26ed75625c9cd73d2c4c1bcb3f8cbf72c612fed5a6f7cd74a8ac78cf81f298d` |
+| `fdtd_e_sm_89_03a65d855c52a4d9.cubin` | `47a92996abedbd6d102b5b9f74dcefbd0d4d38b180d5cf4483d433397ff9f735` |
+| `fdtd_h_sm_89_a43e38cf1d83eb20.cubin` | `986157ca2a572f892bfbf04f0f6d84dd4ad03b59a3f973028365ed34ee5412d0` |
+| `fdtd_ports_sm_89_24d57422b6048d78.cubin` | `437226dcfa0c82ffe23de9b4b23af32c8b98f5bf7feb69fc8bd7b71f2d36973a` |
+
+**Setup, by hand, in this order.** `scripts/tinygpu/intel-setup.sh` checks and records; it never changes SIP, VT-d,
+Startup Security or System Settings, never builds, installs or approves anything, never opens the card and never uses
+sudo. Every action needs `--i-accept-the-risks` and prints the warning first.
+1. **Back up the Mac.**
+2. **SIP off, yourself:** start up in macOS Recovery (hold Cmd-R at start-up), open Terminal from the Utilities menu,
+   run `csrutil disable`, restart. Leave VT-d and Startup Security as they are. `csrutil status` must say
+   `System Integrity Protection status: disabled.` (a custom configuration is refused).
+3. **Tools:** Xcode 26.3 (the version tested), Homebrew's Python 3.12 (`/usr/local/opt/python@3.12/bin/python3.12` on
+   Intel), and a tinygrad checkout at the PR's commit:
+   `git clone https://github.com/tinygrad/tinygrad && cd tinygrad && git fetch origin pull/17776/head && git checkout 4ccc1000e`
+   (or `v0.14.0` with `gh pr diff 17776 -R tinygrad/tinygrad | patch -p1`).
+4. **Check the source and patch a copy:** `scripts/tinygpu/intel-setup.sh --i-accept-the-risks verify-source --tinygrad
+   ~/src/tinygrad --work ~/emfdtd-tinygpu-intel`. It copies `extra/usbgpu/tbgpu` into a new folder, checks every file
+   against `source_pr17776`, applies the three patches (dry run first), checks every file against `source_as_built`,
+   and prints the next steps with that folder's path.
+5. **Build and install, yourself:** in that folder's `extra/usbgpu/tbgpu/installer`, `./install_nosip.sh --build`; if
+   tinygrad's signed TinyGPU.app is installed, turn its driver off and delete `/Applications/TinyGPU.app` first; then
+   `cp -R build/Debug/TinyGPU.app /Applications/` and `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU install`, and
+   turn TinyGPU on in System Settings > General > Login Items & Extensions > Driver Extensions.
+6. **Record this Mac's build:** `intel-setup.sh --i-accept-the-risks record-build --source <the folder from step 4>`. It
+   checks that the installed app and driver extension are the ones built there (CDHash) and that `systemextensionsctl
+   list` shows `1.0.0/4 [activated enabled]`, then records their CDHashes
+   (`~/Library/Application Support/kicad-em-fdtd/tinygpu-intel-build.json`).
+7. **The helper's venv, tinygrad's TinyGPU zip and the kernels, without opening the card:** `scripts/tinygpu/setup.sh
+   --python /usr/local/opt/python@3.12/bin/python3.12 --card 746710de2803c51d --arch sm_89` (compiles in Docker; not
+   tried on the Intel Mac) or `--skip-compile` and a copy of a kernel cache set up on another Mac with the same emfdtd
+   (the sessions did this; the card's record carries over, since its uuid comes from its box on both Macs). **On an
+   Intel Mac never run setup.sh without `--arch` or `--skip-compile`:** its compile step would open the card before the
+   overrides below are recorded. The zip matters: without it in tinygrad's download cache, tinygrad replaces your build
+   with its signed release app at the next card open.
+8. **The card's overrides:** `intel-setup.sh --i-accept-the-risks configure --card 746710de2803c51d` records
+   `guard_card_access` (mandatory), `sysmem_flush_page`, `pcie_link_pin` and `refuse_warm_open` on, for a card the
+   helper lists, without opening it. With `refuse_warm_open` on, the second run after a power-up is refused ("power-cycle
+   the enclosure"); `--allow-warm-open` records it off, as for the 30 warm runs above.
+9. **Before each session:** `intel-setup.sh --i-accept-the-risks check` (the installed build is still the recorded one,
+   the driver is enabled, the zip is cached) and `emfdtd --tinygpu-check`, whose last row says
+   `intel_mac  Intel Mac: experimental TinyGPU path ...; guard_card_access required: on for <uuid>`; the farm doctor's
+   eGPU check shows the same line.
+10. **First run:** one short run (`--set max_steps=3000`) with `EMFDTD_TINYGPU_TRACE` set ("Tracing a freeze").
+
+A cache set up on this Mac before 2026-12-27 holds the card under `746710de2803cb02`: move it with
+`scripts/tinygpu/setup.sh --card 746710de2803c51d --adopt --from 746710de2803cb02` ("Which card is which").
+
+**Recovering a lost card.** A run fails because the card has left the bus (the guard logs it; config reads give all
+ones). Then: wait until the helper has exited **and** the TinyGPU server is stopped (stop it by a pid you have checked
+is `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU server ...`: `lsof $TMPDIR/tinygpu.sock`), then switch the box off
+and on. The Mac may stay running. This was shown once for a lost card and once for a healthy idle card, both with no
+helper and the server stopped; with the server running or mid-job it is untested. One stale driver process stays
+behind after each removal.
+
+**Removing the eGPU:** the card idle (no helper running, the TinyGPU server stopped), then the box off, then unplug.
+
+**Undoing everything:** uninstall the driver (turn TinyGPU off in System Settings > General > Login Items & Extensions >
+Driver Extensions, then delete `/Applications/TinyGPU.app`, which removes its driver extension), delete the build
+record and the folder from step 4, then turn SIP back on: macOS Recovery, Terminal, `csrutil enable`, restart.
 
 ## When an RTX 50 card arrives
 
@@ -480,7 +591,9 @@ against the installed tinygrad 0.14.0 with a fake card confirmed the register of
 ## Tests
 
 - `ctest -L tg_ref` (in `check.sh` and CI on macOS): the engine's scenarios on the reference device, the kernels'
-  C++ build through the helper; no GPU. `cd src/fdtd_tg/py && python3 -m pytest` (CI): the helper's own.
+  C++ build through the helper; no GPU. `cd src/fdtd_tg/py && python3 -m pytest` (CI): the helper's own. Among them
+  `identity_listings.feature` (the card's uuid from scrubbed real listings of the Intel Mac and the M1, made by
+  `tests/fixtures/scrub_listing.py`) and `intel_setup.feature` (`scripts/tinygpu/intel-setup.sh` against stand-ins).
 - `ctest -L tg_card` on a Mac set up for the card: the same scenarios on the card, with the configuration `emfdtd`
   finds (the setup's `tinygpu.json`, or `EMFDTD_TINYGPU_PYTHON` and `EMFDTD_TINYGPU_CACHE`); reported as skipped
   when there is none. The `[card]` scenarios (card-selection logic, no card needed) run under `tg_ref` only: one of
@@ -555,3 +668,5 @@ against the installed tinygrad 0.14.0 with a fake card confirmed the register of
 
 Turn TinyGPU off in System Settings > General > Login Items & Extensions > Driver Extensions, delete
 `/Applications/TinyGPU.app` (macOS removes its driver with it), and delete the venv.
+On an Intel Mac (experimental) also turn SIP back on afterwards (`csrutil enable` in macOS Recovery) and delete the
+build record: "Intel Mac (experimental)", Undoing everything.

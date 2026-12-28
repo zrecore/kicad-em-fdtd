@@ -5,6 +5,29 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (TinyGPU: an experimental Intel Mac path, 2026-12-27)
+- TinyGPU on an Intel Mac, **experimental and not supported** (Apple silicon stays the supported path): a section
+  with a warning box, the build's provenance and the setup, recovery, removal and undo steps
+  ([docs/tinygpu.md](docs/tinygpu.md), "Intel Mac (experimental)"). `scripts/tinygpu/intel-setup.sh` refuses without
+  `--i-accept-the-risks`, on Apple silicon (also under Rosetta) and while SIP is on; it checks a tinygrad checkout's
+  driver source file for file against PR 17776's tree, applies our patches in a copy and checks the result, records
+  the CDHashes of the user's own build and checks them before card runs (with tinygrad's TinyGPU zip cached, so
+  tinygrad does not reinstall its release app), and records `guard_card_access` (mandatory), `sysmem_flush_page`,
+  `pcie_link_pin` and `refuse_warm_open` for a listed card without opening it. It never changes SIP, VT-d, Startup
+  Security or System Settings and installs nothing.
+- `scripts/tinygpu/intel/patches/`: the NVIDIA-only match, the driver turning bus mastering off at Stop and its
+  project version 4, as patches to tinygrad's MIT driver source with tinygrad's license notice; no TinyGPU.app or
+  built binary is shipped. `scripts/tinygpu/intel/provenance.json` holds the per-file hashes and the tested build's.
+- `emfdtd --tinygpu-check` and the farm doctor show an `intel_mac` row on an Intel Mac ("experimental TinyGPU path;
+  guard_card_access required: on|off"), failing while the guard is off for an attached card.
+
+### Changed (TinyGPU: card identity on an Intel Mac, 2026-12-27)
+- A card's uuid now comes from its enclosure's Thunderbolt UID on an Intel Mac too (the enclosure's tunnel GUID, or
+  the host's bus found through the NHI's DROM), so the RTX 4060 Ti in its Sonnet box lists as `746710de2803c51d` there
+  as on the M1, not `746710de2803cb02`. A record kept under the old uuid is not moved silently: the probe names it and
+  `scripts/tinygpu/setup.sh --card NEW --adopt --from OLD` moves it, overrides and all
+  ([docs/tinygpu.md](docs/tinygpu.md), "Which card is which").
+
 ### Added (TinyGPU: boot overrides, 2026-12-27)
 - TinyGPU: four opt-in per-card overrides, off by default and refused unless tinygrad's files are 0.14.0's
   (`scripts/tinygpu/setup.sh --card UUID --override NAME=on|off`): `sysmem_flush_page` points the card's sysmem
