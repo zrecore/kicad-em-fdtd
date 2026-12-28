@@ -184,7 +184,9 @@ mkdir -p "$QUEUE" 2>/dev/null
 # (reproduced 2026-12-28: an exclusive check.sh step waited behind sharers for 27 minutes).
 seq=$(ls "$QUEUE" 2>/dev/null | tail -1 | sed 's/^0*//')
 last=$(sed 's/^0*//' "$LOCK.seq" 2>/dev/null)
-case "$last" in '' | *[!0-9]*) last=0 ;; esac
+# a damaged counter is ignored (the queue's own newest ticket still applies): names are compared as text, so a number
+# of 10 or more digits would print wider than %010d and sort ahead of older tickets
+case "$last" in '' | *[!0-9]* | ??????????*) last=0 ;; esac
 [ "$last" -gt "${seq:-0}" ] && seq=$last
 seq=$((${seq:-0} + 1))
 while :; do

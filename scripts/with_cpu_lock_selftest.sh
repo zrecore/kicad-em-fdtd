@@ -174,6 +174,18 @@ n=0 # the group's keeper ends it about a second after its last member: wait, so 
 while [ -d "$EMFDTD_CPU_LOCK.0" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
 ok "a waiting exclusive job keeps its turn after a sharer exits; ticket numbers never repeat"
 
+# 15. a damaged ticket counter is ignored: text, an empty file, a number too wide for the ticket names (it would sort
+#     ahead of older tickets), or no file at all; the queue still runs and the next ticket keeps the 10-digit width
+for v in garbage "" 123456789012345; do
+  printf '%s' "$v" > "$EMFDTD_CPU_LOCK.seq"
+  [ "$("$W" echo ran)" = ran ] || fail "damaged counter '$v': the job did not run"
+  t=$(sed -n 's/.* queued .*ticket=\([0-9]*\).*/\1/p' "$EMFDTD_CPU_LOCK.log" | tail -1)
+  [ "${#t}" = 10 ] || fail "damaged counter '$v': ticket $t is not 10 digits"
+done
+unlink "$EMFDTD_CPU_LOCK.seq"
+[ "$("$W" echo ran)" = ran ] || fail "missing counter: the job did not run"
+ok "a damaged or missing ticket counter is ignored"
+
 # 13. the log records every ticket, grant, release and exit; status prints something sensible
 for e in queued granted released exited; do grep -q " $e " "$EMFDTD_CPU_LOCK.log" || fail "log has no '$e' line"; done
 "$W" --status | grep -q "slot 0: free" || fail "status"
