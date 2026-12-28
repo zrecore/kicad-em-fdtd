@@ -118,6 +118,8 @@ NV_PFB_PRI_MMU_WPR2_ADDR_HI = 0x1FA828
 # pcie_link_pin: PCI config space (PCI Express Base Specification, the PCI Express Capability; the values of
 # Linux's pci_regs.h, which tinygrad's autogen/pci.py reproduces). Only 2-byte config reads are used, the size
 # tinygrad itself uses for PCI_COMMAND through the TinyGPU server.
+PCI_COMMAND = 0x04
+PCI_COMMAND_MASTER = 0x4  # Bus Master Enable
 PCI_STATUS = 0x06
 PCI_STATUS_CAP_LIST = 0x10
 PCI_CAPABILITY_LIST = 0x34
@@ -337,6 +339,55 @@ def clear_flush(dev, say):
         say(f"sysmem_flush_page: the flush registers could not be put back to 0 ({type(e).__name__}: {e})")
 
 
+def pci_status_text(pci):
+    """PCI Status (config 0x06, 2 bytes) of `pci` as "0x....", for the trace; None when the read raises (with
+    guard_card_access on, the read goes through the guard like any request)."""
+    try:
+        return f"{int(pci.read_config(PCI_STATUS, 2)):#06x}"
+    except Exception:  # noqa: BLE001 (the trace must not change what the close does)
+        return None
+
+
+def bus_master_off_at_close(pci, say):
+    """At a clean close, before the flush registers go to 0: Bus Master Enable cleared in PCI_COMMAND (read,
+    written with bit 2 cleared and the other bits kept through tinygrad's write_config, read back), so no
+    sysmembar flush read or late DMA reaches host memory after that point; tinygrad turns it back on at the
+    next open (nvdev.py:111). Why: on the Intel Mac, before both warm runs that lost the card, PCI Status had
+    Received Master Abort set (0x2010), and the run that passed began at 0x0010 (session 9, 2026-12-27); the
+    suspect is a flush aimed at 0 (or at a buffer already unmapped) while the card could still master the bus.
+    Returns True when bit 2 reads back clear. A PCI_COMMAND that reads all ones is not written (the card has
+    left the bus) and False is returned; so is a read or write that raises. Logs, and writes the synced trace
+    line bus_master_off_at_close with the command before and after and PCI Status."""
+    try:
+        cmd = int(pci.read_config(PCI_COMMAND, 2))
+        if cmd == CONFIG_ABSENT:
+            say(
+                "sysmem_flush_page: bus mastering and the flush registers left as they are at close: "
+                "PCI_COMMAND reads 0xffff (the card has left the bus)"
+            )
+            T.phase("bus_master_off_at_close", command_before="0xffff", command_after=None, pci_status=None)
+            return False
+        new = cmd & ~PCI_COMMAND_MASTER & 0xFFFF
+        pci.write_config(PCI_COMMAND, new, 2)
+        back = int(pci.read_config(PCI_COMMAND, 2))
+    except Exception as e:  # noqa: BLE001 (logged; the flush registers are then left as they are)
+        say(f"sysmem_flush_page: bus master could not be turned off at close ({type(e).__name__}: {e})")
+        return False
+    status = pci_status_text(pci)
+    T.phase(
+        "bus_master_off_at_close",
+        command_before=f"{cmd:#06x}",
+        command_after=f"{back:#06x}",
+        pci_status=status,
+    )
+    off = back != CONFIG_ABSENT and not back & PCI_COMMAND_MASTER
+    say(
+        f"sysmem_flush_page: bus master {'off' if off else 'NOT off'} at close (PCI_COMMAND {cmd:#06x} -> "
+        f"{new:#06x}, reads back {back:#06x}, PCI Status {status})"
+    )
+    return off
+
+
 def find_pcie_capability(pci):
     """The config-space offset of the card's PCI Express capability, found by walking its capability list from
     0x34 (`pci`: tinygrad's PCI device object, read_config). Raises OverrideError when the card has none or a
@@ -456,10 +507,16 @@ def flcn_class(base, flush, pin, say=None):
             super().init_hw()
 
         def fini_hw(self):
-            """tinygrad's (nothing for the falcon), then the flush registers back to 0."""
+            """tinygrad's (nothing for the falcon; the GSP was unloaded just before, nvdev.py:89), then bus
+            mastering off, then the flush registers back to 0: in that order, so no flush read or late DMA
+            reaches host memory once the flush aims at 0 (bus_master_off_at_close). When bus mastering cannot
+            be confirmed off, the flush registers are left as they are (and the log says why)."""
             super().fini_hw()
             if flush and self.flush_page_addr is not None:
-                clear_flush(self.nvdev, say)
+                if bus_master_off_at_close(self.nvdev.pci_dev, say):
+                    clear_flush(self.nvdev, say)
+                else:
+                    say("sysmem_flush_page: flush registers left as they are (bus master not confirmed off)")
 
     return EmfdtdFlcn
 

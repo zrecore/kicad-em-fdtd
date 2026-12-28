@@ -85,12 +85,28 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     Then after the GSP's unload the card saw 0 written to 0x100c40, then 0 written to 0x100c10
     And the helper logged "sysmem_flush_page: flush registers back to 0 after the clean unload (read back 0x0, 0x0)"
 
+  Scenario: At a clean close bus mastering goes off before the flush registers go to 0
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with sysmem_flush_page on
+    And tinygrad unloads the card cleanly at exit
+    Then after the GSP's unload the card saw PCI_COMMAND written 0x0402 and read back, then 0 written to 0x100c40, then 0 written to 0x100c10
+    And no flush register was written after the GSP's unload while bus mastering was on
+    And the helper logged "sysmem_flush_page: bus master off at close (PCI_COMMAND 0x0406 -> 0x0402, reads back 0x0402, PCI Status 0x0010)"
+
+  Scenario: At a close where PCI_COMMAND reads all ones nothing is written
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with sysmem_flush_page on
+    And the card leaves the bus before tinygrad unloads it cleanly at exit
+    Then nothing was written to the card after the GSP's unload
+    And the helper logged that bus mastering and the flush registers were left alone because PCI_COMMAND reads 0xffff
+
   Scenario: With the trace on, the flush page, the pin and the clearing each write a line with old and new values
     Given the helper's trace is on for the boot overrides
     And a fake Ada card whose flush page is at host address 0x123456789000
     When the card boots with sysmem_flush_page and pcie_link_pin on
     And tinygrad unloads the card cleanly at exit
-    Then the trace's boot override lines are sysmem_flush_page, pcie_link_pin and flush_cleared
+    Then the trace's boot override lines are sysmem_flush_page, pcie_link_pin, bus_master_off_at_close and flush_cleared
+    And the bus_master_off_at_close line has PCI_COMMAND 0x0406 before, 0x0402 after and PCI Status 0x0010
     And the sysmem_flush_page line has _HI 0x0 -> 0x12 and _ADDR 0x0 -> 0x34567890, and the pin line 0x4 -> 0x23
 
   Scenario: An unload that fails leaves the flush registers as they are

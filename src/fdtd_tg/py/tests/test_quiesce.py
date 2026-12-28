@@ -54,6 +54,7 @@ class FakePci:
         written."""
         self.events, self.command, self.device_id = events, command, device_id
         self.config_fails, self.gone, self.leaves_on_write = config_fails, gone, leaves_on_write
+        self.status = 0x0010  # PCI Status: capability list only
 
     def read_config(self, offset, size):
         """The register at `offset`; all ones from a card that has left the bus (recorded as such)."""
@@ -65,6 +66,8 @@ class FakePci:
             return (self.device_id << 16) | 0x10DE
         if offset == 0x2C:
             return SUBSYSTEM
+        if offset == 0x06:
+            return self.status
         return self.command
 
     def write_config_flush(self, offset, value, size):
@@ -272,6 +275,7 @@ def _make_pci(st):
     st["pci"] = FakePci(
         st["events"], st["command"], device_id, st["config_fails"], st["gone"], st["leaves_on_write"]
     )
+    st["pci"].status = st.get("status", 0x0010)
     return st["pci"]
 
 
@@ -361,6 +365,12 @@ def _g_counting_guard(st, monkeypatch):
     guard = G.AccessGuard((6, 7))
     guard.requests, guard.checks = 11, 4
     monkeypatch.setattr(G, "CURRENT", guard)
+
+
+@given(parsers.parse("its PCI Status reads {value}"))
+def _g_status(st, value):
+    """PCI Status (config 0x06); 0x2010 has Received Master Abort (bit 13) set."""
+    st["status"] = int(value, 16)
 
 
 @given("its config writes fail")
@@ -677,6 +687,22 @@ def _t_open_failed(st, text):
     """The boot's error in the failure line."""
     row = _trace_lines(st)[-1]
     assert row["phase"] == "open_failed" and text in row["error"], row
+
+
+@then("the open_pci_status line has PCI Status 0x2010, read before tinygrad's own early init")
+def _t_open_status(st):
+    """The status the previous run left, read before any reset."""
+    row = next(r for r in _trace_lines(st) if r["phase"] == "open_pci_status")
+    assert row["pci_status"] == "0x2010", row
+    ev = st["events"]
+    assert ev.index(("config read", 0x06, 2)) < ev.index(("tinygrad early init",)), ev
+
+
+@then("the unload_begin and unload_done lines have PCI Status 0x2010")
+def _t_unload_status(st):
+    """Before and after the unload."""
+    rows = {r["phase"]: r for r in _trace_lines(st)}
+    assert rows["unload_begin"]["pci_status"] == rows["unload_done"]["pci_status"] == "0x2010", rows
 
 
 @then("the unload_done line carries the guard's counters")

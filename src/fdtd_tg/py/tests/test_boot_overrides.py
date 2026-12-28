@@ -74,6 +74,10 @@ class FakeCard:
             value |= self.config.get(offset + 2, 0) << 16
         return value
 
+    def write_config(self, offset, value, size):
+        """tinygrad's plain config write (recorded like write_config_flush; the caller reads back itself)."""
+        self.write_config_flush(offset, value, size)
+
     def write_config_flush(self, offset, value, size):
         """A config write (then a read back, as tinygrad's PCIDevice does)."""
         self.events.append(("config write", offset, value, size))
@@ -392,11 +396,86 @@ def _trace(st):
     return [json.loads(line) for line in st["trace"].read_text().splitlines()]
 
 
-@then("the trace's boot override lines are sysmem_flush_page, pcie_link_pin and flush_cleared")
+@then(
+    "the trace's boot override lines are sysmem_flush_page, pcie_link_pin, bus_master_off_at_close and "
+    "flush_cleared"
+)
 def _t_trace_lines(st):
     """One line each, in the order the boot and the unload reached them."""
     T.stop()
-    assert [r["phase"] for r in _trace(st)][1:] == ["sysmem_flush_page", "pcie_link_pin", "flush_cleared"]
+    want = ["sysmem_flush_page", "pcie_link_pin", "bus_master_off_at_close", "flush_cleared"]
+    assert [r["phase"] for r in _trace(st)][1:] == want
+
+
+@then("the bus_master_off_at_close line has PCI_COMMAND 0x0406 before, 0x0402 after and PCI Status 0x0010")
+def _t_trace_bus_master(st):
+    """The close's command and status, as hex."""
+    row = next(r for r in _trace(st) if r["phase"] == "bus_master_off_at_close")
+    assert (row["command_before"], row["command_after"], row["pci_status"]) == (
+        "0x0406",
+        "0x0402",
+        "0x0010",
+    ), row
+
+
+def _after_unload(st):
+    """The card's events after the GSP's unload."""
+    ev = st["card"].events
+    return ev[ev.index(("gsp unload",)) + 1 :]
+
+
+@when("the card leaves the bus before tinygrad unloads it cleanly at exit")
+def _w_gone_unload(st):
+    """Every config register reads all ones from now on; then NVDev.fini's order (nvdev.py:89)."""
+    card = st["card"]
+    card.config = dict.fromkeys(card.config, 0xFFFF)
+    card.events.append(("gsp unload",))
+    st["flcn"].fini_hw()
+
+
+@then(
+    "after the GSP's unload the card saw PCI_COMMAND written 0x0402 and read back, then 0 written to "
+    "0x100c40, then 0 written to 0x100c10"
+)
+def _t_close_order(st):
+    """Bus master off first (written, read back), then the flush registers."""
+    after = [
+        e
+        for e in _after_unload(st)
+        if e[0] in ("config write", "register write") or e == ("config read", 0x04, 2)
+    ]
+    assert after[:3] == [
+        ("config read", 0x04, 2),
+        ("config write", 0x04, 0x0402, 2),
+        ("config read", 0x04, 2),
+    ], after
+    assert [e for e in after if e[0] == "register write"] == [
+        ("register write", FLUSH_HI, 0),
+        ("register write", FLUSH_LO, 0),
+    ], after
+
+
+@then("no flush register was written after the GSP's unload while bus mastering was on")
+def _t_no_flush_while_master(st):
+    """Every flush register write comes after the PCI_COMMAND write that cleared bit 2."""
+    after = _after_unload(st)
+    off = after.index(("config write", 0x04, 0x0402, 2))
+    assert not [e for e in after[:off] if e[0] == "register write"], after
+
+
+@then("nothing was written to the card after the GSP's unload")
+def _t_nothing_after_unload(st):
+    """No config write and no register write."""
+    assert not [e for e in _after_unload(st) if e[0] in ("config write", "register write")], _after_unload(st)
+
+
+@then(
+    "the helper logged that bus mastering and the flush registers were left alone because PCI_COMMAND reads "
+    "0xffff"
+)
+def _t_logged_gone_close(st):
+    """Said once."""
+    assert any("PCI_COMMAND reads 0xffff" in line and "left" in line for line in st["log"]), st["log"]
 
 
 @then(

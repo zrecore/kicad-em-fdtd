@@ -113,6 +113,15 @@ def all_ones(value, size):
     return int(value) == (1 << (8 * size)) - 1
 
 
+def _pci_status(pci):
+    """PCI Status (config 0x06, 2 bytes) as "0x....", for the trace; None when the read raises (with
+    guard_card_access on it goes through the guard like any request)."""
+    try:
+        return f"{int(pci.read_config(0x06, 2)):#06x}"
+    except Exception:  # noqa: BLE001 (the trace must not change the open or the unload)
+        return None
+
+
 def forget_tinygrad_device(name="NV"):
     """Takes tinygrad's device `name` out of the devices its exit handler finalizes (tinygrad/device.py:36
     adds it, :57 finalizes every one at exit). Does nothing when tinygrad was never imported or the device
@@ -158,6 +167,8 @@ class Guard:
             def __init__(self, pci_dev, *args, **kwargs):
                 """Binds to the guard, then tinygrad's own __init__ (which boots the GSP and may raise)."""
                 guard.bind(pci_dev, self)
+                if T.active():  # the status the previous run left, before tinygrad's reset (nvdev.py:105-109)
+                    T.phase("open_pci_status", pci_status=_pci_status(pci_dev))
                 super().__init__(pci_dev, *args, **kwargs)
 
             def fini(self):
@@ -167,13 +178,15 @@ class Guard:
                     guard._say("quiesce: tinygrad's GSP unload at exit skipped (the card was quiesced)")
                     T.phase("unload_skipped")
                     return
-                T.phase("unload_begin")  # synced before the unload, so a freeze in it falls after this line
+                # synced before the unload, so a freeze in it falls after this line
+                T.phase("unload_begin", pci_status=_pci_status(self.pci_dev) if T.active() else None)
                 try:
                     super().fini()
                 except Exception as e:
                     T.phase("unload_failed", error=f"{type(e).__name__}: {e}")
                     raise
-                T.phase("unload_done")  # with guard_card_access on, its counters now include the unload
+                # with guard_card_access on, its counters now include the unload
+                T.phase("unload_done", pci_status=_pci_status(self.pci_dev) if T.active() else None)
 
         return GuardedNVDev
 

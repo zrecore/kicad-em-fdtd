@@ -8,7 +8,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 ### Added (TinyGPU: boot overrides, 2026-12-27)
 - TinyGPU: four opt-in per-card overrides, off by default and refused unless tinygrad's files are 0.14.0's
   (`scripts/tinygpu/setup.sh --card UUID --override NAME=on|off`): `sysmem_flush_page` points the card's sysmem
-  flush at a zeroed host page before the first falcon reset and back at 0 after a clean unload (RTX 30 and 40 only;
+  flush at a zeroed host page before the first falcon reset and back at 0 after a clean unload, with bus
+  mastering turned off first (RTX 30 and 40 only;
   refused on RTX 50; a page address of 0 refused), `pcie_link_pin` pins the card's PCIe link at its current speed
   before the GSP starts (RTX 30 and 40; a link below 8 GT/s refuses the boot: power-cycle the enclosure),
   `refuse_warm_open` refuses a card whose WPR2 is up instead of letting tinygrad reset it ("power-cycle the
