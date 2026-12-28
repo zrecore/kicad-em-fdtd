@@ -307,11 +307,23 @@ def main(argv):
     if failure is not None:  # no setup, no card, a card that will not boot: say why, then stop
         refuse_first_request(a.fd_in, a.fd_out, failure)
         return 1
-    EngineServer(device, hook).serve(a.fd_in, a.fd_out)
+    server = EngineServer(device, hook)
+    server.serve(a.fd_in, a.fd_out)
+    finish_serving(server, device)
     # Serving is over and the interpreter's exit (tinygrad giving the card back) follows: a SIGTERM now would
     # raise inside those exit handlers, so it is ignored (emfdtd's last resort is SIGKILL, 10 s later).
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     return 0
+
+
+def finish_serving(server, device):
+    """After serving: the device's before_close() (card_sensors' last reading) when the run ended normally
+    (QUIT, or emfdtd closed the request pipe), never after a device error or a closed reply pipe (the card
+    may be gone, or emfdtd killed the run). Returns whether it was called."""
+    if server.ended not in ("quit", "eof"):
+        return False
+    device.before_close()
+    return True
 
 
 def start_trace(a):

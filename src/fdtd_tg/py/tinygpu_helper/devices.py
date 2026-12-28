@@ -18,6 +18,7 @@ from . import iokit
 from . import kernels as K
 from . import overrides as O
 from . import quiesce as Q
+from . import sensors as S
 from . import trace as T
 
 LOCAL = 256  # threads per block, written into the kernels (blockDim reads 0 under tinygrad's NV runtime)
@@ -68,6 +69,10 @@ class Device:
     def run(self, launches):
         """Runs the launches in order and returns once they are queued (read() waits for them)."""
         raise NotImplementedError
+
+    def before_close(self):
+        """Called once after a run ends normally (QUIT, or emfdtd closed the pipe), before the exit gives the
+        device back; nothing here (TinyGpuDevice reads its card_sensors)."""
 
     def info(self):
         """What HELLO reports: backend, name, arch, vram_bytes and the tinygrad version (or None)."""
@@ -175,6 +180,17 @@ class TinyGpuDevice(Device):
             if getattr(p, "max_threads", LOCAL) < LOCAL:  # a raw queue skips NVProgram.__call__'s own check
                 raise RuntimeError(f"kernel {n} allows {p.max_threads} threads per block, fewer than {LOCAL}")
         self._host = set()
+        # card_sensors (opt-in, read-only): the card's P-state now that it is open and known to be the card
+        # asked for; a failed reading is logged and the run goes on (sensors.py)
+        self.sensors = S.CardSensors(self.dev, say=say) if "card_sensors" in self.overrides else None
+        if self.sensors is not None:
+            self.sensors.snapshot("open")
+
+    def before_close(self):
+        """With card_sensors on: the card's P-state once more, after the run and before tinygrad's unload at
+        exit (best effort, never raises)."""
+        if self.sensors is not None:
+            self.sensors.snapshot("close")
 
     def _renderer_without_compiler(self):
         """Gives the device a renderer that has no compiler, before any program is loaded. tinygrad 0.14.0's

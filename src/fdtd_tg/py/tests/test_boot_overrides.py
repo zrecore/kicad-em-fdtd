@@ -537,13 +537,13 @@ def _w_turn_on(st):
 # ---- thens ---------------------------------------------------------------------------------
 @then(
     "its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, "
-    "pcie_link_pin off, refuse_warm_open off and guard_card_access off"
+    "pcie_link_pin off, refuse_warm_open off, guard_card_access off and card_sensors off"
 )
 def _t_describe(st):
-    """All six, in OVERRIDES' order."""
+    """All seven, in OVERRIDES' order."""
     assert O.describe(st["flags"]) == (
         "gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, "
-        "refuse_warm_open off, guard_card_access off"
+        "refuse_warm_open off, guard_card_access off, card_sensors off"
     )
     assert O.enabled(st["flags"]) == ["sysmem_flush_page"]
 

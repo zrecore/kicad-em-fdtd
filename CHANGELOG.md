@@ -5,6 +5,13 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (TinyGPU: card sensors, stage 1, 2026-12-28)
+- `card_sensors`, a per-card TinyGPU switch (off by default): the helper reads the card's current P-state from its
+  GSP firmware just after the open and again after a run that ended normally, before the unload, and logs it
+  (`card sensors at open: P-state P0`) and traces it. Read-only: nothing is written to the card and the close is
+  unchanged; a failed reading never fails a run. The fan cannot be read or set with this firmware; power and
+  temperature are a planned second stage ([docs/tinygpu.md](docs/tinygpu.md), "Card sensors").
+
 ### Fixed (farm doctor: a configured GPU that was never recorded, 2026-12-28)
 - `agent doctor`'s `devices` check now fails when a configured device matches none of the recorded ones (a GPU
   added with `agent configure --device` but not yet recorded by `devices --save`), naming it and the fix; it passed

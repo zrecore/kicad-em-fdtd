@@ -40,6 +40,10 @@ omits (which of them mattered is unknown; tested here with fakes only):
 And guard_card_access (any card): every request of tinygrad's RemotePCIDevice goes through a guard that stops
 them all once the card has left the bus, in the boot, a run and the unload (access_guard.py says how).
 
+And card_sensors (any card): read-only readings of the open card asked of its GSP (sensors.py: its P-state
+just after the open and before the close); nothing of tinygrad is replaced for it, and a reading that fails
+never fails the run.
+
 How (our own code; nothing of tinygrad is copied or patched on disk): subclasses of tinygrad's classes put
 where tinygrad looks them up when it builds a device (NV_GSP, NV_FLCN and NV_FLCN_COT in nvdev.py, NVDev in
 ops_nv.py), a wrapper around ip.py's firmware fetch and one around RemotePCIDevice's requests (system.py),
@@ -65,6 +69,7 @@ OVERRIDES = {
     "pcie_link_pin": "pin the card's PCIe link at its current speed before the GSP starts",
     "refuse_warm_open": "refuse a card whose WPR2 is up instead of resetting it (power-cycle the enclosure)",
     "guard_card_access": "send nothing more to a card that has left the bus (vendor ID read per BAR request)",
+    "card_sensors": "read the card's P-state at the open and before the close (read-only; sensors.py)",
 }
 # Which cards each switch may touch, by the PCI device id (known before the card is opened).
 BLACKWELL_ONLY = ("gsp_fw_570_190", "gsp_resident_at_exit")

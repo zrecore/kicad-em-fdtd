@@ -10,9 +10,9 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
   docs/tinygpu.md "Boot overrides"; guard_card_access has its own feature, card_access_guard.feature). These scenarios run against stand-ins for tinygrad's modules and a fake card that records every
   config and register access, the page allocation and the first falcon reset in one ordered list; no card is opened.
 
-  Scenario: Every switch is named with its state, and all six parse
+  Scenario: Every switch is named with its state, and all seven parse
     Given a card record with sysmem_flush_page on and pcie_link_pin off
-    Then its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, refuse_warm_open off and guard_card_access off
+    Then its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, refuse_warm_open off, guard_card_access off and card_sensors off
 
   Scenario: The flush page on a Blackwell card is refused before the card is opened
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules

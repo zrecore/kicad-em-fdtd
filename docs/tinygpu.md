@@ -310,6 +310,42 @@ tinygrad's own full reset, the bus-master enable, the wait for the card and the 
 card is reset; the TinyGPU server frees the page when the helper's connection closes (after the quiesce, which holds
 the GSP and SEC2 in reset first).
 
+## Card sensors (built 2026-12-28; opt-in, off by default; not yet run on a card)
+
+TinyGPU has no `nvidia-smi`, so nothing reports what the card is doing: its performance state, power, temperature.
+The card's own GSP firmware knows, and the helper can ask it through the same control path it already uses for the
+card's GPU UUID. **Stage 1 (built):** with `card_sensors` on, the helper reads the card's current **P-state**
+(P0 = full clocks ... P8 = idle ... P15 = lowest) just after the open and again after a run that ended normally,
+before tinygrad's unload at exit. It writes nothing to the card, shares no memory with it and leaves the close as
+it was. A reading that fails is logged and the run goes on.
+
+```
+scripts/tinygpu/setup.sh --card <uuid> --override card_sensors=on --skip-compile
+```
+
+**What the log says** (helper stderr): `card sensors at open: P-state P0` and `card sensors at close: P-state P0`,
+or `... P-state could not be read (<error>)`. With `EMFDTD_TINYGPU_TRACE` set, each reading is also a
+`card_sensors` line in the trace (`when`, `pstate` or `error`). There is no close reading after a device error or
+when emfdtd killed the run (the card may be gone).
+
+**Why it matters:** tinygrad 0.14.0 asks the card for maximum clocks at every open, with no time limit
+(`NV2080_CTRL_CMD_PERF_BOOST`, `CMD_BOOST_TO_MAX`, duration `0xffffffff`; ops_nv.py:600). Whether an open card
+then stays at P0 while idle is not shown yet, and the readings will show it. They do not show the card after the
+close: once tinygrad unloads the firmware there is nothing left to ask, so idle power after a close needs a meter
+at the wall.
+
+**What is not available:** the fan. GSP firmware 570.144 (and the 570.190 that RTX 50 cards may boot) publishes no
+fan control or fan-speed reading (`ctrl2080fan.h` is empty; fan RPM appears in the shared data only from 575).
+
+**Stage 2 (planned, not built): power and temperature.** The firmware fills a shared page (RM user shared data,
+class `NV00DE`; `cl00de.h`, identical in 570.144 and 570.190) with average and instantaneous board power in mW,
+the GPU temperature (signed 24.8 fixed point, °C x 256), the P-state, clocks, utilization, the power limit and the
+reasons clocks were cut (power cap, thermal slowdown). Turning it on means the firmware writes into host memory
+on its own, so it gets its own switch, off by default, and an ordered close: polling off, then tinygrad's unload,
+then the card's bus mastering off, and only then is the page released. A helper killed in the middle cannot stop
+the firmware, which is why Intel Macs come only after a clean series on the M1. Sources and the verified layout:
+out/telemetry-20261228 (private).
+
 ## Tracing a freeze (built 2026-12-27; opt-in; used on the card in the 2026-12-27 sessions)
 
 A freeze of the whole Mac leaves no log: the helper's stderr goes with it. With `EMFDTD_TINYGPU_TRACE=FILE` in
