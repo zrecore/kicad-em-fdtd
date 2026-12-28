@@ -1,5 +1,9 @@
 # Patches to tinygrad's TinyGPU driver, for the experimental Intel Mac path
 
+**This is an independent project. It is not affiliated with, endorsed by or supported by tinygrad or the tiny corp.
+tinygrad does not support Intel Macs. Please do not report problems with this Intel path, these patches or a driver
+built from them to tinygrad: report them here.**
+
 **Experimental, for a machine you can afford to lose data on.** Read docs/tinygpu.md, "Intel Mac (experimental)",
 first. These patches are applied to a user's own checkout of tinygrad's MIT-licensed driver source
 (`extra/usbgpu/tbgpu`) before the user builds it on their own Intel Mac with SIP off. This project ships no

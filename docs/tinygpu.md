@@ -6,6 +6,10 @@ and nothing else. This project's optional **TinyGPU back end** runs the same FDT
 kernels launched through tinygrad, from a helper process the solver starts. The plan, the measurements behind it and
 the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 
+> **Independent project.** kicad-em-fdtd is not affiliated with, endorsed by or supported by tinygrad or the tiny
+> corp. Please report problems with this back end, its helper or its setup scripts to this project, not to
+> tinygrad.
+
 **Status (2026-12-26): usable from the command line and as a farm device.** What works today is marked *built*; the rest is *planned*.
 
 | Piece | Status |
@@ -422,6 +426,9 @@ helper ended by SIGKILL or its deadline writes no `exit` line; that absence is i
 ## Intel Mac (experimental)
 
 > **WARNING: EXPERIMENTAL AND NOT SUPPORTED. The supported TinyGPU path is Apple silicon only.**
+> **This is an independent project. It is not affiliated with, endorsed by or supported by tinygrad or the tiny
+> corp. tinygrad does not support Intel Macs. Please do not report problems with this Intel path, our patches or a
+> driver built from them to tinygrad: report them here.**
 > **Disclaimer: if you choose this route, you do so entirely at your own risk.** It weakens your Mac's security, it
 > crashed the test Mac before the fixes described here, and it has been tested on one Intel Mac, one card and one box
 > only. Use a machine you can afford to lose data on, keep backups, and expect no support. The software comes with no
