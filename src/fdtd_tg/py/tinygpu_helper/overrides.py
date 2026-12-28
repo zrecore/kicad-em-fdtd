@@ -42,7 +42,8 @@ them all once the card has left the bus, in the boot, a run and the unload (acce
 
 And card_sensors (any card): read-only readings of the open card asked of its GSP (sensors.py: its P-state
 just after the open and before the close); nothing of tinygrad is replaced for it, and a reading that fails
-never fails the run. And card_power_page (any card but on an Intel Mac, not with gsp_resident_at_exit): the
+never fails the run. And card_power_page (any card; on an Intel Mac only with guard_card_access and
+sysmem_flush_page on and in a test run; not with gsp_resident_at_exit): the
 GSP's shared data page with power, temperature and P-state (power_page.py); the GSP writes it on its own, so
 the close also turns bus mastering off after the unload (flcn_class's bm_off), even with sysmem_flush_page
 off.
@@ -56,8 +57,10 @@ file it relies on has the SHA-256 of tinygrad 0.14.0's wheel (the wheel's RECORD
 meaningful, and a different tinygrad stops the run instead of half-applying an override).
 """
 
+import contextlib
 import hashlib
 import importlib.util
+import os
 import pathlib
 import platform
 
@@ -248,17 +251,23 @@ def firmware_fetch(fetch):
     return fetch_fw
 
 
-def gsp_class(base, nv, heap, resident, say=None):
+def gsp_class(base, nv, heap, resident, say=None, bm_off_on_failure=None):
     """A subclass of tinygrad's NV_GSP `base`: with `heap`, init_wpr_meta writes Blackwell's nonWprHeapSize
     (NON_WPR_HEAP_570_190) over 0.14.0's in the boot record it just built (the field's place read from
     tinygrad's own struct `nv.GspFwWprMeta`); with `resident`, fini_hw leaves the GSP running on a chip read
-    as GB20x and unloads it on any other. `say(text)` reports what it did."""
-    field = nv.GspFwWprMeta.nonWprHeapSize
-    offset, size = int(field.offset), int(field.size)
-    if size != 8:
-        raise OverrideError(
-            f"GspFwWprMeta.nonWprHeapSize is {size} bytes, not 8: not tinygrad 0.14.0's layout"
-        )
+    as GB20x and unloads it on any other; with `bm_off_on_failure` (the name of the switch that asks for it:
+    sysmem_flush_page or card_power_page), an unload that raises turns the card's bus mastering off (a config
+    write, no GSP needed; bus_master_off_at_close) and then raises the same error, because tinygrad's
+    teardown stops at a failed unload (nvdev.py:89) and the falcon's fini_hw, which turns it off after a clean
+    unload, never runs. `say(text)` reports what it did."""
+    offset = None
+    if heap:  # the layout is read only when the heap is written (the stand-ins in tests have no nv)
+        field = nv.GspFwWprMeta.nonWprHeapSize
+        offset, size = int(field.offset), int(field.size)
+        if size != 8:
+            raise OverrideError(
+                f"GspFwWprMeta.nonWprHeapSize is {size} bytes, not 8: not tinygrad 0.14.0's layout"
+            )
 
     class EmfdtdGsp(base):
         """NV_GSP with the switches given to gsp_class."""
@@ -277,12 +286,27 @@ def gsp_class(base, nv, heap, resident, say=None):
                     say(f"gsp_fw_570_190: nonWprHeapSize {NON_WPR_HEAP_570_190:#x}")
 
         def fini_hw(self):
-            """Leaves the GSP running on a GB20x chip (gsp_resident_at_exit); unloads it on any other chip."""
+            """Leaves the GSP running on a GB20x chip (gsp_resident_at_exit); unloads it on any other chip;
+            after an unload that raises, bus mastering off first (bm_off_on_failure), then the same error."""
             if resident and is_blackwell_chip(self.nvdev.chip_name):
                 if say:
                     say(f"gsp_resident_at_exit: the GSP of {self.nvdev.chip_name} stays running")
                 return
-            super().fini_hw()
+            if not bm_off_on_failure:
+                super().fini_hw()
+                return
+            try:
+                super().fini_hw()
+            except Exception:
+                # bus_master_off_at_close logs and returns False itself on a failed read or write (a card
+                # gone: CardGone); the suppress only makes sure a second error never hides the unload's own
+                with contextlib.suppress(Exception):
+                    bus_master_off_at_close(
+                        self.nvdev.pci_dev,
+                        say or (lambda text: None),
+                        who=f"{bm_off_on_failure} (GSP unload failed)",
+                    )
+                raise
 
     return EmfdtdGsp
 
@@ -591,18 +615,31 @@ def require_guard_on_intel_mac(names, host=None):
         )
 
 
-def refuse_power_page_where_unsafe(names, host=None):
-    """Raises OverrideError for card_power_page on an Intel Mac (the GSP writing host memory on its own is new
-    there; it waits for a clean series on Apple silicon and a warm series of its own, the Intel session and
-    the user, 2026-12-28) or with gsp_resident_at_exit (a GSP left running at exit would go on writing a page
-    the TinyGPU server frees)."""
+# On an Intel Mac card_power_page needs these switches on too, and (until the Intel session's warm series with
+# the page on has passed) a test run: EMFDTD_TINYGPU_TESTING=1 (the user's wish, relayed 2026-12-28).
+POWER_PAGE_INTEL_NEEDS = ("guard_card_access", "sysmem_flush_page")
+POWER_PAGE_INTEL_TESTING = "EMFDTD_TINYGPU_TESTING"
+
+
+def refuse_power_page_where_unsafe(names, host=None, environ=None):
+    """Raises OverrideError for card_power_page with gsp_resident_at_exit (a GSP left running at exit would go
+    on writing a page the TinyGPU server frees), and on an Intel Mac unless POWER_PAGE_INTEL_NEEDS are on and
+    POWER_PAGE_INTEL_TESTING is "1" in `environ` (default os.environ): the GSP writing host memory on its own
+    is new there, so it runs only in a test series until one has passed (the message names what is
+    missing)."""
     if "card_power_page" not in names:
         return
     if is_intel_mac(host):
-        raise OverrideError(
-            "card_power_page is not allowed on an Intel Mac yet (the card's firmware writes host memory on "
-            "its own; it needs its own warm series there first): turn it off"
-        )
+        env = os.environ if environ is None else environ
+        missing = [n for n in POWER_PAGE_INTEL_NEEDS if n not in names]
+        if env.get(POWER_PAGE_INTEL_TESTING) != "1":
+            missing.append(f"{POWER_PAGE_INTEL_TESTING}=1 (a test series only, for now)")
+        if missing:
+            raise OverrideError(
+                "card_power_page on an Intel Mac needs " + ", ".join(missing) + " (the card's firmware "
+                "writes host memory on its own there; it is allowed only with the guard and the flush page, "
+                "and only in a test series until one has passed)"
+            )
     if "gsp_resident_at_exit" in names:
         raise OverrideError(
             "card_power_page cannot be used with gsp_resident_at_exit: a GSP left running at exit would go "
@@ -660,8 +697,11 @@ def install(
         from tinygrad.runtime import ops_nv
     if fw:
         ip.fetch_fw = firmware_fetch(fetch)
-    if fw or resident:
-        nvdev.NV_GSP = gsp_class(ip.NV_GSP, ip.nv, heap=fw, resident=resident, say=say)
+    if fw or resident or flush or power:  # the last two: bus mastering off even after a failed unload
+        failure = "card_power_page" if power else ("sysmem_flush_page" if flush else None)
+        nvdev.NV_GSP = gsp_class(
+            ip.NV_GSP, ip.nv, heap=fw, resident=resident, say=say, bm_off_on_failure=failure
+        )
     if flush or pin or power:  # built from ip's classes, tinygrad's own, so a second install does not stack
         nvdev.NV_FLCN = flcn_class(ip.NV_FLCN, flush=flush, pin=pin, say=say, bm_off=power)
     if pin or power:  # GB20x boots through NV_FLCN_COT: the pin and bus master off only (no flush there)

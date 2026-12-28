@@ -286,6 +286,23 @@ SCENARIO("The TinyGPU engine refuses a phasor channel outside the grid before se
   }
 }
 
+SCENARIO("The TinyGPU engine's device notes are empty with the card sensors off, and asking keeps the helper",
+         "[tinygpu]") {
+  GIVEN("a small cavity on the TinyGPU engine (the reference device, or a card with its switches off)") {
+    const auto cfg = testConfig();
+    fdtd::Solver<float> s(fdtd::Grid(gradedEdges(10, 1.0)), 0.95);
+    fdtd_tg::TinyGpuEngine eng(cfg, s);
+    WHEN("the engine is asked for its summary lines (the helper's SENSORS request)") {
+      const auto notes = eng.deviceNotes();
+      THEN("there are none and the engine still steps") {
+        REQUIRE(notes.empty());
+        eng.advance(3);
+        REQUIRE(eng.time() > 0);
+      }
+    }
+  }
+}
+
 namespace {
 
 // The checkpoint board's 640-step run (tests/checkpoint_model.hpp) through sim::runOnePort on the TinyGPU

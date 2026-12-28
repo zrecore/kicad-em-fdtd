@@ -61,6 +61,7 @@ void writeResults(const fs::path& runDir, const std::string& boardText, const bo
     sum << c << "\n";
   for (const std::string& n : prepared.model.notes)
     sum << "note: " << n << "\n";
+  writeDeviceNotes(sum, result);
   // after everything else, so a record that cannot be written costs only itself (a note says why)
   if (const std::string line = savePortRecordIfAsked(runDir, settings, prepared, result).summaryLine();
       !line.empty())
@@ -143,6 +144,12 @@ std::string endLine(const sim::RunResult& r) {
   char level[32];
   std::snprintf(level, sizeof level, "%.2g", r.level);
   return std::string("ended: complete, with the signal at ") + level + " of its peak";
+}
+
+// See the header.
+void writeDeviceNotes(std::ostream& out, const sim::RunResult& result) {
+  for (const std::string& n : result.deviceNotes) // e.g. "card sensors: ..." (the TinyGPU card sensors)
+    out << n << "\n";
 }
 
 std::optional<bool> savedComplete(const fs::path& runDir) {

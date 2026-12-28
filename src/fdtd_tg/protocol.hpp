@@ -20,6 +20,8 @@ constexpr std::uint32_t kPhasors = 7; // u32 list -> re floats, im floats
 constexpr std::uint32_t kSave = 8;    // () -> 6 fields, psi[, pole state], port words
 constexpr std::uint32_t kRestore = 9; // 6 fields, psi[, pole state], port words -> ()
 constexpr std::uint32_t kQuit = 10;   // () -> ()
+// () -> JSON {lines: [text, ...]}: the run summary's lines from the card sensors (empty when they are off)
+constexpr std::uint32_t kSensors = 11;
 
 constexpr std::uint32_t kOk = 0;
 constexpr std::uint32_t kError = 1;
@@ -27,7 +29,7 @@ constexpr std::uint32_t kError = 1;
 // The name of an opcode, for messages ("request 12" for an unknown one).
 inline const char* opcodeName(std::uint32_t op) {
   constexpr const char* names[] = {"?",     "HELLO",   "INIT", "STEP",    "FIELD", "ADD_LIST",
-                                   "ACCUM", "PHASORS", "SAVE", "RESTORE", "QUIT"};
+                                   "ACCUM", "PHASORS", "SAVE", "RESTORE", "QUIT",  "SENSORS"};
   return op < sizeof names / sizeof names[0] ? names[op] : "request";
 }
 

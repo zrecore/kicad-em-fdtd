@@ -302,6 +302,8 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
   }
   if (opt.onFinish)
     opt.onFinish(*engine);
+  // after onFinish (which may still read fields): asking the device cannot end a run that is done
+  r.deviceNotes = engine->deviceNotes();
   r.s = fdtd::s11FromPort(r.portVoltage, r.portSource, r.dt, sweepFrequencies(opt), port.impedance);
   return r;
 }

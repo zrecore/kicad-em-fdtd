@@ -25,6 +25,7 @@ PHASORS = 7  # u32 list -> re floats (freqs x channels), im floats (freqs x chan
 SAVE = 8  # () -> 6 fields, psi[, pole state (a wideband run)], port words
 RESTORE = 9  # 6 fields, psi[, pole state], port words -> ()
 QUIT = 10  # () -> () and the helper exits
+SENSORS = 11  # () -> JSON {lines: [text, ...]}: the run summary's card sensor lines (empty when they are off)
 
 OK = 0
 ERROR = 1
@@ -40,6 +41,7 @@ NAMES = {
     SAVE: "SAVE",
     RESTORE: "RESTORE",
     QUIT: "QUIT",
+    SENSORS: "SENSORS",
 }  # opcode -> name, for messages and the test hook (watchdog.py)
 
 

@@ -4,6 +4,7 @@
 #include <complex>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "core/bytes.hpp"
@@ -39,6 +40,10 @@ public:
   // reference, the Vulkan GPU and the TinyGPU back end do (out/dispersion-plan-20261225/PLAN.md); runOnePort
   // refuses a dispersive run on a backend that does not.
   virtual bool runsDispersion() const { return false; }
+  // Lines for the run summary from the device itself (the TinyGPU card sensors: P-state, peak power and
+  // temperature), asked once at the end of a run; none by default. Never throws: a device that cannot say
+  // gives no lines.
+  virtual std::vector<std::string> deviceNotes() { return {}; }
 };
 
 } // namespace sim

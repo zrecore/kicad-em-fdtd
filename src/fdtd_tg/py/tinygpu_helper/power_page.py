@@ -41,6 +41,10 @@ NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL = 0x20800AFF
 POLL_CLOCK, POLL_PERF, POLL_MEMORY, POLL_POWER, POLL_THERMAL, POLL_PCI = 0x1, 0x2, 0x4, 0x8, 0x10, 0x20
 POLL_MASK = POLL_PERF | POLL_POWER | POLL_THERMAL  # only what we use: a light load on the GSP
 POLL_MS = 1000
+# The stop's waits, in poll periods: 2.5 leaves room for a late poll (how late the firmware's polls can be
+# under load is not measured; shorten only after recording the intervals during a long solve: the Intel
+# session's review, 2026-12-28). It puts about 2.5 s on every run's close.
+SETTLE_PERIODS = 2.5
 PAGE_BYTES = 0x1000
 SHARED_DATA_BYTES = 464
 
@@ -294,10 +298,10 @@ class PowerPage:
         """Stops the firmware's writes before the page may be freed. "poll-first" (normal use): polling off
         (mask 0), then the page unlinked (physAddr 0). "unlink-first" (the one-time rehearsal test of the
         unlink itself): unlinked while polling is still on, then polling off. Then the watched timestamps are
-        read, `settle` seconds pass (default 2.5 poll periods) and they are read again: still means the page
-        is no longer written. Logs what was shown: "un-linked" only when the timestamps were still while
-        polling was on (unlink-first), "polling stopped" otherwise. The stillness means something only once
-        the firmware was seen writing the page (`alive`, from the samples or, when not yet seen, from two
+        read, `settle` seconds pass (default SETTLE_PERIODS poll periods) and they are read again: still means
+        the page is no longer written. Logs what was shown: "un-linked" only when the timestamps were still
+        while polling was on (unlink-first), "polling stopped" otherwise. The stillness means something only
+        once the firmware was seen writing the page (`alive`, from the samples or, when not yet seen, from two
         reads `settle` seconds apart before the stop); when it never was, the controls are still sent and the
         result is "no result". Returns True when the page was seen written, then still, and every control
         succeeded; False otherwise (logged loudly: the close then relies on bus mastering going off after the
@@ -305,7 +309,7 @@ class PowerPage:
         only the controls are sent, nothing is checked, and None is returned. Never raises."""
         if not self.polling:
             return True
-        settle = 2.5 * POLL_MS / 1000.0 if settle is None else settle
+        settle = SETTLE_PERIODS * POLL_MS / 1000.0 if settle is None else settle
         if confirm and not self.alive:  # see the page written first, or the stillness below proves nothing
             try:
                 self._note(watched_stamps(self._read))

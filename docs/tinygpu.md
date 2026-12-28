@@ -359,39 +359,47 @@ written yet is left out, never shown as 0 W or 0 °C.
 scripts/tinygpu/setup.sh --card <uuid> --override card_power_page=on --skip-compile
 ```
 
-The link and poll controls return nothing to check, so the helper says "polling requested" at the start and counts
-the page as live only once it has seen a timestamp in it change; until then a still page proves nothing. The
-firmware writes the page on its own, so the close is ordered: polling off, the page unlinked (the link control
-with address 0), a check that the page's timestamps stand still for 2.5 s (after first seeing them move, when no
-sample has yet; a page never seen written gets the controls anyway and "no result"), then tinygrad's unload, then the
-card's bus mastering off (even with `sysmem_flush_page` off), and only then is the page freed (the helper's
-exit). After end of file (emfdtd gone) the two controls are sent without the 2.5 s check. If the check fails, the
-log says `WARNING: the page may still be written` and the close relies on bus mastering going off. The close steps run with SIGTERM and Ctrl-C held. **Not
-covered:** a GSP unload that fails at exit (tinygrad's teardown stops there, so bus mastering is not turned off
-after it); a run that ends in a device error, a closed reply pipe, a SIGTERM or a Ctrl-C while serving skips the close
-steps,
-so the page stays linked and polled into the unload (the unload and bus mastering off still cover it when the
-unload succeeds); a stop control that times out (the GSP not answering) makes the stop send no further control, so
-the exit stays inside the watcher's 30 s; and a helper killed outright (SIGKILL, the watchdog's exit) runs none of this, and the signed TinyGPU
-driver does not turn bus mastering off when its connection ends, so the firmware may then write a page the server
-has freed; only the IOMMU's unmapping would stop it (inferred, not shown). For this reason the switch is off by
-default, refused on an Intel Mac (until it has had its own warm series there) and refused with
-`gsp_resident_at_exit` (a GSP left running at exit would go on writing). **Measured on the M1 (2026-12-28, RTX 4060 Ti 16 GB,
-kernel log recorded, no IOMMU fault or panic):** an open, idle card drew **25.4-25.8 W** (GPU board power,
-averaged) at P0 for 5 minutes, warming from 34.3 to 36.9 °C; the page's P-state matched the P-state control's,
-and its power limit read 165 W (the card's rated board power). Two short solves peaked at about 105 W and 46-48 °C
-with no clock cuts, S11 byte-identical to the reference. Every stop was "polling stopped", with the firmware
-clearing the timestamps to 0. **The link control with address 0 does not stop the writes:** sent first, with
-polling still on (twice, from a stand-alone probe calling the helper's stop in the unlink-first order; the
-`EMFDTD_TINYGPU_TESTING=1 EMFDTD_TINYGPU_RUSD_ORDER=unlink-first` hook that does the same inside a run is tested
-with fakes only), the firmware
-went on writing our page for the next 2.5 s (no sign of a write to address 0: no IOMMU fault logged, and the
-firmware kept using our page); only polling off stopped it. So the
-close relies on polling off and the stillness check, then bus mastering off; the unlink stays as NVIDIA's
-documented de-init, not as a guarantee (whether the firmware rejected it or ignored it cannot be told: the
-controls' status is not visible to the helper). The readings go to the helper's log and trace only, not yet into
-a run's `summary.txt` or the farm's job record. Sources and the verified layout:
-out/telemetry-20261228 (private).
+The link and poll controls return nothing to check, so the helper says "polling requested" at the start and counts the
+page as live only once it has seen a timestamp in it change; until then a still page proves nothing. The firmware
+writes the page on its own, so the close is ordered: polling off, the page unlinked (the link control with address 0),
+a check that the page's timestamps stand still for 2.5 s (after first seeing them move, when no sample has yet; a page
+never seen written gets the controls anyway and "no result"), then tinygrad's unload, then the card's bus mastering
+off (even with `sysmem_flush_page` off), and only then is the page freed (the helper's exit). If the unload itself
+fails, bus mastering is turned off anyway (a config write, no GSP needed) before tinygrad's error goes on as before;
+the same holds with `sysmem_flush_page` on. After end of file (emfdtd gone) the two controls are sent without the
+check. A stop control that times out (the GSP not answering) makes the stop send no further control, so the exit stays
+inside the watcher's 30 s. If the check fails, the log says `WARNING: the page may still be written` and the close
+relies on bus mastering going off. The close steps run with SIGTERM and Ctrl-C held. **The cost:** the close takes
+about 2.5 s longer (5 s when no sample saw the page written yet), and a run's printed time includes the close, so a
+short job's Mcells/s reads lower; the solve itself is not slower (the same steps per second).
+
+**Not covered:** a run that ends in a device error, a closed reply pipe, a SIGTERM or a Ctrl-C while serving skips the
+close steps, so the page stays linked and polled into the unload (the unload and bus mastering off still cover it);
+and a helper killed outright (SIGKILL, the watchdog's exit) runs none of this. The signed TinyGPU driver on Apple
+silicon does not turn bus mastering off when its connection ends, so the firmware may then write a page the server has
+freed, and only the IOMMU's unmapping would stop it (inferred, not shown); the Intel Mac's self-built driver (build 4)
+does turn it off then (the Intel session's busmaster test). For this reason the switch is off by default, refused with
+`gsp_resident_at_exit` (a GSP left running at exit would go on writing) and, on an Intel Mac, refused unless
+`guard_card_access` and `sysmem_flush_page` are on and `EMFDTD_TINYGPU_TESTING=1` is set: a test series only, until
+one with the page on has passed there.
+
+**Where the readings go:** the helper's log (a line a minute, the run's peaks) and trace, and, with either switch on,
+one line in the run's `summary.txt`, which the farm returns with every job: `card sensors: P-state P0 at the open;
+peak 104.7 W average power, 105.1 W instant, 46.4 degC (the card firmware's own figures)` (emfdtd asks the helper for
+it at the end of the run, after the last field is read; a helper that cannot answer leaves the line out).
+
+**Measured on the M1 (2026-12-28, RTX 4060 Ti 16 GB, kernel log recorded, no IOMMU fault or panic):** an open, idle
+card drew **25.4-25.8 W** (GPU board power, averaged) at P0 for 5 minutes, warming from 34.3 to 36.9 °C; the page's
+P-state matched the P-state control's, and its power limit read 165 W (the card's rated board power). Two short solves
+peaked at about 105 W and 46-48 °C with no clock cuts, S11 byte-identical to the reference. Every stop was "polling
+stopped", with the firmware clearing the timestamps to 0. **The link control with
+address 0 does not stop the writes:** sent first, with polling still on (twice, from a stand-alone probe calling the
+helper's stop in the unlink-first order; the `EMFDTD_TINYGPU_TESTING=1 EMFDTD_TINYGPU_RUSD_ORDER=unlink-first` hook
+that does the same inside a run is tested with fakes only), the firmware went on writing our page for the next 2.5 s
+(no sign of a write to address 0: no IOMMU fault logged, and the firmware kept using our page); only polling off
+stopped it. So the close relies on polling off and the stillness check, then bus mastering off; the unlink stays as
+NVIDIA's documented de-init, not as a guarantee (whether the firmware rejected it or ignored it cannot be told: the
+controls' status is not visible to the helper). Sources and the verified layout: out/telemetry-20261228 (private).
 
 ## Tracing a freeze (built 2026-12-27; opt-in; used on the card in the 2026-12-27 sessions)
 

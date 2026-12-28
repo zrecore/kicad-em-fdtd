@@ -375,6 +375,7 @@ def _w_boot(st, name):
     )
     cls = st["nvdev"].NV_FLCN_COT if dev.fmc_boot else st["nvdev"].NV_FLCN
     st["flcn"] = cls(dev)
+    st["dev"] = dev
     st["booted_at"] = None
     try:
         st["flcn"].init_sw()
@@ -762,6 +763,7 @@ bt = (own(ip.NV_FLCN, "execute_hs") and list(hs)[:2] == ["self", "base"] and "ma
 print(json.dumps({"bad": bad, "names": names, "guarded": guarded, "inherited": inherited, "cmds": cmds,
                   "bt": bt,
                   "flcn": sub(nvdev.NV_FLCN, ip.NV_FLCN), "cot": sub(nvdev.NV_FLCN_COT, ip.NV_FLCN_COT),
+                  "gsp": sub(nvdev.NV_GSP, ip.NV_GSP) and own(nvdev.NV_GSP, "fini_hw"),
                   "nvdev": sub(ops_nv.NVDev, nvdev.NVDev), "early": callable(nvdev.NVDev._early_ip_init),
                   "wpr2": nv_regs.dev_fb.tu102["NV_PFB_PRI_MMU_WPR2_ADDR_HI"][1]}))
 """
@@ -802,6 +804,8 @@ def _t_real(st):
     names = ["sysmem_flush_page", "pcie_link_pin", "refuse_warm_open", "guard_card_access"]
     assert r["bad"] == [] and r["names"] == names, r
     assert r["flcn"] and r["cot"] and r["nvdev"] and r["early"], r
+    # with sysmem_flush_page on, NV_GSP is the overrides' subclass too (bus master off after a failed unload)
+    assert r["gsp"], r
     # the guard wraps RemotePCIDevice, whose five methods TinyGPU's APLRemotePCIDevice inherits unchanged
     assert r["guarded"] and r["inherited"] and r["cmds"] == [6, 7], r
     # boot_trace.py's hook targets: execute_hs(self, base, ...), the queue's completion view, the reset,
@@ -835,11 +839,27 @@ def _t_power_close(st):
     assert after[i - 1] == ("config read", 0x04, 2) and after[i + 1] == ("config read", 0x04, 2), after
 
 
-@when("card_power_page and guard_card_access are installed on an Intel Mac")
-def _w_power_intel(st):
-    """Both on (the guard, so only card_power_page can be refused), on an x86_64 Mac."""
-    got = _install_on(st, {"card_power_page": True, "guard_card_access": True}, INTEL_MAC)
+@when(
+    parsers.parse(
+        "card_power_page is installed on an Intel Mac with {switches} on and EMFDTD_TINYGPU_TESTING={testing}"
+    )
+)
+def _w_power_intel(st, monkeypatch, switches, testing):
+    """card_power_page and `switches` on, on an x86_64 Mac, with the test variable set to `testing`."""
+    monkeypatch.setenv("EMFDTD_TINYGPU_TESTING", testing)
+    flags = dict.fromkeys(["card_power_page"] + [n.strip() for n in switches.split(" and ")], True)
+    got = _install_on(st, flags, INTEL_MAC)
     st["error"] = got if isinstance(got, O.OverrideError) else None
+
+
+@then(parsers.re(r'it is (?P<verdict>accepted|refused naming "(?P<missing>[^"]+)")$'))
+def _t_power_intel(st, verdict, missing):
+    """Accepted (no error), or refused naming what is missing, with every module unchanged."""
+    if verdict == "accepted":
+        assert st["error"] is None, st["error"]
+    else:
+        assert st["error"] is not None and missing in str(st["error"]), st["error"]
+        assert _seams(st) == st["before"]
 
 
 @when("card_power_page and gsp_resident_at_exit are installed for a Blackwell card")
@@ -858,3 +878,43 @@ def _w_power_resident(st):
         st["error"] = None
     except O.OverrideError as e:
         st["error"] = e
+
+
+@when("the card leaves the bus, then the GSP's unload fails at exit through the overrides' GSP class")
+def _w_gone_then_unload_fails(st, monkeypatch):
+    """The card's PCI_COMMAND reads all ones (it has left the bus), then the failed unload as below."""
+    st["card"].config[0x04] = 0xFFFF
+    _w_gsp_unload_fails(st, monkeypatch)
+
+
+@when("the GSP's unload fails at exit through the overrides' GSP class")
+def _w_gsp_unload_fails(st, monkeypatch):
+    """nvdev's GSP class (the overrides' subclass) built for the card, its base unload raising as tinygrad's
+    does when the GSP does not answer (ip.py:87-91); the unload is recorded among the card's events."""
+    base = st["ip"].NV_GSP
+
+    def failing_unload(self):
+        """tinygrad's unload, timing out."""
+        st["card"].events.append(("gsp unload",))
+        raise RuntimeError("Timeout waiting for RPC response for command 4097")
+
+    monkeypatch.setattr(base, "fini_hw", failing_unload)
+    gsp = st["nvdev"].NV_GSP(st["dev"])
+    try:
+        gsp.fini_hw()
+        st["unload_error"] = None
+    except RuntimeError as e:
+        st["unload_error"] = e
+
+
+@then("the unload's error is raised unchanged")
+def _t_unload_error(st):
+    """The base unload's own RuntimeError came through."""
+    assert st["unload_error"] is not None and "Timeout waiting for RPC response" in str(st["unload_error"])
+
+
+@then("nvdev's GSP class is the overrides' subclass, with its own fini_hw")
+def _t_real_gsp(st):
+    """Checked in _t_real's process (sysmem_flush_page on arms the failed-unload step); said here so the
+    scenario names it."""
+    assert st["real"]["gsp"], st["real"]

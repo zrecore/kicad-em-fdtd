@@ -447,3 +447,72 @@ def _w_close_raises(st, capfd):
 def _t_close_raises(st, text):
     """True returned, the failure said."""
     assert st["finished"] is True and text in st["stderr"], st["stderr"]
+
+
+@given("a fake Ada card set up with card_sensors and card_power_page on")
+def _g_both(st, monkeypatch):
+    """Both switches on: read_pstate answers P0 (recorded), PowerPage is FakePowerPage, install only names
+    the two switches."""
+    st["overrides"] = {"card_sensors": True, "card_power_page": True}
+
+    def fake_read(dev):
+        """Records the reading; P0."""
+        st["events"].append(("pstate read",))
+        return "P0"
+
+    monkeypatch.setattr(S, "read_pstate", fake_read)
+    FakePowerPage.fail, FakePowerPage.events = None, st["events"]
+    monkeypatch.setattr(PP, "PowerPage", FakePowerPage)
+    monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: ["card_sensors", "card_power_page"])
+
+
+@then(parsers.parse('its sensor lines are "{line}"'))
+def _t_lines(st, line):
+    """sensor_lines() is that one line."""
+    assert st["device"].sensor_lines() == [line]
+
+
+@then("it has no sensor lines")
+def _t_no_lines(st):
+    """sensor_lines() is empty."""
+    assert st["device"].sensor_lines() == []
+
+
+@when(parsers.re(r'a server whose device\'s sensor lines (?P<behave>are "[^"]*"|raise) is sent SENSORS'))
+def _w_sensors_request(st, behave):
+    """A real EngineServer over real pipes, sent SENSORS then QUIT; the device's sensor_lines() returns the
+    quoted line or raises."""
+
+    class Device:
+        """A device with sensor lines, or one whose lines fail."""
+
+        def sensor_lines(self):
+            """The quoted line, or an error."""
+            if behave == "raise":
+                raise OSError("page gone")
+            return [behave.split('"')[1]]
+
+        def poll_sensors(self):
+            """Nothing."""
+
+    req_r, req_w = os.pipe()
+    rep_r, rep_w = os.pipe()
+    P.write_request(req_w, P.SENSORS, 0)
+    P.write_request(req_w, P.QUIT, 0)
+    os.close(req_w)
+    server = SV.EngineServer(Device())
+    try:
+        server.serve(req_r, rep_w)
+        st["reply"] = P.read_frame(rep_r)
+    finally:
+        for fd in (req_r, rep_r, rep_w):
+            os.close(fd)
+
+
+@then(parsers.parse("the SENSORS reply is OK with lines {lines}"))
+def _t_sensors_reply(st, lines):
+    """Status OK, payload JSON {lines: ...} equal to `lines`."""
+    import json
+
+    status, payload = st["reply"]
+    assert status == P.OK and json.loads(payload.decode())["lines"] == json.loads(lines)

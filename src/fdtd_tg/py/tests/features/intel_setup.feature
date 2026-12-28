@@ -17,6 +17,12 @@ Feature: The Intel Mac setup script checks and records, refuses when it should, 
     Then it exits 2 with the warning, naming "SIP" and "a machine you can afford to lose data on"
     And no stand-in was called
 
+  Scenario: The warning says the path is independent of tinygrad and where problems go
+    Given an Intel Mac with SIP disabled
+    When the user runs "check" without --i-accept-the-risks
+    Then it exits 2 with the warning, naming "not affiliated with or supported by tinygrad" and "not to tinygrad"
+    And no stand-in was called
+
   Scenario: It refuses on Apple silicon, natively and under Rosetta
     Given an Apple silicon Mac
     When the user runs "check" with --i-accept-the-risks

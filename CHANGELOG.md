@@ -5,6 +5,18 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (TinyGPU card sensors, follow-up, 2026-12-28)
+- With either card sensor switch on, the run's `summary.txt` (which the farm returns with every job) has one line:
+  `card sensors: P-state P0 at the open; peak 104.7 W average power, ... degC (the card firmware's own figures)`.
+  emfdtd asks the helper for it at the end of the run (a new request, SENSORS); a helper that cannot answer leaves
+  the line out.
+- `card_power_page` on an Intel Mac: allowed with `guard_card_access` and `sysmem_flush_page` on and
+  `EMFDTD_TINYGPU_TESTING=1` (a test series only, for now) instead of refused.
+- With `sysmem_flush_page` or `card_power_page` on, a GSP unload that fails at exit now turns the card's bus mastering
+  off before tinygrad's error goes on (tinygrad's teardown stopped there before, so it stayed on).
+- `intel-setup.sh`'s warning says the path is independent of tinygrad and that problems go to this project.
+
+
 ### Added (TinyGPU: card sensors, stage 1, 2026-12-28)
 - `card_sensors`, a per-card TinyGPU switch (off by default): the helper reads the card's current P-state from its
   GSP firmware just after the open and again after a run that ended normally, before the unload, and logs it
@@ -13,8 +25,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   ([docs/tinygpu.md](docs/tinygpu.md), "Card sensors"). Measured on the M1: an open, idle RTX 4060 Ti stays at P0
   for at least 15 minutes (tinygrad asks for maximum clocks at every open; whether that is what holds it at P0
   is not shown, and it says nothing about the card after the close).
-- `card_power_page`, a second per-card switch (off by default; refused on an Intel Mac and with
-  `gsp_resident_at_exit`): the card's GSP keeps a shared host page with board power, temperature, P-state and the
+- `card_power_page`, a second per-card switch (off by default; refused with `gsp_resident_at_exit`, and on an Intel Mac at first: see the follow-up
+  entry above): the card's GSP keeps a shared host page with board power, temperature, P-state and the
   reasons clocks were cut; the helper logs a line a minute and the run's peaks. The close stops the firmware's
   writes in order (polling off, the page unlinked and checked still, the unload, bus mastering off) before the page
   is freed. Measured on the M1 (RTX 4060 Ti): about 25.5 W at idle (open, P0) and about 105 W in a short solve;

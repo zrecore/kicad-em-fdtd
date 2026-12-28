@@ -179,6 +179,7 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     Given the helper's Python with tinygrad 0.14.0 (EMFDTD_TINYGPU_PYTHON) for the boot overrides
     When the boot overrides are installed there for an AD106 PCI id without opening a card
     Then nvdev builds NV_FLCN and NV_FLCN_COT from the overrides' subclasses and ops_nv builds the overrides' NVDev
+    And nvdev's GSP class is the overrides' subclass, with its own fini_hw
     And RemotePCIDevice's requests are the card-access guard's, inherited unchanged by TinyGPU's device
     And tinygrad's own WPR2 register is at 0x1fa828
 
@@ -195,9 +196,39 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     And tinygrad unloads the card cleanly at exit
     Then after the GSP's unload the card saw PCI_COMMAND written 0x0402 and read back, and no flush register was written
 
-  Scenario: card_power_page is refused on an Intel Mac, and with gsp_resident_at_exit
+  Scenario Outline: On an Intel Mac card_power_page needs the guard, the flush page and a test run
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
-    When card_power_page and guard_card_access are installed on an Intel Mac
-    Then it is refused naming "card_power_page" and "Intel Mac", and every module is unchanged
+    When card_power_page is installed on an Intel Mac with <switches> on and EMFDTD_TINYGPU_TESTING=<testing>
+    Then it is <verdict>
+
+    Examples:
+      | switches                                 | testing | verdict                                              |
+      | guard_card_access                        | 1       | refused naming "sysmem_flush_page"                   |
+      | guard_card_access and sysmem_flush_page  | 0       | refused naming "EMFDTD_TINYGPU_TESTING=1"            |
+      | guard_card_access and sysmem_flush_page  | 1       | accepted                                             |
+
+  Scenario: card_power_page is refused with gsp_resident_at_exit
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
     When card_power_page and gsp_resident_at_exit are installed for a Blackwell card
     Then it is refused naming "card_power_page" and "gsp_resident_at_exit", and every module is unchanged
+
+  Scenario Outline: A GSP unload that fails still turns bus mastering off, then raises the same error
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with <switch> on
+    And the GSP's unload fails at exit through the overrides' GSP class
+    Then the unload's error is raised unchanged
+    And after the GSP's unload the card saw PCI_COMMAND written 0x0402 and read back, and no flush register was written
+    And the helper logged "<switch> (GSP unload failed): bus master off at close (PCI_COMMAND 0x0406 -> 0x0402, reads back 0x0402, PCI Status 0x0010)"
+
+    Examples:
+      | switch            |
+      | sysmem_flush_page |
+      | card_power_page   |
+
+  Scenario: A card gone during a failed GSP unload gives a log line, and tinygrad's own error still comes out
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with card_power_page on
+    And the card leaves the bus, then the GSP's unload fails at exit through the overrides' GSP class
+    Then the unload's error is raised unchanged
+    And nothing was written to the card after the GSP's unload
+    And the helper logged that bus mastering and the flush registers were left alone because PCI_COMMAND reads 0xffff
