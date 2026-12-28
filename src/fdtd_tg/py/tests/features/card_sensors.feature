@@ -114,3 +114,22 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
   Scenario: Close steps that raise are reported and the exit goes on
     When the helper finishes serving after QUIT on a device whose close steps raise
     Then finishing returned normally and stderr says "card sensors: the close steps failed"
+
+  Scenario: SENSORS gives the run summary one line with the P-state at the open and the page's peaks
+    Given a fake Ada card set up with card_sensors and card_power_page on
+    When the helper opens it
+    Then its sensor lines are "card sensors: P-state P0 at the open; peak 1.0 W average power (the card firmware's own figures)"
+
+  Scenario: With the card sensors off SENSORS gives no line
+    Given a fake Ada card set up with no overrides, whose GSP answers the P-state control with 0x1
+    When the helper opens it
+    Then it has no sensor lines
+
+  Scenario Outline: The server answers SENSORS with JSON lines, and with none when the device fails
+    When a server whose device's sensor lines <behave> is sent SENSORS
+    Then the SENSORS reply is OK with lines <lines>
+
+    Examples:
+      | behave                 | lines                    |
+      | are "card sensors: x"  | ["card sensors: x"]      |
+      | raise                  | []                       |

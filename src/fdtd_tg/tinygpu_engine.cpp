@@ -271,4 +271,21 @@ void TinyGpuEngine::restoreState(core::ByteReader& r) {
   fieldSynced_.fill(~0ull);
 }
 
+// See the header. A helper that does not know SENSORS refuses it (HelperError, the helper stays usable for
+// QUIT); any failure leaves the summary without a sensor line rather than failing a finished run.
+std::vector<std::string> TinyGpuEngine::deviceNotes() {
+  std::vector<std::string> lines;
+  try {
+    const auto reply = helper_->call(protocol::kSensors, std::span<const std::uint8_t>{}, longDeadline());
+    const auto j = nlohmann::json::parse(reply.begin(), reply.end());
+    for (const auto& line : j.value("lines", nlohmann::json::array()))
+      if (line.is_string())
+        lines.push_back(line.get<std::string>());
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "TinyGPU: no card sensor line for the summary (%s)\n", e.what());
+    lines.clear();
+  }
+  return lines;
+}
+
 } // namespace fdtd_tg

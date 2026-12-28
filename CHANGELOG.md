@@ -5,6 +5,20 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (TinyGPU card sensors, follow-up, 2026-12-28)
+- With either card sensor switch on, the run's `summary.txt` (which the farm returns with every job) has one line:
+  `card sensors: P-state P0 at the open; peak 104.7 W average power, ... degC (the card firmware's own figures)`.
+  emfdtd asks the helper for it at the end of the run (a new request, SENSORS); a helper that cannot answer leaves
+  the line out.
+- `card_power_page` on an Intel Mac: allowed with `guard_card_access` and `sysmem_flush_page` on and
+  `EMFDTD_TINYGPU_TESTING=1` (a test series only, for now) instead of refused.
+- With `sysmem_flush_page` or `card_power_page` on, a GSP unload that fails at exit now turns the card's bus mastering
+  off before tinygrad's error goes on (tinygrad's teardown stopped there before, so it stayed on).
+- `intel-setup.sh`'s warning says the path is independent of tinygrad and that problems go to this project.
+
+### Changed
+- `card_power_page`'s stop waits 1.5 poll periods instead of 2.5 (about 1 s less on every run's close).
+
 ### Added (TinyGPU: card sensors, stage 1, 2026-12-28)
 - `card_sensors`, a per-card TinyGPU switch (off by default): the helper reads the card's current P-state from its
   GSP firmware just after the open and again after a run that ended normally, before the unload, and logs it

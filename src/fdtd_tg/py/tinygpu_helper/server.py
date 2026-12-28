@@ -48,6 +48,15 @@ class EngineServer:
         """HELLO: the device's description as JSON, with the watcher's pid."""
         return [json.dumps(dict(self.dev.info(), watcher=W.watcher_pid())).encode()]
 
+    def sensors(self, payload):
+        """SENSORS: the run summary's lines from the card sensors as JSON {lines: [...]} (devices.Device.
+        sensor_lines; empty when they are off). Never an error: a failure gives no lines."""
+        try:
+            lines = list(self.dev.sensor_lines())
+        except Exception:  # noqa: BLE001 (a sensor never fails a run; the summary then has no sensor line)
+            lines = []
+        return [json.dumps({"lines": lines}).encode()]
+
     def init(self, payload):
         """INIT: the layout, the step parameters and every buffer's initial content (fields default to 0). A
         wideband dielectric run (dispCoefFloats > 0) also sends its dispersion table, and gets a pole state of
@@ -265,6 +274,7 @@ class EngineServer:
         P.PHASORS: "phasors",
         P.SAVE: "save",
         P.RESTORE: "restore",
+        P.SENSORS: "sensors",
     }
 
     def _need_run(self):

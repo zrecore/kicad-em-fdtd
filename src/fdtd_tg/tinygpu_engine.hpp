@@ -47,6 +47,10 @@ public:
   void restoreState(core::ByteReader& r) override;
   // The helper's kernels have the wideband dielectric's pole terms (fdtd_e_disp, 2026-12-26).
   bool runsDispersion() const override { return true; }
+  // The card sensors' line for the run summary (the helper's SENSORS request: P-state at the open, peak power
+  // and temperature), when they are on; none when they are off, when the helper does not know the request or
+  // when it fails (logged on stderr). Never throws.
+  std::vector<std::string> deviceNotes() override;
   // Whether this run steps with the pole terms (fdtd_e_disp): a solver with dispersive edges.
   bool dispersive() const { return layout_.dispStateFloats > 0; }
   // The device the helper opened.

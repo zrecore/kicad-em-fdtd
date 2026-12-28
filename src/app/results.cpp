@@ -61,6 +61,8 @@ void writeResults(const fs::path& runDir, const std::string& boardText, const bo
     sum << c << "\n";
   for (const std::string& n : prepared.model.notes)
     sum << "note: " << n << "\n";
+  for (const std::string& n : result.deviceNotes) // e.g. "card sensors: ..." (the TinyGPU card sensors)
+    sum << n << "\n";
   // after everything else, so a record that cannot be written costs only itself (a note says why)
   if (const std::string line = savePortRecordIfAsked(runDir, settings, prepared, result).summaryLine();
       !line.empty())

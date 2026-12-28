@@ -67,6 +67,7 @@ warning() {
   DISCLAIMER: if you choose this route, you do so entirely AT YOUR OWN RISK. It weakens your Mac's security,
   it crashed the test Mac before the fixes, and it was tested on one Intel Mac, one card and one box only.
   Use a machine you can afford to lose data on, keep backups, and expect no support or warranty.
+  INDEPENDENT: not affiliated with or supported by tinygrad; report problems to kicad-em-fdtd, not to tinygrad.
   Keep the Mac awake while the card is in use: on power, automatic sleep off (docs/tinygpu.md, "Keep the Mac
   awake"; e.g. you run: sudo pmset -c sleep 0 disksleep 0). Sleep with this card attached is untested.
   What this path weakens on your Mac:

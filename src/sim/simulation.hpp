@@ -98,6 +98,9 @@ struct RunResult {
   // If atLimit: about how many more steps its stop rule needed, from how fast the signal was still falling
   // (sim/ring_down.hpp, stepsMoreToLevel); 0 if that cannot be told, -1 if it was no longer falling.
   double stepsMore = 0;
+  // The device's own lines for the run summary (Engine::deviceNotes, asked after onFinish), e.g. the TinyGPU
+  // card sensors' peak power and temperature; empty for most devices.
+  std::vector<std::string> deviceNotes;
 };
 
 // Modulated-Gaussian pulse covering the band; its parameters are returned through the options' band.

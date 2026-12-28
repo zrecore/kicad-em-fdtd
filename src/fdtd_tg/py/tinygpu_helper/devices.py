@@ -80,6 +80,10 @@ class Device:
     def poll_sensors(self):
         """Called after every request; nothing here (TinyGpuDevice samples its card_power_page)."""
 
+    def sensor_lines(self):
+        """The run summary's lines from the card sensors (SENSORS); none here."""
+        return []
+
     def info(self):
         """What HELLO reports: backend, name, arch, vram_bytes and the tinygrad version (or None)."""
         return {
@@ -213,6 +217,23 @@ class TinyGpuDevice(Device):
         if self._last_poll is None or now - self._last_poll >= every:
             self._last_poll = now
             self.power.poll()
+
+    def sensor_lines(self):
+        """For SENSORS, at the end of a run (before QUIT): one line for the run summary, "card sensors:
+        P-state P0 at the open; peak 104.7 W average power, 105.1 W instant, 46.4 degC (the card firmware's
+        own figures)", with what the switches that are on have read (a fresh sample of the page first); []
+        when both are off or nothing was read."""
+        parts = []
+        if self.sensors is not None:
+            opened = self.sensors.readings.get("open", {})
+            if "pstate" in opened:
+                parts.append(f"P-state {opened['pstate']} at the open")
+        if self.power is not None:
+            self.power.poll(log_every=float("inf"))
+            peaks = self.power.summary()
+            if peaks:
+                parts.append(f"{peaks} (the card firmware's own figures)")
+        return ["card sensors: " + "; ".join(parts)] if parts else []
 
     def before_close(self, ended="quit"):
         """After a run that ended normally, before tinygrad's unload at exit (best effort, never raises): with
