@@ -203,11 +203,40 @@ def check_overrides(cache, cards, files_bad=None):
     return check("overrides", True, detail)
 
 
+INTEL_FIX = (
+    "scripts/tinygpu/intel-setup.sh --i-accept-the-risks configure --card UUID "
+    "(docs/tinygpu.md, Intel Mac (experimental))"
+)
+
+
+def check_intel_mac(cache, cards, host=None):
+    """On an Intel Mac only (overrides.is_intel_mac(host)), the row that says the TinyGPU path there is
+    experimental and whether guard_card_access is on for each attached card; None elsewhere. Fails when it is
+    off for an attached card: the helper refuses to open an Intel Mac card without it (overrides.
+    require_guard_on_intel_mac), and without it a card that leaves the bus can freeze the Mac."""
+    if not O.is_intel_mac(host):
+        return None
+    head = "Intel Mac: experimental TinyGPU path (not supported; docs/tinygpu.md, Intel Mac (experimental))"
+    try:
+        records = K.read_records(cache)["cards"]
+    except (OSError, ValueError) as e:
+        return check("intel_mac", False, f"{head}; guard_card_access required: unknown ({e})", INTEL_FIX)
+    states = {
+        c["uuid"]: bool((records.get(c["uuid"], {}).get("overrides") or {}).get("guard_card_access"))
+        for c in cards or []
+    }
+    if not states:
+        return check("intel_mac", True, f"{head}; guard_card_access required: no card attached")
+    words = ", ".join(f"{'on' if on else 'off'} for {u}" for u, on in states.items())
+    return check("intel_mac", all(states.values()), f"{head}; guard_card_access required: {words}", INTEL_FIX)
+
+
 def run_checks(
-    cache, probe, app=APP_PATH, listing=None, downloads=None, version_of=importlib.metadata.version
+    cache, probe, app=APP_PATH, listing=None, downloads=None, version_of=importlib.metadata.version, host=None
 ):
-    """Every check in a fixed order: {"python": this interpreter, "checks": [rows]}. `listing` and `downloads`
-    default to the real ones (asked only here, so a test passes its own). The probe runs once."""
+    """Every check in a fixed order: {"python": this interpreter, "checks": [rows]}, with the intel_mac row
+    last on an Intel Mac (`host`: (system, machine), default this one). `listing` and `downloads` default to
+    the real ones (asked only here, so a test passes its own). The probe runs once."""
     tg = check_tinygrad(version_of)
     rows = [check_python(), tg, check_app(app)]
     rows.append(check_driver(driver_listing() if listing is None else listing))
@@ -226,6 +255,9 @@ def run_checks(
 
     rows.append(check_card(listed))
     rows.append(check_overrides(cache, cards, files_bad=None if tg["ok"] else []))
+    intel = check_intel_mac(cache, cards, host)
+    if intel is not None:
+        rows.append(intel)
     return {"python": sys.executable, "checks": rows}
 
 

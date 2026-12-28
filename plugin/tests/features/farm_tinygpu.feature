@@ -187,6 +187,13 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     When the user runs "agent doctor --json"
     Then the check "tinygpu" passes saying "python, tinygrad, app, driver, app_zip, kernels, card"
 
+  Scenario: On an Intel Mac the doctor's passing eGPU check still shows the experimental path's warning
+    Given a clean farm home
+    And an agent configured for the stub GPU A and the eGPU
+    And the solver's TinyGPU check passes on an Intel Mac
+    When the user runs "agent doctor --json"
+    Then the check "tinygpu" passes saying "Intel Mac: experimental TinyGPU path; guard_card_access required: on"
+
   Scenario: The doctor names the eGPU check that failed and its fix
     Given a clean farm home
     And an agent configured for the stub GPU A and the eGPU
