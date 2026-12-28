@@ -12,11 +12,13 @@
 import ctypes
 import json
 import os
+import time
 
 from . import boot_trace as BT
 from . import iokit
 from . import kernels as K
 from . import overrides as O
+from . import power_page as PP
 from . import quiesce as Q
 from . import sensors as S
 from . import trace as T
@@ -70,9 +72,13 @@ class Device:
         """Runs the launches in order and returns once they are queued (read() waits for them)."""
         raise NotImplementedError
 
-    def before_close(self):
-        """Called once after a run ends normally (QUIT, or emfdtd closed the pipe), before the exit gives the
-        device back; nothing here (TinyGpuDevice reads its card_sensors)."""
+    def before_close(self, ended="quit"):
+        """Called once after a run ends normally (`ended`: "quit", or "eof" when emfdtd closed the pipe),
+        before the exit gives the device back; nothing here (TinyGpuDevice reads its sensors and stops its
+        page)."""
+
+    def poll_sensors(self):
+        """Called after every request; nothing here (TinyGpuDevice samples its card_power_page)."""
 
     def info(self):
         """What HELLO reports: backend, name, arch, vram_bytes and the tinygrad version (or None)."""
@@ -185,12 +191,43 @@ class TinyGpuDevice(Device):
         self.sensors = S.CardSensors(self.dev, say=say) if "card_sensors" in self.overrides else None
         if self.sensors is not None:
             self.sensors.snapshot("open")
+        # card_power_page (opt-in): the GSP's shared data page, polled by the GSP itself; a start that fails
+        # is logged, undone as far as it got (stop) and the run goes on without it
+        self.power, self._last_poll = None, None
+        if "card_power_page" in self.overrides:
+            page = PP.PowerPage(self.dev, say=say, keep=O.KEPT_PAGES.append)
+            try:
+                page.start()
+                self.power = page
+            except Exception as e:  # noqa: BLE001 (best effort: the run goes on without power readings)
+                if say:
+                    say(f"card_power_page: could not start ({type(e).__name__}: {e}); no power readings")
+                page.stop()
 
-    def before_close(self):
-        """With card_sensors on: the card's P-state once more, after the run and before tinygrad's unload at
-        exit (best effort, never raises)."""
-        if self.sensors is not None:
+    def poll_sensors(self, every=5.0):
+        """With card_power_page on: a sample of the page at most every `every` seconds (a read of host memory,
+        no request to the card), logged once a minute (power_page.PowerPage.poll)."""
+        if self.power is None:
+            return
+        now = time.monotonic()
+        if self._last_poll is None or now - self._last_poll >= every:
+            self._last_poll = now
+            self.power.poll()
+
+    def before_close(self, ended="quit"):
+        """After a run that ended normally, before tinygrad's unload at exit (best effort, never raises): with
+        card_sensors on and `ended` "quit", the card's P-state once more (not after "eof": emfdtd has gone and
+        the exit must stay short); with card_power_page on, one last sample, the run's peaks and the page's
+        stop (after "eof" without the wait that confirms it, power_page.PowerPage.stop)."""
+        if self.sensors is not None and ended == "quit":
             self.sensors.snapshot("close")
+        if self.power is not None:
+            if ended == "quit":
+                self.power.poll(log_every=0)
+                line = self.power.summary()
+                if line and self.power.say:
+                    self.power.say(f"card sensors over the run: {line}")
+            self.power.stop(order=PP.stop_order(), confirm=ended == "quit")
 
     def _renderer_without_compiler(self):
         """Gives the device a renderer that has no compiler, before any program is loaded. tinygrad 0.14.0's

@@ -317,12 +317,12 @@ def main(argv):
 
 
 def finish_serving(server, device):
-    """After serving: the device's before_close() (card_sensors' last reading) when the run ended normally
-    (QUIT, or emfdtd closed the request pipe), never after a device error or a closed reply pipe (the card
-    may be gone, or emfdtd killed the run). Returns whether it was called."""
+    """After serving: the device's before_close(how it ended) when the run ended normally (QUIT, or emfdtd
+    closed the request pipe: the device then keeps it short), never after a device error or a closed reply
+    pipe (the card may be gone, or emfdtd killed the run). Returns whether it was called."""
     if server.ended not in ("quit", "eof"):
         return False
-    device.before_close()
+    device.before_close(server.ended)
     return True
 
 

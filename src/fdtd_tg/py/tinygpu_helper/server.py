@@ -298,9 +298,11 @@ class EngineServer:
         if self.hook and code != P.STEP:  # STEP's hook point is inside step(), mid-kernel
             self.hook.reached(P.NAMES[code])
         try:
-            return P.OK, getattr(self, name)(payload)
+            reply = P.OK, getattr(self, name)(payload)
         except RunError as e:
             return P.ERROR, [str(e).encode()]
+        self.dev.poll_sensors()  # card_power_page's samples (a host memory read; never raises)
+        return reply
 
     def serve(self, fd_in, fd_out):
         """Answers frames until QUIT or the client closes the pipe. A device error (the eGPU gone, a hang) is

@@ -10,9 +10,9 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
   docs/tinygpu.md "Boot overrides"; guard_card_access has its own feature, card_access_guard.feature). These scenarios run against stand-ins for tinygrad's modules and a fake card that records every
   config and register access, the page allocation and the first falcon reset in one ordered list; no card is opened.
 
-  Scenario: Every switch is named with its state, and all seven parse
+  Scenario: Every switch is named with its state, and all eight parse
     Given a card record with sysmem_flush_page on and pcie_link_pin off
-    Then its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, refuse_warm_open off, guard_card_access off and card_sensors off
+    Then its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, refuse_warm_open off, guard_card_access off, card_sensors off and card_power_page off
 
   Scenario: The flush page on a Blackwell card is refused before the card is opened
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
@@ -181,3 +181,23 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     Then nvdev builds NV_FLCN and NV_FLCN_COT from the overrides' subclasses and ops_nv builds the overrides' NVDev
     And RemotePCIDevice's requests are the card-access guard's, inherited unchanged by TinyGPU's device
     And tinygrad's own WPR2 register is at 0x1fa828
+
+  Scenario: With card_power_page on and no flush page, a clean close turns bus mastering off after the GSP's unload
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with card_power_page on
+    And tinygrad unloads the card cleanly at exit
+    Then after the GSP's unload the card saw PCI_COMMAND written 0x0402 and read back, and no flush register was written
+    And the helper logged "card_power_page: bus master off at close (PCI_COMMAND 0x0406 -> 0x0402, reads back 0x0402, PCI Status 0x0010)"
+
+  Scenario: A Blackwell card with card_power_page on has bus mastering turned off at the close too
+    Given a fake Blackwell card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
+    When the card boots with card_power_page on
+    And tinygrad unloads the card cleanly at exit
+    Then after the GSP's unload the card saw PCI_COMMAND written 0x0402 and read back, and no flush register was written
+
+  Scenario: card_power_page is refused on an Intel Mac, and with gsp_resident_at_exit
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    When card_power_page and guard_card_access are installed on an Intel Mac
+    Then it is refused naming "card_power_page" and "Intel Mac", and every module is unchanged
+    When card_power_page and gsp_resident_at_exit are installed for a Blackwell card
+    Then it is refused naming "card_power_page" and "gsp_resident_at_exit", and every module is unchanged

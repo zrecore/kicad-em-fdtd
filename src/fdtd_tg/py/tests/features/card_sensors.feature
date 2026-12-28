@@ -47,6 +47,12 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
     Then the log says "card sensors at close: P-state P0"
     And the P-state was read twice, both before tinygrad's unload
 
+  Scenario: After end of file (emfdtd has gone) there is no close reading, so the exit stays short
+    Given a fake Ada card set up with card_sensors on, whose GSP answers the P-state control with 0x1
+    When the helper opens it
+    And the run ends with end of file and the helper finishes serving
+    Then the P-state was read once, at the open
+
   Scenario: With card_sensors off nothing is read
     Given a fake Ada card set up with no overrides, whose GSP answers the P-state control with 0x1
     When the helper opens it
@@ -58,10 +64,10 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
     When the helper opens it
     Then the open succeeded and the log says "card sensors at open: P-state could not be read"
 
-  Scenario Outline: The close reading comes only after a run that ended normally
+  Scenario Outline: The device hears of the close only after a run that ended normally, and how it ended
     Given a fake open card whose GSP answers the P-state control with 0x100
     When serving ended with <ended>
-    Then the close reading was <taken>
+    Then the device was told of the close: <taken>
 
     Examples:
       | ended             | taken     |
@@ -79,3 +85,24 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
       | QUIT                          | quit         |
       | nothing before the pipe ends  | eof          |
       | a HELLO its device fails      | device_error |
+
+  Scenario: With card_power_page on, the open starts the page, requests sample it, and QUIT stops it in order
+    Given a fake Ada card set up with card_power_page on, whose page starts
+    When the helper opens it
+    Then the page was started after tinygrad's early init and the identity check
+    When the server answers 3 requests within 5 seconds and one more 6 seconds later
+    Then the page was sampled 2 times
+    When the run ends with QUIT and the helper finishes serving
+    Then the page was sampled, summed up, then stopped with the wait that confirms it, before tinygrad's unload
+
+  Scenario: After end of file the page is stopped without the confirming wait
+    Given a fake Ada card set up with card_power_page on, whose page starts
+    When the helper opens it
+    And the run ends with end of file and the helper finishes serving
+    Then the page was stopped without the confirming wait and not summed up
+
+  Scenario: A page that cannot start is undone and the run goes on without power readings
+    Given a fake Ada card set up with card_power_page on, whose page fails to start with "RPC call 76 failed"
+    When the helper opens it
+    Then the open succeeded and the log says "card_power_page: could not start"
+    And the failed page was stopped, and requests do not sample it

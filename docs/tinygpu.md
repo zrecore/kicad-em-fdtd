@@ -310,7 +310,7 @@ tinygrad's own full reset, the bus-master enable, the wait for the card and the 
 card is reset; the TinyGPU server frees the page when the helper's connection closes (after the quiesce, which holds
 the GSP and SEC2 in reset first).
 
-## Card sensors (built 2026-12-28; opt-in, off by default; not yet run on a card)
+## Card sensors (built 2026-12-28; opt-in, off by default; stage 1 run on the M1, stage 2 not yet on a card)
 
 TinyGPU has no `nvidia-smi`, so nothing reports what the card is doing: its performance state, power, temperature.
 The card's own GSP firmware knows, and the helper can ask it through the same control path it already uses for the
@@ -325,25 +325,48 @@ scripts/tinygpu/setup.sh --card <uuid> --override card_sensors=on --skip-compile
 
 **What the log says** (helper stderr): `card sensors at open: P-state P0` and `card sensors at close: P-state P0`,
 or `... P-state could not be read (<error>)`. With `EMFDTD_TINYGPU_TRACE` set, each reading is also a
-`card_sensors` line in the trace (`when`, `pstate` or `error`). There is no close reading after a device error or
-when emfdtd killed the run (the card may be gone).
+`card_sensors` line in the trace (`when`, `pstate` or `error`). The close reading comes only after a run that ended
+with QUIT: not after a device error (the card may be gone), and not when emfdtd died or closed the pipe (the exit
+must stay short then).
+
+**Measured on the M1 (2026-12-28, RTX 4060 Ti):** 3 solves (1 cold, 2 warm) read P0 at every open and every close,
+with S11 byte-identical to the reference; and an open card left idle with no work read **P0 at 0, 1, 2, 5, 10 and
+15 minutes**. An open TinyGPU card does not drop its clocks while idle.
 
 **Why it matters:** tinygrad 0.14.0 asks the card for maximum clocks at every open, with no time limit
-(`NV2080_CTRL_CMD_PERF_BOOST`, `CMD_BOOST_TO_MAX`, duration `0xffffffff`; ops_nv.py:600). Whether an open card
-then stays at P0 while idle is not shown yet, and the readings will show it. They do not show the card after the
+(`NV2080_CTRL_CMD_PERF_BOOST`, `CMD_BOOST_TO_MAX`, duration `0xffffffff`; ops_nv.py:600). That this request is what
+holds the idle card at P0 is inferred, not shown; clearing it would change the card's state and is not done. They do not show the card after the
 close: once tinygrad unloads the firmware there is nothing left to ask, so idle power after a close needs a meter
 at the wall.
 
 **What is not available:** the fan. GSP firmware 570.144 (and the 570.190 that RTX 50 cards may boot) publishes no
 fan control or fan-speed reading (`ctrl2080fan.h` is empty; fan RPM appears in the shared data only from 575).
 
-**Stage 2 (planned, not built): power and temperature.** The firmware fills a shared page (RM user shared data,
-class `NV00DE`; `cl00de.h`, identical in 570.144 and 570.190) with average and instantaneous board power in mW,
-the GPU temperature (signed 24.8 fixed point, °C x 256), the P-state, clocks, utilization, the power limit and the
-reasons clocks were cut (power cap, thermal slowdown). Turning it on means the firmware writes into host memory
-on its own, so it gets its own switch, off by default, and an ordered close: polling off, then tinygrad's unload,
-then the card's bus mastering off, and only then is the page released. A helper killed in the middle cannot stop
-the firmware, which is why Intel Macs come only after a clean series on the M1. Sources and the verified layout:
+**Stage 2 (built, not yet run on a card): power and temperature, `card_power_page`.** The firmware fills a
+shared page (RM user shared data, class `NV00DE`; `cl00de.h`, identical in 570.144 and 570.190) with average and
+instantaneous board power in mW, the GPU temperature (signed 24.8 fixed point, °C x 256), the P-state, the power
+limit and the reasons clocks were cut (power cap, thermal slowdown). With the switch on the helper gives the
+firmware a zeroed 4 KiB host page and asks for the power, thermal and perf sections every second; reading the page
+costs no request to the card. It logs a line a minute during a run (`card sensors: 52.3 W, 61.5 degC, P0, clocks
+cut: none`) and the run's peaks at the end (`card sensors over the run: peak ...`). A section the firmware has not
+written yet is left out, never shown as 0 W or 0 °C.
+
+```
+scripts/tinygpu/setup.sh --card <uuid> --override card_power_page=on --skip-compile
+```
+
+The firmware writes the page on its own, so the close is ordered: polling off, the page unlinked (the link control
+with address 0), a check that the page's timestamps stand still for 2.5 s, then tinygrad's unload, then the
+card's bus mastering off (even with `sysmem_flush_page` off), and only then is the page freed (the helper's
+exit). After end of file (emfdtd gone) the two controls are sent without the 2.5 s check. If the check fails, the
+log says `WARNING: the page may still be written` and the close relies on bus mastering going off. **Not
+covered:** a helper killed outright (SIGKILL, the watchdog's exit) runs none of this, and the signed TinyGPU
+driver does not turn bus mastering off when its connection ends, so the firmware may then write a page the server
+has freed; only the IOMMU's unmapping would stop it (inferred, not shown). For this reason the switch is off by
+default, refused on an Intel Mac (until it has had its own warm series there) and refused with
+`gsp_resident_at_exit` (a GSP left running at exit would go on writing). Whether the link control with address 0
+really unlinks is checked once on a card with `EMFDTD_TINYGPU_TESTING=1 EMFDTD_TINYGPU_RUSD_ORDER=unlink-first`
+(unlink while polling is still on; the timestamps must stand still). Sources and the verified layout:
 out/telemetry-20261228 (private).
 
 ## Tracing a freeze (built 2026-12-27; opt-in; used on the card in the 2026-12-27 sessions)

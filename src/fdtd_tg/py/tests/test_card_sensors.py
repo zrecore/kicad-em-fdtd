@@ -10,6 +10,8 @@ import types
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 from tinygpu_helper import __main__ as M
+from tinygpu_helper import devices as D
+from tinygpu_helper import power_page as PP
 from tinygpu_helper import protocol as P
 from tinygpu_helper import sensors as S
 from tinygpu_helper import server as SV
@@ -139,10 +141,11 @@ def _w_open(st, monkeypatch):
     st["identity_checked_at"] = len(st["events"])  # TinyGpuDevice's identity check is done by now
 
 
-@when("the run ends with QUIT and the helper finishes serving")
-def _w_quit(st):
-    """A server that saw QUIT, then finish_serving, then tinygrad's unload at exit (recorded)."""
-    server = types.SimpleNamespace(ended="quit")
+@when(parsers.re(r"the run ends with (?P<how>QUIT|end of file) and the helper finishes serving"))
+def _w_quit(st, how):
+    """A server that saw QUIT (or end of file: emfdtd gone), then finish_serving, then tinygrad's unload at
+    exit (recorded)."""
+    server = types.SimpleNamespace(ended="quit" if how == "QUIT" else "eof")
     M.finish_serving(server, st["device"])
     st["events"].append(("gsp unload",))
 
@@ -151,7 +154,7 @@ def _w_quit(st):
 def _w_ended(st, ended):
     """finish_serving after a server that ended with `ended`, on a device that records before_close()."""
     calls = []
-    device = types.SimpleNamespace(before_close=lambda: calls.append(1))
+    device = types.SimpleNamespace(before_close=lambda ended: calls.append(ended))
     st["finished"] = M.finish_serving(types.SimpleNamespace(ended=ended), device)
     st["calls"] = calls
 
@@ -263,14 +266,126 @@ def _t_open_ok(st, text):
     assert _logged(st, text), st["log"]
 
 
-@then(parsers.parse("the close reading was {taken}"))
+@then(parsers.parse("the device was told of the close: {taken}"))
 def _t_taken(st, taken):
     """finish_serving called before_close() once ("taken") or not at all ("not taken")."""
     want = taken == "taken"
     assert st["finished"] is want and len(st["calls"]) == (1 if want else 0)
+    assert all(c in ("quit", "eof") for c in st["calls"]), st["calls"]  # told how serving ended
 
 
 @then(parsers.parse("the server says serving ended with {ended}"))
 def _t_server_ended(st, ended):
     """EngineServer.ended."""
     assert st["server"].ended == ended
+
+
+@then("the P-state was read once, at the open")
+def _t_once(st):
+    """One reading, before the identity check finished (inside the open)."""
+    reads = _reads(st)
+    assert len(reads) == 1 and reads[0] < st["identity_checked_at"], st["events"]
+
+
+class FakePowerPage:
+    """Stands for power_page.PowerPage in the device scenarios: records start, poll, summary and stop (with
+    its arguments) in the fake card's ordered events; `fail` makes start() raise."""
+
+    fail = None
+    events = None
+
+    def __init__(self, dev, say=None, keep=None):
+        """Remembers the log."""
+        self.say = say
+
+    def start(self):
+        """Recorded; raises when told to."""
+        self.events.append(("page start",))
+        if self.fail:
+            raise RuntimeError(self.fail)
+
+    def poll(self, log_every=60.0):
+        """Recorded."""
+        self.events.append(("page poll",))
+        return {}
+
+    def summary(self):
+        """Recorded; a fixed line."""
+        self.events.append(("page summary",))
+        return "peak 1.0 W average power"
+
+    def stop(self, order="poll-first", settle=None, confirm=True):
+        """Recorded with how it was asked."""
+        self.events.append(("page stop", order, confirm))
+        return True
+
+
+@given(
+    parsers.re(
+        r"a fake Ada card set up with card_power_page on, whose page "
+        r'(?:starts|fails to start with "(?P<error>[^"]+)")$'
+    )
+)
+def _g_power(st, monkeypatch, error):
+    """An AD106 card set up with card_power_page on; power_page.PowerPage replaced by FakePowerPage, the
+    device's clock by one the scenario moves, and overrides.install by one that only names the switch."""
+    st["overrides"] = {"card_power_page": True}
+    FakePowerPage.fail, FakePowerPage.events = error, st["events"]
+    monkeypatch.setattr(PP, "PowerPage", FakePowerPage)
+    st["now"] = [100.0]
+    monkeypatch.setattr(D.time, "monotonic", lambda: st["now"][0])
+    # the switch's close step (bus master off after the unload) is boot_overrides.feature's; here install()
+    # only reports the switch as on, so the stand-in tinygrad needs no ip module
+    monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: ["card_power_page"])
+
+
+@when("the server answers 3 requests within 5 seconds and one more 6 seconds later")
+def _w_requests(st):
+    """poll_sensors after each request, as EngineServer.handle calls it."""
+    for dt in (0.0, 1.0, 1.0, 6.0):
+        st["now"][0] += dt
+        st["device"].poll_sensors()
+
+
+def _kinds(st, kind):
+    """The indexes of events of `kind`."""
+    return [i for i, e in enumerate(st["events"]) if e[0] == kind]
+
+
+@then("the page was started after tinygrad's early init and the identity check")
+def _t_page_started(st):
+    """One start, inside the open, after the boot."""
+    starts = _kinds(st, "page start")
+    early = _kinds(st, "tinygrad early init")
+    assert len(starts) == 1 and early and early[0] < starts[0] < st["identity_checked_at"], st["events"]
+
+
+@then(parsers.parse("the page was sampled {n:d} times"))
+def _t_sampled(st, n):
+    """`n` polls so far."""
+    assert len(_kinds(st, "page poll")) == n, st["events"]
+
+
+@then(
+    "the page was sampled, summed up, then stopped with the wait that confirms it, before tinygrad's unload"
+)
+def _t_quit_order(st):
+    """The last events: a poll, the summary, the stop (normal order, confirmed), then the unload."""
+    tail = [e for e in st["events"] if e[0] in ("page poll", "page summary", "page stop", "gsp unload")][-4:]
+    assert tail == [("page poll",), ("page summary",), ("page stop", "poll-first", True), ("gsp unload",)]
+    assert _logged(st, "card sensors over the run: peak 1.0 W average power"), st["log"]
+
+
+@then("the page was stopped without the confirming wait and not summed up")
+def _t_eof_stop(st):
+    """One stop with confirm False; no summary."""
+    assert [e for e in st["events"] if e[0] == "page stop"] == [("page stop", "poll-first", False)]
+    assert not _kinds(st, "page summary"), st["events"]
+
+
+@then("the failed page was stopped, and requests do not sample it")
+def _t_failed_page(st):
+    """The failed start was undone with a stop; the device keeps no page."""
+    assert _kinds(st, "page stop") and st["device"].power is None
+    st["device"].poll_sensors()
+    assert not _kinds(st, "page poll"), st["events"]

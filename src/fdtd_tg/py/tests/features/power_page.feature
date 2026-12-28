@@ -1,0 +1,99 @@
+Feature: The card's power, temperature and P-state from its GSP's shared data page (card_power_page)
+
+  With card_power_page on (per card, off by default; refused on an Intel Mac and with gsp_resident_at_exit) the helper
+  gives the card's GSP a zeroed 4 KiB host page (RM user shared data, class NV00DE) and asks it to refresh the power,
+  thermal and perf sections every second (NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA 0x20800afe and
+  _USER_SHARED_DATA_SET_DATA_POLL 0x20800aff, open-gpu-kernel-modules 570.144). Reading it then costs no request to the
+  card. The layout was read with clang's offsetof against NVIDIA's own headers (cl00de.h at 570.144, identical at
+  570.190). A section whose timestamp is 0, all ones or an odd sequence number is not read as data. Before the page may
+  be freed the helper stops the GSP's writes and checks that the timestamps stand still (tinygpu_helper/power_page.py,
+  docs/tinygpu.md "Card sensors"). These scenarios use a fake page and a fake card; no card is opened.
+
+  Scenario: The layout and the control blocks are NVIDIA's
+    Then the sections sit at NVIDIA's offsets: throttle 96, utilization 112, P-state 264, power limit 280, temperature 296, average power 368, instant power 392
+    And the link block is 8 bytes and the poll block 16 bytes with the interval at offset 8
+
+  Scenario: The start zeroes the page, links it by its bus address, then asks for power, thermal and perf every second
+    Given a fake card whose page is at bus address 0x123456789000 and starts full of other bytes
+    When the page is started
+    Then the controls sent were: link 0x123456789000, then poll mask 0x1a every 1000 ms
+    And the page was all zeros before the first control
+
+  Scenario: A page at bus address 0 is refused before anything is sent
+    Given a fake card whose page is at bus address 0x0 and starts full of other bytes
+    When the page is started
+    Then the start raises naming "0 or not 4 KiB aligned" and no control was sent
+
+  Scenario: A sample reads watts, degrees, the P-state and why clocks were cut
+    Given a started page on a fake card
+    And the GSP has written average power 52300 mW, instant power 140000 mW, temperature 15744, P-state 0x1 and clock reasons 0x44
+    When the page is sampled
+    Then the sample says "52.3 W, 61.5 degC, P0, clocks cut: software power cap, hardware thermal slowdown"
+    And the sample's instant power is 140.0 W
+
+  Scenario: A page the GSP has not written yet gives no numbers, not zeros
+    Given a started page on a fake card
+    When the page is sampled
+    Then the sample is empty and says "nothing available yet"
+
+  Scenario Outline: A section that is being written is left out, not read
+    Given a started page on a fake card
+    And the GSP has written average power 52300 mW, instant power 140000 mW, temperature 15744, P-state 0x1 and clock reasons 0x0
+    And the temperature section's timestamp reads <stamp>
+    When the page is sampled
+    Then the sample has no temperature but has the power
+
+    Examples:
+      | stamp              |
+      | 0xffffffffffffffff |
+      | 0xff00000000000003 |
+      | 0x0                |
+
+  Scenario: The peaks over the run are kept and summed up in one line
+    Given a started page on a fake card
+    And the GSP has written average power 52300 mW, instant power 140000 mW, temperature 15744, P-state 0x1 and clock reasons 0x4
+    When the page is sampled
+    And the GSP has written average power 61000 mW, instant power 120000 mW, temperature 15360, P-state 0x1 and clock reasons 0x0
+    And the page is sampled
+    Then the summary is "peak 61.0 W average power, 140.0 W instant, 61.5 degC; clocks cut at some point: software power cap"
+
+  Scenario: The normal stop turns polling off, unlinks the page and checks the timestamps stand still
+    Given a started page on a fake card whose GSP has written once
+    When the page is stopped
+    Then the controls after the start were: poll mask 0, then link 0x0
+    And the stop waited 2.5 s between two reads of the timestamps
+    And the stop returned true and the helper logged "card_power_page: polling stopped (timestamps still over 2.5 s)"
+
+  Scenario: The rehearsal's order unlinks first, with polling still on, and only then turns polling off
+    Given a started page on a fake card whose GSP has written once
+    When the page is stopped in the order unlink-first
+    Then the controls after the start were: link 0x0, then poll mask 0
+    And the stop returned true and the helper logged "card_power_page: un-linked (timestamps still over 2.5 s)"
+
+  Scenario: A GSP that keeps writing after the stop is reported loudly and the page counts as still written
+    Given a started page on a fake card whose GSP keeps writing
+    When the page is stopped
+    Then the stop returned false and the helper logged "WARNING: the page may still be written"
+    And the page still counts as polled
+
+  Scenario: A stop control that fails is logged and the next one is still sent
+    Given a started page on a fake card whose GSP has written once
+    And the card fails the poll control with "RPC call 76 failed with result 86"
+    When the page is stopped
+    Then the controls after the start were: poll mask 0, then link 0x0
+    And the stop returned false and the helper logged "result 86"
+
+  Scenario: After end of file the stop sends both controls without waiting
+    Given a started page on a fake card whose GSP has written once
+    When the page is stopped without confirming
+    Then the controls after the start were: poll mask 0, then link 0x0
+    And the stop did not wait and the helper logged "polling off and unlink sent, not checked"
+
+  Scenario Outline: The unlink-first order is used only in a test run that asks for it
+    Then with EMFDTD_TINYGPU_RUSD_ORDER=<order> and EMFDTD_TINYGPU_TESTING=<testing> the stop order is <used>
+
+    Examples:
+      | order        | testing | used         |
+      | unlink-first | 1       | unlink-first |
+      | unlink-first | 0       | poll-first   |
+      | other        | 1       | poll-first   |
