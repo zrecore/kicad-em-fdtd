@@ -33,6 +33,10 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 > display controller, AMD included, so it would also match an Intel Mac's internal GPU (not tried). An Intel Mac path
 > exists only as an **experimental, unsupported** one, with SIP off, a self-built driver and its own warnings and
 > tooling: see "Intel Mac (experimental)" (before its fixes, three GSP starts crashed the Mac there).
+> Any Mac that runs eGPU jobs unattended (a farm worker) should not sleep: keep it on power and turn off automatic
+> sleep (System Settings > Battery or Energy Saver > Options, or `sudo pmset -c sleep 0`, which you type yourself);
+> "Keep the Mac awake" in "Intel Mac (experimental)" has the steps. Sleep with an eGPU open has not been tested.
+>
 > After a failed open, never switch the eGPU box off while a helper or the TinyGPU server still has the card: wait until
 > the helper has exited and stop the TinyGPU server first ("Intel Mac (experimental)", Recovering a lost card, has what
 > was shown); if you cannot, shut the Mac down before switching the box off.
@@ -450,6 +454,22 @@ is `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU server ...`: `lsof $TMPDIR/
 and on. The Mac may stay running. Hot power-offs were clean 4 of 4 times on the Intel Mac (one lost card, three healthy idle
 cards), all with no helper and the server stopped; with the server running or mid-job it is untested. One stale driver process stays
 behind after each removal.
+
+**Keep the Mac awake (required before farm use or long runs).** Sleep with this card attached has NOT been tested on
+the Intel Mac: a sleep or wake while the card is open is exactly the kind of event that can take a Thunderbolt device off
+the bus, and the guard cannot stop a request already in flight. Before you leave the Mac running jobs:
+1. Keep it on its power adapter (a laptop on battery may sleep or throttle no matter what you set).
+2. System Settings > Battery (or Energy Saver) > Options: turn on "Prevent automatic sleeping on power adapter when the
+   display is off"; turn off "Put hard disks to sleep when possible"; "Wake for network access" may stay on.
+3. Or in Terminal (you type it; this project never runs sudo for you): `sudo pmset -c sleep 0 disksleep 0`, and check
+   with `pmset -g custom` (the "AC Power" block should show `sleep 0` and `disksleep 0`). The display may still sleep.
+   To undo: `sudo pmset -c sleep 10 disksleep 10` (or your previous values, noted from `pmset -g custom` first).
+4. Do not close the lid of a laptop running jobs unless an external display, keyboard and power keep it awake
+   (clamshell mode); a closed lid otherwise sleeps the Mac.
+5. For a single long run without changing settings: `caffeinate -s emfdtd ...` keeps the Mac awake on power while that
+   command runs.
+If the Mac did sleep with the card attached, treat the card as suspect: let the helper exit, stop the TinyGPU server,
+power-cycle the box, and run `scripts/tinygpu/intel-setup.sh --i-accept-the-risks check` before the next job.
 
 **Removing the eGPU.**
 - **Recommended:** let any run finish, shut the Mac down, wait until it is completely off, then switch the box off and
