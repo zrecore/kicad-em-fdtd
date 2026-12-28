@@ -65,20 +65,21 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     And after the first all-ones config read the card saw nothing but its close
     And the helper logged that the card has left the bus and is not touched again
 
-  Scenario: A card that leaves the bus after the GSP's reset write gets no SEC2 write
+  Scenario: A card that leaves the bus after the GSP's reset write gets no read-back and no SEC2 write
     Given a fake Ada card whose PCI_COMMAND reads 0x0406
     And the card leaves the bus when its GSP reset is written
     And its GSP boot fails with "RPC call 4097 failed with result 101"
     When the helper opens it as a run does
     Then the card saw PCI_COMMAND written as 0x0402, then 1 written to 0x1103c0, then its close
     And after the first all-ones config read the card saw nothing but its close
+    And no register was read after the GSP's reset write
     And the helper logged that the card has left the bus and is not touched again
 
-  Scenario: Each falcon reset write comes right after a vendor-ID config read
+  Scenario: Each falcon reset write and its read-back come right after a vendor-ID config read
     Given a fake Ada card whose PCI_COMMAND reads 0x0406
     And its GSP boot fails with "RPC call 4097 failed with result 101"
     When the helper opens it as a run does
-    Then each register write came right after a vendor-ID config read
+    Then each register write and read came right after a vendor-ID config read
 
   Scenario: A warm card refused by refuse_warm_open is stopped, and never reset
     Given a fake Ada card whose PCI_COMMAND reads 0x0406

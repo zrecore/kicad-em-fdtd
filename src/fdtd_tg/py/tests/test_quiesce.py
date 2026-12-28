@@ -687,13 +687,22 @@ def _t_logged_gone(st):
     assert st["forgot"] == [1]
 
 
-@then("each register write came right after a vendor-ID config read")
-def _t_vendor_before_bar(st):
-    """Before each BAR0 write the card was asked its vendor ID (a config read of offset 0)."""
+@then("no register was read after the GSP's reset write")
+def _t_no_read_after_gsp(st):
+    """The card left during that write: the vendor-ID read said so, and no BAR read reached the gone card."""
     ev = st["events"]
-    writes = [i for i, e in enumerate(ev) if e[0] == "register write"]
-    assert len(writes) == 2, ev
-    assert all(ev[i - 1] == ("config read", Q.PCI_VENDOR_ID, 2) for i in writes), ev
+    after = ev[ev.index(_GSP) + 1 :]
+    assert not [e for e in after if e[0] == "register read"], after
+
+
+@then("each register write and read came right after a vendor-ID config read")
+def _t_vendor_before_bar(st):
+    """Before each BAR0 write and each read-back the card was asked its vendor ID (a config read of offset
+    0): two writes and two reads."""
+    ev = st["events"]
+    bar = [i for i, e in enumerate(ev) if e[0] in ("register write", "register read")]
+    assert len(bar) == 4, ev
+    assert all(ev[i - 1] == ("config read", Q.PCI_VENDOR_ID, 2) for i in bar), ev
 
 
 @then("the card was never reset and tinygrad's early init never ran")

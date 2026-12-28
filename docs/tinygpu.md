@@ -256,9 +256,11 @@ switches, refused unless tinygrad's files are 0.14.0's, and named by `--tinygpu-
 | `refuse_warm_open` | A card whose WPR2 is up (booted since it was last powered on) is refused before tinygrad's full PCI reset of it, with "power-cycle the enclosure". Because the refusal is a failed boot, the quiesce runs: bus mastering off, GSP and SEC2 held in reset. | Any. |
 
 ```
-scripts/tinygpu/setup.sh --card <uuid> --override sysmem_flush_page=on --override pcie_link_pin=on   # or =off
+scripts/tinygpu/setup.sh --card <uuid> --override sysmem_flush_page=on --override pcie_link_pin=on --skip-compile
 emfdtd --tinygpu-check                                                    # the overrides row names every switch
 ```
+`--skip-compile` records the switches without opening the card. Without it the compile step opens the card (a GSP
+start) with the switches on; on an Intel Mac that is the step that crashed the Mac.
 
 **What the log says** (helper stderr, `tinygpu_helper: ...`): `sysmem_flush_page: NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI
 0x100c40 0x0 -> 0x12, NV_PFB_NISO_FLUSH_SYSMEM_ADDR 0x100c10 0x0 -> 0x34567890 (page 0x123456789000), read back`;
@@ -381,7 +383,7 @@ crash above may be the same thing (not shown).
 
 **A card that has left the bus is left alone (added 2026-12-27, tested with fakes only):** if the PCI command
 register reads all ones (0xffff), before or after its write, or the vendor ID does (it is read before each reset
-write of step 2), the card is gone: the helper logs it and makes no further config write and no register read or
+write of step 2 and before its read-back), the card is gone: the helper logs it and makes no further config write and no register read or
 write. A register read of 0xbadf.... is different: the card answered and refused the read.
 
 **When it does not run (decided 2026-12-27):** every failure after a good open is left as it was, to tinygrad's own

@@ -36,7 +36,7 @@ What, in this order, each step best-effort (a step that raises is logged and the
 
 A card that has left the bus is not touched again (added 2026-12-27, after an Intel Mac whose card appeared to
 drop off the bus after the GSP started): when a config read of PCI_COMMAND (step 1, before or after its write)
-or of the vendor ID (read before each BAR0 write of step 2) returns all ones, the guard records it and makes
+or of the vendor ID (read before each BAR0 access of step 2) returns all ones, the guard records it and makes
 no further config write, BAR read or BAR write; step 3 still runs (it touches only tinygrad's bookkeeping). A
 BAR read of 0xbadfxxxx is different: an answering card refusing the read (a PRI error), not a missing one.
 
@@ -286,8 +286,9 @@ class Guard:
     def _hold_falcons(self):
         """Step 2: 1 written to the GSP's, then the SEC2's ENGINE register (each in its own try), each read
         back so the write has reached the card before the helper goes on (a BAR write through the TinyGPU
-        server is not answered; a read is). Before each write the card's vendor ID is read (_card_answers):
-        one that reads all ones stops the step with no BAR access. A read-back of 0xbadfxxxx is the card
+        server is not answered; a read is). Before each write and before each read-back the card's vendor ID
+        is read (_card_answers): one that reads all ones stops the step with no further BAR access (a card
+        that leaves during a write gets no read-back). A read-back of 0xbadfxxxx is the card
         refusing the read, not a missing card. Skipped on GB20x and when tinygrad never mapped BAR0."""
         if self.blackwell or getattr(self.impl, "fmc_boot", False):
             self._say(
@@ -306,6 +307,10 @@ class Guard:
                 return
             try:
                 self.impl.wreg(addr, ENGINE_RESET)
+                if not self._card_answers(f"the {name} reset's read-back"):  # left during the write
+                    if held:
+                        self._say(f"quiesce: only {held[0]} held in reset")
+                    return
                 back = int(self.impl.rreg(addr))
                 if back == 0xFFFFFFFF:
                     self._say(
