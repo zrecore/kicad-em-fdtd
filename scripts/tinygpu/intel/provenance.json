@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "about": "Provenance of the Intel Mac TinyGPU driver build (docs/tinygpu.md, 'Intel Mac (experimental)'). scripts/tinygpu/intel-setup.sh checks the source against 'tinygrad', 'patches', 'source_pr17776' and 'source_as_built' and refuses while any value still reads PLACEHOLDER. 'as_tested' is a record of the build that ran the Intel sessions 4 to 10 on 2026-12-27; it is not required of a user's own build (rebuilds were never shown to be byte-reproducible): the script records the CDHashes of the user's own build instead.",
+ "about": "Provenance of the Intel Mac TinyGPU driver build (docs/tinygpu.md, 'Intel Mac (experimental)'). scripts/tinygpu/intel-setup.sh checks the source against 'tinygrad', 'patches', 'source_pr17776' and 'source_as_built' and refuses while any value still reads PLACEHOLDER. 'as_tested' is a record of the build that ran the Intel sessions 4 to 11 on 2026-12-27; it is not required of a user's own build (rebuilds were never shown to be byte-reproducible): the script records the CDHashes of the user's own build instead.",
  "tinygrad": {
   "repository": "https://github.com/tinygrad/tinygrad",
   "license": "MIT, Copyright (c) 2024, the tiny corp (patches/LICENSE)",
@@ -99,7 +99,7 @@
   "kill_tinygpu.sh": "3b852be83effed6c2c1499dc19a7d3fcd76031a0180c1961f43d835d1aa24a24"
  },
  "as_tested": {
-  "status": "the build that ran the Intel sessions 4 to 10 (2026-12-27); recorded, not required",
+  "status": "the build that ran the Intel sessions 4 to 11 (2026-12-27); recorded, not required",
   "build_command": "./install_nosip.sh --build (in extra/usbgpu/tbgpu/installer: Debug, ad hoc signed)",
   "build_log_sha256": "203f24debc9e68e2374d9d2ad53154d512b0b9b26d354d4ae54b6230af8528b9",
   "app_binary_sha256": "f83663a2ba1a76caa7d599816d61c08199df3f3d908c07c011a74c862796aa29",
@@ -137,7 +137,7 @@
    "fdtd_h_sm_89_a43e38cf1d83eb20.cubin": "986157ca2a572f892bfbf04f0f6d84dd4ad03b59a3f973028365ed34ee5412d0",
    "fdtd_ports_sm_89_24d57422b6048d78.cubin": "437226dcfa0c82ffe23de9b4b23af32c8b98f5bf7feb69fc8bd7b71f2d36973a"
   },
-  "verified": "2026-12-27 (sessions 4 to 10 on mbp-intel; the hashes from its provenance notes, FileTransfers emfdtd/intel-provenance-20261227)",
+  "verified": "2026-12-27 (sessions 4 to 11 on mbp-intel; the hashes from its provenance notes, FileTransfers emfdtd/intel-provenance-20261227)",
   "cubins_note": "from the mbp-intel provenance notes; which session's cache is not recorded; the kernel sources are equal at 1342226, cb10c51 and 75009c9"
  }
 }

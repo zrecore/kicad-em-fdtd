@@ -24,7 +24,7 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | The Blackwell overrides (GSP firmware 570.190; the GSP left running at exit) | built, **off by default, never run on a Blackwell card** (2026-12-26): see "Blackwell overrides" |
 | The quiesce: a card whose boot did not complete is stopped (bus mastering off, GSP and SEC2 held in reset) before the helper exits | built (2026-12-27), tested with fakes and one forced failure on the RTX 4060 Ti on the M1 (2026-12-27): bus master 0x0007 -> 0x0003 read back, GSP and SEC2 reset registers read back 0x1, then a normal run opened with no power cycle: see "The quiesce". A card that reads all ones in config space is not touched again (2026-12-27, fakes only) |
 | The boot overrides (sysmem flush page, PCIe link pin, refusing a warm card, a guard that sends nothing to a card that has left the bus), from the Intel Mac investigation | built (2026-12-27), **off by default**; run on the RTX 4060 Ti (2026-12-27; the flush page, the link pin and the guard on, `refuse_warm_open` on for cold starts only): on the M1 a control series of 1 cold + 30 warm runs, and on the Intel Mac 1 cold + 94 warm runs at 75009c9 (incl. one after 45 min idle and three 60,000-step runs), every S11 byte-identical to the M1's; which switch matters for a cold start is unknown. TinyGPU stays **Apple silicon only**: see "Boot overrides" |
-| The Intel Mac path: setup checks (`scripts/tinygpu/intel-setup.sh`), the driver patches with tinygrad's MIT notice, the build's provenance, a card uuid from its enclosure there too | **experimental, not supported** (2026-12-27): tested with stand-ins; the patched driver build it checks ran the Intel sessions 4 to 10. See "Intel Mac (experimental)" |
+| The Intel Mac path: setup checks (`scripts/tinygpu/intel-setup.sh`), the driver patches with tinygrad's MIT notice, the build's provenance, a card uuid from its enclosure there too | **experimental, not supported** (2026-12-27): tested with stand-ins; the patched driver build it checks ran the Intel sessions 4 to 11. See "Intel Mac (experimental)" |
 | A farm eGPU that fails to open twice in a row is stood down until a person re-enables it | built (2026-12-26): on the stub solver; see "The eGPU on the farm" |
 
 ## What you need
@@ -360,9 +360,10 @@ four boot overrides, S11 byte-identical to the M1's (session 6; warm runs later 
 then 1 cold + 30 warm runs back to back with the close of 75009c9 (bus mastering off before the flush registers go to 0),
 no card lost, every S11 byte-identical to the M1's (session 10; session 11 added 64 more warm runs, among them one after
 45 min idle and three 60,000-step runs, again none lost: 94 of 94 warm; before that change warm starts lost the card 2 of 3
-times, each with PCI Status bit 13, Received Master Abort, set beforehand). 0 of 30 bounds the warm loss rate below
-about 9.5 % (95 %). **Not shown:** which of `sysmem_flush_page` and `pcie_link_pin` matters for a cold start, long jobs
-started warm, idle gaps, sleep, farm use, another Intel model, another card or box, a dock in the chain.
+times, each with PCI Status bit 13, Received Master Abort, set beforehand). 0 of 94 bounds the warm loss rate below
+about 3.1 % (95 %). **Not shown:** which of `sysmem_flush_page` and `pcie_link_pin` matters for a cold start, about 20
+cold starts, a power cut with a helper or the TinyGPU server connected, sleep, farm use, another Intel model, another card
+or box, a dock in the chain.
 
 **Provenance (as tested).** The same values are in `scripts/tinygpu/intel/provenance.json`; `intel-setup.sh` refuses
 while any value there starts with `PLACEHOLDER`. A user's own build is checked by its source and its own recorded
@@ -378,7 +379,7 @@ CDHashes, not by the built hashes below (rebuilds were never shown to be byte-re
 | Built driver extension | `org.tinygrad.tinygpu.driver2` 1.0.0 (4), binary sha256 `64ed42db0966d9c9286dc925a0e248a0a5efb65954bc9725e00200eadda0eb1a`, CDHash `5cbeffa27056e97eccfeef3651da02bc8e88e243`, Info.plist sha256 `f228445128af4f94ea90236191a448307cad800d1f396dc03e81076b96cbb93b` |
 | Machine | MacBookPro15,1, macOS 15.8.5 (24H350), SIP disabled, VT-d on (unchanged) |
 | emfdtd (x86_64 builds) | sessions 6, 7 and 8: `1342226aa8a637794a3a5dc8b8f7580e2b0e350b` (sessions 7 and 8 from the build in pr13-build/src, per the Intel Mac's session); session 9: `cb10c51`; session 10: `75009c9b6e46c935f91043d623e4dea3c96bf46f`. Sessions 4 and 5 ran stand-alone boot scripts, not emfdtd. Helper overrides `guard_card_access`, `sysmem_flush_page`, `pcie_link_pin`, `refuse_warm_open` (off for the warm runs) |
-| Verified | 2026-12-27: driver build 2 ran sessions 4 to 10 on that Mac (hashes from its provenance notes) |
+| Verified | 2026-12-27: driver build 2 ran sessions 4 to 11 on that Mac (hashes from its provenance notes) |
 
 Kernel cubins on that Mac (sm_89; from its provenance notes, which do not say which session's cache they were read
 from; the kernel sources are the same at 1342226, cb10c51 and 75009c9, and the cubins are named by that source's hash,

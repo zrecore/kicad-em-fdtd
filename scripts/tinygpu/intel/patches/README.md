@@ -37,8 +37,8 @@ patch -p1 --no-backup-if-mismatch --dry-run < PATCHES/dext-version-4.patch && pa
 ## What was built from them and run
 
 Build 2 on the Intel MacBook Pro 2018 (2026-12-27): `./install_nosip.sh --build` in `installer/` (Debug, ad hoc
-signed), Xcode 26.3 (17C529), DriverKit SDK 25.2, macOS 15.8.5 (24H350), SIP off. It ran the Intel sessions 4 to 10
-(a full open, 3,000- and 60,000-step solves byte-identical to the M1, 1 cold + 30 warm runs with no card lost;
+signed), Xcode 26.3 (17C529), DriverKit SDK 25.2, macOS 15.8.5 (24H350), SIP off. It ran the Intel sessions 4 to 11
+(a full open, 3,000- and 60,000-step solves byte-identical to the M1, 1 cold + 94 warm runs with no card lost, among them one after 45 min idle and three 60,000-step runs;
 docs/tinygpu.md, "Intel Mac (experimental)"). Its hashes are recorded in `../provenance.json` (`as_tested`) as a
 record only: rebuilds were never shown to be byte-reproducible, so a user's own build is checked by its source, and
 its CDHashes are recorded on that Mac and checked from then on (`intel-setup.sh record-build`).
