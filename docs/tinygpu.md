@@ -339,6 +339,10 @@ helper ended by SIGKILL or its deadline writes no `exit` line; that absence is i
 ## Intel Mac (experimental)
 
 > **WARNING: EXPERIMENTAL AND NOT SUPPORTED. The supported TinyGPU path is Apple silicon only.**
+> **Disclaimer: if you choose this route, you do so entirely at your own risk.** It weakens your Mac's security, it
+> crashed the test Mac before the fixes described here, and it has been tested on one Intel Mac, one card and one box
+> only. Use a machine you can afford to lose data on, keep backups, and expect no support. The software comes with no
+> warranty (MIT license; tinygrad's driver patches under tinygrad's MIT license).
 > - **What it weakens:** System Integrity Protection (SIP) stays **off** for as long as the driver is installed, and the
 >   driver is a self-built, ad hoc signed DriverKit extension whose development entitlements let any local process open
 >   it (`allow-any-userclient-access`).
