@@ -165,6 +165,37 @@ def adopt_legacy(cache, uuid):
     return dict(rec)
 
 
+def rekey_record(cache, old, new):
+    """Moves card `old`'s record (overrides, GPU UUID and all) to card `new` and returns it: the one-time
+    migration of a record made under a uuid that followed the port, for a card that now lists under its
+    enclosure's uuid (the Intel Mac's 746710de2803cb02 became ...c51d, 2026-12-27; iokit's module docstring).
+    Raises ValueError when `old` has no record, when `new` already has one with an arch (never overwritten),
+    or when the two uuids name different PCI ids (characters 4 to 11: vendor and device)."""
+    records = read_records(cache)
+    rec = records["cards"].get(old)
+    if not rec:
+        raise ValueError(f"no record for card {old} in {cache}: nothing to adopt")
+    if old[4:12] != new[4:12]:
+        raise ValueError(f"card {old} (PCI {old[4:8]}:{old[8:12]}) is not the same model as {new}")
+    if records["cards"].get(new, {}).get("arch"):
+        raise ValueError(f"card {new} already has a record in {cache}; it is not replaced")
+    records["cards"][new] = dict(records["cards"].get(new, {}), **rec)
+    del records["cards"][old]
+    _write_records(cache, records)
+    return dict(records["cards"][new])
+
+
+def port_keyed_records(cache, uuid, attached=()):
+    """The uuids of records that may be card `uuid`'s from before its enclosure was found: same PCI ids,
+    recorded with no enclosure (the uuid followed the port), not `uuid` itself and not an attached card's
+    (`attached`: uuids). Sorted; for the probe's note, never adopted without a person (rekey_record)."""
+    out = []
+    for u, rec in read_records(cache)["cards"].items():
+        if u != uuid and u not in attached and u[4:12] == uuid[4:12] and not rec.get("enclosure_uid"):
+            out.append(u)
+    return sorted(out)
+
+
 def recorded_arch(cache, card=None):
     """The architecture setup compiled the kernels for: card `card`'s (a uuid), or the only recorded card's
     when `card` is None. Raises FileNotFoundError telling to run setup when there is none, or when `card` is

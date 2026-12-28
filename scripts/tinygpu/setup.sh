@@ -8,7 +8,7 @@
 #
 #   scripts/tinygpu/setup.sh [--venv DIR] [--cache DIR] [--config FILE | --no-config] [--arch sm_89]
 #                            [--package DIR] [--python PYTHON3.12] [--skip-compile]
-#                            [--card UUID] [--adopt] [--override NAME=on|off ...]
+#                            [--card UUID] [--adopt [--from OLD_UUID]] [--override NAME=on|off ...]
 #
 # --venv     the venv (default ~/emfdtd-tinygpu-venv)          --cache  the kernel cache (default
 #            ~/Library/Caches/emfdtd/tinygpu)                    --config the file to write (default
@@ -21,7 +21,10 @@
 #            devices.json, so one cache serves cards of different architectures (docs/tinygpu.md, "Which card is
 #            which"). Without it: the one attached card.
 # --adopt    (with --card) the one-time migration of a cache set up before per-card records (2026-12-26): its
-#            single record becomes that card's; nothing is compiled and the card is not opened
+#            single record becomes that card's; nothing is compiled and the card is not opened. With --from
+#            OLD_UUID: the record kept under OLD_UUID moves to --card instead (a uuid that followed the port: the
+#            Intel Mac listed its card as ...cb02 before 2026-12-27, now under its enclosure's uuid; the probe's
+#            note names the command; docs/tinygpu.md, "Which card is which")
 # --override NAME=on|off  (with --card) the opt-in per-card overrides, all off by default, recorded for that card
 #            before the compile step opens it; repeatable. gsp_fw_570_190 and gsp_resident_at_exit: only for an
 #            RTX 50 card that fails its TinyGPU gates (docs/tinygpu.md, "Blackwell overrides"); sysmem_flush_page
@@ -41,6 +44,7 @@ PY312=/opt/homebrew/opt/python@3.12/bin/python3.12
 COMPILE=1
 CARD=""
 ADOPT=0
+ADOPT_FROM=""
 OVERRIDES=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -54,6 +58,7 @@ while [ $# -gt 0 ]; do
   --skip-compile) COMPILE=0; shift ;;
   --card) CARD=$2; shift 2 ;;
   --adopt) ADOPT=1; shift ;;
+  --from) ADOPT_FROM=$2; shift 2 ;;
   --override) OVERRIDES="$OVERRIDES --override $2"; shift 2 ;;
   *) echo "setup.sh: unknown option $1 (see the comment at the top of this script)" >&2; exit 2 ;;
   esac
@@ -101,9 +106,17 @@ mkdir -p "$CACHE"
 if { [ "$ADOPT" = 1 ] || [ -n "$OVERRIDES" ]; } && [ -z "$CARD" ]; then
   echo "setup.sh: --adopt and --override need --card UUID (emfdtd --list-devices)" >&2; exit 2
 fi
+if [ -n "$ADOPT_FROM" ] && [ "$ADOPT" != 1 ]; then
+  echo "setup.sh: --from goes with --adopt" >&2; exit 2
+fi
 if [ "$ADOPT" = 1 ]; then
-  helper --adopt --card "$CARD" --cache "$CACHE" >/dev/null || { echo "setup.sh: adopting the old record failed (see above)" >&2; exit 1; }
-  say "the cache's record from before per-card records is now card $CARD's"
+  if [ -n "$ADOPT_FROM" ]; then
+    helper --adopt --card "$CARD" --from "$ADOPT_FROM" --cache "$CACHE" >/dev/null || { echo "setup.sh: moving the record of $ADOPT_FROM failed (see above)" >&2; exit 1; }
+    say "card $ADOPT_FROM's record (overrides and all) is now card $CARD's"
+  else
+    helper --adopt --card "$CARD" --cache "$CACHE" >/dev/null || { echo "setup.sh: adopting the old record failed (see above)" >&2; exit 1; }
+    say "the cache's record from before per-card records is now card $CARD's"
+  fi
   COMPILE=0
 fi
 if [ -n "$OVERRIDES" ]; then

@@ -175,14 +175,30 @@ Every card is named, set up and checked as itself (out/tinygpu-multi-20261226/PL
 
 - **Listing (B1).** The helper reads `ioreg -a -r -c IOPCIDevice` and `system_profiler SPThunderboltDataType -json`
   (`tinygpu_helper/iokit.py`; no card is opened, about 0.2 s): each NVIDIA display device tinygrad 0.14.0 accepts, its
-  PCI and subsystem ids, its PCIe root (the "Slot-N" port, one per Thunderbolt port on Apple silicon) and the enclosure
-  on Thunderbolt bus N. The join of root N to bus N was seen on one Thunderbolt 3 box only; check it with a second box.
+  PCI and subsystem ids, its PCIe root (the "Slot-N" port, one per Thunderbolt port on Apple silicon) and its
+  enclosure. The enclosure is found by the first of three joins that answers (2026-12-27): the "Tunnel Endpoint GUID"
+  on the box's own upstream bridge above the card (the enclosure's Thunderbolt UID itself; present on the Intel
+  MacBook Pro 2018, absent on the M1 Pro); the card's "Thunderbolt Path" through the host's NHI, whose DROM holds the
+  host switch's UID, which names one Thunderbolt bus, whose single device is the box (the Intel Mac: its slot names
+  "Slot- 1" and "Slot- 2" repeat on each of its two controllers, so a slot number names no bus); and on Apple silicon
+  root N to Thunderbolt bus N. Each was seen in one real listing (scrubbed copies in
+  `src/fdtd_tg/py/tests/fixtures/`); the join of root N to bus N on one Thunderbolt 3 box only, so check it with a
+  second box, and the first two joins on one Intel Mac only (another Intel model, or a dock in front of the box, is
+  unchecked).
 - **The uuid (B2):** `7467` + vendor + device + 4 hex digits of a SHA-256 of the enclosure's Thunderbolt UID, so a card
   keeps its uuid when its box moves to another port. When the bus holds no single enclosure (a dock in the chain), the
   digits come from the root's number and the row's note says the uuid follows the port. A listing that fails or times
   out fails the probe instead (falling back would change the uuid between two calls). Two attached cards that would
   share a uuid are both marked and cannot be chosen. The RTX 4060 Ti's uuid changed once with this scheme
-  (`746710de28030000` before); see docs/farm.md for the farm's one-time steps.
+  (`746710de28030000` before); see docs/farm.md for the farm's one-time steps. **On an Intel Mac it changed again
+  (2026-12-27):** before the enclosure joins above, the Intel MacBook Pro 2018 found no "Slot-N" root, hashed the
+  port as "root:None" and listed the same card as `746710de2803cb02`; it now lists `746710de2803c51d`, as on the M1.
+  A cache set up there under `cb02` is not re-keyed silently: the card lists as "needs setup", its note names the
+  old record, and `scripts/tinygpu/setup.sh --card 746710de2803c51d --adopt --from 746710de2803cb02` (no compile, no
+  open) moves the record, overrides and all, to the new uuid; the first run then checks the recorded GPU UUID after
+  opening the card. A farm agent configured with the whole old uuid (`--device 746710de2803cb02`, a `device_locks`
+  entry, the farm's recorded speed) needs the same change; a `7467` prefix keeps matching (docs/farm.md, "An eGPU on
+  a Mac").
 - **`--device` (B3)** takes a uuid prefix and refuses one that matches more than one card, naming each (exit 2).
 - **Setup records (B4).** The cache's `devices.json` holds one record per uuid (name, arch, VRAM, the GPU UUID read
   from the card's GSP at setup, PCI ids, root, enclosure, overrides). Cubins are named by arch, so an sm_89 and an
