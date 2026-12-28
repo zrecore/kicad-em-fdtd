@@ -364,7 +364,10 @@ card's bus mastering off (even with `sysmem_flush_page` off), and only then is t
 exit). After end of file (emfdtd gone) the two controls are sent without the 2.5 s check. If the check fails, the
 log says `WARNING: the page may still be written` and the close relies on bus mastering going off. The close steps run with SIGTERM and Ctrl-C held. **Not
 covered:** a GSP unload that fails at exit (tinygrad's teardown stops there, so bus mastering is not turned off
-after it); and a helper killed outright (SIGKILL, the watchdog's exit) runs none of this, and the signed TinyGPU
+after it); a run that ends in a device error, a closed reply pipe or a SIGTERM while serving skips the close steps,
+so the page stays linked and polled into the unload (the unload and bus mastering off still cover it when the
+unload succeeds); a stop control that times out (the GSP not answering) makes the stop send no further control, so
+the exit stays inside the watcher's 30 s; and a helper killed outright (SIGKILL, the watchdog's exit) runs none of this, and the signed TinyGPU
 driver does not turn bus mastering off when its connection ends, so the firmware may then write a page the server
 has freed; only the IOMMU's unmapping would stop it (inferred, not shown). For this reason the switch is off by
 default, refused on an Intel Mac (until it has had its own warm series there) and refused with

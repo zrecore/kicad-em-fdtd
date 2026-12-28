@@ -117,6 +117,14 @@ class PollParams(ctypes.Structure):
     _fields_ = [("polledDataMask", ctypes.c_uint64), ("pollFrequencyMs", ctypes.c_uint32)]
 
 
+def timed_out(error):
+    """Whether `error` is tinygrad's timeout waiting for the GSP's reply (ip.py:91, "Timeout waiting for RPC
+    response for command N"): after one, the stop sends no further control, since each would wait another 10 s
+    and, after end of file, the watcher's grace (30 s, watchdog.DEFAULT_GRACE_SECONDS) also has to cover the
+    unload."""
+    return isinstance(error, RuntimeError) and "Timeout waiting for RPC response" in str(error)
+
+
 def watched_stamps(read):
     """The timestamps of the polled sections we ask for, in SECTIONS' order (raw, whatever their state): what
     the stop compares to tell whether the firmware still writes the page."""
@@ -300,11 +308,16 @@ class PowerPage:
         steps = [unlink] if order == "unlink-first" else [poll_off, unlink]
         tail = [poll_off] if order == "unlink-first" else []
         failed = []
+        silent = False  # the GSP timed out on a control: send it no more (each waits 10 s, wait_resp)
         for cmd, params in steps + ([] if confirm else tail):
+            if silent:
+                failed.append(f"{cmd:#x}: skipped (the GSP did not answer the control before)")
+                continue
             try:
                 self._control(cmd, params)
-            except Exception as e:  # noqa: BLE001 (logged; the remaining steps still run)
+            except Exception as e:  # noqa: BLE001 (logged; the remaining steps still run unless it timed out)
                 failed.append(f"{cmd:#x}: {type(e).__name__}: {e}")
+                silent = timed_out(e)
         if not confirm:
             T.phase("card_power_page", step="stop", order=order, confirmed=False, failed="; ".join(failed))
             self.say(
@@ -322,6 +335,9 @@ class PowerPage:
             before = after = None
             still = False
         for cmd, params in tail:
+            if silent:
+                failed.append(f"{cmd:#x}: skipped (the GSP did not answer the control before)")
+                continue
             try:
                 self._control(cmd, params)
             except Exception as e:  # noqa: BLE001 (logged)

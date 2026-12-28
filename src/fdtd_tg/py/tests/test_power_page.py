@@ -350,3 +350,10 @@ def _t_order(order, testing, used):
 def _t_logged(st, text):
     """A log line with `text`."""
     assert _logged(st, text), st["log"]
+
+
+@given("the card times out on the poll control")
+def _g_timeout(st):
+    """The poll control raises tinygrad's timeout (ip.py:91)."""
+    st["card"].fail_cmd = POLL
+    st["card"].fail_text = "Timeout waiting for RPC response for command 76"

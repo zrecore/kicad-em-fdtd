@@ -114,3 +114,15 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
     And the page is stopped
     Then the stop waited only 2.5 s, to see the page still
     And the stop returned true and the helper logged "polling stopped"
+
+  Scenario Outline: A GSP that times out on one stop control is sent no further control
+    Given a started page on a fake card whose GSP is writing
+    And the card times out on the poll control
+    When <stop>
+    Then the controls after the start were: poll mask 0
+    And the helper logged "skipped (the GSP did not answer the control before)"
+
+    Examples:
+      | stop                                   |
+      | the page is stopped                    |
+      | the page is stopped without confirming |
