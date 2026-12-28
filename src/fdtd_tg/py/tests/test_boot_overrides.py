@@ -584,8 +584,10 @@ names = O.install(flags, "2803")
 from tinygrad.runtime.support import system
 from tinygpu_helper import access_guard as G
 sub = lambda a, b: a is not b and issubclass(a, b)
-guarded = all(getattr(getattr(system.RemotePCIDevice, n), "emfdtd_guard", False) for n in G.GUARDED)
-inherited = not any(n in system.APLRemotePCIDevice.__dict__ for n in G.GUARDED)
+is_guard = lambda cls, n: getattr(cls.__dict__.get(n), "emfdtd_guard", False)
+guarded = all(is_guard(system.RemotePCIDevice, n) for n in G.GUARDED + G.REFUSE_ONLY)
+apl = system.APLRemotePCIDevice
+inherited = not any(n in apl.__dict__ for n in G.GUARDED) and is_guard(apl, "alloc_sysmem")
 cmds = [int(system.RemoteCmd.MMIO_READ), int(system.RemoteCmd.MMIO_WRITE)]
 print(json.dumps({"bad": bad, "names": names, "guarded": guarded, "inherited": inherited, "cmds": cmds,
                   "flcn": sub(nvdev.NV_FLCN, ip.NV_FLCN), "cot": sub(nvdev.NV_FLCN_COT, ip.NV_FLCN_COT),

@@ -1,4 +1,4 @@
-Feature: Three opt-in boot overrides for a card that crashes its host at the GSP start, off by default
+Feature: Opt-in boot overrides for a card that crashes its host at the GSP start, off by default
 
   On an Intel MacBook Pro 2018 an RTX 4060 Ti (AD106) crashed the Mac at every GSP start under tinygrad 0.14.0. One
   cold start came up after two things tinygrad 0.14.0 omits were done before the boot: the card's sysmem flush
@@ -6,8 +6,8 @@ Feature: Three opt-in boot overrides for a card that crashes its host at the GSP
   kmemsysConstructEngine) and its PCIe link pinned at its current speed (Link Control 2). Which of the two mattered
   is unknown. Each is a per-card switch, sysmem_flush_page and pcie_link_pin, with refuse_warm_open (refuse a card
   whose WPR2 is up instead of letting tinygrad reset it). All are off by default and refused unless tinygrad's files
-  are 0.14.0's; sysmem_flush_page is refused on GB20x (tinygpu_helper/overrides.py, docs/tinygpu.md "Boot
-  overrides"). These scenarios run against stand-ins for tinygrad's modules and a fake card that records every
+  are 0.14.0's; sysmem_flush_page and pcie_link_pin are refused on GB20x (tinygpu_helper/overrides.py,
+  docs/tinygpu.md "Boot overrides"; guard_card_access has its own feature, card_access_guard.feature). These scenarios run against stand-ins for tinygrad's modules and a fake card that records every
   config and register access, the page allocation and the first falcon reset in one ordered list; no card is opened.
 
   Scenario: Every switch is named with its state, and all six parse

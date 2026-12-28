@@ -90,13 +90,37 @@ def remote_class():
             if self.card.receive(("_bulk_write", cmd, idx, offset, bytes(data))) and len(data) == 4:
                 self.card.regs[offset] = struct.unpack("<I", bytes(data))[0]
 
+        def alloc_sysmem(self, size, vaddr=0, contiguous=False):
+            """The server maps host memory for the card (MAP_SYSMEM)."""
+            self.card.receive(("alloc_sysmem", size))
+            return bytearray(size), [0x1000]
+
+        def bar_info(self, bar_idx):
+            """The server reports a BAR's address and size (MAP_BAR)."""
+            self.card.receive(("bar_info", bar_idx))
+            return (0x80000000, 0x1000000)
+
+        def resize_bar(self, bar_idx):
+            """The server resizes a BAR."""
+            self.card.receive(("resize_bar", bar_idx))
+
+    class APLRemotePCIDevice(RemotePCIDevice):
+        """TinyGPU's device: its own alloc_sysmem (MAP_SYSMEM_FD, system.py:439-445)."""
+
+        def alloc_sysmem(self, size, vaddr=0, contiguous=False):
+            """The server maps host memory and passes its fd."""
+            self.card.receive(("alloc_sysmem fd", size))
+            return bytearray(size), [0x1000]
+
+    RemotePCIDevice.apl = APLRemotePCIDevice
     return RemotePCIDevice
 
 
 def stand_in_system():
     """tinygrad's system module as far as the guard reads it: RemotePCIDevice and RemoteCmd."""
     cmd = types.SimpleNamespace(MMIO_READ=MMIO_READ, MMIO_WRITE=MMIO_WRITE, SYSMEM_WRITE=SYSMEM_WRITE)
-    return types.SimpleNamespace(RemotePCIDevice=remote_class(), RemoteCmd=cmd)
+    remote = remote_class()
+    return types.SimpleNamespace(RemotePCIDevice=remote, APLRemotePCIDevice=remote.apl, RemoteCmd=cmd)
 
 
 class Registers:
@@ -257,6 +281,27 @@ def _w_each(st):
     st["total"] = total
 
 
+@when("a host buffer, a BAR address and a BAR resize are asked for, on the card and on TinyGPU's device")
+def _w_refuse_only(st):
+    """alloc_sysmem, bar_info and resize_bar on RemotePCIDevice, and APLRemotePCIDevice's own alloc_sysmem."""
+    st["sent_before"] = len(st["card"].sent)
+    apl = st["system"].APLRemotePCIDevice(st["card"])
+    calls = [
+        lambda: st["dev"].alloc_sysmem(0x1000),
+        lambda: st["dev"].bar_info(1),
+        lambda: st["dev"].resize_bar(1),
+        lambda: apl.alloc_sysmem(0x1000),
+        lambda: apl.bar_info(0),
+    ]
+    st["raised"] = []
+    for call in calls:
+        try:
+            call()
+            st["raised"].append(None)
+        except G.CardGone as e:
+            st["raised"].append(e)
+
+
 @when("that register is read through the guard")
 def _w_read_reg(st):
     """rreg(0x100) through the guarded connection; keeps the value or the error."""
@@ -336,6 +381,27 @@ def _t_each(st):
         assert len(marks) == 1, (k, card.sent)
         assert card.sent[marks[0] + 1 :] == [], (k, card.sent[marks[0] :])
         assert guard.gone is not None and guard.stats()["gone"], k
+
+
+@then("in every case at most 3 requests reached the card between its leaving and the guard marking it gone")
+def _t_blind(st):
+    """What the guard cannot see: the request the card left on, then writes (config, reset, BAR, host memory)
+    and long BAR reads up to the first read that comes back all ones (measured 2026-12-27: at most 3)."""
+    worst = 0
+    for k, card, _guard in st["cases"]:
+        mark = next(i for i, (req, _on) in enumerate(card.sent) if req[0] == "GONE")
+        blind = [req for req, on in card.sent[:mark] if on is False]
+        assert 1 <= len(blind) <= 3, (k, blind)
+        worst = max(worst, len(blind))
+    assert worst == 3, worst
+
+
+@then("each raised CardGone and no request reached the card or the server")
+def _t_refuse_only(st):
+    """Refused unsent; the guard counted them."""
+    assert all(isinstance(e, G.CardGone) for e in st["raised"]), st["raised"]
+    assert st["card"].sent[st["sent_before"] :] == []
+    assert st["guard"].stats()["refused"] >= 5
 
 
 @then("without the guard, requests reach a card that has left in most of the same cases")

@@ -26,7 +26,13 @@ Feature: An opt-in guard that stops every request to a card once it has left the
     Given a guarded stand-in card
     When the card leaves the bus at each request of the simulated open and unload in turn, the caller going on after every error
     Then in every case the guard marked the card gone once, and no request reached the card after that
+    And in every case at most 3 requests reached the card between its leaving and the guard marking it gone
     And without the guard, requests reach a card that has left in most of the same cases
+
+  Scenario: Once the card is gone, the server requests that are not card registers are refused unsent too
+    Given a guarded stand-in card that the guard has marked gone during the boot
+    When a host buffer, a BAR address and a BAR resize are asked for, on the card and on TinyGPU's device
+    Then each raised CardGone and no request reached the card or the server
 
   Scenario: A BAR read of 0xbadf.... is an answering card refusing, not a missing one
     Given a guarded stand-in card whose BAR0 register 0x100 reads 0xbadf1234

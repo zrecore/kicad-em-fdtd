@@ -12,12 +12,17 @@ _bulk_write (BAR registers for RemoteCmd.MMIO_READ and MMIO_WRITE; host memory f
 TinyGPU maps directly and never sends). Each is wrapped, in this process only:
 - before each BAR request, one config read of the vendor ID (the check, counted);
 - a config read of two bytes or more that returns all ones, or a vendor ID of all ones, marks the card GONE:
-  logged once, and from then on every one of the five raises CardGone without being sent;
+  logged once, and from then on every one of them raises CardGone without being sent;
 - a 4-byte BAR read of all ones is confirmed with one vendor-ID read (counted): a register may really read all
   ones on an answering card;
 - a BAR value of 0xbadfxxxx is an answering card refusing the read (a PRI error code): passed on, not GONE.
-A config write or a reset to a card that has just left is sent (nothing says it has left until something is
-read); every request after the guard marks the card GONE is not.
+The other server requests (alloc_sysmem, bar_info, resize_bar: host memory and BAR addresses, not card
+registers) get no check but are refused once the card is GONE too, so nothing at all reaches the server for
+the card after that. A request the card left on, and a config write, a reset, a BAR write or a BAR read longer
+than 4 bytes (the VBIOS read) to a card that has just left are sent: nothing says it has left until something
+is read. On a stand-in card leaving at each request of an open and unload, at most 3 requests reached it after
+it left and before the guard marked it GONE (the request it left on, a host-memory write, then the check that
+saw it).
 
 Cost: one extra config round trip per BAR request; the counters (stats()) and the line logged at exit let it
 be measured. Only installed when the switch is on.
@@ -26,6 +31,9 @@ be measured. Only installed when the switch is on.
 import atexit
 
 GUARDED = ("read_config", "write_config", "reset", "_bulk_read", "_bulk_write")
+# The other server requests of RemotePCIDevice (system.py:399-412) and APLRemotePCIDevice (:439-445): mapping
+# host memory and asking for BAR addresses, not card registers, so no check is added; refused once gone.
+REFUSE_ONLY = ("alloc_sysmem", "bar_info", "resize_bar")
 PCI_VENDOR_ID = 0x00  # tinygrad 0.14.0, tinygrad/runtime/autogen/pci.py:11
 ALL_ONES_32 = b"\xff\xff\xff\xff"
 CURRENT = None  # the guard installed in this process (one card per helper), for its counters
@@ -148,16 +156,49 @@ class AccessGuard:
             fn.emfdtd_guard = True
             setattr(cls, fn.__name__, fn)
 
+    def wrap_refuse_only(self, cls):
+        """Makes the server requests of `cls` that are not card registers (REFUSE_ONLY: alloc_sysmem, which
+        PCIIface.alloc calls during a run, system.py:273; bar_info, cached, which the GSP's system info reads,
+        ip.py:605; resize_bar) raise CardGone unsent once the card is gone; before that they pass unchecked
+        and uncounted. Only the methods `cls` defines itself (APLRemotePCIDevice has its own alloc_sysmem), so
+        each is wrapped once; tinygrad's own are kept on the class (`_emfdtd_unguarded_ro`)."""
+        orig = cls.__dict__.get("_emfdtd_unguarded_ro") or {
+            n: cls.__dict__[n] for n in REFUSE_ONLY if n in cls.__dict__
+        }
+        cls._emfdtd_unguarded_ro = orig
+        guard = self
+
+        def refusing(name, fn):
+            """`fn` (tinygrad's method `name`), refused once the card is gone."""
+
+            def method(dev, *args, **kwargs):
+                """tinygrad's request, unless the card is gone."""
+                guard._refuse_if_gone(name)
+                return fn(dev, *args, **kwargs)
+
+            method.emfdtd_guard = True
+            method.__name__ = name
+            return method
+
+        for name, fn in orig.items():
+            setattr(cls, name, refusing(name, fn))
+
 
 def install(system, say=None, at_exit=True):
     """Wraps `system.RemotePCIDevice` (tinygrad 0.14.0's system module; overrides.install checks its file's
-    hash first) with a new AccessGuard and returns it (also as CURRENT). With `at_exit`, its counters are
-    logged when the process exits (atexit runs that line before tinygrad's own teardown, which was registered
-    earlier, so the unload's requests are not in it)."""
+    hash first) with a new AccessGuard and returns it (also as CURRENT): the five card requests (GUARDED) on
+    RemotePCIDevice, and the server requests that are not card registers (REFUSE_ONLY) on it and on
+    APLRemotePCIDevice when that class is there. With `at_exit`, its counters are logged when the process
+    exits (atexit runs callbacks last-registered first, and tinygrad's own teardown is registered when its
+    device module is imported, before the card is opened, so that line comes before the unload and leaves the
+    unload's requests out: read in tinygrad 0.14.0, not shown in a run)."""
     global CURRENT
     cmd = system.RemoteCmd
     guard = AccessGuard((cmd.MMIO_READ, cmd.MMIO_WRITE), say=say)
     guard.wrap(system.RemotePCIDevice)
+    for cls in (system.RemotePCIDevice, getattr(system, "APLRemotePCIDevice", None)):
+        if cls is not None:
+            guard.wrap_refuse_only(cls)
     CURRENT = guard
     if at_exit and say is not None:
         atexit.register(lambda: say(guard.summary()))
