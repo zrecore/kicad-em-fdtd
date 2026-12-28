@@ -150,6 +150,26 @@ ok "the group holds the lock until its last member leaves, then frees it"
 unset EMFDTD_CPU_CORES
 ok "the child sees EMFDTD_CPU_CORES_GRANTED; a bad -c is refused"
 
+# 14. an exclusive job waiting behind a sharer is not overtaken by the next sharer when the first one exits, and
+#     ticket numbers never repeat (the bug of 2026-12-28: a granted job's exit removed a newer waiter's ticket 1)
+export EMFDTD_CPU_CORES=4
+rm -f "$T/log"
+launch "" "$W" -c 1 "$(job A 1.5)"; pa=$last
+launch "" "$W" "$(job B 0.1)"; pb=$last
+launch "" "$W" -c 1 "$(job C 0.1)"; pc=$last
+wait $pa $pb $pc
+[ "$(flat)" = "SA EA SB EB SC EC " ] || fail "a sharer overtook a waiting exclusive job: order was $(flat)"
+nums=$(sed -n 's/.* queued .*ticket=\([0-9]*\).*/\1/p' "$EMFDTD_CPU_LOCK.log" | sed 's/^0*//')
+prev=0
+for n in $nums; do
+  [ "$n" -gt "$prev" ] || fail "ticket numbers repeat or go backwards: $(echo $nums)"
+  prev=$n
+done
+unset EMFDTD_CPU_CORES
+n=0 # the group's keeper ends it about a second after its last member: wait, so the next check sees a free lock
+while [ -d "$EMFDTD_CPU_LOCK.0" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+ok "a waiting exclusive job keeps its turn after a sharer exits; ticket numbers never repeat"
+
 # 13. the log records every ticket, grant, release and exit; status prints something sensible
 for e in queued granted released exited; do grep -q " $e " "$EMFDTD_CPU_LOCK.log" || fail "log has no '$e' line"; done
 "$W" --status | grep -q "slot 0: free" || fail "status"
