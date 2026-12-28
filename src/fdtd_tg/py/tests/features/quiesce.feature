@@ -96,6 +96,23 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     And the helper quiesces the card a second time
     Then the card saw PCI_COMMAND written as 0x0402, then 1 written to 0x1103c0, then 1 written to 0x8403c0, then its close
 
+  Scenario: With the trace on, a boot that fails writes a line before the open, then the quiesce's, then the failure
+    Given the helper's trace is on
+    And a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then the trace's phases after start are open_begin, quiesce_done and open_failed
+    And the open_failed line names "RPC call 4097 failed with result 101"
+
+  Scenario: With the trace on, a clean open and tinygrad's unload write lines before and after the unload, the guard's counters after it
+    Given the helper's trace is on
+    And a card-access guard counts the card's requests
+    And a fake Ada card whose PCI_COMMAND reads 0x0406
+    When the helper opens it as a run does
+    And tinygrad unloads the card at exit
+    Then the trace's phases after start are open_begin, open_done, unload_begin and unload_done
+    And the unload_done line carries the guard's counters
+
   Scenario: A failure during a run is left to tinygrad's teardown, and its error text is unchanged
     Given a helper serving a fake Ada card that opened cleanly, whose PCI_COMMAND reads 0x0406
     When the second STEP of a run fails on the card with "Device fault detected"

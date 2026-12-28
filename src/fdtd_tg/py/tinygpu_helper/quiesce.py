@@ -82,6 +82,7 @@ Master Enable from the kernel side when the helper's connection ends.
 import contextlib
 import signal
 
+from . import trace as T
 from .access_guard import CardGone
 
 # tinygrad 0.14.0, tinygrad/runtime/autogen/pci.py:13 and :16 (Linux's pci_regs.h values).
@@ -164,8 +165,15 @@ class Guard:
                 off from the bus and would never answer)."""
                 if guard.quiesced:
                     guard._say("quiesce: tinygrad's GSP unload at exit skipped (the card was quiesced)")
+                    T.phase("unload_skipped")
                     return
-                super().fini()
+                T.phase("unload_begin")  # synced before the unload, so a freeze in it falls after this line
+                try:
+                    super().fini()
+                except Exception as e:
+                    T.phase("unload_failed", error=f"{type(e).__name__}: {e}")
+                    raise
+                T.phase("unload_done")  # with guard_card_access on, its counters now include the unload
 
         return GuardedNVDev
 
@@ -232,6 +240,7 @@ class Guard:
         self._bus_master_off()
         if self.gone is None:
             self._hold_falcons()
+        T.phase("quiesce_done", why=why, gone=self.gone)
         if self.gone is not None:
             self._say(
                 f"quiesce: the card has left the bus ({self.gone}): no further access to it, no config "

@@ -18,6 +18,12 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   mattered is unknown). Tested with fakes only; TinyGPU is still Apple silicon only
   ([docs/tinygpu.md](docs/tinygpu.md), "Boot overrides").
 
+- TinyGPU: an opt-in synced trace for finding where a host froze: with `EMFDTD_TINYGPU_TRACE=FILE` (passed
+  through by emfdtd) the helper appends one JSON line per phase (start, before and after the card open, each boot
+  override's old and new values, before and after the first kernel submission, the first result, QUIT, before and
+  after tinygrad's unload, the flush cleared, the guard's counters, exit) and syncs each with `F_FULLFSYNC`
+  ([docs/tinygpu.md](docs/tinygpu.md), "Tracing a freeze"). Tested with fakes only.
+
 ### Fixed (TinyGPU: the quiesce, 2026-12-27)
 - TinyGPU: the quiesce no longer touches a card that has left the bus. When the card's PCI command register or
   vendor ID reads all ones (the vendor ID is now read before each falcon reset write and before its read-back),

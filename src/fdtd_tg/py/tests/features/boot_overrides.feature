@@ -78,6 +78,14 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     Then after the GSP's unload the card saw 0 written to 0x100c40, then 0 written to 0x100c10
     And the helper logged "sysmem_flush_page: flush registers back to 0 after the clean unload (read back 0x0, 0x0)"
 
+  Scenario: With the trace on, the flush page, the pin and the clearing each write a line with old and new values
+    Given the helper's trace is on for the boot overrides
+    And a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with sysmem_flush_page and pcie_link_pin on
+    And tinygrad unloads the card cleanly at exit
+    Then the trace's boot override lines are sysmem_flush_page, pcie_link_pin and flush_cleared
+    And the sysmem_flush_page line has _HI 0x0 -> 0x12 and _ADDR 0x0 -> 0x34567890, and the pin line 0x4 -> 0x23
+
   Scenario: An unload that fails leaves the flush registers as they are
     Given a fake Ada card whose flush page is at host address 0x123456789000
     When the card boots with sysmem_flush_page on

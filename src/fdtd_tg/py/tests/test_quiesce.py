@@ -8,6 +8,7 @@ is built, as tinygrad's Device does (device.py:33-37). The run scenarios drive t
 pipes."""
 
 import contextlib
+import json
 import os
 import signal
 import struct
@@ -20,12 +21,14 @@ import numpy as np
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 from tinygpu_helper import __main__ as M
+from tinygpu_helper import access_guard as G
 from tinygpu_helper import devices as D
 from tinygpu_helper import kernels as K
 from tinygpu_helper import overrides as O
 from tinygpu_helper import protocol as P
 from tinygpu_helper import quiesce as Q
 from tinygpu_helper import server as S
+from tinygpu_helper import trace as T
 from tinygpu_helper import watchdog as W
 
 from support import PKG_ROOT, Run
@@ -241,6 +244,7 @@ def st(tmp_path):
         "overrides": None,
     }
     yield s
+    T.stop()
     for fd in s.get("fds", ()):
         os.close(fd)
 
@@ -339,6 +343,22 @@ def _g_warm(st, value):
     """The card's setup record turns refuse_warm_open on; NV_PFB_PRI_MMU_WPR2_ADDR_HI reads `value`."""
     st["overrides"] = {"refuse_warm_open": True}
     st["regs"] = {O.NV_PFB_PRI_MMU_WPR2_ADDR_HI: int(value, 16)}
+
+
+@given("the helper's trace is on")
+def _g_trace(st, monkeypatch):
+    """EMFDTD_TINYGPU_TRACE names a file in the scenario's folder (no atexit hook; os.fsync as the sync)."""
+    monkeypatch.setattr(G, "CURRENT", None)
+    st["trace"] = st["tmp"] / "trace.jsonl"
+    T.start(environ={T.ENV: str(st["trace"])}, sync=os.fsync, at_exit=False, mode="test")
+
+
+@given("a card-access guard counts the card's requests")
+def _g_counting_guard(st, monkeypatch):
+    """access_guard.CURRENT with some counts (the stand-in card does not go through RemotePCIDevice)."""
+    guard = G.AccessGuard((6, 7))
+    guard.requests, guard.checks = 11, 4
+    monkeypatch.setattr(G, "CURRENT", guard)
 
 
 @given("its config writes fail")
@@ -630,6 +650,40 @@ def _t_listing_error(st):
 def _t_logged_two(st, first, second):
     """Both lines are in the log."""
     assert _logged(st, first) and _logged(st, second), st["log"]
+
+
+@when("tinygrad unloads the card at exit")
+def _w_unload(st):
+    """tinygrad's exit teardown: the card's NVDev (the guard's recording class) unloads the GSP."""
+    st["registry"].last_impl.fini()
+
+
+def _trace_lines(st):
+    """The trace file's lines as dicts."""
+    return [json.loads(line) for line in st["trace"].read_text().splitlines()]
+
+
+@then(parsers.parse("the trace's phases after start are {names}"))
+def _t_trace_phases(st, names):
+    """The phases after start, in order ("a, b and c")."""
+    want = [n.strip() for n in names.replace(" and ", ", ").split(",")]
+    assert [r["phase"] for r in _trace_lines(st)][1:] == want, _trace_lines(st)
+
+
+@then(parsers.parse('the open_failed line names "{text}"'))
+def _t_open_failed(st, text):
+    """The boot's error in the failure line."""
+    row = _trace_lines(st)[-1]
+    assert row["phase"] == "open_failed" and text in row["error"], row
+
+
+@then("the unload_done line carries the guard's counters")
+def _t_unload_guard(st):
+    """Written after the unload returned, so the unload's requests are in it."""
+    row = _trace_lines(st)[-1]
+    assert row["phase"] == "unload_done" and row["guard"]["requests"] == 11 and row["guard"]["checks"] == 4, (
+        row
+    )
 
 
 @then("tinygrad never listed the card for its exit teardown")

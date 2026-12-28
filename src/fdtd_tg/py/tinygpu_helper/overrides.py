@@ -54,6 +54,7 @@ import importlib.util
 import pathlib
 
 from . import access_guard, iokit
+from . import trace as T
 
 # The switches, by the name devices.json and the command lines use, with what each does.
 OVERRIDES = {
@@ -310,6 +311,7 @@ def point_flush(dev, addr, say):
             f"{hi:#x}), NV_PFB_NISO_FLUSH_SYSMEM_ADDR {a_lo:#x} reads back {back_lo:#x} (written {lo:#x}): "
             "the card is not booted"
         )
+    T.phase("sysmem_flush_page", page=addr, hi_old=old_hi, hi_new=hi, addr_old=old_lo, addr_new=lo)
     say(
         f"sysmem_flush_page: NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI {a_hi:#x} {old_hi:#x} -> {hi:#x}, "
         f"NV_PFB_NISO_FLUSH_SYSMEM_ADDR {a_lo:#x} {old_lo:#x} -> {lo:#x} (page {addr:#x}), read back"
@@ -325,6 +327,7 @@ def clear_flush(dev, say):
         dev.wreg(NV_PFB_NISO_FLUSH_SYSMEM_ADDR, 0)
         hi = int(dev.rreg(NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI))
         lo = int(dev.rreg(NV_PFB_NISO_FLUSH_SYSMEM_ADDR))
+        T.phase("flush_cleared", hi=hi, addr=lo)
         say(
             "sysmem_flush_page: flush registers back to 0 after the clean unload "
             f"(read back {hi:#x}, {lo:#x})"
@@ -397,6 +400,7 @@ def pin_link(pci, say):
             f"pcie_link_pin: Link Status changed when the link was pinned ({status:#06x} -> {after:#06x}): "
             "the card is not booted"
         )
+    T.phase("pcie_link_pin", control_old=control, control_new=pinned, status=status, status_after=after)
     say(
         f"pcie_link_pin: Link Control 2 {control:#06x} -> {pinned:#06x} (target {LINK_SPEEDS[speed]}, "
         f"hardware autonomous speed changes off), Link Status {status:#06x}"
@@ -433,11 +437,16 @@ def flcn_class(base, flush, pin, say=None):
             """The flush pointed at the page, then the link pinned (the order of the one Intel start that came
             up, gsp_watch.py v4, 2026-12-27), then tinygrad's boot."""
             if flush:
-                point_flush(self.nvdev, self.flush_page_addr, say)
+                try:
+                    point_flush(self.nvdev, self.flush_page_addr, say)
+                except OverrideError as e:
+                    T.phase("sysmem_flush_page_refused", error=str(e))
+                    raise
             if pin:
                 try:
                     pin_link(self.nvdev.pci_dev, say)
-                except OverrideError:
+                except OverrideError as e:
+                    T.phase("pcie_link_pin_refused", error=str(e))
                     # a refused pin (e.g. a warm card below 8 GT/s) must not leave the flush aimed at a page
                     # the TinyGPU server frees when this helper exits; nothing has started yet
                     if flush:
@@ -468,6 +477,7 @@ def warm_refusing_class(base, say=None):
             """Refuses a card whose WPR2 is up; then tinygrad's early init."""
             addr = NV_PFB_PRI_MMU_WPR2_ADDR_HI
             wpr2 = int(self.rreg(addr))
+            T.phase("refuse_warm_open", wpr2_hi=wpr2, refused=wpr2 != 0)
             if wpr2 != 0:
                 note = ""
                 if wpr2 == 0xFFFFFFFF:

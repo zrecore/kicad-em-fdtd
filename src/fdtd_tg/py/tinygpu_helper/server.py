@@ -12,6 +12,7 @@ import struct
 import sys
 
 from . import protocol as P
+from . import trace as T
 from . import watchdog as W
 
 STEP_PARAMS_BYTES = 104  # sizeof(fdtd_gpu::StepParams), static_assert in src/shared/fdtd_params.h
@@ -33,6 +34,7 @@ class EngineServer:
         self.layout = None
         self.lists = []
         self.queued = []
+        self.first_traced = False  # the trace's first_submit/first_launch/first_result lines are written once
 
     # ---- commands --------------------------------------------------------------------------------
     def hello(self, payload):
@@ -135,10 +137,19 @@ class EngineServer:
             if ports:
                 launches.append(("fdtd_ports", f[:3] + [self.mat, self.pal, self.words, self.params], ports))
                 launches.append(("fdtd_counter", [self.words], 1))
+        first = not self.first_traced
+        if first:  # synced before the first submission, so a freeze in it falls after this line
+            self.first_traced = True
+            T.phase("first_submit", steps=steps, launches=len(launches))
         self.dev.run(launches)
+        if first:
+            T.phase("first_launch")
         if self.hook:  # the kernels are queued and not yet waited for: a hang here is a hang mid-kernel
             self.hook.reached("STEP")
-        return [self.dev.read(self.words, 4 * int(lay["portWords"]))]
+        out = [self.dev.read(self.words, 4 * int(lay["portWords"]))]
+        if first:
+            T.phase("first_result")
+        return out
 
     def field(self, payload):
         """FIELD: one field component (0..5 = ex ey ez hx hy hz) as nodes floats."""
@@ -302,8 +313,10 @@ class EngineServer:
             try:
                 code, deadline_ms, payload = P.read_request(fd_in)
             except EOFError:
+                T.phase("eof")
                 return
             if code == P.QUIT:
+                T.phase("quit")
                 P.write_frame(fd_out, P.OK)
                 return
             W.arm(deadline_ms / 1000.0)
@@ -311,6 +324,9 @@ class EngineServer:
                 try:
                     status, parts = self.handle(code, payload)
                 except Exception as e:  # noqa: BLE001 (the device failed: say why, then stop)
+                    T.phase(
+                        "device_error", request=P.NAMES.get(code, str(code)), error=f"{type(e).__name__}: {e}"
+                    )
                     P.write_frame(fd_out, P.ERROR, (f"device error: {type(e).__name__}: {e}").encode())
                     return
                 P.write_frame(fd_out, status, *parts)

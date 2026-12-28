@@ -17,6 +17,7 @@ from pytest_bdd import given, parsers, scenarios, then, when
 from tinygpu_helper import __main__ as M
 from tinygpu_helper import kernels as K
 from tinygpu_helper import overrides as O
+from tinygpu_helper import trace as T
 
 from support import PKG_ROOT
 
@@ -311,7 +312,7 @@ def _w_boot(st, name):
     started as NVDev.__init__ does (nvdev.py:85-86); keeps the falcon and what was raised."""
     card = st["card"]
     st["ip"], st["nvdev"], st["ops_nv"] = fake_modules(card)
-    _install(st, {name: True}, st["device"])
+    _install(st, {n.strip(): True for n in name.split(" and ")}, st["device"])
     assert st["error"] is None, st["error"]
     dev = types.SimpleNamespace(
         pci_dev=card, wreg=card.wreg, rreg=card.rreg, chip_name=st["chip"], fmc_boot=st["chip"] == "GB203"
@@ -325,6 +326,36 @@ def _w_boot(st, name):
         st["booted_at"] = len(card.events)
     except O.OverrideError as e:
         st["error"] = e
+
+
+@given("the helper's trace is on for the boot overrides")
+def _g_trace(st):
+    """EMFDTD_TINYGPU_TRACE names a file in the scenario's folder (no atexit hook)."""
+    st["trace"] = st["tmp"] / "trace.jsonl"
+    T.start(environ={T.ENV: str(st["trace"])}, sync=os.fsync, at_exit=False, mode="test")
+
+
+def _trace(st):
+    """The trace file's lines as dicts, by phase."""
+    return [json.loads(line) for line in st["trace"].read_text().splitlines()]
+
+
+@then("the trace's boot override lines are sysmem_flush_page, pcie_link_pin and flush_cleared")
+def _t_trace_lines(st):
+    """One line each, in the order the boot and the unload reached them."""
+    T.stop()
+    assert [r["phase"] for r in _trace(st)][1:] == ["sysmem_flush_page", "pcie_link_pin", "flush_cleared"]
+
+
+@then(
+    "the sysmem_flush_page line has _HI 0x0 -> 0x12 and _ADDR 0x0 -> 0x34567890, and the pin line 0x4 -> 0x23"
+)
+def _t_trace_values(st):
+    """Old and new values, as numbers."""
+    rows = {r["phase"]: r for r in _trace(st)}
+    f, pin = rows["sysmem_flush_page"], rows["pcie_link_pin"]
+    assert (f["hi_old"], f["hi_new"], f["addr_old"], f["addr_new"]) == (0, 0x12, 0, 0x34567890), f
+    assert f["page"] == 0x123456789000 and (pin["control_old"], pin["control_new"]) == (0x4, 0x23), pin
 
 
 @when("tinygrad unloads the card cleanly at exit")

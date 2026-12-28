@@ -284,6 +284,29 @@ tinygrad's own full reset, the bus-master enable, the wait for the card and the 
 card is reset; the TinyGPU server frees the page when the helper's connection closes (after the quiesce, which holds
 the GSP and SEC2 in reset first).
 
+## Tracing a freeze (built 2026-12-27; opt-in, tested with fakes only)
+
+A freeze of the whole Mac leaves no log: the helper's stderr goes with it. With `EMFDTD_TINYGPU_TRACE=FILE` in
+emfdtd's environment (emfdtd passes it to the helper), the helper appends one JSON line per phase to FILE and makes
+each durable before going on (`fcntl(F_FULLFSYNC)`, which on macOS also empties the drive's cache; `os.fsync` where
+there is none). After a reboot, the last line names the last phase reached.
+
+```
+EMFDTD_TINYGPU_TRACE=out/trace-$(date +%Y%m%d-%H%M%S).jsonl emfdtd BOARD.json --gpu --device <uuid> ...
+```
+
+Each line has `phase`, `ms` (monotonic milliseconds since the helper started), `pid` and, with `guard_card_access`
+on, the guard's counters (`guard`). The phases, in order: `start` (mode, card, its overrides); `open_begin`
+(immediately before the card open); `refuse_warm_open`, `sysmem_flush_page` (old and new `_HI` and `_ADDR`, the page),
+`pcie_link_pin` (old and new Link Control 2, Link Status), or their `..._refused` lines; `quiesce_done` after a boot
+that did not complete; `open_done` or `open_failed`; `first_submit` (immediately before the first kernel submission),
+`first_launch`, `first_result`; `quit`, `eof` or `device_error`; `unload_begin` (immediately before tinygrad's GSP
+unload), `flush_cleared`, `unload_done` (the guard's counters there include the unload's requests) or
+`unload_failed`; `guard_stats` and `exit`. Lines come immediately before the open, the first submission and the
+unload, so a freeze falls between two synced lines. Only phase lines, never one per request: each costs one write
+and one sync. A file that cannot be opened or written is said once on stderr and the run goes on without it. A
+helper ended by SIGKILL or its deadline writes no `exit` line; that absence is itself the answer.
+
 ## When an RTX 50 card arrives
 
 The order of out/tinygpu-multi-20261226/PLAN.md, section 8, with the commands this build adds. One card on the Mac at a

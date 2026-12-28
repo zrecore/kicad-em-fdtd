@@ -36,6 +36,7 @@ from . import kernels as K  # noqa: E402
 from . import overrides as O  # noqa: E402
 from . import protocol as P  # noqa: E402
 from . import quiesce as Q  # noqa: E402
+from . import trace as T  # noqa: E402
 from .server import EngineServer  # noqa: E402
 
 
@@ -121,7 +122,7 @@ def setup(cache, arch, card=None, compile_kernels=True, lister=None):
             guard = Q.Guard(say=_say, blackwell=O.is_blackwell_pci(listed["device"]))
             with Q.HeldSignals() as held:
                 try:
-                    d = guard.boot(lambda: TgDevice["NV"])
+                    d = D.traced_boot(guard, lambda: TgDevice["NV"], card=uuid, overrides=O.enabled(flags))
                 except Exception as e:
                     if held.pending:  # the held signal ends setup on leaving: its failure line goes first
                         print(setup_failed_line(e), file=sys.stderr)
@@ -248,6 +249,7 @@ def main(argv):
             print(f"prefetch failed: {type(e).__name__}: {e}", file=sys.stderr)
             return 1
         return 0
+    start_trace(a)
     if a.setup:
         try:
             print(json.dumps(setup(a.cache, a.arch, a.card, compile_kernels=not a.no_compile)))
@@ -285,6 +287,21 @@ def main(argv):
     # raise inside those exit handlers, so it is ignored (emfdtd's last resort is SIGKILL, 10 s later).
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     return 0
+
+
+def start_trace(a):
+    """Starts the synced phase trace (EMFDTD_TINYGPU_TRACE; trace.py) for the modes that open a card (--setup,
+    --serve) with the process's mode, backend, card and the card's recorded overrides (read best-effort: a
+    missing record is the open's to report). Nothing for the other modes or when the variable is unset."""
+    if not (a.setup or a.serve):
+        return
+    overrides = None
+    try:
+        if a.card:
+            overrides = O.enabled(K.card_record(a.cache, a.card).get("overrides"))
+    except Exception:  # noqa: BLE001 (the trace must not change what the helper reports)
+        overrides = None
+    T.start(mode="setup" if a.setup else "serve", backend=a.backend, card=a.card, overrides=overrides)
 
 
 def apply_test_hook(hook, backend, ip=None):
