@@ -301,7 +301,14 @@ class EngineServer:
             reply = P.OK, getattr(self, name)(payload)
         except RunError as e:
             return P.ERROR, [str(e).encode()]
-        self.dev.poll_sensors()  # card_power_page's samples (a host memory read; never raises)
+        try:  # card_power_page's samples (a host memory read): a sensor never ends a run
+            self.dev.poll_sensors()
+        except Exception as e:  # noqa: BLE001 (logged; the reply goes out as if nothing happened)
+            with contextlib.suppress(OSError):
+                print(
+                    f"tinygpu_helper: card sensors: a sample failed ({type(e).__name__}: {e})",
+                    file=sys.stderr,
+                )
         return reply
 
     def serve(self, fd_in, fd_out):

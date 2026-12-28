@@ -17,7 +17,8 @@ NV2080_CTRL_CMD_PERF_GET_CURRENT_PSTATE = 0x20802068, params { NvU32 currPstate 
 NV2080_CTRL_PERF_PSTATES_P0 (0x1) ... _P15 (0x8000), 0 = UNDEFINED; in the 570.144 export table the control is
 NON_PRIVILEGED and served by GSP-RM (out/egpu-fan-20261228/RESEARCH.md). The same values in tinygrad 0.14.0's
 autogen/nv_570.py (read 2026-12-28). The 570.190 firmware a GB20x card may boot (gsp_fw_570_190) has the
-same control (the header is unchanged in that release).
+same control: its number and parameter block in ctrl2080perf.h at 570.190 were compared with 570.144's
+(2026-12-28).
 
 A reading never fails a run: any error is reported as such and the run goes on (sensors are best effort).
 """

@@ -364,7 +364,8 @@ card's bus mastering off (even with `sysmem_flush_page` off), and only then is t
 exit). After end of file (emfdtd gone) the two controls are sent without the 2.5 s check. If the check fails, the
 log says `WARNING: the page may still be written` and the close relies on bus mastering going off. The close steps run with SIGTERM and Ctrl-C held. **Not
 covered:** a GSP unload that fails at exit (tinygrad's teardown stops there, so bus mastering is not turned off
-after it); a run that ends in a device error, a closed reply pipe or a SIGTERM while serving skips the close steps,
+after it); a run that ends in a device error, a closed reply pipe, a SIGTERM or a Ctrl-C while serving skips the close
+steps,
 so the page stays linked and polled into the unload (the unload and bus mastering off still cover it when the
 unload succeeds); a stop control that times out (the GSP not answering) makes the stop send no further control, so
 the exit stays inside the watcher's 30 s; and a helper killed outright (SIGKILL, the watchdog's exit) runs none of this, and the signed TinyGPU
@@ -377,11 +378,15 @@ averaged) at P0 for 5 minutes, warming from 34.3 to 36.9 °C; the page's P-state
 and its power limit read 165 W (the card's rated board power). Two short solves peaked at about 105 W and 46-48 °C
 with no clock cuts, S11 byte-identical to the reference. Every stop was "polling stopped", with the firmware
 clearing the timestamps to 0. **The link control with address 0 does not stop the writes:** sent first, with
-polling still on (`EMFDTD_TINYGPU_TESTING=1 EMFDTD_TINYGPU_RUSD_ORDER=unlink-first`, run twice), the firmware
+polling still on (twice, from a stand-alone probe calling the helper's stop in the unlink-first order; the
+`EMFDTD_TINYGPU_TESTING=1 EMFDTD_TINYGPU_RUSD_ORDER=unlink-first` hook that does the same inside a run is tested
+with fakes only), the firmware
 went on writing our page for the next 2.5 s (no sign of a write to address 0: no IOMMU fault logged, and the
 firmware kept using our page); only polling off stopped it. So the
 close relies on polling off and the stillness check, then bus mastering off; the unlink stays as NVIDIA's
-documented de-init, not as a guarantee. Sources and the verified layout:
+documented de-init, not as a guarantee (whether the firmware rejected it or ignored it cannot be told: the
+controls' status is not visible to the helper). The readings go to the helper's log and trace only, not yet into
+a run's `summary.txt` or the farm's job record. Sources and the verified layout:
 out/telemetry-20261228 (private).
 
 ## Tracing a freeze (built 2026-12-27; opt-in; used on the card in the 2026-12-27 sessions)

@@ -389,3 +389,61 @@ def _t_failed_page(st):
     assert _kinds(st, "page stop") and st["device"].power is None
     st["device"].poll_sensors()
     assert not _kinds(st, "page poll"), st["events"]
+
+
+@when("a server whose device's sensor sample raises is sent HELLO, then QUIT")
+def _w_poll_raises(st, capfd):
+    """A real EngineServer over real pipes; the device's info() works and poll_sensors() raises."""
+
+    class Device:
+        """A device whose sample fails."""
+
+        def info(self):
+            """A minimal HELLO."""
+            return {"backend": "test"}
+
+        def poll_sensors(self):
+            """Fails as a broken page read would."""
+            raise ValueError("page gone")
+
+    req_r, req_w = os.pipe()
+    rep_r, rep_w = os.pipe()
+    P.write_request(req_w, P.HELLO, 0)
+    P.write_request(req_w, P.QUIT, 0)
+    os.close(req_w)
+    server = SV.EngineServer(Device())
+    try:
+        server.serve(req_r, rep_w)
+        st["hello_status"] = P.read_frame(rep_r)[0]
+    finally:
+        for fd in (req_r, rep_r, rep_w):
+            os.close(fd)
+    st["server"] = server
+    st["stderr"] = capfd.readouterr().err
+
+
+@then(parsers.parse('HELLO was answered OK, serving ended with quit, and stderr says "{text}"'))
+def _t_poll_raises(st, text):
+    """The reply went out OK and the run ended normally."""
+    assert st["hello_status"] == P.OK and st["server"].ended == "quit"
+    assert text in st["stderr"], st["stderr"]
+
+
+@when("the helper finishes serving after QUIT on a device whose close steps raise")
+def _w_close_raises(st, capfd):
+    """finish_serving on a device whose before_close() raises."""
+
+    def boom(ended):
+        """Fails as a broken stop would."""
+        raise RuntimeError("stop failed")
+
+    st["finished"] = M.finish_serving(
+        types.SimpleNamespace(ended="quit"), types.SimpleNamespace(before_close=boom)
+    )
+    st["stderr"] = capfd.readouterr().err
+
+
+@then(parsers.parse('finishing returned normally and stderr says "{text}"'))
+def _t_close_raises(st, text):
+    """True returned, the failure said."""
+    assert st["finished"] is True and text in st["stderr"], st["stderr"]

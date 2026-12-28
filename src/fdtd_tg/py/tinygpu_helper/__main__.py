@@ -311,7 +311,7 @@ def main(argv):
     server.serve(a.fd_in, a.fd_out)
     # the close steps (card_power_page's ordered stop: controls and a 2.5 s check) run with SIGTERM and SIGINT
     # held, so a signal cannot cut them short between "polling off" and "unlinked"; a held signal acts after
-    with Q.HeldSignals(say=lambda text: _say(CLOSE_WAITING)):
+    with Q.HeldSignals(say=lambda text: Q._stderr_line(CLOSE_WAITING)):
         finish_serving(server, device)
     # Serving is over and the interpreter's exit (tinygrad giving the card back) follows: a SIGTERM now would
     # raise inside those exit handlers, so it is ignored (emfdtd's last resort is SIGKILL, 10 s later).
@@ -331,7 +331,10 @@ def finish_serving(server, device):
     pipe (the card may be gone, or emfdtd killed the run). Returns whether it was called."""
     if server.ended not in ("quit", "eof"):
         return False
-    device.before_close(server.ended)
+    try:
+        device.before_close(server.ended)
+    except Exception as e:  # noqa: BLE001 (a sensor never fails the exit: tinygrad's unload must still run)
+        _say(f"card sensors: the close steps failed ({type(e).__name__}: {e})")
     return True
 
 

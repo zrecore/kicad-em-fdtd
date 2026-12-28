@@ -106,3 +106,11 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
     When the helper opens it
     Then the open succeeded and the log says "card_power_page: could not start"
     And the failed page was stopped, and requests do not sample it
+
+  Scenario: A sensor sample that raises does not end the run
+    When a server whose device's sensor sample raises is sent HELLO, then QUIT
+    Then HELLO was answered OK, serving ended with quit, and stderr says "card sensors: a sample failed"
+
+  Scenario: Close steps that raise are reported and the exit goes on
+    When the helper finishes serving after QUIT on a device whose close steps raise
+    Then finishing returned normally and stderr says "card sensors: the close steps failed"
