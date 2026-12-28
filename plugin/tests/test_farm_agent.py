@@ -196,6 +196,19 @@ def _json_error(ctx, text):
     assert text in _json(ctx["out"])["error"]
 
 
+@then("the agent is running")
+def _agent_running(ctx):
+    """The start command succeeded and `status` sees a running agent."""
+    assert ctx["code"] == 0, ctx
+    assert agent.status()["running"] is True
+
+
+@then(parsers.parse('the output says "{text}"'))
+def _output_says(ctx, text):
+    """`text` appears in what the command printed."""
+    assert text in ctx["out"], ctx["out"]
+
+
 @then("the command fails")
 def _fails(ctx):
     assert ctx["code"] != 0
@@ -839,6 +852,15 @@ def _no_devices():
 def _no_match():
     cfg = agent.load()
     cfg["devices"] = ["no such gpu"]
+    agent.save(cfg)
+
+
+@given("a second configured device is not recorded")
+def _one_unrecorded():
+    """One configured device still matches the recorded list; a second (an eGPU added with `agent configure
+    --device` but never recorded by `devices --save`) matches nothing there."""
+    cfg = agent.load()
+    cfg["devices"] = list(cfg["devices"]) + ["746710de0000ffff"]
     agent.save(cfg)
 
 

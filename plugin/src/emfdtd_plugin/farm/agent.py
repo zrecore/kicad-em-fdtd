@@ -617,7 +617,9 @@ WAITABLE_CHECKS = {"coordinator", "certificate"}
 
 
 def start(wait_s=10.0, wait_for_coordinator=False, notes=None):
-    """Check everything, then start the agent detached. Returns the status. AgentError says why not.
+    """Check everything, then start the agent detached. Returns the status. AgentError says why not. A
+    failed check marked `blocks_start: False` (a configured device not recorded, while others are) does not
+    stop the start: its message is appended to `notes` as a warning.
 
     wait_for_coordinator (`agent start --wait-for-coordinator`, what every autostart entry runs): a
     coordinator that is only not reachable now (the probe ran and failed: Wi-Fi not up yet at login, the
@@ -630,6 +632,10 @@ def start(wait_s=10.0, wait_for_coordinator=False, notes=None):
         raise AgentError(f"the agent is already running (pid {st['pid']}); stop it first or use restart")
     report, reach = _doctor()
     failed = [c for c in report["checks"] if not c["ok"]]
+    for c in [c for c in failed if c.get("blocks_start") is False]:
+        if notes is not None:
+            notes.append(f"warning: {c['title']}: {c['detail']}. Fix: {c['fix']}")
+    failed = [c for c in failed if c.get("blocks_start") is not False]
     if wait_for_coordinator and reach == "unreachable" and {c["id"] for c in failed} <= WAITABLE_CHECKS:
         from .worker import RECONNECT_CAP_S, RECONNECT_FIRST_S
 
@@ -1064,14 +1070,28 @@ def _doctor():
 
         picked = choose(recorded, cfg["devices"])
         names = ", ".join(d["name"] for d in picked)
-        checks.append(
-            _check(
-                "devices",
-                bool(picked),
-                names if picked else f"none of {cfg['devices']} match the recorded devices",
-                "run `devices --save` again, or change the device names in `agent configure`",
-            )
+        # every configured entry must match a recorded device: `agent configure --device` alone does not
+        # record a new GPU, and the worker offers only recorded ones (seen 2026-12-28: an eGPU added on an
+        # Intel Mac stayed unoffered while this check passed on the other device)
+        missing = [a for a in cfg["devices"] if not choose(recorded, [a])]
+        if not picked:
+            detail = f"none of {cfg['devices']} match the recorded devices"
+        elif missing:
+            detail = f"{names}; configured but not in the recorded devices: {', '.join(missing)}"
+        else:
+            detail = names
+        check = _check(
+            "devices",
+            bool(picked) and not missing,
+            detail,
+            "run `devices --solver PATH --save --device NAME ...` with every device, then "
+            "`agent restart`; or change the device names in `agent configure`",
         )
+        if picked and missing:
+            # the doctor fails, but a start still offers the recorded GPUs and says what is missing: refusing
+            # would take a working worker (and its autostart at login) off the farm for one unrecorded entry
+            check["blocks_start"] = False
+        checks.append(check)
     checks.append(_workdir_check(work))
     checks.append(
         _check("config", True, f"turn: {cfg['turn']['mode']}, devices: {', '.join(cfg['devices'])}")
