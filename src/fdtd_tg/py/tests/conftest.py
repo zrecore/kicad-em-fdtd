@@ -32,3 +32,16 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if "tinygpu" in item.keywords:
             item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def apple_silicon_host(monkeypatch):
+    """Every scenario runs as if on an Apple silicon Mac, whatever machine runs the suite: on an Intel Mac
+    (Darwin x86_64) the helper refuses to open a card without guard_card_access (overrides.is_intel_mac),
+    which made 47 scenarios that install overrides without the guard fail there (the mbp-intel review of
+    cb10c51).
+    The Intel scenarios pass host= explicitly and are not affected."""
+    import platform
+
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
