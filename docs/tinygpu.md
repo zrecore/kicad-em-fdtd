@@ -378,7 +378,8 @@ and its power limit read 165 W (the card's rated board power). Two short solves 
 with no clock cuts, S11 byte-identical to the reference. Every stop was "polling stopped", with the firmware
 clearing the timestamps to 0. **The link control with address 0 does not stop the writes:** sent first, with
 polling still on (`EMFDTD_TINYGPU_TESTING=1 EMFDTD_TINYGPU_RUSD_ORDER=unlink-first`, run twice), the firmware
-went on writing our page for the next 2.5 s (nothing reached address 0); only polling off stopped it. So the
+went on writing our page for the next 2.5 s (no sign of a write to address 0: no IOMMU fault logged, and the
+firmware kept using our page); only polling off stopped it. So the
 close relies on polling off and the stillness check, then bus mastering off; the unlink stays as NVIDIA's
 documented de-init, not as a guarantee. Sources and the verified layout:
 out/telemetry-20261228 (private).

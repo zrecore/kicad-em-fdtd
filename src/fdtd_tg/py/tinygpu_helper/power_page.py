@@ -126,6 +126,15 @@ def timed_out(error):
     return isinstance(error, RuntimeError) and "Timeout waiting for RPC response" in str(error)
 
 
+def stamps_still(before, after):
+    """Whether the firmware stopped writing between two reads of the watched timestamps: every one either went
+    to 0 (TIMESTAMP_INVALID: the firmware clearing the section as it stops, seen at every stop on the M1,
+    2026-12-28) or stayed the same valid value. A changed value, all ones (a write in progress) or an odd
+    sequence number (also in progress), even if unchanged, means it is still writing (the Intel session's
+    review, 2026-12-28)."""
+    return not any(a != TIMESTAMP_INVALID and (a != b or not data_valid(a)) for a, b in zip(after, before))
+
+
 def watched_stamps(read):
     """The timestamps of the polled sections we ask for, in SECTIONS' order (raw, whatever their state): what
     the stop compares to tell whether the firmware still writes the page."""
@@ -330,9 +339,7 @@ class PowerPage:
             before = watched_stamps(self._read)
             self.sleep(settle)
             after = watched_stamps(self._read)
-            # a write is a new valid timestamp; one gone to 0 (invalid) is the firmware clearing the section
-            # as it stops, which the M1 showed at every stop (2026-12-28: all five read 0 afterwards)
-            still = not any(data_valid(a) and a != b for a, b in zip(after, before))
+            still = stamps_still(before, after)
         except Exception as e:  # noqa: BLE001 (logged)
             failed.append(f"reading the page: {type(e).__name__}: {e}")
             before = after = None

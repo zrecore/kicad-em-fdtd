@@ -131,3 +131,16 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
     Given a started page on a fake card whose GSP is writing and clears the page when unlinked
     When the page is stopped in the order unlink-first
     Then the stop returned true and the helper logged "card_power_page: un-linked (timestamps still over 2.5 s)"
+
+  Scenario Outline: Only a timestamp gone to 0 or left at the same valid value counts as still
+    Then timestamps going from <before> to <after> count as <verdict>
+
+    Examples:
+      | before             | after              | verdict |
+      | 0x1000             | 0x0                | still   |
+      | 0x1000             | 0x1000             | still   |
+      | 0x1000             | 0x2000             | writing |
+      | 0x1000             | 0xffffffffffffffff | writing |
+      | 0x1000             | 0xff00000000000001 | writing |
+      | 0xffffffffffffffff | 0xffffffffffffffff | writing |
+      | 0xff00000000000002 | 0xff00000000000002 | still   |

@@ -366,3 +366,9 @@ def _g_timeout(st):
     """The poll control raises tinygrad's timeout (ip.py:91)."""
     st["card"].fail_cmd = POLL
     st["card"].fail_text = "Timeout waiting for RPC response for command 76"
+
+
+@then(parsers.parse("timestamps going from {before} to {after} count as {verdict}"))
+def _t_still_rule(before, after, verdict):
+    """stamps_still on one watched timestamp."""
+    assert PP.stamps_still([int(before, 16)], [int(after, 16)]) is (verdict == "still")
