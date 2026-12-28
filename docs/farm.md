@@ -368,7 +368,8 @@ configured: it runs, is 3.9 or newer and has TLS 1.3; otherwise it passes naming
 port answers; on macOS, when the connection fails with `EHOSTUNREACH` (errno 65, "No route to host"), `ENETUNREACH` (51) or
 `EHOSTDOWN` (64), the fix, which the window shows as "What to do", also names the Local Network permission: below), `certificate` (the TLS handshake completes and the coordinator takes our certificate: "rejected" otherwise),
 `solver` (`--version` runs; not a GPU call), `settings` (`--list-settings` lists settings), `devices` (the GPUs to offer were
-recorded with `devices --save` and the configured names match them), `workdir` (writable, at least 2 GiB free), `config`
+recorded with `devices --save` and every configured name matches one of them: a GPU added with `agent configure --device`
+alone is not offered until `devices --save` records it with the others, followed by `agent restart`; the check fails and names it), `workdir` (writable, at least 2 GiB free), `config`
 (saved and valid), `tinygpu` (last; when a recorded eGPU is offered: `emfdtd --tinygpu-check --json`, run in the
 environment a job's solver gets, passes: the helper's Python, tinygrad 0.14.0, TinyGPU.app, its driver extension enabled,
 tinygrad's app zip, the kernels compiled for this solver, the card visible; the first failure and its fix are shown. With no

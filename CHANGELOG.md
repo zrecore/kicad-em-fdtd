@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (farm doctor: a configured GPU that was never recorded, 2026-12-28)
+- `agent doctor`'s `devices` check now fails when a configured device matches none of the recorded ones (a GPU
+  added with `agent configure --device` but not yet recorded by `devices --save`), naming it and the fix; it passed
+  before as long as another configured device matched, while the new one was silently not offered.
+
 ### Added (TinyGPU: an experimental Intel Mac path, 2026-12-27)
 - TinyGPU on an Intel Mac, **experimental and not supported** (Apple silicon stays the supported path): a section
   with a warning box, the build's provenance and the setup, recovery, removal and undo steps

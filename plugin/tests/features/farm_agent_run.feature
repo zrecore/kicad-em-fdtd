@@ -101,6 +101,7 @@ Feature: The agent starts and stops a real worker and says what it is doing
       | the coordinator is stopped                       | coordinator | ConnectionRefused       |
       | the recorded devices are deleted                 | devices     | no recorded devices     |
       | the configured device matches nothing            | devices     | none of                 |
+      | a second configured device is not recorded       | devices     | not in the recorded     |
       | the work folder has almost no free disk          | workdir     | GiB free                |
       | this Python has no TLS 1.3                       | tls13       | no TLS 1.3              |
 

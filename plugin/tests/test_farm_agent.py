@@ -842,6 +842,15 @@ def _no_match():
     agent.save(cfg)
 
 
+@given("a second configured device is not recorded")
+def _one_unrecorded():
+    """One configured device still matches the recorded list; a second (an eGPU added with `agent configure
+    --device` but never recorded by `devices --save`) matches nothing there."""
+    cfg = agent.load()
+    cfg["devices"] = list(cfg["devices"]) + ["746710de0000ffff"]
+    agent.save(cfg)
+
+
 @given("the work folder has almost no free disk")
 def _low_disk(monkeypatch):
     usage = type("Usage", (), {"free": 1 << 30})()

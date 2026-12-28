@@ -1064,12 +1064,23 @@ def _doctor():
 
         picked = choose(recorded, cfg["devices"])
         names = ", ".join(d["name"] for d in picked)
+        # every configured entry must match a recorded device: `agent configure --device` alone does not
+        # record a new GPU, and the worker offers only recorded ones (seen 2026-12-28: an eGPU added on an
+        # Intel Mac stayed unoffered while this check passed on the other device)
+        missing = [a for a in cfg["devices"] if not choose(recorded, [a])]
+        if not picked:
+            detail = f"none of {cfg['devices']} match the recorded devices"
+        elif missing:
+            detail = f"{names}; configured but not in the recorded devices: {', '.join(missing)}"
+        else:
+            detail = names
         checks.append(
             _check(
                 "devices",
-                bool(picked),
-                names if picked else f"none of {cfg['devices']} match the recorded devices",
-                "run `devices --save` again, or change the device names in `agent configure`",
+                bool(picked) and not missing,
+                detail,
+                "run `devices --solver PATH --save --device NAME ...` with every device, then "
+                "`agent restart`; or change the device names in `agent configure`",
             )
         )
     checks.append(_workdir_check(work))
