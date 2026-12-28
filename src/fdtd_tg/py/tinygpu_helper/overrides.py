@@ -500,8 +500,10 @@ def flcn_class(base, flush, pin, say=None):
                 except OverrideError as e:
                     T.phase("pcie_link_pin_refused", error=str(e))
                     # a refused pin (e.g. a warm card below 8 GT/s) must not leave the flush aimed at a page
-                    # the TinyGPU server frees when this helper exits; nothing has started yet
-                    if flush:
+                    # the TinyGPU server frees when this helper exits; nothing has started yet. Bus mastering
+                    # goes off first, as at a clean close, so the flush never points at 0 while the card can
+                    # still reach host memory (the Received Master Abort finding, bus_master_off_at_close)
+                    if flush and bus_master_off_at_close(self.nvdev.pci_dev, say):
                         clear_flush(self.nvdev, say)
                     raise
             super().init_hw()
