@@ -7,8 +7,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [0.2.0] - 2026-12-27
 
-The release of everything since 0.1.0: the contents of 0.2.0-rc.1 (its section below) plus the fixes in this
-section. Still a working prototype for macOS; what the model can be trusted for, and how far, is in
+The release of everything since 0.1.0: the contents of [0.2.0-rc.1](https://github.com/zrecore/kicad-em-fdtd/blob/v0.2.0/CHANGELOG.md#020-rc1---2026-12-27)
+plus the fixes in this section. Still a working prototype for macOS; what the model can be trusted for, and how far, is in
 [docs/trust.md](https://github.com/zrecore/kicad-em-fdtd/blob/v0.2.0/docs/trust.md) (audited for this release). TinyGPU
 (an NVIDIA eGPU on a Mac) runs on Apple silicon only.
 
