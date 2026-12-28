@@ -41,7 +41,8 @@ Feature: Three opt-in boot overrides for a card that crashes its host at the GSP
     When sysmem_flush_page, pcie_link_pin and refuse_warm_open are turned on for the Ada card
     Then its record says all three on and nothing was downloaded
     And turning sysmem_flush_page on for the Blackwell card is refused
-    And turning pcie_link_pin and refuse_warm_open on for the Blackwell card is recorded
+    And turning pcie_link_pin on for the Blackwell card is refused
+    And turning refuse_warm_open on for the Blackwell card is recorded
 
   Scenario: The flush page is pointed at before the first falcon reset, _HI then _ADDR, and read back
     Given a fake Ada card whose flush page is at host address 0x123456789000
@@ -117,10 +118,10 @@ Feature: Three opt-in boot overrides for a card that crashes its host at the GSP
     Then the boot is refused naming "pcie_link_pin" and "PCI Express capability"
     And no config register was written
 
-  Scenario: A Blackwell card's link is pinned before its FSP boot
-    Given a fake Blackwell card whose Link Status reads 0x1044 and Link Control 2 reads 0x0005
-    When the card boots with pcie_link_pin on
-    Then the card saw 0x0024 written to Link Control 2 before its FSP boot, and read back with Link Status
+  Scenario: A Blackwell card's link is not pinned: the pin was tried only on an AD106
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    When pcie_link_pin is installed for PCI device 2c05
+    Then it is refused naming "pcie_link_pin" and "GB20x", and every module is unchanged
 
   Scenario: A warm card is refused before tinygrad's reset, with the way out in the message
     Given a fake Ada card whose WPR2 reads 0x12340

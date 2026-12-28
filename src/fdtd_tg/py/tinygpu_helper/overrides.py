@@ -58,7 +58,8 @@ OVERRIDES = {
 }
 # Which cards each switch may touch, by the PCI device id (known before the card is opened).
 BLACKWELL_ONLY = ("gsp_fw_570_190", "gsp_resident_at_exit")
-NOT_BLACKWELL = ("sysmem_flush_page",)  # ga100 dev_fb.h registers; GB20x has its own (module docstring)
+NOT_BLACKWELL = ("sysmem_flush_page", "pcie_link_pin")  # flush: ga100 dev_fb.h registers, GB20x has its own;
+# pin: tried only on an AD106 (the Intel Mac, 2026-12-27); GB20x cards boot through their FSP, untested
 # tinygrad 0.14.0's files the overrides rely on (path in the package -> SHA-256 of the wheel's file, equal to
 # its RECORD; read 2026-12-26): ip.py (fetch_fw by name, NV_GSP.init_wpr_meta and fini_hw; NV_FLCN.init_sw,
 # NV_FLCN.init_hw whose first statement is the GSP falcon's reset, ip.py:189, NV_IP's empty fini_hw and
@@ -155,7 +156,8 @@ def describe(flags):
 
 def arch_problems(names, device_hex):
     """[why] for each switch in `names` that cannot apply to a card whose PCI device id is `device_hex` (4 hex
-    digits): a Blackwell switch on any other card, sysmem_flush_page on a GB20x card. [] when all can."""
+    digits): a Blackwell switch on any other card, sysmem_flush_page or pcie_link_pin on a GB20x card. []
+    when all can."""
     blackwell = is_blackwell_pci(device_hex)
     bad = []
     for name in names:
@@ -164,7 +166,7 @@ def arch_problems(names, device_hex):
         if name in NOT_BLACKWELL and blackwell:
             bad.append(
                 f"{name} is for GA10x and AD10x (RTX 30, 40) cards only, not GB20x (which flushes through "
-                "other registers and boots through its FSP)"
+                "other registers, boots through its FSP, and has not been tried with the link pin)"
             )
     return bad
 
@@ -411,11 +413,12 @@ def flcn_class(base, flush, pin, say=None):
                 self.flush_page_addr = int(addrs[0])
 
         def init_hw(self):
-            """The link pinned and the flush pointed at the page, then tinygrad's boot."""
-            if pin:
-                pin_link(self.nvdev.pci_dev, say)
+            """The flush pointed at the page, then the link pinned (the order of the one Intel start that came
+            up, gsp_watch.py v4, 2026-12-27), then tinygrad's boot."""
             if flush:
                 point_flush(self.nvdev, self.flush_page_addr, say)
+            if pin:
+                pin_link(self.nvdev.pci_dev, say)
             super().init_hw()
 
         def fini_hw(self):

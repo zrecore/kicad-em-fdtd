@@ -427,13 +427,19 @@ def _t_bw_flush_refused(st):
     assert not K.card_record(st["cache"], st["bw"]).get("overrides")
 
 
-@then("turning pcie_link_pin and refuse_warm_open on for the Blackwell card is recorded")
+@then("turning pcie_link_pin on for the Blackwell card is refused")
+def _t_bw_pin_refused(st):
+    """The pin was tried only on an AD106; GB20x cards boot through their FSP and stay untested."""
+    with pytest.raises(O.OverrideError, match="GB20x"):
+        M.set_overrides(st["cache"], st["bw"], ["pcie_link_pin=on"], prefetch=lambda: None)
+    assert not K.card_record(st["cache"], st["bw"]).get("overrides")
+
+
+@then("turning refuse_warm_open on for the Blackwell card is recorded")
 def _t_bw_ok(st):
-    """Neither depends on the architecture."""
-    got = M.set_overrides(
-        st["cache"], st["bw"], ["pcie_link_pin=on", "refuse_warm_open=on"], prefetch=lambda: None
-    )
-    assert got == {"pcie_link_pin": True, "refuse_warm_open": True}
+    """The warm refusal does not depend on the architecture."""
+    got = M.set_overrides(st["cache"], st["bw"], ["refuse_warm_open=on"], prefetch=lambda: None)
+    assert got == {"refuse_warm_open": True}
 
 
 def _boot_events(st):
