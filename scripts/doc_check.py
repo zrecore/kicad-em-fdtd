@@ -21,7 +21,7 @@ A silent "clean" is made impossible (docs/lessons.md 16): a canary with known an
 any parse error fails the run, and the number of files checked must be the number asked for.
 
   doc_check.py              every file, then the comparison with the baseline
-  doc_check.py --changed    only files that differ from origin/main (committed, uncommitted or new)
+  doc_check.py --changed    only files that differ from the branch's base on develop (committed, uncommitted or new)
   doc_check.py --list FILE  the undocumented functions of one file, to fix them
   doc_check.py --update     lowers the baseline (never raises it; writes it when there is none)
 """
@@ -298,12 +298,19 @@ def all_files():
 
 
 def changed_files():
-    """Those of all_files() that differ from origin/main, committed or not, or are new."""
+    """Those of all_files() that differ from the branch's base, committed or not, or are new. The base is the merge
+    base with origin/develop (work happens on develop, main holds releases), else with origin/main; raises
+    subprocess.CalledProcessError when neither exists. The merge base, not the tip: develop's later commits are not
+    this branch's changes."""
 
     def git(*args):
         return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout
 
-    touched = set(git("diff", "--name-only", "origin/main").split("\n"))
+    try:
+        base = git("merge-base", "HEAD", "origin/develop").strip()
+    except subprocess.CalledProcessError:
+        base = git("merge-base", "HEAD", "origin/main").strip()
+    touched = set(git("diff", "--name-only", base).split("\n"))
     touched |= set(git("ls-files", "--others", "--exclude-standard").split("\n"))
     return [f for f in all_files() if f in touched]
 

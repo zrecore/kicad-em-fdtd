@@ -1,16 +1,29 @@
 // Measures what the performance estimates in docs/PLAN.md wait on: achievable copy bandwidth
 // (BabelStream-style) and the submit-to-fence floor. Warm runs, medians, JSON to --out.
 // Run under the GPU lock:  with_gpu_lock.sh nice -n 10 build/release/apps/bench/bench
+// Board mode (2026-12-26, the wideband dielectric's cost): bench --board SNAPSHOT.json [--set KEY=VALUE]...
+// [--refine X0 Y0 X1 Y1 CELL]... (mm, as emfdtd's) [--steps N] [--repeats R] --out FILE prepares the board as
+// emfdtd does, builds its GPU run and reports the kernel, the device buffer bytes and the warm step time
+// (median of R timed calls of N steps), nothing else.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "app/prepare.hpp"
+#include "app/settings.hpp"
+#include "board/snapshot.hpp"
+#include "core/resources.hpp"
 #include "fdtd_vk/gpu_solver.hpp"
+#include "sim/simulation.hpp"
 #include "viz_vk/gpu_volume.hpp"
 #include "vkcore/compute.hpp"
 
@@ -21,9 +34,111 @@ double median(std::vector<double> v) {
   return v[v.size() / 2];
 }
 
+// The board mode (see the top of the file): one board, prepared with the given settings, its GPU run built
+// once, warmed by three submissions, then `repeats` timed step(steps) calls. Writes the JSON to `outPath`;
+// returns the exit code. Throws what preparing the board or building the run throws.
+int boardBench(const std::string& boardPath, const std::vector<std::pair<std::string, std::string>>& sets,
+               const std::vector<board::RefineBox>& refine, std::uint32_t steps, int repeats,
+               const std::string& outPath) {
+  std::ifstream in(boardPath);
+  if (!in)
+    throw std::runtime_error("cannot read " + boardPath);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const board::Snapshot snap = board::parseSnapshot(text);
+  const app::Catalog catalog =
+      app::Catalog::load(core::resourceDir("data", FDTD_DATA_DIR) + "/radio_profiles.json");
+  app::Settings settings(catalog);
+  for (const auto& [key, value] : sets) { // as emfdtd's --set: a number where the setting is one
+    char* end = nullptr;
+    const double number = std::strtod(value.c_str(), &end);
+    settings.set(key, settings.def(key).kind == app::Kind::Number && end != value.c_str() && *end == 0
+                          ? app::Value(number)
+                          : app::Value(value));
+  }
+  board::Selection selection;
+  selection.refine = refine;
+  const app::Prepared prepared = app::prepare(snap, settings, selection);
+  const auto est = app::estimate(prepared, true, 0.0);
+  fdtd::Solver<float> solver =
+      sim::buildSolver(prepared.model, prepared.options, sim::excitationPulse(prepared.options));
+  const std::size_t poles = solver.dispersive() ? solver.dispersionPoles().size() : 0;
+  const std::size_t boxNodes = solver.dispersionBox().nodes();
+  vkcore::Context ctx;
+  const std::uint64_t before = ctx.bufferBytes();
+  fdtd_vk::GpuSolver gpu(ctx, solver);
+  const std::uint64_t deviceBytes = ctx.bufferBytes() - before;
+  for (int i = 0; i < 3; ++i) // warm: pipeline, first-touch and clock ramp
+    gpu.step(steps);
+  std::vector<double> wallMsPerStep, gpuMsPerStep;
+  bool stamps = true;
+  for (int i = 0; i < repeats; ++i) {
+    const auto t = gpu.step(steps);
+    stamps = stamps && t.timestamps;
+    wallMsPerStep.push_back(t.wallMs / steps);
+    gpuMsPerStep.push_back(t.gpuMs / steps);
+  }
+  const fdtd::Grid& g = solver.grid();
+  const char* kernel = gpu.kernel() == fdtd_vk::StepKernel::FoldDispersive ? "FoldDispersive" : "Fold";
+  std::ofstream f(outPath);
+  f << "{\n  \"board\": \"" << snap.boardName << "\",\n  \"device\": \"" << ctx.properties().deviceName
+    << "\",\n  \"dielectric_model\": \"" << settings.text("dielectric_model") << "\",\n  \"cells\": ["
+    << g.cells(fdtd::X) << ", " << g.cells(fdtd::Y) << ", " << g.cells(fdtd::Z)
+    << "],\n  \"nodes\": " << g.nodeCount() << ",\n  \"poles\": " << poles
+    << ",\n  \"box_nodes\": " << boxNodes << ",\n  \"kernel\": \"" << kernel
+    << "\",\n  \"device_buffer_bytes\": " << deviceBytes
+    << ",\n  \"estimate_memory_bytes\": " << static_cast<std::uint64_t>(est.memoryBytes)
+    << ",\n  \"steps_per_call\": " << steps << ",\n  \"device_timestamps\": " << (stamps ? "true" : "false")
+    << ",\n  \"wall_ms_per_step\": [";
+  for (std::size_t i = 0; i < wallMsPerStep.size(); ++i)
+    f << (i ? ", " : "") << wallMsPerStep[i];
+  f << "],\n  \"gpu_ms_per_step\": [";
+  for (std::size_t i = 0; i < gpuMsPerStep.size(); ++i)
+    f << (i ? ", " : "") << gpuMsPerStep[i];
+  f << "],\n  \"median_wall_ms_per_step\": " << median(wallMsPerStep)
+    << ",\n  \"median_gpu_ms_per_step\": " << median(gpuMsPerStep) << "\n}\n";
+  std::printf(
+      "%s: %s, %zu nodes, %zu poles over %zu box nodes, %.1f MB in device buffers, median %.4f ms per "
+      "step (wall%s)\n",
+      snap.boardName.c_str(), kernel, g.nodeCount(), poles, boxNodes, static_cast<double>(deviceBytes) * 1e-6,
+      median(wallMsPerStep), stamps ? "; device timestamps in the file" : ", no device timestamps");
+  return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+  for (int i = 1; i < argc; ++i)
+    if (!std::strcmp(argv[i], "--board")) { // the board mode alone
+      std::string board, out = "out/bench-board.json";
+      std::vector<std::pair<std::string, std::string>> sets;
+      std::vector<board::RefineBox> refine;
+      std::uint32_t steps = 64;
+      int repeats = 3;
+      for (int a = 1; a + 1 < argc; a += 2) {
+        const std::string flag = argv[a], value = argv[a + 1];
+        if (flag == "--refine" && a + 5 < argc) { // five numbers in mm
+          double v[5];
+          for (int q = 0; q < 5; ++q)
+            v[q] = std::stod(argv[a + 1 + q]) * 1e-3; // throws on a value that is not a number
+          refine.push_back({v[0], v[1], v[2], v[3], v[4]});
+          a += 4;
+        } else if (flag == "--board")
+          board = value;
+        else if (flag == "--out")
+          out = value;
+        else if (flag == "--steps")
+          steps = static_cast<std::uint32_t>(std::stoul(value));
+        else if (flag == "--repeats")
+          repeats = std::stoi(value);
+        else if (flag == "--set" && value.find('=') != std::string::npos)
+          sets.emplace_back(value.substr(0, value.find('=')), value.substr(value.find('=') + 1));
+        else {
+          std::fprintf(stderr, "bench: unknown or malformed %s %s\n", flag.c_str(), value.c_str());
+          return 2;
+        }
+      }
+      return boardBench(board, sets, refine, steps, repeats, out);
+    }
   std::string outPath = "out/bench.json";
   std::size_t mib = 512; // per buffer
   for (int i = 1; i + 1 < argc; i += 2) {

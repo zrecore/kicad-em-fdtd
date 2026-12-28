@@ -40,7 +40,13 @@ std::optional<core::DebyeShape> applyWidebandDielectric(Model& m, double sweepLo
     } catch (const std::domain_error& e) {
       const std::string name =
           id < m.materialName.size() ? m.materialName[id] : "material " + std::to_string(id);
-      throw DielectricRefusal(name + ": " + e.what());
+      // the fix, named for a user who never chose wideband (it may become the default): the setting, where
+      // the window has it, and the command-line form (both surfaces show this one text)
+      throw DielectricRefusal(
+          name + ": " + e.what() +
+          ". To run this board, set dielectric_model (Dielectric model) to constant: in the window "
+          "under Settings, group PCB, Show more PCB settings; on the command line --set "
+          "dielectric_model=constant. Or check this material's er and tan d");
     }
     fdtd::Material& mat = m.materials[id];
     mat.epsR = pm.epsInf;

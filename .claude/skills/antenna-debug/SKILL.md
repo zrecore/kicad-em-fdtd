@@ -24,6 +24,19 @@ Start from what you see; each row lists causes in the order to check them. Tools
 - A probe tap or U.FL connector adds its own stub and capacitance: leave the tap unfitted when measuring the antenna through the other port, or de-embed it.
 - Measure with the same surroundings you will simulate.
 - Instruments and files: a NanoVNA V2 reads S11 over USB into Touchstone files, calibrated on the computer (`scripts/vna/nanovna_v2.py info|cal open|short|load|sweep`; picture guide `docs/nanovna-v2.md`; general checklist `docs/vna-measurement.md`). The on-device calibration cannot be read over USB: calibrate with the tool, with the sweep you will measure with (a calibration from another sweep is refused). Check it before trusting it: the LOAD read back through it near zero, and a cable with its far end open whose phase falls with frequency and extrapolates to about 0 degrees at 0 Hz (a LOAD cannot reveal a wrong phase sign).
+- **An adapter in the calibration but out of the measurement is not corrected.** The NanoVNA's kit standards are male;
+  on a male cable end they need a female-female barrel, and removing it before mating a board leaves its loss and
+  mismatch in every reading (2026-12-26). Quantities de-embedded through the board's own standards cancel it; raw
+  calibrated magnitudes (an OPEN's |S11|, a loss term) do not. Calibrate with standards that mate the board's connector
+  (female standards on a male cable), or bound the removed adapter from its datasheet (VSWR, insertion loss) as a 0 /
+  maximum corner: `out/w3008-coupons/jack-bound-20261226/JACK.md`, coupon D's Amendment 17.
+- **The kit's standards are taken as ideal (+1, -1, 0)**, so their own error is in every reading and unbudgeted.
+  Cheapest check: the kit LOAD's DC resistance with a meter (50.0 +- 0.5 ohm). A professional kit's "+-1 degree" is
+  against its own published definitions (open and short offsets of about 30 ps, 30 to 80 degrees off ideal at 2.4 GHz),
+  so using one needs those definitions in the calibration; even the best kit priced (40 dB load, +-1 degree) can move a
+  high-reflection |S11| by up to about 0.04 worst case over phase (out/hardware-research/kitcheck/).
+- **The NanoVNA V2 changes its source at 140 MHz** (Si5351 below, ADF4350 above; firmware main2.cpp): keep a judged
+  window on one source (the low-band dielectric test uses 0.20-0.30 GHz).
 - Two tiers when a board carries its own standards (a calibration coupon's OPEN, SHORT and LOAD): the kit calibrates the cable end, the board's standards remove the connector and launch. Keep the raw file (`FILE.raw.s1p`) for that second step. A second, independent instrument on the same board is the cheapest check that a disagreement with the simulation is not the measurement.
 
 ## Simulation pitfalls (this project)

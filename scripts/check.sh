@@ -4,7 +4,7 @@
 #   scripts/check.sh          CPU tests only (runs anywhere)
 #   scripts/check.sh --gpu    also GPU tests, under the shared GPU lock
 #   scripts/check.sh --fast   skip the [slow] solver suite (about 6 minutes), and clang-tidy unless a C++ file under
-#                             src/ or apps/ differs from origin/main: for changes that do not touch the solver
+#                             src/ or apps/ differs from the branch's base on develop: for changes that do not touch the solver
 #                             (UI, farm, plugin, docs, CLI output). Everything else still runs. The flags can
 #                             be combined; the default, CI and releases run everything.
 set -eu
@@ -31,6 +31,17 @@ GUARD="python3 -I scripts/guard.py"
 
 scripts/version.sh check
 sh scripts/with_cpu_lock_selftest.sh >/dev/null # the CPU queue itself
+# ccache (a compiler cache shared by every worktree on this machine; CMakeLists.txt, FDTD_CCACHE): on when it is
+# installed, off with EMFDTD_NO_CCACHE=1. Always passed explicitly, ON or OFF: a value left in an existing build
+# folder would otherwise stick. The trial that checked it is in out/ccache-trial-20261226/.
+if [ -z "${EMFDTD_NO_CCACHE:-}" ] && command -v ccache >/dev/null 2>&1; then
+  FDTD_CCACHE=ON
+  echo "check.sh: ccache is on ($(command -v ccache); EMFDTD_NO_CCACHE=1 turns it off)"
+else
+  FDTD_CCACHE=OFF
+  echo "check.sh: ccache is off (not installed, or EMFDTD_NO_CCACHE is set)"
+fi
+export FDTD_CCACHE
 # The heavy CPU phases take a slot of the CPU queue (scripts/with_cpu_lock.sh), held for the whole phase and
 # released before the GPU tests wait for their own lock.
 $GUARD --wait --label "check.sh: builds and CPU tests" -- true
@@ -42,11 +53,13 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" $GUARD --stop-only 
   CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$(python3 -I scripts/guard.py jobs --per-job-gib 1.0)}
   export CMAKE_BUILD_PARALLEL_LEVEL
   echo "check.sh: $CMAKE_BUILD_PARALLEL_LEVEL compiles at once (memory guard)"
-  cmake --preset ci >/dev/null
+  cmake --preset ci -DFDTD_CCACHE=$FDTD_CCACHE >/dev/null
   cmake --build --preset ci
   ctest --preset ci -L "^(cpu|tg_ref)$" # anchored: -L is a regex and would also match cpu_slow (minutes under ASan); tg_ref: the TinyGPU engine on its reference device (macOS only, no GPU)
-  cmake --preset release >/dev/null
+  cmake --preset release -DFDTD_CCACHE=$FDTD_CCACHE >/dev/null
   cmake --build --preset release
+  # hit counts since the last ccache -z, all worktrees on this machine together (the cache is shared)
+  if [ "$FDTD_CCACHE" = ON ]; then ccache -s; fi
   if [ "$FAST" = 1 ]; then echo "check.sh --fast: the [slow] suite is skipped"; else ctest --preset release -L cpu_slow; fi
   scripts/ui_farm_check.sh # the Farm tab renders against a stand-in tool, every control named
   scripts/ui_drc_check.sh # the dialog on the DRC result: what it stops, waits for and writes down (no apostrophe here: this block is quoted)
@@ -69,11 +82,15 @@ python3 scripts/solver_rev_check.py --allow-dirty build/ci/apps/emfdtd/emfdtd bu
 AGENT_STALE=0
 python3 scripts/solver_rev_check.py --agent || AGENT_STALE=1
 
-# clang-tidy: always, except in --fast when no C++ file under src/ or apps/ differs from origin/main (committed,
-# uncommitted or new): a push that adds a tidy finding fails CI (the ratchet), and --fast hid it once.
+# clang-tidy: always, except in --fast when no C++ file under src/ or apps/ differs from the branch's base (committed,
+# uncommitted or new): a push that adds a tidy finding fails CI (the ratchet), and --fast hid it once. The base is the
+# merge base with origin/develop (work happens on develop; main holds releases only, 2026-12-26), else with
+# origin/main; with neither (a shallow clone) tidy runs. The merge base, not the branch tip: once develop moves on,
+# diffing against its tip would count develop's newer commits as this branch's changes.
 TIDY=1
 if [ "$FAST" = 1 ]; then
-  CPP_CHANGED=$( { git diff --name-only origin/main 2>/dev/null || echo src/unknown.cpp; git ls-files --others --exclude-standard; } | grep -E '^(src|apps)/.*\.(cpp|hpp|mm)$' || true)
+  BASE=$(git merge-base HEAD origin/develop 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null || true)
+  CPP_CHANGED=$( { { [ -n "$BASE" ] && git diff --name-only "$BASE"; } 2>/dev/null || echo src/unknown.cpp; git ls-files --others --exclude-standard; } | grep -E '^(src|apps)/.*\.(cpp|hpp|mm)$' || true)
   if [ -z "$CPP_CHANGED" ]; then TIDY=0; echo "check.sh --fast: clang-tidy is skipped (no C++ under src/ or apps/ changed)"; fi
 fi
 if [ "$TIDY" = 1 ]; then

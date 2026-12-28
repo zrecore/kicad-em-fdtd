@@ -467,8 +467,8 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     hardware has a ctest `TIMEOUT`; a run of the TinyGPU back end never starts another process, so the helper gives
     the device a renderer without a compiler. *Enforced:* `HelperProcess` throws on a second eGPU helper in one
     process (scenario "A second eGPU engine in the same process is refused at once"); `tg_ref` and `tg_card`
-    carry `TIMEOUT 600` and `900` (`tests/CMakeLists.txt`); the eGPU scenario "starts no compiler and no process
-    but its watcher" checks `pgrep -P` on the helper (since 2026-12-26 the helper forks one watcher process, the
+    carry a `TIMEOUT` (`tests/CMakeLists.txt`; 1200 and 2400 s since the wideband scenarios, 2026-12-26); the
+    eGPU scenario "starts no compiler and no process but its watcher" checks `pgrep -P` on the helper (since 2026-12-26 the helper forks one watcher process, the
     watchdog's, before any import; it runs no other program, and the scenario requires it to be the only
     child). Related in the same change: `ctest -L gpu` matched the first label
     names `tinygpu_ref` and `tinygpu` (a label is a regex), so they became `tg_ref` and `tg_card` and `check.sh`
@@ -493,3 +493,12 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     (`gh api repos/OWNER/REPO/check-runs/JOB_ID/annotations`) before touching timeouts or code, and gate a push on
     the run's conclusion being success, never on a run that was cancelled. *Enforced:* by this entry and
     out/merge-20261226/CI-NOTE.md; while CI is paused, the local checks in docs/PLAN.md gate pushes.
+
+60. **The sanitizer build saw an x86-only divide by zero and passed (2026-12-26).** A new test reached
+    `recordBound` on a board with no far-field box: `1 / (2.5 x 0 Hz x dt)` cast to an integer is undefined; x86
+    gave 0 and the next division trapped on Windows CI, ARM saturated and the Mac passed. The ASan + UBSan preset
+    includes `float-cast-overflow`, but UBSan prints and continues by default, and ctest shows a test's output only
+    when it fails, so the report went nowhere (a standalone copy: exit 0 with the report, exit 1 with
+    `-fno-sanitize-recover`). *Rule:* undefined behaviour must fail the test, not print. *Enforced:*
+    `-fno-sanitize-recover=undefined` in `CMakeLists.txt` for `FDTD_SANITIZE` (the ci and debug presets); the
+    whole fast CPU suite was clean with it before it was turned on (out/ubsan-fatal-20261226).

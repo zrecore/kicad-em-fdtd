@@ -16,6 +16,30 @@ option(FDTD_SANITIZE "ASan + UBSan" OFF)
 option(FDTD_VALIDATION "Run GPU tests with the Vulkan validation layer" ON)
 option(FDTD_WARNINGS_AS_ERRORS "-Werror" OFF)
 option(FDTD_TSAN "ThreadSanitizer (not with FDTD_SANITIZE: the two cannot be combined)" OFF)
+option(FDTD_CCACHE "Compile through ccache when it is installed (scripts/check.sh turns it on)" OFF)
+
+# ccache, opt in: one cache shared by every worktree on a machine (its cache_dir and base_dir live in the user's
+# ccache.conf, not here). Set before the FetchContent dependencies so GLFW (C and Objective-C), Dear ImGui and Catch2
+# are cached too. Plain variables, not cache entries: turning the option OFF gives exactly the build without it.
+# The trial behind it (hit rate across worktrees, object identity, Ninja dependencies, .mm and sanitizers):
+# docs/PLAN.md, "Compiler cache" (89 % hits in a second worktree, the solver byte-identical with and without it) and
+# out/ccache-trial-20261226/. ccache is a build-time tool (GPL-3.0-or-later), never linked or shipped.
+if(FDTD_CCACHE)
+  find_program(FDTD_CCACHE_PROGRAM ccache)
+  if(FDTD_CCACHE_PROGRAM)
+    foreach(lang C CXX OBJC OBJCXX)
+      set(CMAKE_${lang}_COMPILER_LAUNCHER ${FDTD_CCACHE_PROGRAM})
+    endforeach()
+    # Debug info names the compile directory; "." makes -g objects (the debug and ci presets) the same in every
+    # worktree, so ccache can share them (its manual, "Compiling in different directories"). Compile only.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-fdebug-compilation-dir=.>")
+    endif()
+    message(STATUS "ccache: on (${FDTD_CCACHE_PROGRAM})")
+  else()
+    message(WARNING "FDTD_CCACHE is ON but ccache was not found: building without it")
+  endif()
+endif()
 
 # One place for compile flags: every target links fdtd_options.
 add_library(fdtd_options INTERFACE)
@@ -45,8 +69,12 @@ else()
     target_compile_options(fdtd_options INTERFACE -Werror)
   endif()
   if(FDTD_SANITIZE)
-    target_compile_options(fdtd_options INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
-    target_link_options(fdtd_options INTERFACE -fsanitize=address,undefined)
+    # -fno-sanitize-recover: undefined behaviour stops the test with exit 1. By default UBSan prints and goes on, and
+    # ctest hides a passing test's output, so a float-to-integer cast of infinity (the x86-only divide by zero of
+    # 2026-12-26, docs/lessons.md 60) passed here unseen; the whole fast suite was clean with it made fatal.
+    target_compile_options(fdtd_options INTERFACE -fsanitize=address,undefined -fno-sanitize-recover=undefined
+                                                  -fno-omit-frame-pointer)
+    target_link_options(fdtd_options INTERFACE -fsanitize=address,undefined -fno-sanitize-recover=undefined)
   endif()
   # Every threaded path (core::parallelFor, the window's solve thread, the farm client) runs under it in CI
   # (docs/PLAN.md, "CPU and GPU parallelism"); tests/tsan_canary.cpp proves it is really on.
@@ -69,7 +97,7 @@ if(APPLE AND Vulkan_LIBRARY MATCHES "^(.*)/[^/]+\\.framework")
   message(STATUS "Vulkan is a framework: rpath ${CMAKE_MATCH_1}")
 endif()
 include(cmake/Spirv.cmake)
-add_spirv_shaders(shaders shaders/hello.comp shaders/copy.comp shaders/fdtd_step.comp shaders/fdtd_step_twopass.comp shaders/fdtd_step_precise.comp shaders/fdtd_step_fold_precise.comp shaders/phasor_accum.comp shaders/slice_render.comp shaders/volume_field.comp shaders/volume_render.comp shaders/line2d_rb.comp)
+add_spirv_shaders(shaders shaders/hello.comp shaders/copy.comp shaders/fdtd_step.comp shaders/fdtd_step_twopass.comp shaders/fdtd_step_precise.comp shaders/fdtd_step_fold_precise.comp shaders/fdtd_step_disp.comp shaders/phasor_accum.comp shaders/slice_render.comp shaders/volume_field.comp shaders/volume_render.comp shaders/line2d_rb.comp)
 
 # Anything that loads a SPIR-V file links this to learn where they are.
 add_library(fdtd_shaders INTERFACE)

@@ -19,8 +19,21 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
 | The window's device picker | planned: `--ui` with a TinyGPU card is refused for now |
 | A setup script (`scripts/tinygpu/setup.sh`) and the readiness check (`emfdtd --tinygpu-check`) | built (2026-12-26): checked on this Mac into a scratch venv (`--skip-compile`, against kernels compiled before); the compile step is the helper's `--setup`, used since phase 2 |
 | The eGPU as a farm device, with its own turn | built (2026-12-26): a farm job on the eGPU while the Apple GPU's lock was held, and one on each GPU at the same time, both S11 files byte-identical to direct runs (see "The eGPU on the farm") |
+| The wideband dielectric (`dielectric_model = wideband`): the `fdtd_e_disp` kernel, the pole state in checkpoints | built (2026-12-26, phase 3b): on the RTX 4060 Ti bit-identical to the kernels' C++ build, within 4.6e-7 of the CPU's S11 and 2e-7 of the Vulkan back end's on the test boards, a resume bit-identical; about 22-24 % more time than the constant model where the board's box is a quarter of the grid (docs/PLAN.md, the wideband dielectric). A constant run stays bit-identical to the build before. New kernels need the compile step again |
+| Each card's own identity, setup record and checks (uuid from its enclosure, `--device` refuses an ambiguous prefix, a run refuses another card, more than one card flagged) | built (2026-12-26, late): see "Which card is which"; checked on stand-ins and on the RTX 4060 Ti (one card); two cards at once not tried |
+| The Blackwell overrides (GSP firmware 570.190; the GSP left running at exit) | built, **off by default, never run on a Blackwell card** (2026-12-26): see "Blackwell overrides" |
+| The quiesce: a card whose boot did not complete is stopped (bus mastering off, GSP and SEC2 held in reset) before the helper exits | built (2026-12-27), tested with fakes and one forced failure on the RTX 4060 Ti on the M1 (2026-12-27): bus master 0x0007 -> 0x0003 read back, GSP and SEC2 reset registers read back 0x1, then a normal run opened with no power cycle: see "The quiesce" |
+| A farm eGPU that fails to open twice in a row is stood down until a person re-enables it | built (2026-12-26): on the stub solver; see "The eGPU on the farm" |
 
 ## What you need
+
+> **Apple silicon only. Do not install TinyGPU on an Intel Mac.** On an Intel MacBook Pro 2018 (2026-12-27): the
+> signed TinyGPU driver's match rule takes any display controller, AMD included, so it would also match an Intel Mac's
+> internal GPU (not tried). With a self-built NVIDIA-only driver (SIP off) the card's DMA works there, but each of three
+> GSP starts crashed the Mac with a fatal CPU error (T2 report "x86 CPU CATERR"); the last trace suggests the card drops
+> off the bus soon after the GSP starts (inferred; docs/trust.md, Open). Work on the cause continues privately; a working
+> Intel setup, if one comes, will ship with its own warnings and tooling.
+> After a failed open on any Mac, shut the Mac down before switching the eGPU box off.
 
 - An Apple silicon Mac with a Thunderbolt 4/5 or USB4 port, macOS 13 or later.
 - An NVIDIA card of the Ampere generation or newer (RTX 30, 40, 50) in a Thunderbolt eGPU enclosure with its own
@@ -44,6 +57,8 @@ the decisions are in `docs/PLAN.md`, section "TinyGPU back end".
    - **One card per Mac.** The signed app serves one card and one client at a time (its server source, MIT in tinygrad's
      `extra/usbgpu/tbgpu`, opens the first `tinygpu` service and ignores the device number; tinygrad PR 15797). Never run
      two TinyGPU servers to reach two cards: both would open the same card (out/tinygpu-multi-20261226/PLAN.md).
+     `emfdtd --tinygpu-check` fails its `card` row when more than one TinyGPU card is attached ("only the first card can
+     be used ... unplug the others"), and a run refuses to open a card then.
 2. **A Python for tinygrad.** tinygrad's development branch removed the macOS TinyGPU path in September 2026 and its
    maintainers point users to the released version, so the back end pins **tinygrad 0.14.0** from PyPI by hash
    (0.15.0 no longer has TinyGPU). Checked again 2026-12-26 against 0.15.0 and master: `PCIDevice` opens a GPU only
@@ -80,6 +95,9 @@ tinygrad's nvcc shim from step 3 for the compile):
 ```
 scripts/tinygpu/setup.sh [--venv DIR] [--cache DIR] [--config FILE | --no-config] [--arch sm_89] [--skip-compile]
 ```
+With `--card UUID` it sets up that card (each card has its own record in the cache, so one cache serves an sm_89 and an
+sm_120 card side by side; without it, the one attached card); `--card UUID --adopt` is the one-time migration of a cache
+set up before per-card records (below); `--card UUID --override NAME=on|off` sets the Blackwell overrides (below).
 It checks TinyGPU.app and its driver (exit 3 with the step to do by hand when one is missing; it never installs or
 ships the app), makes the Python 3.12 venv and installs `requirements.txt` by hash, puts tinygrad's TinyGPU.app zip
 in tinygrad's download cache through tinygrad's own fetch (checked against the pinned SHA-256; without it tinygrad
@@ -91,16 +109,21 @@ emfdtd whose kernels changed needs the compile again (the cubins are named by th
 **Is it ready?** `emfdtd --tinygpu-check [--json]` finds the helper as a run would (`tinygpu.json` or the
 variables), then asks the helper's Python (`python -m tinygpu_helper --check`, which opens no card): python,
 tinygrad (0.14.0), app (TinyGPU.app in /Applications), driver (`systemextensionsctl` says `[activated enabled]`),
-app_zip (in tinygrad's cache), kernels (compiled for the recorded card from this emfdtd's kernel source) and card
-(the IOKit scan sees it). Exit 0 only when all pass; each failure has a fix. The farm agent's doctor runs it.
+app_zip (in tinygrad's cache), kernels (compiled for each attached card's own recorded arch from this emfdtd's kernel
+source), card (macOS's listings see exactly one card, each named by uuid, PCIe root and enclosure; more than one fails)
+and overrides (each attached card's Blackwell switches, named with their state). Exit 0 only when all pass; each failure
+has a fix. The farm agent's doctor runs it.
 
 ## Running (built: command line, macOS)
 
-- `emfdtd --list-devices` adds one row per card the helper finds, without opening it (an IOKit scan), for example
-  `-  NVIDIA AD106 (TinyGPU)  uuid 746710de28030000  discrete  16.0 GiB  backend tinygpu  driver tinygrad TinyGPU`.
-  The uuid is `7467` (ASCII "tg"), the PCI vendor and device ids, and `0000`; `--list-devices --json` gives the same
-  row with `"backend": "tinygpu"` (docs/cli-json.md).
-- `emfdtd BOARD.json --gpu --device 7467` runs on the card. Checked on the patch test board
+- `emfdtd --list-devices` adds one row per card the helper finds, without opening it (macOS's own listings), for
+  example `-  NVIDIA AD106 (TinyGPU)  uuid 746710de2803xxxx  discrete  16.0 GiB  backend tinygpu  driver tinygrad
+  TinyGPU  arch sm_89  on Slot-2 (eGFX Breakaway Box 650 OC)`, or `(needs setup: ...)` for a card with no record. The
+  uuid is `7467` (ASCII "tg"), the PCI vendor and device ids, and 4 hex digits from the enclosure (next section);
+  `--list-devices --json` gives the same row with `"backend": "tinygpu"`, `arch`, `needs_setup`, `root`, `enclosure`
+  and `note` (docs/cli-json.md).
+- `emfdtd BOARD.json --gpu --device 7467` runs on the card. A prefix that matches more than one card is refused (exit
+  2, naming each candidate, also as a `--json` error document); give more of the uuid. Checked on the patch test board
   (`tests/data/bit_identical/`): S11 within 4e-9 of the Vulkan back end's with `--keep-fields --far-field record`,
   and a run paused by `DIR/stop` and resumed with `--checkpoint-dir DIR --resume` writes the same S11 file, byte for
   byte, as an uninterrupted one (a resume only on the same card). A two-point `--sweep` runs its points one
@@ -133,7 +156,112 @@ A Mac worker offers its eGPU as a device of its own beside its Apple GPU, with i
   without a checkpoint folder cleanly on SIGTERM (exit 143). If emfdtd dies anyway, the watcher's 30 s grace
   lets the helper exit by itself (below).
 - **A card that will not open** (the next section): the run fails with "No interface for NV:0 is available"; the
-  worker takes the eGPU offline for 15 minutes and puts the job back in the queue.
+  worker takes the eGPU offline for 15 minutes and puts the job back in the queue. **If it fails to open again** (the
+  next open after those 15 minutes, with no run in between that got past opening it), the worker **stands it down**:
+  no timer brings it back, because every failed open leaves one more TinyGPU driver process behind and a Blackwell
+  card that cannot reopen was reported to recover only by a power cycle of its enclosure. `queue` prints `STOOD DOWN:`
+  under its row, the Farm tab shows "Stood down: ..." and `agent doctor` fails its `tinygpu` check, each with what to
+  do: switch the enclosure off and on, then `emfdtd-farm agent configure --enable-device <uuid>` (the agent offers it
+  again at its next heartbeat; the saved configuration is not changed). The record lives in the worker's work folder
+  (`stood_down.json`), so an agent restart keeps the device down.
+
+## Which card is which (built 2026-12-26)
+
+Every card is named, set up and checked as itself (out/tinygpu-multi-20261226/PLAN.md, changes B1 to B6):
+
+- **Listing (B1).** The helper reads `ioreg -a -r -c IOPCIDevice` and `system_profiler SPThunderboltDataType -json`
+  (`tinygpu_helper/iokit.py`; no card is opened, about 0.2 s): each NVIDIA display device tinygrad 0.14.0 accepts, its
+  PCI and subsystem ids, its PCIe root (the "Slot-N" port, one per Thunderbolt port on Apple silicon) and the enclosure
+  on Thunderbolt bus N. The join of root N to bus N was seen on one Thunderbolt 3 box only; check it with a second box.
+- **The uuid (B2):** `7467` + vendor + device + 4 hex digits of a SHA-256 of the enclosure's Thunderbolt UID, so a card
+  keeps its uuid when its box moves to another port. When the bus holds no single enclosure (a dock in the chain), the
+  digits come from the root's number and the row's note says the uuid follows the port. A listing that fails or times
+  out fails the probe instead (falling back would change the uuid between two calls). Two attached cards that would
+  share a uuid are both marked and cannot be chosen. The RTX 4060 Ti's uuid changed once with this scheme
+  (`746710de28030000` before); see docs/farm.md for the farm's one-time steps.
+- **`--device` (B3)** takes a uuid prefix and refuses one that matches more than one card, naming each (exit 2).
+- **Setup records (B4).** The cache's `devices.json` holds one record per uuid (name, arch, VRAM, the GPU UUID read
+  from the card's GSP at setup, PCI ids, root, enclosure, overrides). Cubins are named by arch, so an sm_89 and an
+  sm_120 card share one cache. A cache set up before 2026-12-26 holds one record that belongs to no card: the card lists
+  as "needs setup" with a note, and `scripts/tinygpu/setup.sh --card <uuid> --adopt` (no compile, no open) gives the
+  record to the one attached card. A new card is never read against another card's record.
+- **The run's card (B5).** emfdtd passes the chosen uuid to the helper (`--card`). Before opening, the helper lists the
+  cards again (`ioreg` and `system_profiler`, bounded to 8 s each; the only programs a run starts besides the helper's
+  watcher, and both have exited before the card is opened) and refuses when that card is not the one attached alone; after opening, when the card's PCI ids, subsystem ids (a PNY and an
+  ASUS card of one model differ there), arch or GPU UUID (asked only when setup recorded one) are not the ones known
+  for that uuid. It fails loudly and exits by itself; nothing is killed. With the signed app and two cards attached
+  this is the only defense: its server opens the first card whatever was asked.
+- **More than one card (B6).** `--tinygpu-check` lists each card and fails while more than one is attached with the
+  single-device TinyGPU.app (build c0d024f); the farm doctor runs it.
+
+## Blackwell overrides (built 2026-12-26; opt-in, off by default)
+
+Two changes to what tinygrad 0.14.0 does on the card, approved by the user (2026-12-26) **for an RTX 50 card that fails
+its TinyGPU gates**, and only then. Both are off by default and recorded per card (the card's record in the cache's
+`devices.json`); `--tinygpu-check` names them in its `overrides` row. Nothing changes for a card whose switches are off:
+the helper then touches nothing of tinygrad (checked bit for bit on the RTX 4060 Ti, docs/trust.md).
+
+| Switch | What it does | When to use it |
+|---|---|---|
+| `gsp_fw_570_190` | GSP firmware 570.190 instead of 0.14.0's 570.144, and Blackwell's `nonWprHeapSize` 0x230000 instead of 0x220000: upstream tinygrad's values (commit 16e34206b, 2026-11-07). The files come from tinygrad's own release `firmware-570.190` (open-gpu-kernel-modules), each checked by SHA-256 (matched against GitHub's asset digests, 2026-12-26). Turning it on downloads them, so runs stay offline-capable. | The card's first open fails at the GSP boot: "RPC call 4097 failed with result 101" (an RTX 5060 Ti on 570.144, tinygrad discussion 18213). |
+| `gsp_resident_at_exit` | When the helper exits, a card whose chip reads GB20x keeps its GSP running instead of unloading it; the next open finds WPR2 up and tinygrad resets the card itself. An Ada card always unloads, switch or not. | The first open works but the next one fails ("Must be table pt=0x0", or "No interface for NV:0") until the enclosure is power-cycled (an RTX 5090 and an RTX 5060 Ti, tinygrad PR 18199 and discussion 18213). |
+
+```
+scripts/tinygpu/setup.sh --card <uuid> --override gsp_fw_570_190=on     # or =off; repeatable
+emfdtd --tinygpu-check                                                    # the overrides row names both switches
+```
+
+**How (our own code, in the helper's process only):** `tinygpu_helper/overrides.py` puts a subclass of tinygrad's
+`NV_GSP` where `nvdev.py` looks the class up when it builds a device, and wraps `ip.py`'s firmware fetch, before the
+card is opened. The installed wheel is never patched, and the override refuses to run unless tinygrad's `ip.py`,
+`nvdev.py`, `system.py` and `ops_nv.py` have the SHA-256 of 0.14.0's wheel (equal to its RECORD), unless the card's PCI
+id is GB20x, and for an unknown switch name. A scenario checks the installed tinygrad's files and seams without a card.
+
+**What only a Blackwell card can tell (not verified here):** whether 570.190 boots a GB203 (the RTX 5070 Ti; a GB206
+did); whether a GB203 needs the resident rule at all; and whether the reset that follows a resident exit gives back a
+usable card with the signed TinyGPU dext. The one report of the resident rule working (a GB202 behind an Intel TB5
+bridge, deacix field notes) paired it with a config-space restore around the reset (the reset clears the BARs and macOS
+did not write them back), done by its own driver. That restore is **not built** (outside what was approved): if a
+reopen after a resident exit fails with BAR reads of all ones, stop and take it to the user.
+
+**Checked against our stop rules (measured on Ada only):**
+- A normal end (QUIT), a SIGTERM (the helper turns it into an ordinary exit) and emfdtd's own stop all leave through
+  tinygrad's exit handlers, so the switch applies; the exit is shorter (no unload request), and emfdtd's 60 s wait for
+  the helper to exit is unchanged.
+- A helper SIGKILLed by its watcher after the 30 s grace, or stopped by its deadline (`_exit`), never runs those
+  handlers: the GSP stays running with or without the switch, as on Ada today, where that wedged the card for 4 to 40
+  minutes. On a Blackwell card under the resident rule the next open resets it instead; a reset of a card left in a bad
+  state was reported to hang it in CRS for over an hour (enclosure power cycle). The farm stands such a card down after
+  its second failed open.
+- A resident GSP keeps reading its old message queue in host memory that the exited helper no longer maps (about once a
+  second, reported). macOS ignored the faults on an M4 Pro; on an M3 Ultra with an **Ada** card it panicked twice
+  (macOS 27), which is why Ada always unloads. This Mac is an M1 Pro on macOS 27: whether its IOMMU tolerates it with a
+  Blackwell card is unknown until tried. Try the switch only with the Mac's other work saved.
+
+## When an RTX 50 card arrives
+
+The order of out/tinygpu-multi-20261226/PLAN.md, section 8, with the commands this build adds. One card on the Mac at a
+time; never retry a failed open on a timer; never kill a helper with the card open; keep the Mac awake
+(`caffeinate -dimsu`).
+
+0. Do this only after the farm's one-time uuid steps (docs/farm.md, "An eGPU on a Mac"): a build from before this
+   change reads a cache that this setup has written to (schema 2) as "no setup". Otherwise give every command a cache of
+   its own (`EMFDTD_TINYGPU_CACHE=...` and `--cache`), leaving the live one alone.
+1. Take the RTX 4060 Ti out of the farm while idle (a person), switch its box off and unplug it.
+2. Plug in the new box with the card alone. `emfdtd --list-devices --backend tinygpu` shows one row, uuid
+   `746710de2c05xxxx`, "needs setup", its root and enclosure. Note the uuid.
+3. Compile without opening it: `scripts/tinygpu/setup.sh --card <uuid> --arch sm_120 --no-config` (Docker; the card is
+   not opened; the sm_89 card's record and cubins stay beside it in the same cache).
+4. **Open 1:** `scripts/tinygpu/setup.sh --card <uuid> --no-config` (without `--arch` it opens the card under emfdtd's
+   TinyGPU lock and records its name, VRAM and GPU UUID; the cubins from step 3 are kept), then the helper's card pytest
+   (`EMFDTD_TINYGPU_TESTS=1`: the bit-identical gate). If the GSP does not boot ("RPC call 4097 failed with result
+   101"): switch the box off for 10 s, then `scripts/tinygpu/setup.sh --card <uuid> --override gsp_fw_570_190=on
+   --no-config` (it downloads the 570.190 files, then opens the card with them) once.
+5. **Opens 2 to 4:** three short runs in a row (`emfdtd tests/data/bit_identical/patch_2g45.json --gpu --device <uuid>
+   --set max_steps=3000`). If a reopen fails: power-cycle the box, then `--override gsp_resident_at_exit=on`, power-cycle
+   again and repeat the three runs; if it still fails (BAR reads of all ones after the reset), stop (above).
+6. Only then the card suite, a benchmark-size farm job to seed its speed, and the farm (docs/farm.md).
+7. Back to the RTX 4060 Ti: unplug the new box, plug the 650 OC in, `emfdtd --tinygpu-check`.
 
 ## Recovering a card that will not open (measured 2026-12-26)
 
@@ -194,12 +322,71 @@ after its kernels are queued, holding Python's GIL as a call stuck inside tinygr
 (the helper kills itself). The helper refuses the hook unless `EMFDTD_TINYGPU_TESTING=1` is also set, so a
 stray variable cannot hang a real run.
 
+## The quiesce: stopping a card whose boot did not complete (built 2026-12-27; tested with fakes and once on a card)
+
+After a failed GSP boot tinygrad 0.14.0 leaves the card running: it raises inside its own device setup, so its
+exit handler has nothing to tear down, bus mastering stays on and the card's GSP and SEC2 processors keep running,
+while the TinyGPU server frees every host buffer the card was given as soon as the helper's connection closes. A
+processor that keeps running can then DMA into memory that now belongs to someone else. A public report (tinygrad
+discussion 18213) saw a GSP left resident keep writing into unmapped host memory and panic macOS; the Intel Mac
+crash above may be the same thing (not shown).
+
+**What the helper does now** (`src/fdtd_tg/py/tinygpu_helper/quiesce.py`): when the boot does not complete
+(tinygrad's `Device["NV"]` raises), before the helper exits and while it still holds the card's memory:
+1. clears Bus Master Enable in the card's PCI command register (the other bits kept), so the card cannot start a
+   DMA to host memory;
+2. on GA10x and AD10x (RTX 30 and 40), holds the GSP and SEC2 processors in reset (1 written to their reset
+   registers, the first half of tinygrad's own reset; the next open releases them). Not on GB20x (RTX 50), whose
+   boot through its FSP never touches those registers, so nothing would release them; the log says so;
+3. then exits as before. Each step that fails is logged and the next still runs; the error emfdtd gets is the
+   boot's own, unchanged. The log lines start `tinygpu_helper: quiesce:`.
+
+**When it does not run (decided 2026-12-27):** every failure after a good open is left as it was, to tinygrad's own
+teardown at exit and its clean GSP unload: the card refused after opening (another card answered, the wrong
+architecture), a program that will not load, a device error during a run. Holding a healthy card's processors in
+reset instead of unloading its GSP might leave it unopenable for a while (as a killed helper did); that stays so
+until a card has been shown to reopen after a quiesce.
+
+**Signals during the open:** SIGTERM and SIGINT are held while the card opens, so no handler runs in the middle of
+one of tinygrad's requests to the TinyGPU server (a half-sent request or an unread reply would make the quiesce read
+or write the wrong thing). The first one prints "waiting for the card open to finish so the card can be stopped
+safely; press Ctrl-C again to abort now (the card is then left as it is)" and acts the moment the open returns or
+fails, after the quiesce. A second SIGTERM or SIGINT before then ends the helper at once (the signal's default
+action: no quiesce, no tinygrad teardown), so a stuck open never needs `kill -9`. The same holds for `--setup`,
+which prints its "setup failed" line before a held signal ends it. What bounds
+that wait: a good open took 5.6 s on the RTX 4060 Ti (recovery probes, 2026-12-26); a boot that fails stops at the
+first of tinygrad's own timeouts, 10 s each (`wait_cond`, an RPC reply), so a failed open is that step's time plus
+10 s. The helper runs in a process group of its own, so the farm's signals to a job (SIGTERM, then SIGKILL after its
+grace) reach emfdtd, not the helper. emfdtd sends SIGTERM only from its teardown of a helper
+(`HelperProcess::abandon`, after up to 30 s waiting for a reply to QUIT and 30 s for the helper to exit), and SIGKILL
+10 s later; the watcher sends only SIGKILL, 30 s after emfdtd dies. So a held SIGTERM normally acts within seconds;
+an open stuck in a server request (tinygrad has no timeout on that socket) is still ended by emfdtd's SIGKILL or the
+watcher's, and in any case by the 300 s start deadline of `--serve`, none of which can quiesce. `--setup` has no
+start deadline (it is run by hand, and the first open may download TinyGPU.app and the GSP firmware): a setup stuck
+in its open is ended by a second Ctrl-C (an end the quiesce does not cover).
+
+**What it does not cover:** a helper killed by SIGKILL or stopped by its deadline runs no Python, so it cannot
+quiesce. On Apple silicon with the signed TinyGPU driver nothing covers those ends. A driver-extension patch that
+clears Bus Master Enable when the helper's connection ends exists only for self-built drivers (out/tinygpu-quiesce-20261227/,
+private; not built or tested). On GB20x a boot that failed before the GSP's protected memory (WPR2) was set up gets
+no reset at the next open before bus mastering comes back (tinygrad resets the card only when WPR2 is up), so
+whatever the card was still doing can reach memory again until its boot restarts (read in tinygrad, not shown on
+hardware; quiesce.py says more).
+
+**Tested with fakes, and once on a card (2026-12-27):** 17 scenarios in `src/fdtd_tg/py/tests/features/quiesce.feature`
+run the helper's own open on a stand-in for tinygrad and a fake card that records every access in order; a check
+against the installed tinygrad 0.14.0 with a fake card confirmed the register offsets and the order of the writes.
+
 ## Tests
 
 - `ctest -L tg_ref` (in `check.sh` and CI on macOS): the engine's scenarios on the reference device, the kernels'
   C++ build through the helper; no GPU. `cd src/fdtd_tg/py && python3 -m pytest` (CI): the helper's own.
-- `ctest -L tg_card` with `EMFDTD_TINYGPU_PYTHON` and `EMFDTD_TINYGPU_CACHE` set: the same scenarios on the card
-  (skipped without them). With `EMFDTD_TINYGPU_TESTS=1` the helper's pytest adds its two card scenarios.
+- `ctest -L tg_card` on a Mac set up for the card: the same scenarios on the card, with the configuration `emfdtd`
+  finds (the setup's `tinygpu.json`, or `EMFDTD_TINYGPU_PYTHON` and `EMFDTD_TINYGPU_CACHE`); reported as skipped
+  when there is none. The `[card]` scenarios (card-selection logic, no card needed) run under `tg_ref` only: one of
+  them once made an unconfigured `tg_card` report a pass with everything else skipped (2026-12-27). It includes
+  `tg_card_watchdog`, whose scenarios kill and hang helpers on the card. With `EMFDTD_TINYGPU_TESTS=1` the helper's
+  pytest adds its two card scenarios.
 - The watchdog's scenarios (`tests/tinygpu/tinygpu_watchdog_test.cpp`, tag `[watchdog]`) run in entries of their
   own, `tg_ref_watchdog` (label `tg_ref`) and `tg_card_watchdog` (label `tg_card`), so a killed helper never runs
   between the bit-identical scenarios. "emfdtd" there is `tinygpu_watchdog_driver`, a small program that drives
@@ -207,6 +394,34 @@ stray variable cannot hang a real run.
 - `ctest -L tg_cross` (in `check.sh --gpu`, under the GPU lock): the TinyGPU engine against the Vulkan engine on
   this Mac's GPU, on the reference device or, with `EMFDTD_TINYGPU_BACKEND=tinygpu`, the card. Fields and phasors
   within 1e-5 of the peak over the run, S11 within 1e-6 relative.
+- **The quiesce on the card, on purpose (the test hook `fail:BOOT`; PASS once on the M1 with the RTX 4060 Ti, 2026-12-27, at 5cd64c85f71d: the quiesce lines below appeared with `0x0007 -> 0x0003` and both reset registers reading back `0x1`, and the normal run right after opened with no power cycle, 3008 steps, exit 0).** With
+  `EMFDTD_TINYGPU_TESTING=1` and `EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT` (emfdtd passes both to the helper; the hook
+  is refused without the first, and refused on the reference device) the helper makes tinygrad's GSP boot fail on
+  purpose after the booter has run, at the GSP's status-queue wait, in that process only
+  (`quiesce.force_boot_failure`), so the quiesce of a boot that did not complete runs on the real card. On this Mac
+  (RTX 4060 Ti, Ada: both quiesce steps apply), from the root of a checkout of the branch built with
+  `cmake --build --preset release`, the card attached and idle (no other run holds emfdtd's TinyGPU lock; no GPU
+  lock wrapper: eGPU-only work takes emfdtd's own):
+  ```
+  mkdir -p out/quiesce-m1-20261227
+  build/release/apps/emfdtd/emfdtd --list-devices --backend tinygpu
+  EMFDTD_TINYGPU_TESTING=1 EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT build/release/apps/emfdtd/emfdtd \
+    tests/data/bit_identical/patch_2g45.json --gpu --device 7467 --project-dir out/quiesce-m1-20261227 \
+    --set max_steps=3000 > out/quiesce-m1-20261227/forced.log 2>&1; echo "exit $?"
+  build/release/apps/emfdtd/emfdtd tests/data/bit_identical/patch_2g45.json --gpu --device 7467 \
+    --project-dir out/quiesce-m1-20261227 --set max_steps=3000 > out/quiesce-m1-20261227/normal.log 2>&1; echo "exit $?"
+  ```
+  **PASS:** `forced.log` (the helper's stderr is emfdtd's) has, in this order, `tinygpu_helper: test hook armed`,
+  `tinygpu_helper: test hook: the GSP boot fails here on purpose, after the booter ran`, `tinygpu_helper: quiesce:
+  the card's boot did not complete`, `tinygpu_helper: quiesce: bus master off (PCI_COMMAND 0x.... -> 0x....,
+  reads back 0x....)` with bit 2 (0x4) clear in the value read back, and `tinygpu_helper: quiesce: GSP and SEC2 held
+  in reset (0x1103c0 reads back 0x1, 0x8403c0 reads back 0x1)`; the first run fails (a non-zero exit) with the boot's error, which ends
+  "FORCED by the test hook EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT (not a card fault)". Then `normal.log`, run at once with
+  no power cycle and no replug, is an ordinary run: the card opens and the run ends with its S11 (`exit 0`). **FAIL:** a
+  quiesce line missing or saying a step could not be done, bit 2 still set in the read-back, or the normal run not
+  opening the card ("No interface for NV:0" or a GSP boot error). After a failed normal run do not loop: probe as in
+  "Recovering a card that will not open" and note how long the card took to open again; that would mean a quiesce
+  leaves the card unopenable for a while, and the next step would be a change, not more runs.
 - Measured 2026-12-26 on the benchmark case (34.35 M cells, 418 272 steps): 3075 Mcells/s end to end on the
   RTX 4060 Ti, comparable to Vulkan on the same card under Windows (2887; one run each), same steps and best match as the RTX's Vulkan run,
   S11 within 4.3e-7 everywhere but 1.6e-6 relative at the dip (|S11| 0.083), over the 1e-6 relative gate. The user chose (2026-12-26, after this result) to judge the benchmark against an absolute S11 gate of 1e-6 near the dip, where relative error grows as |S11| falls; it meets that (4.3e-7). The relative gate was written first and missed; the cause stays open. docs/trust.md.

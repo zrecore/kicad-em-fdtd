@@ -17,6 +17,7 @@ import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
 from emfdtd_plugin.farm import agent, autostart, client, pki, policy, procs
+from emfdtd_plugin.farm import worker as worker_mod
 from emfdtd_plugin.farm.coordinator import Coordinator
 from emfdtd_plugin.farm.gui.controller import Settings
 from emfdtd_plugin.farm.worker import Worker, device_backend
@@ -314,6 +315,145 @@ def _t_offline(farm, n, worker):
             return
         time.sleep(0.05)
     raise AssertionError(seen)
+
+
+@given(
+    'a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose eGPU is offered again 1 second after '
+    "a failed open"
+)
+def _g_mac_wedge_short(farm):
+    """A one-second wedge wait, so the second failed open comes quickly."""
+    w = _mac_worker(farm, "mac", ["stub gpu a", "7467"], no_lock=True, device_locks={"7467": []})
+    w.wedge_retry_s = 1.0
+
+
+@when('"alice" submits a job pinned to the eGPU whose card will not open until it is power-cycled')
+def _w_open_fail_always(farm):
+    """The stub fails every open while the file "wedged-card" exists, and counts the attempts in it."""
+    farm.wedged = farm.tmp / "wedged-card"
+    farm.wedged.write_text("")
+    _submit(farm, "mac:7467", open_fail_file=str(farm.wedged))
+
+
+def _egpu_row(farm, worker="mac"):
+    """The coordinator's row of the eGPU of `worker`."""
+    st = farm.call(client.status, "alice")
+    return next(d for d in st["devices"] if d["worker"] == worker and d["uuid"] == EGPU), st
+
+
+@then(
+    parsers.parse(
+        'within {n:d} seconds the coordinator shows the eGPU of "{worker}" stood down, '
+        "saying how to re-enable it"
+    )
+)
+def _t_stood_down(farm, n, worker):
+    """The row is not ok and carries the reason with the re-enable command."""
+    end, seen = time.time() + n, None
+    while time.time() < end:
+        dev, _ = _egpu_row(farm, worker)
+        seen = dev
+        if dev.get("ok") is False and "--enable-device " + EGPU in (dev.get("stood_down") or ""):
+            return
+        time.sleep(0.05)
+    raise AssertionError(seen)
+
+
+@then(parsers.parse('the queue text says "{a}" and "{b}" for the eGPU'))
+def _t_queue_stood(farm, a, b, monkeypatch, capsys):
+    """`queue` prints the stand-down under the eGPU's row."""
+    from emfdtd_plugin.farm import cli, config
+
+    _, st = _egpu_row(farm)
+    monkeypatch.setattr(cli, "_connection", lambda: ("127.0.0.1", farm.coord.port))
+    monkeypatch.setattr(cli, "_run", lambda coro: (coro.close(), st)[1])
+    pki.save_identity("client", farm.clients["alice"])
+    config.set_enabled("client", True)
+    cli.main(["queue"])
+    out = capsys.readouterr().out
+    line = next(ln for ln in out.splitlines() if a in ln)
+    assert b in line, out
+
+
+@then(
+    parsers.parse("no third open of the card is tried within {n:d} seconds, though another job waits for it")
+)
+def _t_no_third(farm, n):
+    """Two attempts, then none: another job pinned to the eGPU stays queued (the wedge wait is 1 s, so without
+    the stand-down it would have been tried), and the card was opened twice in all."""
+    job = _submit(farm, "mac:7467", open_fail_file=str(farm.wedged))
+    time.sleep(n)
+    assert farm.wedged.read_text().count("open failed") == 2, farm.wedged.read_text()
+    info = next(j for j in farm.call(client.status, "alice")["jobs"] if j["job"] == job)
+    assert info["state"] == "queued" and not info.get("attempts"), info
+
+
+@then("a worker started again on the same folder keeps the eGPU stood down")
+def _t_restart_keeps(farm):
+    """A new Worker on the folder reads the record and reports the device stood down at once."""
+    w0 = farm.workers["mac"]
+    w = Worker({}, "", 0, STUB, w0.work_root, ["7467"], no_lock=True)
+
+    async def beat():
+        """The first heartbeat a restarted worker would send."""
+        w._reload_stand_downs()
+        return w._heartbeat_message()
+
+    msg = asyncio.run(beat())
+    row = next(d for d in msg["devices"] if d["uuid"] == EGPU)
+    assert row["ok"] is False and "--enable-device" in row["stood_down"], msg
+
+
+@when('the card is power-cycled and the eGPU is re-enabled as "agent configure --enable-device" does')
+def _w_reenable(farm):
+    """The card opens again; the person's re-enable drops the record (worker.enable_device)."""
+    farm.wedged.unlink()
+    assert worker_mod.enable_device(farm.workers["mac"].work_root, EGPU)
+
+
+@given("the agent's worker has stood the eGPU down")
+def _g_agent_stood_down(tg):
+    """The work folder's record, as the worker writes it after two failed opens."""
+    worker_mod.write_stand_downs(
+        agent.work_dir({}) / worker_mod.STAND_DOWN_FILE,
+        {EGPU: {"failures": 2, "stood_down": True, "reason": "failed to open 2 times in a row"}},
+    )
+    tg["cfg"] = agent.load()
+
+
+@then("the eGPU is no longer stood down and the saved configuration is unchanged")
+def _t_reenabled(tg):
+    """The record is gone, agent.json untouched, and --json says what was re-enabled."""
+    assert tg["code"] == 0, tg
+    assert worker_mod.read_stand_downs(agent.work_dir({}) / worker_mod.STAND_DOWN_FILE) == {}
+    assert agent.load() == tg["cfg"]
+    assert _json(tg["out"])["enabled"] == [EGPU]
+
+
+@then(parsers.parse('the command fails saying "{text}" with the configuration kept'))
+def _t_fails_kept(tg, text):
+    """A refusal with a reason; agent.json untouched."""
+    assert tg["code"] != 0 and text in tg["out"] + tg["err"], tg
+    assert agent.load() == tg["cfg"]
+
+
+@given(parsers.parse("a worker's speed history with {old} at {mcells:d} Mcells/s"), target_fixture="speeds")
+def _g_speeds(old, mcells):
+    """speed.json's two maps."""
+    return {"speed": {old: float(mcells)}, "rates": {old: [float(mcells)]}}
+
+
+@when(parsers.parse("the recorded devices are {recorded}"))
+def _w_carry(speeds, recorded):
+    """carry_speeds against those uuids."""
+    worker_mod.carry_speeds(speeds["speed"], speeds["rates"], {u.strip() for u in recorded.split(",")})
+
+
+@then(parsers.parse("the speed history holds {uuid_} at {mcells:d}"))
+def _t_speeds(speeds, uuid_, mcells):
+    """Exactly one entry, under that uuid, rates moved with it."""
+    assert speeds["speed"] == {uuid_: float(mcells)}, speeds
+    assert speeds["rates"] == {uuid_: [float(mcells)]}, speeds
 
 
 @then("a solver child marked for an eGPU gets SIGTERM, and SIGKILL only once the grace period has passed")

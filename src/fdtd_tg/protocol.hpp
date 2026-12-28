@@ -8,15 +8,17 @@
 
 namespace fdtd_tg::protocol {
 
-constexpr std::uint32_t kHello = 1;   // () -> JSON {backend, name, arch, vram_bytes, tinygrad, watcher}
-constexpr std::uint32_t kInit = 2;    // u32 json length, JSON layout, StepParams, buffers -> ()
+constexpr std::uint32_t kHello = 1; // () -> JSON {backend, name, arch, vram_bytes, tinygrad, watcher}
+// u32 json length, JSON layout, StepParams, mat, tables, palette, port words[, dispersion table][, 6 fields]
+// -> ()
+constexpr std::uint32_t kInit = 2;
 constexpr std::uint32_t kStep = 3;    // u32 steps, port words -> port words
 constexpr std::uint32_t kField = 4;   // u32 component -> nodes floats
 constexpr std::uint32_t kAddList = 5; // u32 channels, u32 freqs, channel words -> u32 list id
 constexpr std::uint32_t kAccum = 6;   // u32 list, trig floats -> ()
 constexpr std::uint32_t kPhasors = 7; // u32 list -> re floats, im floats
-constexpr std::uint32_t kSave = 8;    // () -> 6 fields, psi, port words
-constexpr std::uint32_t kRestore = 9; // 6 fields, psi, port words -> ()
+constexpr std::uint32_t kSave = 8;    // () -> 6 fields, psi[, pole state], port words
+constexpr std::uint32_t kRestore = 9; // 6 fields, psi[, pole state], port words -> ()
 constexpr std::uint32_t kQuit = 10;   // () -> ()
 
 constexpr std::uint32_t kOk = 0;

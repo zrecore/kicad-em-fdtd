@@ -30,6 +30,8 @@ public:
   }
   void saveState(core::ByteWriter& w) const override { gpu_.saveState(w); }
   void restoreState(core::ByteReader& r) override { gpu_.restoreState(r); }
+  // A dispersive solver always gets the FoldDispersive kernel (GpuSolver), so the pole update runs.
+  bool runsDispersion() const override { return true; }
   const GpuSolver& solver() const { return gpu_; }
 
 private:

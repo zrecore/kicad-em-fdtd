@@ -34,6 +34,18 @@ Feature: The TinyGPU helper runs the FDTD step for emfdtd over its protocol pipe
     When it runs 5 steps, saves, runs 5 more, restores the save and runs the same 5 again
     Then the fields and port words after both continuations are identical bit for bit
 
+  Scenario: A wideband run's checkpoint carries its pole state and continues as the run that never stopped
+    Given a helper on the reference device
+    And a synthetic wideband run with 2 poles in a box, initialized with random fields
+    When it runs 5 steps, saves, runs 5 more, restores the save and runs the same 5 again
+    Then the fields and port words after both continuations are identical bit for bit
+    And the save holds the six fields, psi, the pole state and the port words, in that order
+
+  Scenario: The pole terms act: a wideband run's fields differ from the same run without its poles
+    Given two helpers on the reference device, one with the synthetic wideband run and one without its poles
+    When both run 20 steps in one STEP
+    Then every E component differs between the two and every H component too
+
   Scenario: Requests that do not fit the run are refused with a reason and the helper stays up
     Given a helper on the reference device
     When it is asked to step before INIT
@@ -45,6 +57,12 @@ Feature: The TinyGPU helper runs the FDTD step for emfdtd over its protocol pipe
   @tinygpu
   Scenario: The eGPU computes what the reference computes, bit for bit
     Given a helper on the eGPU and one on the reference device with the same synthetic run and a phasor list
+    When both run 3 submissions of 64 steps with a phasor sample before each
+    Then the fields, the port words and the phasors are identical bit for bit
+
+  @tinygpu
+  Scenario: The eGPU computes what the reference computes for a wideband run, bit for bit
+    Given a helper on the eGPU and one on the reference device with the same synthetic wideband run and a phasor list
     When both run 3 submissions of 64 steps with a phasor sample before each
     Then the fields, the port words and the phasors are identical bit for bit
 

@@ -15,12 +15,14 @@ import pathlib
 import subprocess
 import tempfile
 
-# The kernels, in the order a step runs them, and the accumulator. Each becomes its own CUDA module.
-KERNELS = ("fdtd_h", "fdtd_e", "fdtd_ports", "fdtd_counter", "fdtd_accum")
+# The kernels, in the order a step runs them, and the accumulator. Each becomes its own CUDA module. A
+# wideband dielectric run takes fdtd_e_disp (the pole terms) in place of fdtd_e.
+KERNELS = ("fdtd_h", "fdtd_e", "fdtd_e_disp", "fdtd_ports", "fdtd_counter", "fdtd_accum")
 # The define that selects one kernel in fdtd_step.cu.
 DEFINE = {
     "fdtd_h": "FDTD_TG_KERNEL_H",
     "fdtd_e": "FDTD_TG_KERNEL_E",
+    "fdtd_e_disp": "FDTD_TG_KERNEL_E_DISP",
     "fdtd_ports": "FDTD_TG_KERNEL_PORTS",
     "fdtd_counter": "FDTD_TG_KERNEL_COUNTER",
     "fdtd_accum": "FDTD_TG_KERNEL_ACCUM",
@@ -89,24 +91,108 @@ def compile_cubins(cache, arch):
 
 
 DEVICE_RECORD = (
-    "devices.json"  # what setup learned about the card (name, arch, VRAM), read by --probe and runs
+    "devices.json"  # what setup learned about each card, keyed by its uuid (read by --probe and runs)
 )
+RECORD_SCHEMA = 2  # 1 (no "schema" key): one record for whatever card was attached, before per-card records
+# The fields a record of schema 1 held; such a record is kept under "legacy" until `--adopt` gives it to a
+# card.
+LEGACY_FIELDS = ("name", "vram_bytes", "arch")
 
 
-def read_record(cache):
-    """What setup recorded about the card in `cache` (a dict; empty before setup)."""
+def read_records(cache):
+    """Everything setup recorded in `cache`: {"cards": {uuid: record}, "legacy": the schema-1 record or None}.
+    A schema-1 file (one record, no uuid: before 2026-12-26) belongs to no card until a person adopts it
+    (`setup.sh --card UUID --adopt`): giving it to whatever card is attached is how a new card read as the old
+    one (out/tinygpu-multi-20261226/PLAN.md, B4). Raises ValueError on a file that is not a JSON object."""
     path = pathlib.Path(cache) / DEVICE_RECORD
-    return json.loads(path.read_text()) if path.is_file() else {}
+    if not path.is_file():
+        return {"cards": {}, "legacy": None}
+    doc = json.loads(path.read_text())
+    if not isinstance(doc, dict):
+        raise ValueError(f"{path} is not a JSON object")
+    if "schema" not in doc:
+        return {"cards": {}, "legacy": {k: doc[k] for k in LEGACY_FIELDS if k in doc} or None}
+    cards = doc.get("cards") if isinstance(doc.get("cards"), dict) else {}
+    return {
+        "cards": {str(k): dict(v) for k, v in cards.items() if isinstance(v, dict)},
+        "legacy": doc.get("legacy") or None,
+    }
 
 
-def recorded_arch(cache):
-    """The architecture setup compiled the kernels for; raises FileNotFoundError telling to run setup when
-    there is none (checked before the card is opened, so a run without setup fails at once)."""
-    arch = read_record(cache).get("arch")
+def card_record(cache, uuid):
+    """What setup recorded about card `uuid` in `cache` ({} before setup)."""
+    return dict(read_records(cache)["cards"].get(uuid, {}))
+
+
+def _write_records(cache, records):
+    """Writes the records (read_records' shape) atomically, as schema 2."""
+    path = pathlib.Path(cache) / DEVICE_RECORD
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = {"schema": RECORD_SCHEMA, "cards": records["cards"]}
+    if records.get("legacy"):
+        doc["legacy"] = records["legacy"]
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(doc, indent=1, sort_keys=True))
+    tmp.replace(path)
+
+
+def update_card_record(cache, uuid, fields):
+    """Merges `fields` into card `uuid`'s record (a None value removes the field) and returns the record."""
+    records = read_records(cache)
+    rec = records["cards"].setdefault(uuid, {})
+    for k, v in fields.items():
+        if v is None:
+            rec.pop(k, None)
+        else:
+            rec[k] = v
+    _write_records(cache, records)
+    return dict(rec)
+
+
+def adopt_legacy(cache, uuid):
+    """Gives the schema-1 record (name, VRAM, arch) to card `uuid` and drops it; returns the card's record.
+    The one-time migration of a cache set up before 2026-12-26. Raises FileNotFoundError when there is none.
+    """
+    records = read_records(cache)
+    legacy = records.get("legacy")
+    if not legacy:
+        raise FileNotFoundError(f"no record from before per-card records in {cache}: nothing to adopt")
+    rec = records["cards"].setdefault(uuid, {})
+    for k, v in legacy.items():
+        rec.setdefault(k, v)
+    records["legacy"] = None
+    _write_records(cache, records)
+    return dict(rec)
+
+
+def recorded_arch(cache, card=None):
+    """The architecture setup compiled the kernels for: card `card`'s (a uuid), or the only recorded card's
+    when `card` is None. Raises FileNotFoundError telling to run setup when there is none, or when `card` is
+    None and several cards are recorded (checked before the card is opened, so a run without setup fails at
+    once).
+    """
+    records = read_records(cache)
+    cards = records["cards"]
+    if card is None:
+        if len(cards) > 1:
+            raise FileNotFoundError(
+                f"{len(cards)} cards are set up in {cache} ({', '.join(sorted(cards))}): say which (--card)"
+            )
+        rec = next(iter(cards.values()), {})
+    else:
+        rec = cards.get(card, {})
+    arch = rec.get("arch")
     if not arch:
+        who = f"card {card}" if card else "any card"
+        hint = (
+            f"; the record from before per-card records there is adopted by scripts/tinygpu/setup.sh "
+            f"--card {card or 'UUID'} --adopt"
+            if records.get("legacy")
+            else ""
+        )
         raise FileNotFoundError(
-            f"no TinyGPU setup in {cache} (no {DEVICE_RECORD}): run the TinyGPU setup "
-            "(python -m tinygpu_helper --setup)"
+            f"no TinyGPU setup for {who} in {cache}{hint}: run the TinyGPU setup "
+            f"(scripts/tinygpu/setup.sh --card {card or 'UUID'})"
         )
     return arch
 

@@ -1144,6 +1144,8 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
                 f" {d['mcells_per_s']:.0f} Mcells/s"
                 f"  {build}  {solver_rev.agent_label(d.get('agent_rev'), d.get('agent_dirty'))}{tasks_note}"
             )
+            if d.get("stood_down"):  # kept out until a person re-enables it: say why and how
+                say(f"    STOOD DOWN: {d['stood_down']}")
         for lk in st.get("locks", []):
             waiting = f", {len(lk['waiting'])} waiting" if lk["waiting"] else ""
             say(f"  lock {lk['lock']}: held by {lk['holder'] or 'nobody'} for {lk['held_s']:.0f} s{waiting}")

@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 from . import kernels as K
+from . import overrides as O
 
 # The tinygrad release the back end runs on (requirements.txt pins it by hash; 0.15.0 dropped TinyGPU).
 TINYGRAD_PIN = "0.14.0"
@@ -27,6 +28,9 @@ APP_URL = f"https://github.com/tinygrad/tinygpu_releases/raw/{APP_COMMIT}/TinyGP
 APP_ZIP = f"TinyGPU_{APP_COMMIT}.zip"
 APP_PATH = pathlib.Path("/Applications/TinyGPU.app")
 SETUP_FIX = "run scripts/tinygpu/setup.sh (docs/tinygpu.md, Setup)"
+OVERRIDE_FIX = (
+    "scripts/tinygpu/setup.sh --card UUID --override NAME=off (docs/tinygpu.md, Blackwell overrides)"
+)
 
 
 def check(cid, ok, detail, fix=""):
@@ -121,47 +125,106 @@ def check_app_zip(downloads):
     )
 
 
-def check_kernels(cache):
-    """Setup compiled this helper's kernels for the card it recorded (cubins named by the kernel source's
-    hash,
-    so a newer solver with other kernels needs setup again). Setup opened the card to read it, which also
-    fetched its GSP firmware into tinygrad's cache."""
+def check_kernels(cache, cards=None):
+    """Setup compiled this helper's kernels for every attached card (`cards`: the probe's rows; None or empty:
+    every card recorded in the cache), each for its own recorded arch (cubins named by arch and by the kernel
+    source's hash, so one cache holds sm_89 and sm_120 side by side, and a newer solver with other kernels
+    needs setup again). Setup opened the card to read it, which also fetched its GSP firmware into tinygrad's
+    cache."""
     try:
-        arch = K.recorded_arch(cache)
-        K.load_cubins(cache, arch)
+        records = K.read_records(cache)
+        uuids = [c["uuid"] for c in cards] if cards else sorted(records["cards"])
+        if not uuids:
+            K.recorded_arch(cache)  # raises the message telling to run setup (and to adopt a legacy record)
+        done = []
+        for u in uuids:
+            arch = K.recorded_arch(cache, u)
+            K.load_cubins(cache, arch)
+            done.append(f"{u}: {arch}")
     except (FileNotFoundError, OSError, ValueError) as e:
         return check("kernels", False, str(e), "compile them once: " + SETUP_FIX)
-    return check("kernels", True, f"compiled for {arch} in {cache}")
+    return check("kernels", True, f"compiled in {cache} for " + ", ".join(done))
 
 
-def check_card(probe):
-    """A card answers the IOKit scan (`probe()`: the helper's own, which opens nothing)."""
+def _card_words(c):
+    """One card for the card check's detail: uuid, PCI ids, root and enclosure."""
+    where = c.get("root_name") or "an unknown root"
+    box = f", enclosure {c['enclosure_name']}" if c.get("enclosure_name") else ""
+    note = f" ({c['note']})" if c.get("note") else ""
+    return f"{c['uuid']} (PCI {c['vendor']}:{c['device']} on {where}{box}){note}"
+
+
+def check_card(probe, app_commit=APP_COMMIT):
+    """Exactly one card answers the IOKit listing (`probe()`: the helper's own, which opens nothing), each
+    listed by uuid, root and enclosure. More than one fails while TinyGPU.app is the single-device build this
+    tinygrad pins (`app_commit`): its server opens the first card whatever is asked (B6); so does a uuid two
+    attached cards share."""
     try:
         found = probe()
     except Exception as e:  # noqa: BLE001 (report it as the check's detail)
         found, err = [], f"{type(e).__name__}: {e}"
     else:
         err = ""
-    detail = ", ".join(f"PCI {c['vendor']}:{c['device']}" for c in found) or err or "no card found"
-    return check(
-        "card",
-        bool(found),
-        detail,
-        "plug in the eGPU and switch it on; System Information > PCI must list it with a driver installed",
-    )
+    detail = "; ".join(_card_words(c) for c in found) or err or "no card found"
+    fix = "plug in the eGPU and switch it on; System Information > PCI must list it with a driver installed"
+    ok = bool(found)
+    if len(found) > 1 and app_commit == APP_COMMIT:
+        ok, detail = False, f"{len(found)} TinyGPU cards attached: {detail}"
+        fix = "only the first card can be used with this TinyGPU.app (it serves one card): unplug the others"
+    elif any(c.get("duplicate") for c in found):
+        ok, fix = (
+            False,
+            "two attached cards share a uuid: unplug all but one (docs/tinygpu.md, one card per Mac)",
+        )
+    return check("card", ok, detail, fix)
+
+
+def check_overrides(cache, cards, files_bad=None):
+    """The Blackwell overrides (overrides.py) of every attached card, named with their state. Passes when all
+    are off, or when the ones that are on can apply: a GB20x card and tinygrad 0.14.0's files (`files_bad`:
+    the differing files; None: checked here)."""
+    try:
+        records = K.read_records(cache)["cards"]
+        rows, problems = [], []
+        for c in cards or []:
+            flags = records.get(c["uuid"], {}).get("overrides")
+            rows.append(f"{c['uuid']}: {O.describe(flags)}")
+            if O.enabled(flags):
+                if not O.is_blackwell_pci(c["device"]):
+                    problems.append(f"{c['uuid']} is not a GB20x card")
+                bad = O.check_files() if files_bad is None else files_bad
+                problems.extend(f"tinygrad's {f} is not 0.14.0's" for f, _w, _g in bad)
+    except (OSError, ValueError, O.OverrideError) as e:
+        return check("overrides", False, str(e), "fix the card's overrides: " + OVERRIDE_FIX)
+    detail = "; ".join(rows) or "no card attached"
+    if problems:
+        return check("overrides", False, detail + ": " + "; ".join(problems), OVERRIDE_FIX)
+    return check("overrides", True, detail)
 
 
 def run_checks(
     cache, probe, app=APP_PATH, listing=None, downloads=None, version_of=importlib.metadata.version
 ):
     """Every check in a fixed order: {"python": this interpreter, "checks": [rows]}. `listing` and `downloads`
-    default to the real ones (asked only here, so a test passes its own)."""
+    default to the real ones (asked only here, so a test passes its own). The probe runs once."""
     tg = check_tinygrad(version_of)
     rows = [check_python(), tg, check_app(app)]
     rows.append(check_driver(driver_listing() if listing is None else listing))
     rows.append(check_app_zip(downloads_dir() if downloads is None and tg["ok"] else downloads))
-    rows.append(check_kernels(cache))
-    rows.append(check_card(probe))
+    try:
+        cards, err = probe(), None
+    except Exception as e:  # noqa: BLE001 (the card check reports it)
+        cards, err = [], e
+    rows.append(check_kernels(cache, cards))
+
+    def listed():
+        """The probe's answer again (or its error)."""
+        if err is not None:
+            raise err
+        return cards
+
+    rows.append(check_card(listed))
+    rows.append(check_overrides(cache, cards, files_bad=None if tg["ok"] else []))
     return {"python": sys.executable, "checks": rows}
 
 

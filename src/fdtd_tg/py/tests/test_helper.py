@@ -80,6 +80,24 @@ def _g_run(ctx):
     ctx["a"].ok(P.INIT, ctx["run"].init_payload())
 
 
+@given("a synthetic wideband run with 2 poles in a box, initialized with random fields")
+def _g_wide_run(ctx):
+    """INIT with the synthetic run and 2 poles (support.Run, poles=2)."""
+    ctx["run"] = Run(poles=2)
+    ctx["a"].ok(P.INIT, ctx["run"].init_payload())
+
+
+@given("two helpers on the reference device, one with the synthetic wideband run and one without its poles")
+def _g_wide_and_plain(ctx, kernel_cache):
+    """Helper a with the run and 2 poles, b with the same run and none (same fields, palette, tables)."""
+    ctx["run"] = Run(poles=2)
+    ctx["plain"] = Run()
+    ctx["a"] = _client(ctx, kernel_cache)
+    ctx["b"] = _client(ctx, kernel_cache)
+    ctx["a"].ok(P.INIT, ctx["run"].init_payload())
+    ctx["b"].ok(P.INIT, ctx["plain"].init_payload())
+
+
 @given("two helpers on the reference device with the same synthetic run")
 def _g_two(ctx, kernel_cache):
     """Two reference helpers with the same run."""
@@ -104,13 +122,27 @@ def _g_two_list(ctx, kernel_cache):
 @given("a helper on the eGPU and one on the reference device with the same synthetic run and a phasor list")
 def _g_gpu_ref(ctx, kernel_cache):
     """An eGPU helper ("a") and a reference helper ("b") with the run and the same list."""
-    ctx["run"] = Run()
+    _gpu_and_reference(ctx, kernel_cache, 0)
+
+
+def _gpu_and_reference(ctx, kernel_cache, poles):
+    """An eGPU helper ("a") and a reference helper ("b") with the run (`poles` poles) and the same list."""
+    ctx["run"] = Run(poles=poles)
     ctx["a"] = _client(ctx, kernel_cache, "tinygpu")
     ctx["b"] = _client(ctx, kernel_cache)
     payload, ctx["freqs"] = _list_payload(ctx["run"])
     for k in ("a", "b"):
         ctx[k].ok(P.INIT, ctx["run"].init_payload())
         ctx["lid"] = struct.unpack("<I", ctx[k].ok(P.ADD_LIST, payload))[0]
+
+
+@given(
+    "a helper on the eGPU and one on the reference device with the same synthetic wideband run "
+    "and a phasor list"
+)
+def _g_gpu_ref_wide(ctx, kernel_cache):
+    """As the constant run's given, with 2 poles."""
+    _gpu_and_reference(ctx, kernel_cache, 2)
 
 
 # ---- whens --------------------------------------------------------------------------------
@@ -160,6 +192,7 @@ def _w_ckpt(ctx):
     run, cl = ctx["run"], ctx["a"]
     w = step(cl, run, run.port_table(), 0, 5)
     saved = cl.ok(P.SAVE)
+    ctx["saved"] = saved
     wa = step(cl, run, w, 5, 5)
     fa = fields(cl, run.nodes)
     cl.ok(P.RESTORE, saved)
@@ -167,6 +200,13 @@ def _w_ckpt(ctx):
     wb = step(cl, run, wsaved, 5, 5)
     fb = fields(cl, run.nodes)
     ctx["pair"] = (fa, wa, fb, wb)
+
+
+@when("both run 20 steps in one STEP")
+def _w_twenty(ctx):
+    """One STEP of 20 on each helper."""
+    for k, run in (("a", ctx["run"]), ("b", ctx["plain"])):
+        step(ctx[k], run, run.port_table(), 0, 20)
 
 
 @when("it is asked to step before INIT")
@@ -284,6 +324,26 @@ def _t_ckpt(ctx):
     fa, wa, fb, wb = ctx["pair"]
     assert all(x.tobytes() == y.tobytes() for x, y in zip(fa, fb))
     assert wa.tobytes() == wb.tobytes()
+
+
+@then("the save holds the six fields, psi, the pole state and the port words, in that order")
+def _t_save_layout(ctx):
+    """SAVE's length is 6 fields + psi + pole state + port words, and the pole state (between psi and the
+    words) is not all zero after 5 steps (the poles were advanced)."""
+    run, saved = ctx["run"], ctx["saved"]
+    state = run.disp[1]
+    assert len(saved) == 4 * (6 * run.nodes + run.psi_floats + state + run.port_words_n)
+    at = 4 * (6 * run.nodes + run.psi_floats)
+    s = np.frombuffer(saved[at : at + 4 * state], np.float32)
+    assert np.isfinite(s).all() and np.any(s != 0)
+
+
+@then("every E component differs between the two and every H component too")
+def _t_poles_act(ctx):
+    """The pole terms reach E (and through it H) on the dispersive edges."""
+    fa, fb = fields(ctx["a"], ctx["run"].nodes), fields(ctx["b"], ctx["run"].nodes)
+    assert all(np.isfinite(f).all() for f in fa)
+    assert all(x.tobytes() != y.tobytes() for x, y in zip(fa, fb))
 
 
 @then("the reply is an error saying INIT comes first")

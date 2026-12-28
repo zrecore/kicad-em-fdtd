@@ -35,8 +35,8 @@ public:
   // bytes do not fit this engine.
   virtual void saveState(core::ByteWriter& w) const = 0;
   virtual void restoreState(core::ByteReader& r) = 0;
-  // True if the backend runs the wideband dielectric model's pole update (fdtd::Solver::dispersive). Only the
-  // CPU reference does so far (the GPU path is phase 3 of out/dispersion-plan-20261225/PLAN.md); runOnePort
+  // True if the backend runs the wideband dielectric model's pole update (fdtd::Solver::dispersive): the CPU
+  // reference, the Vulkan GPU and the TinyGPU back end do (out/dispersion-plan-20261225/PLAN.md); runOnePort
   // refuses a dispersive run on a backend that does not.
   virtual bool runsDispersion() const { return false; }
 };

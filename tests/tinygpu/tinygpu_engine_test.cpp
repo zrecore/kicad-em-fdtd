@@ -18,17 +18,20 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <numbers>
 #include <string>
 #include <unistd.h>
 #include <vector>
 
 #include "app/port_record.hpp"
 #include "core/bytes.hpp"
+#include "core/units.hpp"
 #include "fdtd_tg/tinygpu_engine.hpp"
 #include "sim/simulation.hpp"
 #include "tinygpu_test_support.hpp"
 
 #include "../checkpoint_model.hpp"
+#include "../dispersion_model.hpp"
 #include "../line_into_boundary.hpp"
 
 namespace {
@@ -372,31 +375,227 @@ SCENARIO("The port voltage record works on the TinyGPU engine: its own histories
   }
 }
 
-// The wideband dielectric model runs on the CPU reference only until its GPU path is built (phase 3 of
-// out/dispersion-plan-20261225/PLAN.md): the TinyGPU engine has no pole update, so runOnePort must refuse it.
-SCENARIO("A wideband dielectric run on the TinyGPU engine is refused, saying how to run it on the CPU",
-         "[tinygpu][dispersion]") {
-  GIVEN("a model with two dielectric poles filling an 8 mm PEC box and one 50 ohm port") {
-    board::Model m{fdtd::Grid::uniform({8, 8, 8}, {8e-3, 8e-3, 8e-3})};
-    fdtd::Material slab{4.36, 0.004, false};
-    slab.deltaEps = {0.1, 0.05, 0, 0};
-    m.materials = {slab};
-    m.cellMaterial.assign(m.grid.cellCount(), 0);
-    m.poleHz = {1e9, 5e9};
-    board::PortPlan port{"P1", 50.0, 1, 1, {}, false};
-    port.edges.push_back({fdtd::LumpedPort{4, 4, 4, fdtd::Z, 50.0, {}}, 0, 1.0, 1.0});
-    m.ports.push_back(port);
-    sim::RunOptions opt;
-    opt.cpmlCells = 0;
-    opt.maxSteps = 32;
+// The wideband dielectric on the TinyGPU engine (out/dispersion-plan-20261225/PLAN.md, phase 3b, 2026-12-26):
+// the fdtd_e_disp kernel against the CPU reference on the models the CPU and Vulkan scenarios measured
+// (tests/dispersion_model.hpp), with the Vulkan scenarios' tolerances (tests/gpu/dispersion_gpu_test.cpp):
+// fields, port voltage and phasors within 1e-5 of the run's peak, S11 within 1e-6 relative where |S11| > 0.3
+// and 1e-6 absolute elsewhere. Each also runs the constant model the same way, so a failure can be told from
+// the float floor of the kernels' operation order against the CPU's.
+namespace {
+
+using namespace dispersion_test;
+
+// Folds the CPU solver's and the engine's fields now into the run's largest |cpu| (`peak`) and largest
+// |cpu - engine| (`worst`), as the Vulkan scenarios judge against the peak over the run.
+void trackFields(const fdtd::Solver<float>& cpu, const sim::Engine& eng, double& peak, double& worst) {
+  for (auto kind : {fdtd::Kind::E, fdtd::Kind::H})
+    for (fdtd::Axis a : {fdtd::X, fdtd::Y, fdtd::Z}) {
+      const auto c = cpu.field(kind, a);
+      const auto g = eng.field(kind, a);
+      REQUIRE(c.size() == g.size());
+      for (std::size_t i = 0; i < c.size(); ++i) {
+        worst = std::max(worst, std::abs(double(c[i]) - double(g[i])));
+        peak = std::max(peak, std::abs(double(c[i])));
+      }
+    }
+}
+
+// The worst field difference of a CPU solver and a TinyGPU engine built from two copies of one model
+// (`make`), stepped together `steps` steps in chunks of `every`, over the run's peak field; and whether the
+// engine ran the pole terms.
+struct TgAgreement {
+  double fields = 0;
+  bool dispersive = false;
+};
+// Runs the comparison TgAgreement describes.
+template <class Make>
+TgAgreement stepWithCpu(const fdtd_tg::HelperConfig& cfg, Make make, int steps, int every) {
+  fdtd::Solver<float> cpu = make();
+  fdtd::Solver<float> init = make();
+  fdtd_tg::TinyGpuEngine tg(cfg, init);
+  double peak = 0, worst = 0;
+  trackFields(cpu, tg, peak, worst);
+  for (int done = 0; done < steps; done += every) {
+    for (int n = 0; n < every; ++n)
+      cpu.step();
+    tg.advance(static_cast<std::uint32_t>(every));
+    trackFields(cpu, tg, peak, worst);
+  }
+  return {peak > 0 ? worst / peak : worst, tg.dispersive()};
+}
+
+} // namespace
+
+SCENARIO("The TinyGPU engine rings the S6 cavity down as the CPU reference does", "[tinygpu][dispersion]") {
+  GIVEN("the S6 cavity (20 x 1 x 20 cells, FR-4 4.5 / 0.02 fitted over 3-20 GHz, N = 3), mode (3,3)") {
     const auto cfg = testConfig();
-    WHEN("runOnePort is given the TinyGPU engine, then the CPU engine") {
-      const sim::EngineFactory tinygpu = [&](fdtd::Solver<float>& s) {
-        return std::make_unique<fdtd_tg::TinyGpuEngine>(cfg, s);
-      };
-      THEN("the TinyGPU run throws the refusal that names --cpu before a step; the CPU run goes ahead") {
-        REQUIRE_THROWS_WITH(sim::runOnePort(m, opt, tinygpu), Catch::Matchers::ContainsSubstring("--cpu"));
-        CHECK(sim::runOnePort(m, opt, sim::makeCpuEngine).steps == 32);
+    const auto fit = s6Fit();
+    REQUIRE(fit.first.poleHz.size() == 3);
+    WHEN("the CPU and the TinyGPU engine step it 6000 times, compared every 500, and its constant twin too") {
+      const TgAgreement wide =
+          stepWithCpu(cfg, [&] { return cavitySolver(fit.first, fit.second, true, 3); }, 6000, 500);
+      const TgAgreement constant =
+          stepWithCpu(cfg, [&] { return cavitySolver({}, constantFr4(11.5e9), false, 3); }, 6000, 500);
+      THEN("the wideband run took the pole terms, the constant one not, and every field value agrees within "
+           "1e-5 of the run's peak (the constant floor alongside)") {
+        CAPTURE(wide.fields, constant.fields);
+        CHECK(wide.dispersive);
+        CHECK_FALSE(constant.dispersive);
+        CHECK(constant.fields < 1e-5);
+        CHECK(wide.fields < 1e-5);
+      }
+    }
+  }
+}
+
+SCENARIO(
+    "The TinyGPU engine matches the CPU reference with the wideband dielectric, CPML, a port and phasors",
+    "[tinygpu][dispersion]") {
+  GIVEN(
+      "the slab solver: 16^3 cells, CPML, a 50 ohm port into a slab of FR-4 fitted over 0.5-5 GHz (N = 3)") {
+    const auto cfg = testConfig();
+    const auto fit = fr4Wide();
+    const auto make = [&fit] { return slabSolver(fit.first.poleHz, fit.second); };
+    WHEN("both step it 1500 times, compared every 100, and its constant twin too") {
+      const TgAgreement wide = stepWithCpu(cfg, make, 1500, 100);
+      const TgAgreement constant =
+          stepWithCpu(cfg, [] { return slabSolver({}, constantFr4(2.75e9)); }, 1500, 100);
+      THEN("every field value agrees within 1e-5 of the run's peak (the constant floor alongside)") {
+        CAPTURE(wide.fields, constant.fields);
+        CHECK(wide.dispersive);
+        CHECK(constant.fields < 1e-5);
+        CHECK(wide.fields < 1e-5);
+      }
+    }
+    WHEN("both accumulate the phasors of every E node in the dispersion box at 0.5, 2.75 and 5 GHz each step "
+         "for 1500 steps") {
+      fdtd::Solver<float> cpuSolver = make(), init = make();
+      const fdtd::NodeBox box = cpuSolver.dispersionBox();
+      std::vector<fdtd::PhasorChannel> channels;
+      for (std::size_t k = 0; k < box.size[2]; ++k)
+        for (std::size_t j = 0; j < box.size[1]; ++j)
+          for (std::size_t i = 0; i < box.size[0]; ++i)
+            for (fdtd::Axis a : {fdtd::X, fdtd::Y, fdtd::Z})
+              channels.push_back({fdtd::Kind::E, a,
+                                  static_cast<std::uint32_t>(cpuSolver.grid().nodeIndex(
+                                      box.lo[0] + i, box.lo[1] + j, box.lo[2] + k))});
+      const std::vector<double> freqs{0.5e9, 2.75e9, 5e9};
+      auto cpu = sim::makeCpuEngine(cpuSolver);
+      fdtd_tg::TinyGpuEngine tg(cfg, init);
+      const std::size_t lc = cpu->addPhasorList(channels, freqs), lt = tg.addPhasorList(channels, freqs);
+      const double dt = cpuSolver.dt();
+      for (int n = 0; n < 1500; ++n) {
+        cpu->advance(1);
+        tg.advance(1);
+        cpu->accumulate(lc, dt);
+        tg.accumulate(lt, dt);
+      }
+      double peak = 0, diff = 0, vPeak = 0, vDiff = 0;
+      for (std::size_t f = 0; f < freqs.size(); ++f)
+        for (std::size_t c = 0; c < channels.size(); ++c) {
+          peak = std::max(peak, std::abs(cpu->phasor(lc, f, c)));
+          diff = std::max(diff, std::abs(cpu->phasor(lc, f, c) - tg.phasor(lt, f, c)));
+        }
+      const auto& vc = cpu->edgeVoltage(0);
+      const auto& vt = tg.edgeVoltage(0);
+      REQUIRE(vc.size() == vt.size());
+      for (std::size_t s = 0; s < vc.size(); ++s) {
+        vPeak = std::max(vPeak, std::abs(vc[s]));
+        vDiff = std::max(vDiff, std::abs(vc[s] - vt[s]));
+      }
+      THEN("every phasor agrees within 1e-5 of the largest, and the port voltage within 1e-5 of its peak") {
+        CAPTURE(diff / peak, vDiff / vPeak, peak, vPeak);
+        CHECK(tg.dispersive());
+        CHECK(diff / peak < 1e-5);
+        CHECK(vDiff / vPeak < 1e-5);
+      }
+    }
+  }
+}
+
+SCENARIO("A wideband run's S11 on the TinyGPU engine matches the CPU reference", "[tinygpu][dispersion]") {
+  GIVEN("two pads on a 0.8 mm core of tan d 0.02, fitted over 0.5-5 GHz, a fixed 3000 steps") {
+    const auto cfg = testConfig();
+    const board::Model wide = smallLossyModel(true), constant = smallLossyModel(false);
+    REQUIRE(wide.poleHz.size() == 3);
+    const sim::EngineFactory tgFactory = [&](fdtd::Solver<float>& s) {
+      return std::make_unique<fdtd_tg::TinyGpuEngine>(cfg, s);
+    };
+    const sim::RunOptions opt = smallLossyOptions(3000);
+    WHEN("it runs on the CPU and on the TinyGPU engine, and so does its constant twin") {
+      const auto cpuW = sim::runOnePort(wide, opt, sim::makeCpuEngine);
+      const auto tgW = sim::runOnePort(wide, opt, tgFactory);
+      const auto cpuC = sim::runOnePort(constant, opt, sim::makeCpuEngine);
+      const auto tgC = sim::runOnePort(constant, opt, tgFactory);
+      const S11Gap gw = s11Gap(cpuW.s, tgW.s), gc = s11Gap(cpuC.s, tgC.s);
+      THEN("both took the same steps (3000 rounded up to the sampling cadence), and S11 agrees within 1e-6 "
+           "relative where |S11| > 0.3 and 1e-6 absolute "
+           "elsewhere (the constant twin's floor alongside)") {
+        CAPTURE(gw.relative, gw.absolute, gc.relative, gc.absolute);
+        CHECK(cpuW.steps >= 3000);
+        CHECK(tgW.steps == cpuW.steps);
+        CHECK(gc.relative <= 1e-6);
+        CHECK(gc.absolute <= 1e-6);
+        CHECK(gw.relative <= 1e-6);
+        CHECK(gw.absolute <= 1e-6);
+      }
+    }
+  }
+}
+
+SCENARIO("A wideband TinyGPU run that is checkpointed and resumed equals one left alone, bit for bit",
+         "[tinygpu][dispersion][checkpoint]") {
+  GIVEN("the dispersive slab solver run for 80 steps on the TinyGPU engine and checkpointed") {
+    const auto cfg = testConfig();
+    const auto fit = fr4Wide();
+    // One engine alive at a time (the eGPU's rule); the first one's results are kept for the comparison.
+    core::ByteWriter w, constantState;
+    std::array<std::vector<float>, 6> fieldsA;
+    std::vector<double> vA;
+    {
+      fdtd::Solver<float> s1 = slabSolver(fit.first.poleHz, fit.second);
+      fdtd_tg::TinyGpuEngine a(cfg, s1);
+      REQUIRE(a.dispersive());
+      a.advance(80);
+      a.saveState(w);
+      a.advance(80);
+      for (int c = 0; c < 6; ++c) {
+        const auto f = a.field(c < 3 ? fdtd::Kind::E : fdtd::Kind::H, static_cast<fdtd::Axis>(c % 3));
+        fieldsA[c].assign(f.begin(), f.end());
+      }
+      vA = a.edgeVoltage(0);
+    }
+    {
+      fdtd::Solver<float> s0 = slabSolver({}, constantFr4(2.75e9));
+      fdtd_tg::TinyGpuEngine c(cfg, s0);
+      c.advance(80);
+      c.saveState(constantState);
+    }
+    WHEN("that engine ran 80 more, and a fresh engine restores the checkpoint and runs the same 80") {
+      fdtd::Solver<float> s2 = slabSolver(fit.first.poleHz, fit.second);
+      fdtd_tg::TinyGpuEngine b(cfg, s2);
+      core::ByteReader r(w.bytes());
+      b.restoreState(r);
+      b.advance(80);
+      THEN(
+          "the fields and the port history are identical bit for bit (the pole state came back too), and the "
+          "checkpoint is larger than the constant run's by the pole state") {
+        for (int c = 0; c < 6; ++c) {
+          const auto y = b.field(c < 3 ? fdtd::Kind::E : fdtd::Kind::H, static_cast<fdtd::Axis>(c % 3));
+          REQUIRE(std::equal(fieldsA[c].begin(), fieldsA[c].end(), y.begin(), y.end()));
+        }
+        REQUIRE(vA == b.edgeVoltage(0));
+        const fdtd::Solver<float> probe = slabSolver(fit.first.poleHz, fit.second);
+        const std::size_t poleState = 3 * probe.dispersionPoles().size() * probe.dispersionBox().nodes();
+        REQUIRE(w.bytes().size() >= constantState.bytes().size() + 4 * poleState);
+      }
+    }
+    WHEN("a constant run's checkpoint is restored into the wideband run") {
+      fdtd::Solver<float> s3 = slabSolver(fit.first.poleHz, fit.second);
+      fdtd_tg::TinyGpuEngine d(cfg, s3);
+      core::ByteReader r(constantState.bytes());
+      THEN("it is refused, naming the dielectric model") {
+        REQUIRE_THROWS_WITH(d.restoreState(r), Catch::Matchers::ContainsSubstring("dielectric model"));
       }
     }
   }

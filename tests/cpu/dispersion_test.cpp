@@ -179,6 +179,60 @@ SCENARIO("One Debye pole set fits the Djordjevic-Sarkar curve of every material 
   }
 }
 
+// S2b: passivity of what the solver gets. The conductivity column s is the second NNLS unknown in
+// fitDebyeShape (column 1, beside the constant and the pole weights), so it is never negative, and the anchor
+// scales s and the weights by one positive factor (Im L and Im of the fitted shape are both negative). Each
+// material's sigma = k s and deltaEps_p = k w_p with k = er tan d / (-Im L(f_ref)) > 0, so both stay >= 0 for
+// any anchor: checked here per material on every S2 sweep at the band centre (today's anchor) and at 1 GHz
+// (the datasheet frequency of KB-6167F and FR408HR in data/fab_profiles.json, the anchor the user may
+// choose).
+SCENARIO("Every fitted material has a non-negative conductivity and non-negative pole strengths",
+         "[dispersion]") {
+  GIVEN("the three laminates on each sweep of S2, anchored at the band centre and at 1 GHz") {
+    struct Case {
+      core::DebyeShape shape;
+      std::vector<core::PoleMaterial> materials;
+    };
+    std::vector<Case> cases;
+    for (const Reference& ref : kReference)
+      for (double anchor : {0.5 * (ref.lo + ref.hi), 1e9}) {
+        Case c{core::fitDebyeShape(ref.lo, ref.hi, anchor, kLaminates, kLowHz, kHighHz), {}};
+        for (const auto& [er, td] : kLaminates)
+          c.materials.push_back(core::poleMaterial(c.shape, er, td));
+        cases.push_back(std::move(c));
+      }
+    WHEN("poleMaterial gives each laminate's sigma and deltaEps") {
+      THEN("sigma >= 0 and every deltaEps >= 0 (exactly, no tolerance), unused pole slots exactly 0") {
+        for (const Case& c : cases) {
+          CAPTURE(c.shape.loHz, c.shape.hiHz, c.shape.refHz, c.shape.sigmaPerK);
+          for (const core::PoleMaterial& m : c.materials) {
+            CHECK(m.sigma >= 0);
+            for (std::size_t p = 0; p < m.deltaEps.size(); ++p) {
+              CAPTURE(p, m.deltaEps[p]);
+              CHECK(m.deltaEps[p] >= 0);
+              if (p >= c.shape.poleHz.size())
+                CHECK(m.deltaEps[p] == 0);
+            }
+          }
+        }
+      }
+      THEN("the conductivity is a fitted unknown, not a fixed term: s > 0 on the 0.5-5 GHz sweep (numpy "
+           "0.00417 at the band centre) and sigma scales with each material's k within 1e-12 relative") {
+        bool sawPositive = false;
+        for (const Case& c : cases) {
+          sawPositive = sawPositive || c.shape.sigmaPerK > 0;
+          for (std::size_t i = 0; i < kLaminates.size(); ++i) {
+            const auto [er, td] = kLaminates[i];
+            const double k = er * td / -core::dsShape(c.shape.refHz, kLowHz, kHighHz).imag();
+            CHECK(c.materials[i].sigma == Approx(k * c.shape.sigmaPerK).epsilon(1e-12));
+          }
+        }
+        CHECK(sawPositive);
+      }
+    }
+  }
+}
+
 // S3 (lesson 25: the check can fail)
 SCENARIO("The constant conductivity fails the tolerance the fit meets", "[dispersion]") {
   GIVEN("FR-4 4.5/0.02, 0.5-5 GHz, sigma = 2 pi f0 eps0 er tan d") {

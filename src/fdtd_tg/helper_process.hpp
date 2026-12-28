@@ -19,10 +19,14 @@ struct HelperError : std::runtime_error {
 
 // Where the helper and its kernels are and how to run it.
 struct HelperConfig {
-  std::string python;                 // the Python with tinygrad 0.14.0 (a venv's bin/python)
-  std::filesystem::path package;      // the folder holding the tinygpu_helper package (its PYTHONPATH)
-  std::filesystem::path cache;        // the kernel cache setup filled (cubins, devices.json)
-  std::string backend = "tinygpu";    // "tinygpu", or "reference" (the kernels' C++ build: no GPU, for tests)
+  std::string python;              // the Python with tinygrad 0.14.0 (a venv's bin/python)
+  std::filesystem::path package;   // the folder holding the tinygpu_helper package (its PYTHONPATH)
+  std::filesystem::path cache;     // the kernel cache setup filled (cubins, devices.json)
+  std::string backend = "tinygpu"; // "tinygpu", or "reference" (the kernels' C++ build: no GPU, for tests)
+  // The card's uuid (`--device`'s choice), passed as the helper's --card: it refuses to run when the card
+  // attached, or the card that opened, is another (docs/tinygpu.md, "Which card is which"). Empty: the only
+  // card set up.
+  std::string card;
   double requestTimeoutSeconds = 600; // longest wait for one reply before the helper counts as hung
   // The helper's own deadlines (docs/PLAN.md, "Helper watchdog"): it stops itself, printing where it hung,
   // when it has not answered in time, so a hang is named long before requestTimeoutSeconds. Loose on purpose:
@@ -53,7 +57,7 @@ struct HelperCheck {
   bool ok = false;
 };
 // Whether this Mac is ready to run the TinyGPU back end: the configuration emfdtd found, then the helper's
-// own checks (python, tinygrad, app, driver, app_zip, kernels, card: tinygpu_helper/checks.py).
+// own checks (python, tinygrad, app, driver, app_zip, kernels, card, overrides: tinygpu_helper/checks.py).
 struct HelperReport {
   bool configured = false;
   std::string python, cache, package;
@@ -67,11 +71,26 @@ HelperReport checkHelper(double timeoutSeconds = 120);
 
 // A TinyGPU-reachable card as `--list-devices` shows it.
 struct Card {
-  std::string uuid; // "7467" (ASCII "tg") + PCI vendor + device id + "0000": hex, stable, never a Vulkan uuid
-  std::string name; // from setup's record ("NVIDIA AD106 (TinyGPU)"), else "NVIDIA <device id> (TinyGPU)"
-  std::string arch; // "sm_89"; empty before setup compiled the kernels
+  // "7467" (ASCII "tg") + PCI vendor + device id + 4 hex digits of a hash of its enclosure's Thunderbolt UID
+  // (or of its PCIe root when no single enclosure is on its bus): 16 hex digits, never a Vulkan uuid
+  // (iokit.py)
+  std::string uuid;
+  std::string name;     // from setup's record ("NVIDIA AD106 (TinyGPU)"), else "NVIDIA <device id> (TinyGPU)"
+  std::string arch;     // "sm_89"; empty before setup compiled the kernels for this card
   double vramBytes = 0; // 0 before setup
+  std::string root, enclosure; // its PCIe root ("Slot-2") and its enclosure's name, when known
+  std::string note;            // what the helper says about it (a port-based uuid, a shared uuid, adopting)
+  bool duplicate = false;      // another attached card has the same uuid: it cannot be chosen
 };
+
+// A --device selector that names no single TinyGPU card: none, several (an ambiguous prefix) or a card whose
+// uuid another attached card shares. Its message names the candidates; emfdtd exits 2 on it (a usage error).
+struct CardSelectionError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+// The one card in `cards` whose uuid starts with `selector` (case-insensitive). Throws CardSelectionError
+// when none does, when more than one does (naming each), or when the match is marked duplicate.
+Card selectCard(const std::vector<Card>& cards, const std::string& selector);
 // The machine-wide TinyGPU lock file emfdtd takes for the eGPU (in this user's temporary folder; the helper
 // shares the open file, so it reads held while either has the card).
 std::string tinygpuLockPath();
