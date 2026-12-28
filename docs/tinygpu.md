@@ -599,6 +599,15 @@ time; never retry a failed open on a timer; never kill a helper with the card op
    --set max_steps=3000`). If a reopen fails: power-cycle the box, then `--override gsp_resident_at_exit=on`, power-cycle
    again and repeat the three runs; if it still fails (BAR reads of all ones after the reset), stop (above).
 6. Only then the card suite, a benchmark-size farm job to seed its speed, and the farm (docs/farm.md).
+6a. **Card sensors** (each step with the user's yes; "Card sensors" above): first `card_sensors` alone (`setup.sh
+   --card <uuid> --override card_sensors=on --skip-compile`, then a cold and two warm short runs: P-state at every
+   open and close, S11 unchanged), then `card_power_page` the way it was rehearsed on the RTX 4060 Ti: the probe in
+   the normal stop order with the kernel log recorded (out/telemetry-20261228/tools/power_probe.py: idle watts,
+   temperature, the page's P-state equal to the control's, "polling stopped", no IOMMU fault), then short runs with
+   it on. A GB20x card may boot GSP firmware 570.190; its controls and page layout were compared with 570.144's
+   and are the same. **A card record with a switch an older build does not know makes that build refuse the card**
+   (`unknown TinyGPU override`): before the farm's pinned solver is a build that knows the switch, take the key
+   out of the record (not just `=off`) or use a cache of its own.
 7. Back to the RTX 4060 Ti: unplug the new box, plug the 650 OC in, `emfdtd --tinygpu-check`.
 
 ## Recovering a card that will not open (measured 2026-12-26)
