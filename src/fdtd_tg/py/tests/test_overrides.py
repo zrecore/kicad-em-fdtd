@@ -253,7 +253,10 @@ from tinygpu_helper import overrides as O
 bad = O.check_files()
 from tinygrad.runtime.support.nv import ip, nvdev
 before = nvdev.NV_GSP
-names = O.install({"gsp_fw_570_190": True, "gsp_resident_at_exit": True}, "2c05", fetch=lambda *a, **k: None)
+# host given as Apple silicon: this checks the Blackwell switches' seams, not the Intel Mac guard rule (which
+# refuses any open without guard_card_access there; the Intel session's review, 2026-12-28)
+names = O.install({"gsp_fw_570_190": True, "gsp_resident_at_exit": True}, "2c05", fetch=lambda *a, **k: None,
+                  host=("Darwin", "arm64"))
 # the heap rewrite on tinygrad's own struct and MMIO view: a 0.14.0 FMC record rewritten, then parsed back
 import ctypes, types
 from tinygrad.runtime.autogen import nv
