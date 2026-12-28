@@ -62,7 +62,7 @@ Feature: The Intel Mac setup script checks and records, refuses when it should, 
     When the user runs "record-build" with --i-accept-the-risks
     Then it exits 4 saying "not the one built in"
 
-  Scenario: The gate before a card run refuses a replaced driver and a missing TinyGPU zip
+  Scenario: The gate before a card run refuses a replaced app, another enabled driver and a missing TinyGPU zip
     Given an Intel Mac with SIP disabled
     And a synthetic driver source, patch and manifest
     And a recorded build that is installed and enabled, with tinygrad's TinyGPU zip cached
@@ -75,6 +75,9 @@ Feature: The Intel Mac setup script checks and records, refuses when it should, 
     And the installed app is no longer the recorded build
     When the user runs "check" with --i-accept-the-risks
     Then it exits 4 saying "not the build recorded on this Mac"
+    Given the installed app is the recorded build but the enabled driver extension is version 1.0.0/3
+    When the user runs "check" with --i-accept-the-risks
+    Then it exits 4 saying "not version 1.0.0/4"
 
   Scenario: configure records the four overrides, guard_card_access on, only for a listed card, without opening it
     Given an Intel Mac with SIP disabled

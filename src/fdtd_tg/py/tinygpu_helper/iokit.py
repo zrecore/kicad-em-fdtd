@@ -13,8 +13,8 @@ Which enclosure holds the card; the first join that answers wins (each seen in o
 copies in tests/fixtures/):
 1. Tunnel GUID. The enclosure's own upstream PCI bridge above the card carries "Tunnel Endpoint GUID": 8
    bytes, little-endian, the enclosure's Thunderbolt UID (Intel MacBook Pro 2018, macOS 15.8.5: on UPS0 above
-   the card; absent on the M1 Pro under macOS 27). It names the box itself, so a dock in front of it does not
-   hide it.
+   the card; absent on the M1 Pro under macOS 27). It names the box itself, so a dock in front of it should
+   not hide it (not tried: no dock was in the chain).
 2. Host bus. The card's nearest "Thunderbolt Path" (on the host's downstream port above it) runs through the
    host's NHI, whose "ThunderboltDROM" holds the host switch's UID in bytes 1 to 8 (little-endian); that UID
    is one Thunderbolt bus's own `switch_uid_key`, and the single device on that bus is the enclosure (the same

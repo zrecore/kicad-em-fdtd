@@ -310,6 +310,15 @@ def _g_replaced(env):
     )
 
 
+@given("the installed app is the recorded build but the enabled driver extension is version 1.0.0/3")
+def _g_other_driver(env):
+    """The app on disk matches the record, but macOS runs another build of the driver extension."""
+    _cdhash_map(env)
+    (env["fakes"] / "sext.txt").write_text(
+        "*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/3)\tTinyGPUDriver\t[activated enabled]\n"
+    )
+
+
 @given("the Intel Mac's card attached as 746710de28031b37")
 def _g_card(env):
     """ioreg and system_profiler answer with the scrubbed Intel listings."""

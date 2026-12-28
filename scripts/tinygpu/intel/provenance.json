@@ -123,7 +123,13 @@
    "refuse_warm_open",
    "guard_card_access"
   ],
-  "solver_commit": "75009c9b6e46c935f91043d623e4dea3c96bf46f",
+  "solver_commit": {
+   "session 6": "1342226aa8a6",
+   "sessions 7 and 8": "not recorded in the session notes",
+   "session 9": "cb10c51",
+   "session 10": "75009c9b6e46c935f91043d623e4dea3c96bf46f",
+   "sessions 4 and 5": "stand-alone boot scripts, not emfdtd"
+  },
   "cubins_sha256": {
    "fdtd_accum_sm_89_e6ccc693dc3a6abe.cubin": "3f2ff61ec9556173c9a6fb7105b22799be0952546796cd5ec4832f165fbaae38",
    "fdtd_counter_sm_89_397e4cb958a77c95.cubin": "c7c9953ce2a4f7abdc35fe659b583a8edb314675df5bad42b2383479cfc79e8f",
@@ -132,6 +138,7 @@
    "fdtd_h_sm_89_a43e38cf1d83eb20.cubin": "986157ca2a572f892bfbf04f0f6d84dd4ad03b59a3f973028365ed34ee5412d0",
    "fdtd_ports_sm_89_24d57422b6048d78.cubin": "437226dcfa0c82ffe23de9b4b23af32c8b98f5bf7feb69fc8bd7b71f2d36973a"
   },
-  "verified": "2026-12-27 (sessions 4 to 10 on mbp-intel; the hashes from its provenance notes, FileTransfers emfdtd/intel-provenance-20261227)"
+  "verified": "2026-12-27 (sessions 4 to 10 on mbp-intel; the hashes from its provenance notes, FileTransfers emfdtd/intel-provenance-20261227)",
+  "cubins_note": "from the mbp-intel provenance notes; which session's cache is not recorded; the kernel sources are equal at 1342226, cb10c51 and 75009c9"
  }
 }

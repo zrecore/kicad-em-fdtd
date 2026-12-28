@@ -203,8 +203,17 @@ if want != got:
     refuse "the installed TinyGPU.app is not the build recorded on this Mac (tinygrad may have reinstalled its signed
 release app, whose driver matches any display controller): reinstall your own build and record it again"
   say "installed TinyGPU.app and driver extension: the recorded build (CDHash $APP_CD / $DEXT_CD)"
-  systemextensionsctl list 2>/dev/null | grep -i tinygpu | grep -q "\[activated enabled\]" ||
-    manual "turn TinyGPU on in System Settings > General > Login Items & Extensions > Driver Extensions"
+  # the enabled driver must be this build's version (1.0.0/4, dext-version-4.patch): an app on disk that matches the
+  # record says nothing about which driver extension macOS is running
+  SEXT=$(systemextensionsctl list 2>/dev/null | grep -i "org.tinygrad.tinygpu.driver2" || true)
+  if ! printf '%s\n' "$SEXT" | grep "1.0.0/4" | grep -q "\[activated enabled\]"; then
+    if printf '%s\n' "$SEXT" | grep -q "\[activated enabled\]"; then
+      refuse "the enabled TinyGPU driver extension is not version 1.0.0/4 (your patched build): $SEXT"
+    fi
+    manual "turn TinyGPU on in System Settings > General > Login Items & Extensions > Driver Extensions
+(systemextensionsctl list must show org.tinygrad.tinygpu.driver2 (1.0.0/4) [activated enabled])"
+  fi
+  say "driver extension 1.0.0/4 enabled"
   [ -f "$APP_ZIP" ] || manual "tinygrad's TinyGPU zip is missing from its download cache ($APP_ZIP): without it tinygrad
 replaces your build with its signed release app at the next card open. Seed it with scripts/tinygpu/setup.sh (its
 prefetch step) before any card run"

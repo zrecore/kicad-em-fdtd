@@ -373,10 +373,12 @@ CDHashes, not by the built hashes below (rebuilds were never shown to be byte-re
 | Built app | `TinyGPU.app/Contents/MacOS/TinyGPU` sha256 `f83663a2ba1a76caa7d599816d61c08199df3f3d908c07c011a74c862796aa29`, CDHash `97d4610e9332fe942e4b9af5d477cecf00aa0537` |
 | Built driver extension | `org.tinygrad.tinygpu.driver2` 1.0.0 (4), binary sha256 `64ed42db0966d9c9286dc925a0e248a0a5efb65954bc9725e00200eadda0eb1a`, CDHash `5cbeffa27056e97eccfeef3651da02bc8e88e243`, Info.plist sha256 `f228445128af4f94ea90236191a448307cad800d1f396dc03e81076b96cbb93b` |
 | Machine | MacBookPro15,1, macOS 15.8.5 (24H350), SIP disabled, VT-d on (unchanged) |
-| emfdtd | commit `75009c9b6e46c935f91043d623e4dea3c96bf46f` (x86_64 build), helper overrides `guard_card_access`, `sysmem_flush_page`, `pcie_link_pin`, `refuse_warm_open` (off for the warm runs) |
-| Verified | 2026-12-27, sessions 4 to 10 on that Mac (hashes from its provenance notes) |
+| emfdtd (x86_64 builds) | session 6: `1342226aa8a6`; sessions 7 and 8: not recorded in the session notes; session 9: `cb10c51`; session 10: `75009c9b6e46c935f91043d623e4dea3c96bf46f`. Sessions 4 and 5 ran stand-alone boot scripts, not emfdtd. Helper overrides `guard_card_access`, `sysmem_flush_page`, `pcie_link_pin`, `refuse_warm_open` (off for the warm runs) |
+| Verified | 2026-12-27: driver build 2 ran sessions 4 to 10 on that Mac (hashes from its provenance notes) |
 
-Kernel cubins of that run (sm_89; named by the kernel source's hash, so a later emfdtd has others):
+Kernel cubins on that Mac (sm_89; from its provenance notes, which do not say which session's cache they were read
+from; the kernel sources are the same at 1342226, cb10c51 and 75009c9, and the cubins are named by that source's hash,
+so a later emfdtd with other kernels has others):
 
 | Cubin | SHA-256 |
 |---|---|
@@ -416,7 +418,8 @@ sudo. Every action needs `--i-accept-the-risks` and prints the warning first.
    (the sessions did this; the card's record carries over, since its uuid comes from its box on both Macs). **On an
    Intel Mac never run setup.sh without `--arch` or `--skip-compile`:** its compile step would open the card before the
    overrides below are recorded. The zip matters: without it in tinygrad's download cache, tinygrad replaces your build
-   with its signed release app at the next card open.
+   with its signed release app at the next card open. setup.sh ends with the helper's checks and exits 1 here: the
+   `intel_mac` row fails until step 8 turns `guard_card_access` on (and the kernels row until the cubins are there).
 8. **The card's overrides:** `intel-setup.sh --i-accept-the-risks configure --card 746710de2803c51d` records
    `guard_card_access` (mandatory), `sysmem_flush_page`, `pcie_link_pin` and `refuse_warm_open` on, for a card the
    helper lists, without opening it. With `refuse_warm_open` on, the second run after a power-up is refused ("power-cycle
