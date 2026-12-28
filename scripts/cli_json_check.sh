@@ -16,6 +16,7 @@ grid: 10 x 10 x 10 cells, smallest cell 0.5 mm
 steps: 100, dt 1 ps, backend CPU
 changed from default: mesh_preset
 note: fixture
+card sensors: P-state P0 at the open; peak 104.7 W average power (the card firmware's own figures)
 EOF
 cat > "$SCRATCH/run/s11.s1p" <<'EOF'
 ! fixture

@@ -7,6 +7,7 @@
 #include <fstream>
 #include <limits>
 #include <numbers>
+#include <sstream>
 
 #include "app/results.hpp"
 #include "sim/ring_down.hpp"
@@ -426,6 +427,36 @@ SCENARIO("The warning of a saved run is found again in its summary") {
     THEN("that is an error and not a file cut off") {
       REQUIRE_THROWS_WITH(app::writeText(dir / "no" / "such" / "board.json", "x"),
                           Catch::Matchers::ContainsSubstring("could not write"));
+    }
+  }
+}
+
+namespace {
+// The player of a device that has its own summary lines (as the TinyGPU card sensors do).
+class NotingPlayer : public Player {
+public:
+  using Player::Player;
+  std::vector<std::string> deviceNotes() override { return {"card sensors: P-state P0 at the open"}; }
+};
+} // namespace
+
+SCENARIO("A device's own summary lines reach the run result and the summary writers") {
+  GIVEN("a run on a device that reports one line, and one on a device that reports none") {
+    const auto signal = ringing(2.6e9, 0.2e-9);
+    const sim::RunResult noting = sim::runOnePort(model(), options(), [&](fdtd::Solver<float>& s) {
+      return std::make_unique<NotingPlayer>(s, signal);
+    });
+    const sim::RunResult plain = play(options(), signal);
+    THEN("the run result carries exactly the device's line, and none for the plain device") {
+      REQUIRE(noting.deviceNotes == std::vector<std::string>{"card sensors: P-state P0 at the open"});
+      REQUIRE(plain.deviceNotes.empty());
+    }
+    THEN("the shared writer puts each line on its own line, and nothing for none") {
+      std::ostringstream withLine, without;
+      app::writeDeviceNotes(withLine, noting);
+      app::writeDeviceNotes(without, plain);
+      REQUIRE(withLine.str() == "card sensors: P-state P0 at the open\n");
+      REQUIRE(without.str().empty());
     }
   }
 }

@@ -179,6 +179,7 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     Given the helper's Python with tinygrad 0.14.0 (EMFDTD_TINYGPU_PYTHON) for the boot overrides
     When the boot overrides are installed there for an AD106 PCI id without opening a card
     Then nvdev builds NV_FLCN and NV_FLCN_COT from the overrides' subclasses and ops_nv builds the overrides' NVDev
+    And nvdev's GSP class is the overrides' subclass, with its own fini_hw
     And RemotePCIDevice's requests are the card-access guard's, inherited unchanged by TinyGPU's device
     And tinygrad's own WPR2 register is at 0x1fa828
 

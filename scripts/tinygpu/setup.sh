@@ -31,9 +31,8 @@
 #            and pcie_link_pin (not on RTX 50), refuse_warm_open and guard_card_access: boot changes from an
 #            Intel Mac investigation, tested with fakes only (docs/tinygpu.md, "Boot overrides"); card_sensors:
 #            read-only readings of the open card (its P-state at the open and the close); card_power_page:
-#            the GSP's shared data page (power, temperature, P-state during runs; on an Intel Mac only with the guard and the flush page, in a
-#            test run)
-#            (docs/tinygpu.md, "Card sensors")
+#            the GSP's shared data page (power, temperature, P-state during runs; on an Intel Mac only with
+#            the guard and the flush page, in a test run) (docs/tinygpu.md, "Card sensors")
 # Exit status: 0 ready; 3 a manual step is missing (the message says which); 1 a step failed.
 # The card is opened only by the compile step, under emfdtd's own TinyGPU lock (the helper takes it); on a Mac
 # where other work shares the GPU lock (CLAUDE.md), run this script under that lock too.

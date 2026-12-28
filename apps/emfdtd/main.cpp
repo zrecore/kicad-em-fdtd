@@ -1720,6 +1720,10 @@ int main(int argc, char** argv) {
       }
       for (const auto& n : prepared.model.notes)
         sum << "note: " << n << "\n";
+      app::writeDeviceNotes(sum,
+                            r); // the device's own lines (the TinyGPU card sensors), as writeResults does
+      for (const auto& n : r.deviceNotes)
+        std::printf("%s\n", n.c_str());
     }
     // After the S11 and the summary, so a record that cannot be written costs only itself; it holds the whole
     // history after a resume too (the checkpoint carries it: sim::saveHost).

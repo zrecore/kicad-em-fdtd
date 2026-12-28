@@ -763,6 +763,7 @@ bt = (own(ip.NV_FLCN, "execute_hs") and list(hs)[:2] == ["self", "base"] and "ma
 print(json.dumps({"bad": bad, "names": names, "guarded": guarded, "inherited": inherited, "cmds": cmds,
                   "bt": bt,
                   "flcn": sub(nvdev.NV_FLCN, ip.NV_FLCN), "cot": sub(nvdev.NV_FLCN_COT, ip.NV_FLCN_COT),
+                  "gsp": sub(nvdev.NV_GSP, ip.NV_GSP) and own(nvdev.NV_GSP, "fini_hw"),
                   "nvdev": sub(ops_nv.NVDev, nvdev.NVDev), "early": callable(nvdev.NVDev._early_ip_init),
                   "wpr2": nv_regs.dev_fb.tu102["NV_PFB_PRI_MMU_WPR2_ADDR_HI"][1]}))
 """
@@ -803,6 +804,8 @@ def _t_real(st):
     names = ["sysmem_flush_page", "pcie_link_pin", "refuse_warm_open", "guard_card_access"]
     assert r["bad"] == [] and r["names"] == names, r
     assert r["flcn"] and r["cot"] and r["nvdev"] and r["early"], r
+    # with sysmem_flush_page on, NV_GSP is the overrides' subclass too (bus mastering off after a failed unload)
+    assert r["gsp"], r
     # the guard wraps RemotePCIDevice, whose five methods TinyGPU's APLRemotePCIDevice inherits unchanged
     assert r["guarded"] and r["inherited"] and r["cmds"] == [6, 7], r
     # boot_trace.py's hook targets: execute_hs(self, base, ...), the queue's completion view, the reset,
@@ -908,3 +911,10 @@ def _w_gsp_unload_fails(st, monkeypatch):
 def _t_unload_error(st):
     """The base unload's own RuntimeError came through."""
     assert st["unload_error"] is not None and "Timeout waiting for RPC response" in str(st["unload_error"])
+
+
+@then("nvdev's GSP class is the overrides' subclass, with its own fini_hw")
+def _t_real_gsp(st):
+    """Checked in _t_real's process (sysmem_flush_page on arms the failed-unload step); said here so the
+    scenario names it."""
+    assert st["real"]["gsp"], st["real"]

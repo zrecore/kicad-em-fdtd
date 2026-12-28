@@ -25,8 +25,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   ([docs/tinygpu.md](docs/tinygpu.md), "Card sensors"). Measured on the M1: an open, idle RTX 4060 Ti stays at P0
   for at least 15 minutes (tinygrad asks for maximum clocks at every open; whether that is what holds it at P0
   is not shown, and it says nothing about the card after the close).
-- `card_power_page`, a second per-card switch (off by default; refused on an Intel Mac and with
-  `gsp_resident_at_exit`): the card's GSP keeps a shared host page with board power, temperature, P-state and the
+- `card_power_page`, a second per-card switch (off by default; refused with `gsp_resident_at_exit`, and on an Intel Mac at first: see the follow-up
+  entry above): the card's GSP keeps a shared host page with board power, temperature, P-state and the
   reasons clocks were cut; the helper logs a line a minute and the run's peaks. The close stops the firmware's
   writes in order (polling off, the page unlinked and checked still, the unload, bus mastering off) before the page
   is freed. Measured on the M1 (RTX 4060 Ti): about 25.5 W at idle (open, P0) and about 105 W in a short solve;
