@@ -46,6 +46,9 @@ class FakeCard:
         self.view, self.addr, self.controls = FakeView(), addr, []
         self.zero_at_first_control = None
         self.fail_cmd = self.fail_text = None
+        # the firmware's state as the controls leave it: linked page, poll mask; `ignores_stop` keeps both as
+        # they were when polling started (a firmware that goes on writing)
+        self.linked, self.mask, self.ignores_stop = False, 0, False
         self.subdevice = self.SUBDEVICE
         pci = types.SimpleNamespace(alloc_sysmem=lambda size: (self.view, [self.addr]))
         self.iface = types.SimpleNamespace(
@@ -61,6 +64,12 @@ class FakeCard:
         self.controls.append((cmd, fields))
         if cmd == self.fail_cmd:
             raise RuntimeError(self.fail_text)
+        stopping = (cmd == LINK and not fields["physAddr"]) or (cmd == POLL and not fields["polledDataMask"])
+        if not (stopping and self.ignores_stop):
+            if cmd == LINK:
+                self.linked = bool(fields["physAddr"])
+            elif cmd == POLL:
+                self.mask = fields["polledDataMask"]
         return params
 
 
@@ -96,15 +105,16 @@ def st():
     T.stop()
 
 
-def _page(st, gsp_keeps_writing=False):
-    """A PowerPage on the state's card, logging into the state; its sleep records the wait and, with
-    `gsp_keeps_writing`, lets the GSP write once more meanwhile."""
+def _page(st):
+    """A PowerPage on the state's card, logging into the state; its sleep records the wait and lets the fake
+    firmware write once meanwhile when it would (the page linked, polling on, and the firmware not silent)."""
 
     def sleep(seconds):
-        """Records the wait; the GSP may write meanwhile."""
+        """Records the wait; the firmware writes meanwhile if it would."""
         st["sleeps"].append(seconds)
-        if gsp_keeps_writing:
-            st["gsp"].write(1, 1, 1, 1, 0)
+        card = st["card"]
+        if st.get("firmware_writes") and card.linked and card.mask:
+            st["gsp"].write(50000, 60000, 15000, 1, 0)
 
     return PP.PowerPage(
         st["card"], say=st["log"].append, keep=lambda view: None, sleep=sleep, clock=lambda: 0.0
@@ -140,15 +150,16 @@ def _g_card(st, addr):
 
 @given(parsers.re(r"a started page on a fake card(?P<rest>.*)$"))
 def _g_started(st, rest):
-    """A started page at 0x123456789000; " whose GSP has written once" writes one set of sections, " whose GSP
-    keeps writing" also makes it write during the stop's wait."""
+    """A started page at 0x123456789000. " whose GSP is writing": the fake firmware writes during each wait
+    while linked and polling; " whose GSP keeps writing": it also ignores the stop controls; " whose GSP never
+    writes" (or nothing said): it never writes by itself (the scenario may write)."""
     st["card"] = FakeCard(0x123456789000)
+    st["card"].ignores_stop = "keeps writing" in rest
+    st["firmware_writes"] = "is writing" in rest or "keeps writing" in rest
     st["gsp"] = Gsp(st["card"].view)
-    st["page"] = _page(st, gsp_keeps_writing="keeps writing" in rest)
+    st["page"] = _page(st)
     st["page"].start()
     st["start_controls"] = len(st["card"].controls)
-    if "written once" in rest or "keeps writing" in rest:
-        st["gsp"].write(50000, 60000, 15000, 1, 0)
 
 
 @given(
@@ -291,9 +302,17 @@ def _t_summary(st, text):
     assert st["page"].summary() == text
 
 
-@then(parsers.parse("the stop waited {seconds:g} s between two reads of the timestamps"))
-def _t_waited(st, seconds):
-    """One wait of `seconds`."""
+@then(
+    parsers.parse("the stop waited {seconds:g} s to see the page written, then {second:g} s to see it still")
+)
+def _t_waited_two(st, seconds, second):
+    """Two waits: the liveness check, then the stillness check."""
+    assert st["sleeps"] == [pytest.approx(seconds), pytest.approx(second)]
+
+
+@then(parsers.parse("the stop waited only {seconds:g} s, to see the page still"))
+def _t_waited_one(st, seconds):
+    """One wait: the samples had already seen the page written."""
     assert st["sleeps"] == [pytest.approx(seconds)]
 
 
@@ -325,3 +344,9 @@ def _t_order(order, testing, used):
     """stop_order() on that environment."""
     env = {"EMFDTD_TINYGPU_RUSD_ORDER": order, "EMFDTD_TINYGPU_TESTING": testing}
     assert PP.stop_order(env) == used
+
+
+@then(parsers.parse('the helper logged "{text}"'))
+def _t_logged(st, text):
+    """A log line with `text`."""
+    assert _logged(st, text), st["log"]

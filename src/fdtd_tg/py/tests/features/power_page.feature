@@ -18,6 +18,7 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
     When the page is started
     Then the controls sent were: link 0x123456789000, then poll mask 0x1a every 1000 ms
     And the page was all zeros before the first control
+    And the helper logged "card_power_page: polling requested (page 0x123456789000, every 1000 ms)"
 
   Scenario: A page at bus address 0 is refused before anything is sent
     Given a fake card whose page is at bus address 0x0 and starts full of other bytes
@@ -58,14 +59,14 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
     Then the summary is "peak 61.0 W average power, 140.0 W instant, 61.5 degC; clocks cut at some point: software power cap"
 
   Scenario: The normal stop turns polling off, unlinks the page and checks the timestamps stand still
-    Given a started page on a fake card whose GSP has written once
+    Given a started page on a fake card whose GSP is writing
     When the page is stopped
     Then the controls after the start were: poll mask 0, then link 0x0
-    And the stop waited 2.5 s between two reads of the timestamps
+    And the stop waited 2.5 s to see the page written, then 2.5 s to see it still
     And the stop returned true and the helper logged "card_power_page: polling stopped (timestamps still over 2.5 s)"
 
   Scenario: The rehearsal's order unlinks first, with polling still on, and only then turns polling off
-    Given a started page on a fake card whose GSP has written once
+    Given a started page on a fake card whose GSP is writing
     When the page is stopped in the order unlink-first
     Then the controls after the start were: link 0x0, then poll mask 0
     And the stop returned true and the helper logged "card_power_page: un-linked (timestamps still over 2.5 s)"
@@ -77,14 +78,14 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
     And the page still counts as polled
 
   Scenario: A stop control that fails is logged and the next one is still sent
-    Given a started page on a fake card whose GSP has written once
+    Given a started page on a fake card whose GSP is writing
     And the card fails the poll control with "RPC call 76 failed with result 86"
     When the page is stopped
     Then the controls after the start were: poll mask 0, then link 0x0
     And the stop returned false and the helper logged "result 86"
 
   Scenario: After end of file the stop sends both controls without waiting
-    Given a started page on a fake card whose GSP has written once
+    Given a started page on a fake card whose GSP is writing
     When the page is stopped without confirming
     Then the controls after the start were: poll mask 0, then link 0x0
     And the stop did not wait and the helper logged "polling off and unlink sent, not checked"
@@ -97,3 +98,19 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
       | unlink-first | 1       | unlink-first |
       | unlink-first | 0       | poll-first   |
       | other        | 1       | poll-first   |
+
+  Scenario: A page the firmware never writes gives no result at the stop, not a "stopped"
+    Given a started page on a fake card whose GSP never writes
+    When the page is stopped
+    Then the controls after the start were: poll mask 0, then link 0x0
+    And the stop returned false and the helper logged "the firmware was never seen writing the page"
+
+  Scenario: Samples that saw the page written spare the stop its first wait
+    Given a started page on a fake card whose GSP is writing
+    And the GSP has written average power 50000 mW, instant power 60000 mW, temperature 15000, P-state 0x1 and clock reasons 0x0
+    When the page is sampled
+    And the GSP has written average power 51000 mW, instant power 61000 mW, temperature 15100, P-state 0x1 and clock reasons 0x0
+    And the page is sampled
+    And the page is stopped
+    Then the stop waited only 2.5 s, to see the page still
+    And the stop returned true and the helper logged "polling stopped"

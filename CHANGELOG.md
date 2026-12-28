@@ -11,7 +11,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   (`card sensors at open: P-state P0`) and traces it. Read-only: nothing is written to the card and the close is
   unchanged; a failed reading never fails a run. The fan cannot be read or set with this firmware
   ([docs/tinygpu.md](docs/tinygpu.md), "Card sensors"). Measured on the M1: an open, idle RTX 4060 Ti stays at P0
-  for at least 15 minutes (tinygrad asks for maximum clocks at every open).
+  for at least 15 minutes (tinygrad asks for maximum clocks at every open; whether that is what holds it at P0
+  is not shown, and it says nothing about the card after the close).
 - `card_power_page`, a second per-card switch (off by default; refused on an Intel Mac and with
   `gsp_resident_at_exit`): the card's GSP keeps a shared host page with board power, temperature, P-state and the
   reasons clocks were cut; the helper logs a line a minute and the run's peaks. The close stops the firmware's

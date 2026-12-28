@@ -355,12 +355,16 @@ written yet is left out, never shown as 0 W or 0 °C.
 scripts/tinygpu/setup.sh --card <uuid> --override card_power_page=on --skip-compile
 ```
 
-The firmware writes the page on its own, so the close is ordered: polling off, the page unlinked (the link control
-with address 0), a check that the page's timestamps stand still for 2.5 s, then tinygrad's unload, then the
+The link and poll controls return nothing to check, so the helper says "polling requested" at the start and counts
+the page as live only once it has seen a timestamp in it change; until then a still page proves nothing. The
+firmware writes the page on its own, so the close is ordered: polling off, the page unlinked (the link control
+with address 0), a check that the page's timestamps stand still for 2.5 s (after first seeing them move, when no
+sample has yet; a page never seen written gets the controls anyway and "no result"), then tinygrad's unload, then the
 card's bus mastering off (even with `sysmem_flush_page` off), and only then is the page freed (the helper's
 exit). After end of file (emfdtd gone) the two controls are sent without the 2.5 s check. If the check fails, the
-log says `WARNING: the page may still be written` and the close relies on bus mastering going off. **Not
-covered:** a helper killed outright (SIGKILL, the watchdog's exit) runs none of this, and the signed TinyGPU
+log says `WARNING: the page may still be written` and the close relies on bus mastering going off. The close steps run with SIGTERM and Ctrl-C held. **Not
+covered:** a GSP unload that fails at exit (tinygrad's teardown stops there, so bus mastering is not turned off
+after it); and a helper killed outright (SIGKILL, the watchdog's exit) runs none of this, and the signed TinyGPU
 driver does not turn bus mastering off when its connection ends, so the firmware may then write a page the server
 has freed; only the IOMMU's unmapping would stop it (inferred, not shown). For this reason the switch is off by
 default, refused on an Intel Mac (until it has had its own warm series there) and refused with

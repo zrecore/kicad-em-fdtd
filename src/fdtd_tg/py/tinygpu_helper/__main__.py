@@ -309,11 +309,20 @@ def main(argv):
         return 1
     server = EngineServer(device, hook)
     server.serve(a.fd_in, a.fd_out)
-    finish_serving(server, device)
+    # the close steps (card_power_page's ordered stop: controls and a 2.5 s check) run with SIGTERM and SIGINT
+    # held, so a signal cannot cut them short between "polling off" and "unlinked"; a held signal acts after
+    with Q.HeldSignals(say=lambda text: _say(CLOSE_WAITING)):
+        finish_serving(server, device)
     # Serving is over and the interpreter's exit (tinygrad giving the card back) follows: a SIGTERM now would
     # raise inside those exit handlers, so it is ignored (emfdtd's last resort is SIGKILL, 10 s later).
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     return 0
+
+
+CLOSE_WAITING = (
+    "waiting for the card's close steps to finish; press Ctrl-C again to abort now (the card's firmware may "
+    "then go on writing its shared data page)"
+)
 
 
 def finish_serving(server, device):

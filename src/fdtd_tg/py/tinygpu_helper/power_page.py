@@ -13,7 +13,8 @@ src/nvidia/src/kernel/gpu/gpu_user_shared_data.c: _gpushareddataInitGsp, _gpusha
 The stop, before the page may be freed: polling off (mask 0), then the page unlinked (INIT_USER_SHARED_DATA
 with physAddr 0, "0 to de-initialize", ctrl2080internal.h), then tinygrad's unload, then the card's bus
 mastering off (overrides.bus_master_off_at_close), and only then does the TinyGPU server free the page (the
-helper's exit). A helper killed outright (SIGKILL, the watchdog's _exit) runs none of this, and the signed
+helper's exit). A GSP unload that fails at exit stops tinygrad's teardown before bus mastering goes off. A
+helper killed outright (SIGKILL, the watchdog's _exit) runs none of this, and the signed
 TinyGPU driver does not turn bus mastering off when its connection ends (watchdog.py), so the firmware may
 then write a page the server has freed; only the IOMMU's unmapping would stop it (inferred, not shown).
 This is why the switch is off by default and refused on an Intel Mac.
@@ -183,6 +184,19 @@ class PowerPage:
         self.view = self.addr = None
         self.polling = False
         self.samples, self.peak, self.last_logged = 0, {}, None
+        # whether the firmware was seen writing the page: a watched timestamp valid and changed between two
+        # reads. The link and poll controls return nothing to check (tinygrad raises only for a failed RPC
+        # header), so until this is seen nothing says the page is live, and a still page proves nothing.
+        self.alive, self.last_stamps = False, None
+
+    def _note(self, stamps):
+        """Records the watched timestamps of a read; sets `alive` when one is valid and differs from the read
+        before."""
+        if self.last_stamps is not None and any(
+            data_valid(new) and new != old for new, old in zip(stamps, self.last_stamps)
+        ):
+            self.alive = True
+        self.last_stamps = stamps
 
     def _read(self, offset, size):
         """`size` bytes of the page from `offset`."""
@@ -212,7 +226,7 @@ class PowerPage:
             PollParams(polledDataMask=POLL_MASK, pollFrequencyMs=POLL_MS),
         )
         T.phase("card_power_page", step="start", page=addr, mask=POLL_MASK, poll_ms=POLL_MS)
-        self.say(f"card_power_page: polling on (page {addr:#x}, every {POLL_MS} ms)")
+        self.say(f"card_power_page: polling requested (page {addr:#x}, every {POLL_MS} ms)")
 
     def poll(self, log_every=60.0):
         """A sample now (no request to the card: the page is read in place), kept for the peaks; a log line
@@ -221,6 +235,7 @@ class PowerPage:
             return {}
         try:
             reading = sample(self._read)
+            self._note(watched_stamps(self._read))
         except Exception as e:  # noqa: BLE001 (best effort)
             self.say(f"card_power_page: the page could not be read ({type(e).__name__}: {e})")
             return {}
@@ -263,14 +278,23 @@ class PowerPage:
         unlink itself): unlinked while polling is still on, then polling off. Then the watched timestamps are
         read, `settle` seconds pass (default 2.5 poll periods) and they are read again: still means the page
         is no longer written. Logs what was shown: "un-linked" only when the timestamps were still while
-        polling was on (unlink-first), "polling stopped" otherwise. Returns True when the timestamps were
-        still and every control succeeded; False otherwise (logged loudly: the close then relies on bus
-        mastering going off after the unload, overrides.bus_master_off_at_close). With `confirm` False (emfdtd
-        has gone: no time to wait) only the controls are sent, nothing is checked, and None is returned. Never
-        raises."""
+        polling was on (unlink-first), "polling stopped" otherwise. The stillness means something only once
+        the firmware was seen writing the page (`alive`, from the samples or, when not yet seen, from two
+        reads `settle` seconds apart before the stop); when it never was, the controls are still sent and the
+        result is "no result". Returns True when the page was seen written, then still, and every control
+        succeeded; False otherwise (logged loudly: the close then relies on bus mastering going off after the
+        unload, overrides.bus_master_off_at_close). With `confirm` False (emfdtd has gone: no time to wait)
+        only the controls are sent, nothing is checked, and None is returned. Never raises."""
         if not self.polling:
             return True
         settle = 2.5 * POLL_MS / 1000.0 if settle is None else settle
+        if confirm and not self.alive:  # see the page written first, or the stillness below proves nothing
+            try:
+                self._note(watched_stamps(self._read))
+                self.sleep(settle)
+                self._note(watched_stamps(self._read))
+            except Exception:  # noqa: BLE001 (counts as not seen; the stop still runs)
+                pass
         unlink = (NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA, InitParams(physAddr=0))
         poll_off = (NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL, PollParams(polledDataMask=0))
         steps = [unlink] if order == "unlink-first" else [poll_off, unlink]
@@ -302,17 +326,26 @@ class PowerPage:
                 self._control(cmd, params)
             except Exception as e:  # noqa: BLE001 (logged)
                 failed.append(f"{cmd:#x}: {type(e).__name__}: {e}")
-        ok = still and not failed
+        ok = still and not failed and self.alive
         what = "un-linked" if order == "unlink-first" else "polling stopped"
         T.phase(
             "card_power_page",
             step="stop",
             order=order,
+            alive=self.alive,
             still=still,
             failed="; ".join(failed),
             before=before,
             after=after,
         )
+        if not self.alive:
+            self.say(
+                "card_power_page: the firmware was never seen writing the page (no timestamp moved): the "
+                f"stop controls were sent, and there is nothing to confirm ({what}: no result)"
+                + (f"; failed: {'; '.join(failed)}" if failed else "")
+            )
+            self.polling = False  # nothing was ever written: the page is not live
+            return False
         if ok:
             self.say(f"card_power_page: {what} (timestamps still over {settle:.1f} s)")
         else:
