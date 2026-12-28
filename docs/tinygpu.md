@@ -443,8 +443,8 @@ A cache set up on this Mac before 2026-12-27 holds the card under `746710de2803c
 **Recovering a lost card.** A run fails because the card has left the bus (the guard logs it; config reads give all
 ones). Then: wait until the helper has exited **and** the TinyGPU server is stopped (stop it by a pid you have checked
 is `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU server ...`: `lsof $TMPDIR/tinygpu.sock`), then switch the box off
-and on. The Mac may stay running. This was shown once for a lost card and once for a healthy idle card, both with no
-helper and the server stopped; with the server running or mid-job it is untested. One stale driver process stays
+and on. The Mac may stay running. Hot power-offs were clean 4 of 4 times on the Intel Mac (one lost card, three healthy idle
+cards), all with no helper and the server stopped; with the server running or mid-job it is untested. One stale driver process stays
 behind after each removal.
 
 **Removing the eGPU.**
@@ -455,7 +455,7 @@ behind after each removal.
   connected.
 
 macOS may show "GPU Not Disconnected Properly. Disconnect safely from the menu before unplugging or turning off." when
-you switch the box off with the Mac running. macOS shows it because it has no graphics driver for this card, so its own
+you switch the box off with the Mac running. macOS probably shows it because it has no graphics driver for this card, so its own
 menu cannot disconnect it (Apple's `SafeEjectGPU` does not list the card). If you followed the steps above, the card was
 already idle and you can dismiss the notice. If a run was going, the notice is right: that run is lost. Seen on the Intel
 Mac at 2 of 4 removals (both after simulations had run since power-on); not seen on the M1 Pro in several.

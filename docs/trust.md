@@ -122,8 +122,9 @@ hard_cell_limit does not reduce the scatter. There is still no valid bench measu
 VOID (the cable was part of the antenna), coupon D cannot PASS or FAIL on the current fixture (Amendment 17), the user
 decided on both fixtures, and the next session waits for the cable chokes; a bench test that can tell the two
 dielectric models apart is pre-registered. TinyGPU (the NVIDIA eGPU on a Mac): the helper now stops a card whose boot
-did not complete, shown once on the RTX 4060 Ti; it runs on Apple silicon only: on an Intel Mac the card's DMA works, but each
-of three GSP starts crashed that Mac (the card appears to drop off the bus; cause not found, investigation continues). Use the model for comparing variants
+did not complete, shown once on the RTX 4060 Ti; it is supported on Apple silicon only. An experimental Intel Mac path exists: three GSP starts crashed
+that Mac until the helper set the sysmem flush page, pinned the link, guarded every card access and turned bus mastering
+off at close; since then 1 cold + 94 warm runs on one Intel Mac lost no card, S11 byte-identical to the M1's. Use the model for comparing variants
 and for the sign and rough size of a change, with the same meshes in both arms or many meshes per arm.
 
 

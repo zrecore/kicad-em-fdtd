@@ -90,8 +90,8 @@ Removing the eGPU (the card idle: no helper running and the TinyGPU server stopp
      (the pid of "/Applications/TinyGPU.app/Contents/MacOS/TinyGPU server ...", checked with lsof $TMPDIR/tinygpu.sock);
   2. switch the box off; 3. unplug the Thunderbolt cable.
 A lost card (runs fail, its config space reads all ones): same order (wait for the helper to exit AND stop the
-TinyGPU server), then switch the box off and on; the Mac may stay running (shown once for a lost card and once for a
-healthy idle card; with the server running or mid-job it is untested).
+TinyGPU server), then switch the box off and on; the Mac may stay running (4 of 4 hot power-offs were clean: one lost
+card, three healthy idle cards; with the server running or mid-job it is untested).
 Undoing everything (UNTESTED: neither this order nor another has been tried on the Intel Mac), all of 1-3 while
 SIP is still off:
   1. /Applications/TinyGPU.app/Contents/MacOS/TinyGPU uninstall   (removes the driver extension);
