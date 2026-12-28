@@ -29,9 +29,9 @@ The per-file SHA-256 of the PR tree before and after the patches are in `../prov
 
 By hand, from a tinygrad checkout at `4ccc1000e` (or `v0.14.0` with `gh pr diff 17776 -R tinygrad/tinygrad | patch -p1`):
 ```
-(cd extra/usbgpu/tbgpu && patch -p1 --dry-run < PATCHES/nvidia-only.patch && patch -p1 < PATCHES/nvidia-only.patch)
-patch -p1 --dry-run < PATCHES/dext-stop-busmaster.patch && patch -p1 < PATCHES/dext-stop-busmaster.patch
-patch -p1 --dry-run < PATCHES/dext-version-4.patch && patch -p1 < PATCHES/dext-version-4.patch
+(cd extra/usbgpu/tbgpu && patch -p1 --no-backup-if-mismatch --dry-run < PATCHES/nvidia-only.patch && patch -p1 --no-backup-if-mismatch < PATCHES/nvidia-only.patch)
+patch -p1 --no-backup-if-mismatch --dry-run < PATCHES/dext-stop-busmaster.patch && patch -p1 --no-backup-if-mismatch < PATCHES/dext-stop-busmaster.patch
+patch -p1 --no-backup-if-mismatch --dry-run < PATCHES/dext-version-4.patch && patch -p1 --no-backup-if-mismatch < PATCHES/dext-version-4.patch
 ```
 
 ## What was built from them and run
