@@ -10,9 +10,9 @@ Feature: Three opt-in boot overrides for a card that crashes its host at the GSP
   overrides"). These scenarios run against stand-ins for tinygrad's modules and a fake card that records every
   config and register access, the page allocation and the first falcon reset in one ordered list; no card is opened.
 
-  Scenario: Every switch is named with its state, and all five parse
+  Scenario: Every switch is named with its state, and all six parse
     Given a card record with sysmem_flush_page on and pcie_link_pin off
-    Then its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off and refuse_warm_open off
+    Then its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, refuse_warm_open off and guard_card_access off
 
   Scenario: The flush page on a Blackwell card is refused before the card is opened
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
@@ -29,6 +29,7 @@ Feature: Three opt-in boot overrides for a card that crashes its host at the GSP
       | sysmem_flush_page |
       | pcie_link_pin     |
       | refuse_warm_open  |
+      | guard_card_access |
 
   Scenario: Only the boot overrides that are on are installed, each at its own seam
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
@@ -68,6 +69,7 @@ Feature: Three opt-in boot overrides for a card that crashes its host at the GSP
       | address          | words           |
       | 0x123456789800   | 4 KiB aligned   |
       | 0x800000000000   | 47-bit          |
+      | 0x0              | cannot be told  |
 
   Scenario: A clean unload points the flush back at 0, after the GSP's unload
     Given a fake Ada card whose flush page is at host address 0x123456789000
@@ -91,12 +93,19 @@ Feature: Three opt-in boot overrides for a card that crashes its host at the GSP
     Examples:
       | status | control | pinned | speed    |
       | 0x1043 | 0x0004  | 0x0023 | 8 GT/s   |
-      | 0x1041 | 0x0044  | 0x0061 | 2.5 GT/s |
+      | 0x1044 | 0x0044  | 0x0064 | 16 GT/s  |
 
-  Scenario: A link found at 2.5 GT/s is pinned there, and the log says so
-    Given a fake Ada card whose Link Status reads 0x1041 and Link Control 2 reads 0x0004
+  Scenario Outline: A link below 8 GT/s is not pinned, and the boot is refused
+    Given a fake Ada card whose Link Status reads <status> and Link Control 2 reads 0x0004
     When the card boots with pcie_link_pin on
-    Then the helper logged that the link is pinned at 2.5 GT/s, as a warm card's link sits there
+    Then the boot is refused naming "<speed>" and "power-cycle the enclosure"
+    And no config register was written
+    And the first falcon reset never happened
+
+    Examples:
+      | status | speed    |
+      | 0x1041 | 2.5 GT/s |
+      | 0x1042 | 5 GT/s   |
 
   Scenario: A pin that does not take refuses the boot
     Given a fake Ada card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
@@ -139,4 +148,5 @@ Feature: Three opt-in boot overrides for a card that crashes its host at the GSP
     Given the helper's Python with tinygrad 0.14.0 (EMFDTD_TINYGPU_PYTHON) for the boot overrides
     When the boot overrides are installed there for an AD106 PCI id without opening a card
     Then nvdev builds NV_FLCN and NV_FLCN_COT from the overrides' subclasses and ops_nv builds the overrides' NVDev
+    And RemotePCIDevice's requests are the card-access guard's, inherited unchanged by TinyGPU's device
     And tinygrad's own WPR2 register is at 0x1fa828

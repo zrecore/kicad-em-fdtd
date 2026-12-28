@@ -375,13 +375,13 @@ def _w_turn_on(st):
 # ---- thens ---------------------------------------------------------------------------------
 @then(
     "its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, "
-    "pcie_link_pin off and refuse_warm_open off"
+    "pcie_link_pin off, refuse_warm_open off and guard_card_access off"
 )
 def _t_describe(st):
-    """All five, in OVERRIDES' order."""
+    """All six, in OVERRIDES' order."""
     assert O.describe(st["flags"]) == (
         "gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, "
-        "refuse_warm_open off"
+        "refuse_warm_open off, guard_card_access off"
     )
     assert O.enabled(st["flags"]) == ["sysmem_flush_page"]
 
@@ -552,12 +552,6 @@ def _t_pinned(st, value, what):
     assert [e for e in ev if e[0].endswith("write")] == [("config write", LNKCTL2, int(value, 16), 2)]
 
 
-@then("the helper logged that the link is pinned at 2.5 GT/s, as a warm card's link sits there")
-def _t_warm_link(st):
-    """One line says so."""
-    assert any("2.5 GT/s" in line and "warm card" in line for line in st["log"]), st["log"]
-
-
 @then(parsers.parse('the build is refused naming "{a}" and "{b}"'))
 def _t_build_refused(st, a, b):
     """The OverrideError names both."""
@@ -585,9 +579,15 @@ from tinygrad.runtime.support.nv import ip, nvdev
 from tinygrad.runtime import ops_nv
 from tinygrad.runtime.autogen import nv_regs
 bad = O.check_files()
-names = O.install({"sysmem_flush_page": True, "pcie_link_pin": True, "refuse_warm_open": True}, "2803")
+flags = dict.fromkeys(("sysmem_flush_page", "pcie_link_pin", "refuse_warm_open", "guard_card_access"), True)
+names = O.install(flags, "2803")
+from tinygrad.runtime.support import system
+from tinygpu_helper import access_guard as G
 sub = lambda a, b: a is not b and issubclass(a, b)
-print(json.dumps({"bad": bad, "names": names,
+guarded = all(getattr(getattr(system.RemotePCIDevice, n), "emfdtd_guard", False) for n in G.GUARDED)
+inherited = not any(n in system.APLRemotePCIDevice.__dict__ for n in G.GUARDED)
+cmds = [int(system.RemoteCmd.MMIO_READ), int(system.RemoteCmd.MMIO_WRITE)]
+print(json.dumps({"bad": bad, "names": names, "guarded": guarded, "inherited": inherited, "cmds": cmds,
                   "flcn": sub(nvdev.NV_FLCN, ip.NV_FLCN), "cot": sub(nvdev.NV_FLCN_COT, ip.NV_FLCN_COT),
                   "nvdev": sub(ops_nv.NVDev, nvdev.NVDev), "early": callable(nvdev.NVDev._early_ip_init),
                   "wpr2": nv_regs.dev_fb.tu102["NV_PFB_PRI_MMU_WPR2_ADDR_HI"][1]}))
@@ -626,8 +626,17 @@ def _w_real(st):
 def _t_real(st):
     """The seams exist as the overrides expect, and tinygrad's files are 0.14.0's."""
     r = st["real"]
-    assert r["bad"] == [] and r["names"] == ["sysmem_flush_page", "pcie_link_pin", "refuse_warm_open"], r
+    names = ["sysmem_flush_page", "pcie_link_pin", "refuse_warm_open", "guard_card_access"]
+    assert r["bad"] == [] and r["names"] == names, r
     assert r["flcn"] and r["cot"] and r["nvdev"] and r["early"], r
+    # the guard wraps RemotePCIDevice, whose five methods TinyGPU's APLRemotePCIDevice inherits unchanged
+    assert r["guarded"] and r["inherited"] and r["cmds"] == [6, 7], r
+
+
+@then("RemotePCIDevice's requests are the card-access guard's, inherited unchanged by TinyGPU's device")
+def _t_real_guard(st):
+    """Checked in _t_real's process; said here so the scenario names it."""
+    assert st["real"]["guarded"] and st["real"]["inherited"], st["real"]
 
 
 @then("tinygrad's own WPR2 register is at 0x1fa828")

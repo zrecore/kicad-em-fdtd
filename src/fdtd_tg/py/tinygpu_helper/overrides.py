@@ -23,20 +23,27 @@ omits (which of them mattered is unknown; tested here with fakes only):
 - sysmem_flush_page (GA10x and AD10x only): NV_PFB_NISO_FLUSH_SYSMEM_ADDR and _HI pointed at a zeroed 4 KiB
   host page before the first falcon reset, and back at 0 after a clean unload. NVIDIA's driver does this in
   GSP-client mode at kmemsysConstructEngine (open-gpu-kernel-modules 570.144, kern_mem_sys.c:74-81,
-  kern_mem_sys_ga100.c:44-66 and 98-125: the sysmembar flush does a zero-byte read of sysmem at that address,
-  and "the actual memory does have to be valid"); tinygrad leaves the reset value 0 (read 0x0 on an M1 after a
-  good open). The registers are ga100's (dev_fb.h); GB20x flushes through NV_PFB_FBHUB0_PCIE_FLUSH_SYSMEM_ADDR
-  and boots through its FSP (NV_FLCN_COT), so the switch is refused there.
+  kern_mem_sys_ga100.c:44-66 writes the registers, :98-125 allocates the page: the sysmembar flush does a
+  zero-byte read of sysmem at that address, and "the actual memory does have to be valid"); tinygrad leaves
+  the reset value 0 (read 0x0 on an M1 after a good open). A page address of 0 is refused (it cannot be told
+  from "not set"). The registers are ga100's (dev_fb.h); GB20x flushes through
+  NV_PFB_FBHUB0_PCIE_FLUSH_SYSMEM_ADDR and boots through its FSP (NV_FLCN_COT), so the switch is refused
+  there.
 - pcie_link_pin: the card's own PCIe Link Control 2 set to the link's current speed with Hardware
   Autonomous Speed Disable on, before the GSP starts, so the card does not change the link's speed by itself
-  during the boot. Only the card's end: the bridge above it belongs to macOS. A warm card's link sits at 2.5
-  GT/s (after a previous session), and it is then pinned there (logged; may change after measurement).
+  during the boot. Only the card's end: the bridge above it belongs to macOS. A link below 8 GT/s is not
+  pinned: the boot is refused with "power-cycle the enclosure" (a warm card's link sits at 2.5 GT/s after a
+  previous session; the Intel session's gsp_watch refuses the same, 2026-12-27).
 - refuse_warm_open: a card whose WPR2 is up (booted before and not power-cycled) is refused before tinygrad's
   full PCI reset of it (nvdev.py:105-109), with "power-cycle the enclosure".
 
+And guard_card_access (any card): every request of tinygrad's RemotePCIDevice goes through a guard that stops
+them all once the card has left the bus, in the boot, a run and the unload (access_guard.py says how).
+
 How (our own code; nothing of tinygrad is copied or patched on disk): subclasses of tinygrad's classes put
 where tinygrad looks them up when it builds a device (NV_GSP, NV_FLCN and NV_FLCN_COT in nvdev.py, NVDev in
-ops_nv.py), and a wrapper around ip.py's firmware fetch, installed in this process before the card is opened
+ops_nv.py), a wrapper around ip.py's firmware fetch and one around RemotePCIDevice's requests (system.py),
+installed in this process before the card is opened
 and only for the switches that are on. They rely on how those files behave, so install() refuses unless every
 file it relies on has the SHA-256 of tinygrad 0.14.0's wheel (the wheel's RECORD stays true, `pip check` stays
 meaningful, and a different tinygrad stops the run instead of half-applying an override).
@@ -46,7 +53,7 @@ import hashlib
 import importlib.util
 import pathlib
 
-from . import iokit
+from . import access_guard, iokit
 
 # The switches, by the name devices.json and the command lines use, with what each does.
 OVERRIDES = {
@@ -55,6 +62,7 @@ OVERRIDES = {
     "sysmem_flush_page": "point the sysmem flush at a zeroed host page before the GSP starts (not GB20x)",
     "pcie_link_pin": "pin the card's PCIe link at its current speed before the GSP starts",
     "refuse_warm_open": "refuse a card whose WPR2 is up instead of resetting it (power-cycle the enclosure)",
+    "guard_card_access": "send nothing more to a card that has left the bus (vendor ID read per BAR request)",
 }
 # Which cards each switch may touch, by the PCI device id (known before the card is opened).
 BLACKWELL_ONLY = ("gsp_fw_570_190", "gsp_resident_at_exit")
@@ -97,8 +105,8 @@ NON_WPR_HEAP_570_190 = 0x230000
 
 # sysmem_flush_page: open-gpu-kernel-modules 570.144, src/common/inc/swref/published/ampere/ga100/dev_fb.h
 # (NV_PFB_NISO_FLUSH_SYSMEM_ADDR 0x00100C10, address bits 39:8; _HI 0x00100C40, address bits 46:40), written
-# as kern_mem_sys_ga100.c:98-125 writes them: _HI first, then _ADDR. tinygrad 0.14.0's register files do not
-# define them.
+# as kern_mem_sys_ga100.c:44-66 writes them: _HI first, then _ADDR (:98-125 allocates the page). tinygrad
+# 0.14.0's register files do not define them.
 NV_PFB_NISO_FLUSH_SYSMEM_ADDR = 0x100C10
 NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI = 0x100C40
 FLUSH_PAGE_BYTES = 0x1000
@@ -119,6 +127,9 @@ LNKSTA_LINK = 0x03FF  # speed and width, what a retrain changes (bits 10-15 are 
 LNKCTL2_TLS = 0x000F
 LNKCTL2_HASD = 0x0020
 LINK_SPEEDS = {1: "2.5 GT/s", 2: "5 GT/s", 3: "8 GT/s", 4: "16 GT/s", 5: "32 GT/s", 6: "64 GT/s"}
+# The slowest link the pin keeps: 8 GT/s, the speed of the one Intel start that came up; a slower link (a warm
+# card sits at 2.5 GT/s) refuses the boot, as the Intel session's gsp_watch does (2026-12-27).
+PIN_MIN_SPEED = 3
 CONFIG_ABSENT = 0xFFFF  # a 2-byte config read from a card that has left the bus
 # The flush pages handed to cards in this process, held for the process's life: a falcon or NVDev dropped by a
 # failed boot must not free a page the card may still flush to. The TinyGPU server frees them when the
@@ -265,9 +276,13 @@ def gsp_class(base, nv, heap, resident, say=None):
 
 def flush_fields(addr):
     """(_ADDR value, _HI value) that point NV_PFB_NISO_FLUSH_SYSMEM_ADDR at a page whose bus address is
-    `addr`: bits 39:8 and bits 46:40 (kern_mem_sys_ga100.c:98-125). Raises OverrideError for an address that
+    `addr`: bits 39:8 and bits 46:40 (kern_mem_sys_ga100.c:44-66). Raises OverrideError for an address that
     is not 4 KiB aligned or that the two fields cannot hold (2^47 or more)."""
     addr = int(addr)
+    if addr == 0:  # the registers' reset value: a flush pointed at 0 cannot be told from one never set
+        raise OverrideError(
+            "sysmem_flush_page: the page's bus address is 0, which cannot be told from 'not set'"
+        )
     if addr & (FLUSH_PAGE_BYTES - 1):
         raise OverrideError(f"sysmem_flush_page: the page's bus address {addr:#x} is not 4 KiB aligned")
     lo, hi = (addr >> 8) & 0xFFFFFFFF, (addr >> 40) & 0x7F
@@ -345,8 +360,9 @@ def pin_link(pci, say):
     """Pins the card's end of its PCIe link at the speed it runs at now: Link Control 2's Target Link Speed
     set to Link Status's Current Link Speed and Hardware Autonomous Speed Disable set, the other bits kept;
     written, then Link Control 2 and Link Status read back. Raises OverrideError, before the boot goes on,
-    when the pin did not take, when the link's speed or width changed, or when the card has no PCI Express
-    capability or does not answer. `say(text)` logs the values (and that a 2.5 GT/s link is pinned there)."""
+    when the link is below 8 GT/s (PIN_MIN_SPEED; nothing is written then), when the pin did not take, when
+    the link's speed or width changed, or when the card has no PCI Express capability or does not answer.
+    `say(text)` logs the values."""
     cap = find_pcie_capability(pci)
     status = int(pci.read_config(cap + PCI_EXP_LNKSTA, 2))
     control = int(pci.read_config(cap + PCI_EXP_LNKCTL2, 2))
@@ -359,6 +375,12 @@ def pin_link(pci, say):
     if speed not in LINK_SPEEDS:
         raise OverrideError(
             f"pcie_link_pin: Link Status {status:#06x} names no link speed: the link is not up"
+        )
+    if speed < PIN_MIN_SPEED:
+        raise OverrideError(
+            f"pcie_link_pin: the link is at {LINK_SPEEDS[speed]} (Link Status {status:#06x}), below "
+            f"{LINK_SPEEDS[PIN_MIN_SPEED]}, and is not pinned there (a warm card's link sits at 2.5 GT/s "
+            "after a previous session): power-cycle the enclosure, then open it again"
         )
     keep = ~(LNKCTL2_TLS | LNKCTL2_HASD) & 0xFFFF
     pinned = (control & keep) | speed | LNKCTL2_HASD
@@ -379,11 +401,6 @@ def pin_link(pci, say):
         f"pcie_link_pin: Link Control 2 {control:#06x} -> {pinned:#06x} (target {LINK_SPEEDS[speed]}, "
         f"hardware autonomous speed changes off), Link Status {status:#06x}"
     )
-    if speed == 1:
-        say(
-            "pcie_link_pin: the link was at 2.5 GT/s, where a warm card's link sits after a previous "
-            "session, and is pinned there"
-        )
 
 
 def flcn_class(base, flush, pin, say=None):
@@ -464,7 +481,9 @@ def warm_refusing_class(base, say=None):
     return EmfdtdNVDev
 
 
-def install(flags, pci_device, ip=None, nvdev=None, fetch=None, files_ok=None, say=None, ops_nv=None):
+def install(
+    flags, pci_device, ip=None, nvdev=None, fetch=None, files_ok=None, say=None, ops_nv=None, system=None
+):
     """Applies the switches that are on in `flags` for a card whose PCI device id is `pci_device` (4 hex
     digits), before it is opened; returns the names applied ([] when all are off, and then nothing is
     touched). Only the seams of the switches that are on are replaced. Raises OverrideError for a switch the
@@ -506,6 +525,11 @@ def install(flags, pci_device, ip=None, nvdev=None, fetch=None, files_ok=None, s
         nvdev.NV_FLCN = flcn_class(ip.NV_FLCN, flush=flush, pin=pin, say=say)
     if pin:  # GB20x boots through NV_FLCN_COT: the pin only (flush is refused there)
         nvdev.NV_FLCN_COT = flcn_class(ip.NV_FLCN_COT, flush=False, pin=True, say=say)
+    if "guard_card_access" in names:  # system.py's RemotePCIDevice, which TinyGPU's device inherits
+        real = system is None
+        if real:
+            from tinygrad.runtime.support import system
+        access_guard.install(system, say=say, at_exit=real)
     if warm:  # nvdev.NVDev is tinygrad's own class; ops_nv.py:561 builds the device from its own name
         ops_nv.NVDev = warm_refusing_class(nvdev.NVDev, say=say)
     return names

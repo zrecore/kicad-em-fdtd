@@ -6,12 +6,14 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 ## [Unreleased]
 
 ### Added (TinyGPU: boot overrides, 2026-12-27)
-- TinyGPU: three opt-in per-card overrides, off by default and refused unless tinygrad's files are 0.14.0's
+- TinyGPU: four opt-in per-card overrides, off by default and refused unless tinygrad's files are 0.14.0's
   (`scripts/tinygpu/setup.sh --card UUID --override NAME=on|off`): `sysmem_flush_page` points the card's sysmem
   flush at a zeroed host page before the first falcon reset and back at 0 after a clean unload (RTX 30 and 40 only;
-  refused on RTX 50), `pcie_link_pin` pins the card's PCIe link at its current speed before the GSP starts, and
+  refused on RTX 50; a page address of 0 refused), `pcie_link_pin` pins the card's PCIe link at its current speed
+  before the GSP starts (RTX 30 and 40; a link below 8 GT/s refuses the boot: power-cycle the enclosure),
   `refuse_warm_open` refuses a card whose WPR2 is up instead of letting tinygrad reset it ("power-cycle the
-  enclosure"). The first two refuse the boot when their registers do not read back as written, and log the old
+  enclosure"), and `guard_card_access` sends nothing more to a card once it has left the bus, through the boot, a
+  run and the unload (a vendor-ID read before each BAR request, counted and logged at exit). The first two refuse the boot when their registers do not read back as written, and log the old
   and new values. From an Intel Mac on which one cold GSP start came up with the first two (which of them
   mattered is unknown). Tested with fakes only; TinyGPU is still Apple silicon only
   ([docs/tinygpu.md](docs/tinygpu.md), "Boot overrides").

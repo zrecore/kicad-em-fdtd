@@ -82,6 +82,8 @@ Master Enable from the kernel side when the helper's connection ends.
 import contextlib
 import signal
 
+from .access_guard import CardGone
+
 # tinygrad 0.14.0, tinygrad/runtime/autogen/pci.py:13 and :16 (Linux's pci_regs.h values).
 PCI_COMMAND = 0x04
 PCI_COMMAND_MASTER = 0x4
@@ -266,15 +268,21 @@ class Guard:
                 self._say(
                     f"quiesce: bus master off (PCI_COMMAND {cmd:#06x} -> {new:#06x}, reads back {back:#06x})"
                 )
+        except CardGone as e:  # guard_card_access had already seen the card leave: nothing was sent
+            self.gone = str(e)
         except Exception as e:  # noqa: BLE001 (best-effort: the falcon resets still follow)
             self._say(f"quiesce: bus master could not be turned off ({_words(e)}); the falcon resets follow")
 
     def _card_answers(self, before):
         """A vendor-ID config read before a BAR0 access (`before` names it): False, with the card recorded as
         gone and nothing else done, when it reads all ones; True otherwise. A read that raises is logged and
-        counts as answering (best-effort: the server refusing a request is not the card leaving the bus)."""
+        counts as answering (best-effort: the server refusing a request is not the card leaving the bus),
+        except CardGone (guard_card_access: the card has left, and nothing was sent)."""
         try:
             vendor = int(self.pci.read_config(PCI_VENDOR_ID, 2))
+        except CardGone as e:
+            self.gone = str(e)
+            return False
         except Exception as e:  # noqa: BLE001 (best-effort, logged)
             self._say(f"quiesce: the vendor-ID read before {before} failed ({_words(e)}); going on")
             return True
@@ -325,6 +333,9 @@ class Guard:
                     backs.append(f"{back:#x}")
                 else:
                     self._say(f"quiesce: {name} reset written, reads back {back:#x}")
+            except CardGone as e:  # guard_card_access saw the card leave: stop, nothing more is sent
+                self.gone = str(e)
+                return
             except Exception as e:  # noqa: BLE001 (best-effort: the next falcon still follows)
                 self._say(f"quiesce: {name} could not be held in reset ({_words(e)})")
         if held == ["GSP", "SEC2"]:
