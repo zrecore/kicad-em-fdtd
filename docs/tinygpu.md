@@ -362,7 +362,7 @@ scripts/tinygpu/setup.sh --card <uuid> --override card_power_page=on --skip-comp
 The link and poll controls return nothing to check, so the helper says "polling requested" at the start and counts the
 page as live only once it has seen a timestamp in it change; until then a still page proves nothing. The firmware
 writes the page on its own, so the close is ordered: polling off, the page unlinked (the link control with address 0),
-a check that the page's timestamps stand still for 1.5 s (after first seeing them move, when no sample has yet; a page
+a check that the page's timestamps stand still for 2.5 s (after first seeing them move, when no sample has yet; a page
 never seen written gets the controls anyway and "no result"), then tinygrad's unload, then the card's bus mastering
 off (even with `sysmem_flush_page` off), and only then is the page freed (the helper's exit). If the unload itself
 fails, bus mastering is turned off anyway (a config write, no GSP needed) before tinygrad's error goes on as before;
@@ -370,7 +370,7 @@ the same holds with `sysmem_flush_page` on. After end of file (emfdtd gone) the 
 check. A stop control that times out (the GSP not answering) makes the stop send no further control, so the exit stays
 inside the watcher's 30 s. If the check fails, the log says `WARNING: the page may still be written` and the close
 relies on bus mastering going off. The close steps run with SIGTERM and Ctrl-C held. **The cost:** the close takes
-about 1.5 s longer (3 s when no sample saw the page written yet), and a run's printed time includes the close, so a
+about 2.5 s longer (5 s when no sample saw the page written yet), and a run's printed time includes the close, so a
 short job's Mcells/s reads lower; the solve itself is not slower (the same steps per second).
 
 **Not covered:** a run that ends in a device error, a closed reply pipe, a SIGTERM or a Ctrl-C while serving skips the
@@ -392,7 +392,7 @@ it at the end of the run, after the last field is read; a helper that cannot ans
 card drew **25.4-25.8 W** (GPU board power, averaged) at P0 for 5 minutes, warming from 34.3 to 36.9 °C; the page's
 P-state matched the P-state control's, and its power limit read 165 W (the card's rated board power). Two short solves
 peaked at about 105 W and 46-48 °C with no clock cuts, S11 byte-identical to the reference. Every stop was "polling
-stopped", with the firmware clearing the timestamps to 0 (all with the earlier 2.5 s wait). **The link control with
+stopped", with the firmware clearing the timestamps to 0. **The link control with
 address 0 does not stop the writes:** sent first, with polling still on (twice, from a stand-alone probe calling the
 helper's stop in the unlink-first order; the `EMFDTD_TINYGPU_TESTING=1 EMFDTD_TINYGPU_RUSD_ORDER=unlink-first` hook
 that does the same inside a run is tested with fakes only), the firmware went on writing our page for the next 2.5 s

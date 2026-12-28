@@ -41,10 +41,10 @@ NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL = 0x20800AFF
 POLL_CLOCK, POLL_PERF, POLL_MEMORY, POLL_POWER, POLL_THERMAL, POLL_PCI = 0x1, 0x2, 0x4, 0x8, 0x10, 0x20
 POLL_MASK = POLL_PERF | POLL_POWER | POLL_THERMAL  # only what we use: a light load on the GSP
 POLL_MS = 1000
-# The stop's waits, in poll periods: a firmware still polling writes at least once in 1.5 periods (seen
-# writing every ~1 s on the M1, 2026-12-28); was 2.5, which put 2.5 s on every run's close (the Intel
-# session's note).
-SETTLE_PERIODS = 1.5
+# The stop's waits, in poll periods: 2.5 leaves room for a late poll (how late the firmware's polls can be
+# under load is not measured; shorten only after recording the intervals during a long solve: the Intel
+# session's review, 2026-12-28). It puts about 2.5 s on every run's close.
+SETTLE_PERIODS = 2.5
 PAGE_BYTES = 0x1000
 SHARED_DATA_BYTES = 464
 

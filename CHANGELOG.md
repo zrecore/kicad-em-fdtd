@@ -16,8 +16,6 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   off before tinygrad's error goes on (tinygrad's teardown stopped there before, so it stayed on).
 - `intel-setup.sh`'s warning says the path is independent of tinygrad and that problems go to this project.
 
-### Changed
-- `card_power_page`'s stop waits 1.5 poll periods instead of 2.5 (about 1 s less on every run's close).
 
 ### Added (TinyGPU: card sensors, stage 1, 2026-12-28)
 - `card_sensors`, a per-card TinyGPU switch (off by default): the helper reads the card's current P-state from its

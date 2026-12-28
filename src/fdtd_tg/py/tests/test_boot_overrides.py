@@ -877,6 +877,13 @@ def _w_power_resident(st):
         st["error"] = e
 
 
+@when("the card leaves the bus, then the GSP's unload fails at exit through the overrides' GSP class")
+def _w_gone_then_unload_fails(st, monkeypatch):
+    """The card's PCI_COMMAND reads all ones (it has left the bus), then the failed unload as below."""
+    st["card"].config[0x04] = 0xFFFF
+    _w_gsp_unload_fails(st, monkeypatch)
+
+
 @when("the GSP's unload fails at exit through the overrides' GSP class")
 def _w_gsp_unload_fails(st, monkeypatch):
     """nvdev's GSP class (the overrides' subclass) built for the card, its base unload raising as tinygrad's

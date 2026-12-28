@@ -62,14 +62,14 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
     Given a started page on a fake card whose GSP is writing
     When the page is stopped
     Then the controls after the start were: poll mask 0, then link 0x0
-    And the stop waited 1.5 s to see the page written, then 1.5 s to see it still
-    And the stop returned true and the helper logged "card_power_page: polling stopped (timestamps still over 1.5 s)"
+    And the stop waited 2.5 s to see the page written, then 2.5 s to see it still
+    And the stop returned true and the helper logged "card_power_page: polling stopped (timestamps still over 2.5 s)"
 
   Scenario: The rehearsal's order unlinks first, with polling still on, and only then turns polling off
     Given a started page on a fake card whose GSP is writing
     When the page is stopped in the order unlink-first
     Then the controls after the start were: link 0x0, then poll mask 0
-    And the stop returned true and the helper logged "card_power_page: un-linked (timestamps still over 1.5 s)"
+    And the stop returned true and the helper logged "card_power_page: un-linked (timestamps still over 2.5 s)"
 
   Scenario: A GSP that keeps writing after the stop is reported loudly and the page counts as still written
     Given a started page on a fake card whose GSP keeps writing
@@ -112,7 +112,7 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
     And the GSP has written average power 51000 mW, instant power 61000 mW, temperature 15100, P-state 0x1 and clock reasons 0x0
     And the page is sampled
     And the page is stopped
-    Then the stop waited only 1.5 s, to see the page still
+    Then the stop waited only 2.5 s, to see the page still
     And the stop returned true and the helper logged "polling stopped"
 
   Scenario Outline: A GSP that times out on one stop control is sent no further control
@@ -130,7 +130,7 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
   Scenario: A firmware that clears the page's timestamps to 0 as it stops counts as still
     Given a started page on a fake card whose GSP is writing and clears the page when unlinked
     When the page is stopped in the order unlink-first
-    Then the stop returned true and the helper logged "card_power_page: un-linked (timestamps still over 1.5 s)"
+    Then the stop returned true and the helper logged "card_power_page: un-linked (timestamps still over 2.5 s)"
 
   Scenario Outline: Only a timestamp gone to 0 or left at the same valid value counts as still
     Then timestamps going from <before> to <after> count as <verdict>

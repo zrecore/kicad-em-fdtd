@@ -223,3 +223,11 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
       | switch            |
       | sysmem_flush_page |
       | card_power_page   |
+
+  Scenario: A card gone during a failed GSP unload gives a log line, and tinygrad's own error still comes out
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with card_power_page on
+    And the card leaves the bus, then the GSP's unload fails at exit through the overrides' GSP class
+    Then the unload's error is raised unchanged
+    And nothing was written to the card after the GSP's unload
+    And the helper logged that bus mastering and the flush registers were left alone because PCI_COMMAND reads 0xffff

@@ -57,6 +57,7 @@ file it relies on has the SHA-256 of tinygrad 0.14.0's wheel (the wheel's RECORD
 meaningful, and a different tinygrad stops the run instead of half-applying an override).
 """
 
+import contextlib
 import hashlib
 import importlib.util
 import os
@@ -297,11 +298,14 @@ def gsp_class(base, nv, heap, resident, say=None, bm_off_on_failure=None):
             try:
                 super().fini_hw()
             except Exception:
-                bus_master_off_at_close(
-                    self.nvdev.pci_dev,
-                    say or (lambda text: None),
-                    who=f"{bm_off_on_failure} (GSP unload failed)",
-                )
+                # bus_master_off_at_close logs and returns False itself on a failed read or write (a card
+                # gone: CardGone); the suppress only makes sure a second error never hides the unload's own
+                with contextlib.suppress(Exception):
+                    bus_master_off_at_close(
+                        self.nvdev.pci_dev,
+                        say or (lambda text: None),
+                        who=f"{bm_off_on_failure} (GSP unload failed)",
+                    )
                 raise
 
     return EmfdtdGsp
