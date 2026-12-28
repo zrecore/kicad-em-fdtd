@@ -1,6 +1,6 @@
 [project]
 name = "emfdtd-plugin"
-version = "0.2.0rc1"
+version = "0.2.0"
 description = "KiCAD IPC plugin side of kicad-em-fdtd (runs on KiCAD's bundled Python 3.9)"
 requires-python = ">=3.9"
 license = { text = "MIT" }
