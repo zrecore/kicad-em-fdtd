@@ -381,8 +381,10 @@ freed, and only the IOMMU's unmapping would stop it (inferred, not shown); the I
 does turn it off then (the Intel session's busmaster test). For this reason the switch is off by default, refused with
 `gsp_resident_at_exit` (a GSP left running at exit would go on writing) and, on an Intel Mac, refused unless
 `guard_card_access` and `sysmem_flush_page` are on and the enabled TinyGPU driver is build 4 or later
-(`systemextensionsctl list` shows `org.tinygrad.tinygpu.driver2 (1.0.0/4)` `[activated enabled]`; the helper reads it
-before the card is opened). The test-only gate (`EMFDTD_TINYGPU_TESTING=1`) it needed before is lifted after the Intel
+(`/usr/bin/systemextensionsctl list` shows `org.tinygrad.tinygpu.driver2 (1.0.0/4)` `[activated enabled]` with team ID
+`-`, the ad hoc signed self-built driver; with two such lines the lower build counts; the helper reads it before the
+card is opened). Limit: the build number cannot tell our patched source from a later tinygrad source built here
+without the patch at build 4 or more; the real fix is our own bundle id at the next driver change. The test-only gate (`EMFDTD_TINYGPU_TESTING=1`) it needed before is lifted after the Intel
 session's series (session 14, 2026-12-28, RTX 4060 Ti on mbp-intel, build 7841653660f2, one card, one box, one Mac):
 - with the page off (the farm record), 1 cold and 5 warm runs, 6 of 6, each with the summary's card sensors line;
 - with it on, 30 of 30 warm runs, each with the page seen written and then still, no failed stop control, and bus

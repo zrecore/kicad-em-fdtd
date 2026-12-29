@@ -220,6 +220,9 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
       | "*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/3)\tTinyGPU\t[activated enabled]"               | 3     |
       | "*\t*\t-\tcom.example.other (2.0.0/9)\tOther\t[activated enabled]"                            | none  |
       | ""                                                                                              | none  |
+      | "*\t*\tABCDE12345\torg.tinygrad.tinygpu.driver2 (1.0.0/5)\tTinyGPU\t[activated enabled]"      | none  |
+      | "*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/3)\tTinyGPU\t[activated enabled]\n*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/4)\tTinyGPU\t[activated enabled]" | 3     |
+      | "*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/4)\tTinyGPU\t[activated disabled]"              | none  |
 
   Scenario: card_power_page is refused with gsp_resident_at_exit
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules

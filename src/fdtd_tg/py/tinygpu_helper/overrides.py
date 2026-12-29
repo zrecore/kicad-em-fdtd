@@ -628,25 +628,35 @@ POWER_PAGE_INTEL_DRIVER_BUILD = 4
 TINYGPU_DRIVER_ID = "org.tinygrad.tinygpu.driver2"
 
 
+SYSTEMEXTENSIONSCTL = "/usr/bin/systemextensionsctl"  # by full path: the check must not depend on PATH
+
+
 def intel_driver_build(listing=None):
-    """The build number N of the enabled TinyGPU driver extension: the largest N on a `systemextensionsctl
-    list` line that names TINYGPU_DRIVER_ID with a version "(X.Y.Z/N)" and "[activated enabled]". None when no
-    such line is listed or the listing cannot be read. `listing` is that command's text (tests pass their
-    own); by default the command is run (10 s timeout; it reads macOS's records and touches no card)."""
+    """The build number N of the self-built, enabled TinyGPU driver extension, from `systemextensionsctl
+    list`: a tab-separated line whose team ID column is "-" (ad hoc signed: our own build, not one signed
+    by a team), whose bundle column names TINYGPU_DRIVER_ID with a version "(X.Y.Z/N)", and whose state is
+    "[activated enabled]". With more than one such line the LOWEST build is returned (the listing does not
+    say which one holds the card). None when no such line is listed or the listing cannot be read.
+    `listing` is that command's text (tests pass their own); by default SYSTEMEXTENSIONSCTL is run (10 s
+    timeout; it reads macOS's records and touches no card). Limit: a later tinygrad source built here
+    without our patch, at build 4 or more, would pass too; the real fix is our own bundle id at the next
+    driver change (docs/tinygpu.md)."""
     if listing is None:
         try:
             listing = subprocess.run(
-                ["systemextensionsctl", "list"], capture_output=True, text=True, timeout=10, check=False
+                [SYSTEMEXTENSIONSCTL, "list"], capture_output=True, text=True, timeout=10, check=False
             ).stdout
         except (OSError, subprocess.SubprocessError):
             return None
     builds = []
     for line in listing.splitlines():
-        if TINYGPU_DRIVER_ID in line and "[activated enabled]" in line:
-            found = re.search(r"\(\d+(?:\.\d+)*/(\d+)\)", line)
-            if found:
-                builds.append(int(found.group(1)))
-    return max(builds) if builds else None
+        cols = [c.strip() for c in line.split("\t")]
+        if len(cols) < 6 or cols[2] != "-" or cols[-1] != "[activated enabled]":
+            continue
+        found = re.fullmatch(re.escape(TINYGPU_DRIVER_ID) + r" \(\d+(?:\.\d+)*/(\d+)\)", cols[3])
+        if found:
+            builds.append(int(found.group(1)))
+    return min(builds) if builds else None
 
 
 def refuse_power_page_where_unsafe(names, host=None, driver_build=None):

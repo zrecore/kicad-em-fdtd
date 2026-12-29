@@ -865,8 +865,9 @@ def _t_power_intel(st, verdict, missing):
 
 @when(parsers.parse("the system extension listing is {listing}"))
 def _w_listing(st, listing):
-    """Reads the driver build from `listing` (quoted; \\t stands for a tab, as systemextensionsctl prints)."""
-    st["build"] = O.intel_driver_build(listing.strip('"').replace("\\t", "\t"))
+    """Reads the driver build from `listing` (quoted; \\t stands for a tab and \\n for a line break, as
+    systemextensionsctl prints)."""
+    st["build"] = O.intel_driver_build(listing.strip('"').replace("\\t", "\t").replace("\\n", "\n"))
 
 
 @then(parsers.parse("the driver build read is {build}"))
