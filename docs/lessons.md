@@ -521,3 +521,14 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     (not only the tip) for the machine's real identifiers, fragments included. *Enforced:* by this entry and the
     pre-push check (out/private-ids/, never committed), and by telling subagents the rule in their brief.
 
+63. **The farm read "checkpoint refused" from a word in the solver's last lines (2026-12-29).** The worker restarted a
+    resumed job from step 0, discarding its checkpoint, whenever "checkpoint" appeared in the last three lines of a
+    failed resume. Resource safety B's disk refusal said "checkpoints 3 x"; folder paths in any message carry the word
+    too (ctest's own scratch folder `test-tmp/checkpoint_e2e` made B's new check fail on every machine, and a worker's
+    work folder may be named so); and the first exact rule caught every `runtime_error` of the restore, so a lost GPU
+    read as a refusal. Three reviews in a row found the next hole. *Rule:* an outcome the farm acts on travels as an
+    exit code (or a marker line the solver owns), raised only where that outcome is decided, never as a word a message
+    may happen to contain; a ctest-registered script is verified through ctest, from its own folder. *Enforced:*
+    exit 65 from `app::checkpoint::Unresumable` and `core::StateMismatch` only (docs/checkpoint.md); the
+    farm_checkpoint scenarios (a disk refusal naming a work folder called "checkpoint", a lost device on a resume:
+    neither is a refusal); `checkpoint_check.sh` checks the refusal's own words with the paths dropped.
