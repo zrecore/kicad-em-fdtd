@@ -1628,11 +1628,14 @@ int main(int argc, char** argv) {
       std::signal(SIGTERM, onStopSignal); // with a store, SIGTERM writes a checkpoint instead (below)
     auto lastCheckpoint = std::chrono::steady_clock::now();
     bool stepping = false;
+    // The checkpoint size the skip compares: the estimate, then the last file's. Out here, as the two above:
+    // the callbacks that read it run later, in runOnePort (inside the block, ASan saw a
+    // stack-use-after-scope).
+    std::uint64_t ckptBytes = diskPlan.checkpointStateBytes;
     if (store) {
       // The interval counts from the first advance, not from before the model and the GPU are set up: a
       // resume sets them up again anyway, so a checkpoint right after a long setup saved a few steps for a
       // full write (the PC's largest job: step 16 after 331 s of setup, 6 GB in 30 s; out/host-mem-20261213).
-      std::uint64_t ckptBytes = diskPlan.checkpointStateBytes; // the estimate, then the last file's size
       opt.checkpointDue = [&](std::size_t steps) {
         if (!stepping) {
           stepping = true;

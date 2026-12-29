@@ -24,9 +24,12 @@ namespace app {
 
 DirLock::DirLock(const fs::path& dir) : file_(dir / "lock") {
   fs::create_directories(dir);
+  // Without the word "checkpoint": the farm worker reads a resume that fails with it in its last lines as a
+  // refused checkpoint and starts the job again from step 0 (worker.py, CHECKPOINT_REFUSED); a busy folder is
+  // not that.
   const std::string busy = dir.string() + " is in use by another run (it holds " + file_.string() +
-                           "): a second run on one checkpoint folder would delete or overwrite the first "
-                           "one's checkpoints; give this run its own --checkpoint-dir, or wait for the other";
+                           "): a second run in one folder would delete or overwrite the first one's files; "
+                           "give this run a folder of its own, or wait for the other to end";
 #ifdef _WIN32
   // Not inherited by child processes (the default for CreateFileW without security attributes).
   HANDLE h = CreateFileW(file_.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,

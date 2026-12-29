@@ -39,7 +39,7 @@ set -e
 [ "$code" = 1 ] || fail "a run that cannot fit exited $code, not 1: $(tail -3 "$T/full.out")"
 grep -q "not enough free disk space" "$T/full.out" || fail "the refusal does not say why: $(tail -3 "$T/full.out")"
 grep -q "disk_space_check=off" "$T/full.out" || fail "the refusal does not name the override: $(tail -3 "$T/full.out")"
-grep -q "em-fdtd/results" "$T/full.out" || fail "the refusal does not name the folder: $(tail -3 "$T/full.out")"
+grep -q "em-fdtd.results" "$T/full.out" || fail "the refusal does not name the folder: $(tail -3 "$T/full.out")"
 grep -q "^backend:" "$T/full.out" && fail "the refused run built a solver: $(grep '^backend:' "$T/full.out")"
 ls -d "$T"/full/em-fdtd/results/run-* >/dev/null 2>&1 && fail "the refused run made a results folder"
 
