@@ -56,6 +56,9 @@ fdtd_sh_test(disk_safety_cli cpu ${CMAKE_SOURCE_DIR}/scripts/disk_safety_check.s
 # end to end with several solver runs: about 28 minutes under the sanitizers on a CI runner, seconds in release
 fdtd_sh_test(checkpoint_cli cpu_slow ${CMAKE_SOURCE_DIR}/scripts/checkpoint_check.sh $<TARGET_FILE:emfdtd>
              ${CMAKE_BINARY_DIR}/test-tmp/checkpoint_e2e)
+# above ctest's default 1500 s: about 28 minutes under the sanitizers, plus the kill block's own worst case of 2040 s
+# (scripts/checkpoint_kill_check.sh, WAIT_S and RUN_S), so the script's limits stop a stuck run first
+set_tests_properties(checkpoint_cli PROPERTIES TIMEOUT 5400)
 # several solver runs end to end (release: seconds, the CI sanitizers: many minutes)
 fdtd_sh_test(keep_fields_cli cpu_slow ${CMAKE_SOURCE_DIR}/scripts/keep_fields_check.sh $<TARGET_FILE:emfdtd>
              ${CMAKE_BINARY_DIR}/test-tmp/keep_fields_e2e)
@@ -67,9 +70,10 @@ set_tests_properties(cpu_slow PROPERTIES LABELS cpu_slow)
 
 # requirement (f) on the Vulkan GPU: a resume SIGKILLed twice still finishes with the uninterrupted S11 (the CPU
 # case runs inside checkpoint_cli); several solver runs, Vulkan only (no TinyGPU card is ever opened), SKIPPED on
-# Windows
+# Windows (exit 77, shown as skipped); its own limits come first: at most 2040 s, measured 28 to 31 s
 fdtd_sh_test(checkpoint_kill_gpu gpu ${CMAKE_SOURCE_DIR}/scripts/checkpoint_kill_check.sh $<TARGET_FILE:emfdtd>
              ${CMAKE_BINARY_DIR}/test-tmp/checkpoint_kill_gpu_e2e gpu)
+set_tests_properties(checkpoint_kill_gpu PROPERTIES TIMEOUT 2400 SKIP_RETURN_CODE 77)
 add_executable(tests_gpu gpu/vkcore_test.cpp gpu/gpu_solver_test.cpp gpu/sweep_gpu_test.cpp gpu/volume_gpu_test.cpp gpu/slice_gpu_test.cpp gpu/line2d_gpu_test.cpp gpu/checkpoint_gpu_test.cpp gpu/dispersion_gpu_test.cpp)
 target_link_libraries(tests_gpu PRIVATE fdtd_vk viz_vk vkcore appcore fdtd_options fdtd_shaders Catch2::Catch2WithMain)
 add_test(NAME gpu COMMAND tests_gpu)

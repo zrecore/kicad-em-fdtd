@@ -106,6 +106,23 @@ def _two_folder(farm, who):
     submit(farm, who, {**TWO_RUNS, "fail_on_resume": FOLDER_REFUSAL})
 
 
+# The real solver's disk refusal since 2026-12-29: exit 73, the marker line on stderr first, then the refusal
+# (docs/cli-json.md, "disk"). Today's worker has no rule for 73, so it must fail the job exactly as for exit 1
+# (PR 2 of out/resource-audit-20261228/pr-c/DISK-GATING-DESIGN.md makes it a held pause).
+DISK_REFUSAL_73 = (
+    "emfdtd disk-refused: need_bytes=3400000000 free_bytes=1000000000\n"
+    "emfdtd: not enough free disk space: {cwd} has 1.0 GB free and the run needs about 3.4 GB there "
+    "(saved run state 3 x 1.1 GB, margin 0.1 GB)"
+)
+
+
+@when(parsers.parse('"{who}" submits a job that needs two runs and is refused on resume with exit 73'))
+def _two_disk_73(farm, who):
+    """TWO_RUNS whose resumed run is refused for disk space as the solver does since 2026-12-29: exit 73 with
+    the marker line."""
+    submit(farm, who, {**TWO_RUNS, "fail_on_resume": DISK_REFUSAL_73, "fail_on_resume_code": 73})
+
+
 # what a solver prints when its GPU is lost while a checkpoint's state goes back in (exit 1, not 65)
 DEVICE_LOST = "emfdtd: vkQueueSubmit failed: VK_ERROR_DEVICE_LOST (src/vkcore/vk_check.hpp)"
 

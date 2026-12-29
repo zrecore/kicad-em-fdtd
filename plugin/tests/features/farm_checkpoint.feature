@@ -77,6 +77,18 @@ Feature: A job that reaches its time ceiling pauses at a checkpoint and can be r
     And "alice" resumes it
     Then the job fails saying "not enough free disk space"
 
+  # The solver's disk refusal is exit 73 with a marker line since 2026-12-29 (docs/cli-json.md, "disk"). Until the
+  # farm acts on it (PR 2 of DISK-GATING-DESIGN.md), the worker treats it exactly as exit 1: the job fails with the
+  # refusal's reason; it is not a refused checkpoint (no restart from step 0) nor an eGPU wedge (not held).
+  Scenario: A disk refusal with exit 73 on a resume fails the job as exit 1 does
+    When "alice" submits a job that needs two runs and is refused on resume with exit 73
+    And the job is paused with a checkpoint step
+    And the worker "w1" has no time limit
+    And "alice" resumes it
+    Then the job fails saying "not enough free disk space"
+    And the worker no longer holds the checkpoint folder
+    And the job was not started again from step 0
+
   # A device fault on a resume is exit 1 (2026-12-29): a failure like any other, so the job fails and its checkpoint
   # is dropped, as on develop; it is not a refusal, so the job is not started again from step 0 either. Keeping the
   # checkpoint for a later try needs a farm outcome that does not exist yet (DISK-GATING-DESIGN.md).

@@ -191,7 +191,12 @@ cmp "$REF" "$(ls -d "$T"/sk/em-fdtd/results/run-*)/s11.s1p" || fail "skipping ch
 # its checkpoint, and another inside a checkpoint write, leave one the next resume finishes from, with the
 # uninterrupted run's S11. Its own script, which the gpu ctest checkpoint_kill_gpu runs on the Vulkan backend;
 # SKIPPED on Windows (it says so).
-sh "$(dirname "$0")/checkpoint_kill_check.sh" "$BIN" "$T/kill" cpu || fail "requirement (f) failed (above)"
+set +e
+sh "$(dirname "$0")/checkpoint_kill_check.sh" "$BIN" "$T/kill" cpu
+code=$?
+set -e
+# 77: skipped (Windows, said above); the rest of this check still counts
+[ "$code" = 0 ] || [ "$code" = 77 ] || fail "requirement (f) failed (above)"
 echo "checkpoint_check: ok (paused at step $STEP, resumed, identical S11; the wideband dielectric case too;"
 echo "  a result that cannot be written leaves no s11.s1p; a resume with no disk room keeps its checkpoint (exit"
 echo "  73); a checkpoint that does not fit is skipped; two killed resumes, then the same S11)"

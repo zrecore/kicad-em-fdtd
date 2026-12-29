@@ -287,7 +287,8 @@ if ckdir and "--resume" in opts:
     if stub.get("fail_on_resume"):  # a failure after the checkpoint was read: not a refusal of it
         # "{cwd}": the run's folder, as a real refusal names its folder (the worker's work folder is in it)
         print(stub["fail_on_resume"].replace("{cwd}", os.getcwd()), file=sys.stderr, flush=True)
-        sys.exit(1)
+        # its exit status: 1 by default; 73 for the real solver's disk refusal since 2026-12-29 (docs/cli-json.md)
+        sys.exit(int(stub.get("fail_on_resume_code", 1)))
 elif ckdir:
     for n in os.listdir(ckdir):
         os.remove(os.path.join(ckdir, n))  # a fresh run clears the files of an earlier run
