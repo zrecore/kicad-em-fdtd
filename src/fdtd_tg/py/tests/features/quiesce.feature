@@ -5,7 +5,7 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
   "Safety"). So when the boot does not complete the helper first clears Bus Master Enable in PCI_COMMAND, then
   holds the GSP and SEC2 falcons in reset, and only then exits (tinygpu_helper/quiesce.py). Every failure after a
   good open is left to tinygrad's own teardown, as before. A card whose PCI_COMMAND or vendor ID reads all ones has
-  left the bus and is not touched again. SIGTERM and SIGINT are held while the card opens. Every
+  left the bus and is not touched again; before a register access only NVIDIA's vendor ID (0x10de) counts as answering. SIGTERM and SIGINT are held while the card opens. Every
   scenario uses a fake card that records its config and register accesses in order, and the card scenarios run
   the helper's real TinyGpuDevice on a stand-in for tinygrad; no card, no GPU and no tinygrad are needed.
 
@@ -74,6 +74,38 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     And after the first all-ones config read the card saw nothing but its close
     And no register was read after the GSP's reset write
     And the helper logged that the card has left the bus and is not touched again
+
+  Scenario: A card whose vendor ID reads 0x0001 before a falcon reset gets no register access
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its vendor ID reads 0x0001 in a 2-byte read
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then the card saw PCI_COMMAND written as 0x0402, then its close
+    And no register was written or read
+    And the helper logged that the card is not ready and is not touched again, naming 0x0001
+
+  Scenario: A card whose vendor ID is not NVIDIA's before a falcon reset gets no register access
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its vendor ID reads 0x1002 in a 2-byte read
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then the card saw PCI_COMMAND written as 0x0402, then its close
+    And no register was written or read
+    And the helper logged that the card is not ready and is not touched again, naming 0x1002
+
+  Scenario: A PCI_COMMAND of all ones from a card whose vendor ID still answers gets no write and no register access
+    Given a fake Ada card whose PCI_COMMAND reads 0xffff
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then the card saw its close only, with no write
+    And no register was written or read
+    And the helper logged that PCI_COMMAND read all ones while the vendor ID read 0x10de
+
+  Scenario: Every vendor-ID read before a register access is logged with its value
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then the helper logged the vendor ID 0x10de before each of the four register accesses
 
   Scenario: Each falcon reset write and its read-back come right after a vendor-ID config read
     Given a fake Ada card whose PCI_COMMAND reads 0x0406

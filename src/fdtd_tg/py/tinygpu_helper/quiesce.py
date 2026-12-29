@@ -98,6 +98,12 @@ SEC2_FALCON_ENGINE = 0x8403C0
 ENGINE_RESET = 0x1  # the `reset` field, bit 0 (NV_P*_FALCON_ENGINE_RESET_TRUE)
 CONFIG_ABSENT = 0xFFFF  # what a 2-byte config read returns from a card that has left the bus
 PCI_VENDOR_ID = 0x00  # tinygrad 0.14.0, tinygrad/runtime/autogen/pci.py:11
+# The only vendor ID that counts as the card answering before a BAR access: an allow-list, not "anything
+# but all ones". 0x0001 is what a card still initializing after a reset answers with CRS Software Visibility
+# on (the vendor half of a 32-bit 0xFFFF0001; read in the PCI Express Base Specification and Apple's
+# IOPCIFamily, not measured on our cards); no BAR access is made to it, or to a card naming another vendor.
+NVIDIA_VENDOR_ID = 0x10DE
+CRS_VENDOR_ID = 0x0001
 # A BAR0 read of 0xbadfxxxx is an answering card refusing the read (a PRI error code), not a missing card:
 # only an all-ones config read says the card has left the bus.
 PRI_ERROR_PREFIX = 0xBADF
@@ -148,6 +154,8 @@ class Guard:
         self.impl = None
         self.quiesced = False
         self.gone = None  # what showed the card has left the bus (a config read of all ones), once it has
+        # what showed the card is not ready for a BAR access (a vendor ID neither all ones nor NVIDIA's)
+        self.not_ready = None
 
     def bind(self, pci, impl=None):
         """Records the card's PCI device object (read_config, write_config_flush) and its NVDev (wreg, rreg),
@@ -251,9 +259,11 @@ class Guard:
             return
         self._say(f"quiesce: {why}")
         self._bus_master_off()
-        if self.gone is None:
+        if self.gone is None and self.not_ready is None:
             self._hold_falcons()
-        T.phase("quiesce_done", why=why, gone=self.gone)
+        T.phase("quiesce_done", why=why, gone=self.gone, not_ready=self.not_ready)
+        if self.gone is None and self.not_ready is not None:
+            self._say(f"quiesce: the card is not ready ({self.not_ready}): no register read or write")
         if self.gone is not None:
             self._say(
                 f"quiesce: the card has left the bus ({self.gone}): no further access to it, no config "
@@ -273,8 +283,22 @@ class Guard:
         try:
             cmd = int(self.pci.read_config(PCI_COMMAND, 2))
             if all_ones(cmd, 2):
-                self.gone = "PCI_COMMAND reads 0xffff"
-                self._say("quiesce: bus master not changed: the card did not answer its config read (0xffff)")
+                # never a write computed from an all-ones read (it would turn every command bit on), and no
+                # register access after it; the vendor ID is read again only to say which case this is
+                vendor = self._vendor_or_none()
+                if vendor is not None and vendor == NVIDIA_VENDOR_ID:
+                    self.not_ready = "PCI_COMMAND reads 0xffff while its vendor ID reads 0x10de (a misread)"
+                    self._say(
+                        "quiesce: bus master not changed: PCI_COMMAND reads 0xffff while its vendor ID reads "
+                        "0x10de; no write and no register access"
+                    )
+                else:
+                    seen = "unreadable" if vendor is None else f"{vendor:#06x}"
+                    self.gone = f"PCI_COMMAND reads 0xffff (vendor ID {seen})"
+                    self._say(
+                        f"quiesce: bus master not changed: the card did not answer its config read (0xffff; "
+                        f"vendor ID {seen})"
+                    )
                 return
             new = cmd & ~PCI_COMMAND_MASTER & 0xFFFF
             self.pci.write_config_flush(PCI_COMMAND, new, 2)
@@ -296,8 +320,9 @@ class Guard:
             self._say(f"quiesce: bus master could not be turned off ({_words(e)}); the falcon resets follow")
 
     def _card_answers(self, before):
-        """A vendor-ID config read before a BAR0 access (`before` names it): False, with the card recorded as
-        gone and nothing else done, when it reads all ones; True otherwise. A read that raises is logged and
+        """A vendor-ID config read before a BAR0 access (`before` names it), logged with its value: True only
+        for NVIDIA's 0x10de; False, with the card recorded as gone, for all ones; False, with it recorded
+        as not ready, for anything else (0x0001: CRS). A read that raises is logged and
         counts as answering (best-effort: the server refusing a request is not the card leaving the bus),
         except CardGone (guard_card_access: the card has left, and nothing was sent)."""
         try:
@@ -308,10 +333,25 @@ class Guard:
         except Exception as e:  # noqa: BLE001 (best-effort, logged)
             self._say(f"quiesce: the vendor-ID read before {before} failed ({_words(e)}); going on")
             return True
+        vendor &= 0xFFFF
+        self._say(f"quiesce: vendor ID {vendor:#06x} before {before}")
         if all_ones(vendor, 2):
             self.gone = f"its vendor ID reads 0xffff before {before}"
             return False
+        if vendor != NVIDIA_VENDOR_ID:
+            kind = "a card still initializing (CRS)" if vendor == CRS_VENDOR_ID else "not NVIDIA's 0x10de"
+            self.not_ready = f"its vendor ID reads {vendor:#06x} before {before}: {kind}"
+            return False
         return True
+
+    def _vendor_or_none(self):
+        """The vendor ID from a 2-byte config read (low 16 bits), or None when the read raises (logged, best
+        effort). Used only to name a case in a message, never to decide a write."""
+        try:
+            return int(self.pci.read_config(PCI_VENDOR_ID, 2)) & 0xFFFF
+        except Exception as e:  # noqa: BLE001 (best-effort, logged)
+            self._say(f"quiesce: the vendor-ID read failed ({_words(e)})")
+            return None
 
     def _hold_falcons(self):
         """Step 2: 1 written to the GSP's, then the SEC2's ENGINE register (each in its own try), each read

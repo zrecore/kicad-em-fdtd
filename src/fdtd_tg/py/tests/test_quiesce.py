@@ -47,7 +47,9 @@ class FakePci:
     at 0x04), write_config_flush (writes, then reads back, as tinygrad's PCIDevice does) and close() for the
     end of the connection. Every access lands in the shared ordered list."""
 
-    def __init__(self, events, command, device_id, config_fails=False, gone=False, leaves_on_write=False):
+    def __init__(
+        self, events, command, device_id, config_fails=False, gone=False, leaves_on_write=False, vendor16=None
+    ):
         """`command` is what PCI_COMMAND reads, `device_id` the PCI device id the card answers with;
         `config_fails` makes every config write raise (a server that refuses it); `gone` makes every config
         read return all ones (the card has left the bus), and `leaves_on_write` sets it when PCI_COMMAND is
@@ -55,6 +57,8 @@ class FakePci:
         self.events, self.command, self.device_id = events, command, device_id
         self.config_fails, self.gone, self.leaves_on_write = config_fails, gone, leaves_on_write
         self.status = 0x0010  # PCI Status: capability list only
+        # what a 2-byte vendor-ID read returns, when set (CRS: 0x0001); the 4-byte identity read is unchanged
+        self.vendor16 = vendor16
 
     def read_config(self, offset, size):
         """The register at `offset`; all ones from a card that has left the bus (recorded as such)."""
@@ -62,6 +66,8 @@ class FakePci:
             self.events.append(("config read", offset, size, "all ones"))
             return (1 << (8 * size)) - 1
         self.events.append(("config read", offset, size))
+        if offset == 0x00 and size == 2:
+            return 0x10DE if self.vendor16 is None else self.vendor16
         if offset == 0x00:
             return (self.device_id << 16) | 0x10DE
         if offset == 0x2C:
@@ -273,7 +279,13 @@ def _make_pci(st):
     """The fake card of the scenario."""
     device_id = st["answer_id"] or int(st["uuid"][8:12], 16)
     st["pci"] = FakePci(
-        st["events"], st["command"], device_id, st["config_fails"], st["gone"], st["leaves_on_write"]
+        st["events"],
+        st["command"],
+        device_id,
+        st["config_fails"],
+        st["gone"],
+        st["leaves_on_write"],
+        vendor16=st.get("vendor16"),
     )
     st["pci"].status = st.get("status", 0x0010)
     return st["pci"]
@@ -755,10 +767,15 @@ def _t_logged_blackwell(st):
 
 @then("after the first all-ones config read the card saw nothing but its close")
 def _t_nothing_after_gone(st):
-    """Not one access, read or write, config or register, after the read that came back all ones."""
+    """No write and no register access after the read that came back all ones: at most one more vendor-ID
+    config read (it only names the case in the log; a read of a card that left is answered with all ones,
+    about 50 ms on a lost Thunderbolt card, measured on the Intel Mac), then the close."""
     ev = st["events"]
     first = next(i for i, e in enumerate(ev) if e[-1] == "all ones")
-    assert ev[first + 1 :] == [("close",)], ev[first:]
+    after = ev[first + 1 :]
+    if after and after[0][:3] == ("config read", Q.PCI_VENDOR_ID, 2):
+        after = after[1:]
+    assert after == [("close",)], ev[first:]
 
 
 @then("the helper logged that the card has left the bus and is not touched again")
@@ -1097,3 +1114,42 @@ def _t_reference_refused(st, monkeypatch):
     assert hook.action == "fail" and hook.opcode == "BOOT"
     with pytest.raises(RuntimeError, match="needs --backend tinygpu"):
         M.apply_test_hook(hook, "reference", ip=_fake_ip())
+
+
+@given(parsers.re(r"its vendor ID reads (?P<value>0x[0-9a-f]+) in a 2-byte read"))
+def _g_vendor16(st, value):
+    """A 2-byte vendor-ID config read returns `value`: 0x0001 is what a card still initializing after a reset
+    answers (CRS, read in the PCI Express spec, not measured here), any other value is not NVIDIA's."""
+    st["vendor16"] = int(value, 16)
+
+
+@then("no register was written or read")
+def _t_no_bar(st):
+    """Not one BAR access."""
+    assert not [e for e in st["events"] if e[0] in ("register write", "register read")], st["events"]
+
+
+@then(
+    parsers.re(
+        r"the helper logged that the card is not ready and is not touched again, naming "
+        r"(?P<value>0x[0-9a-f]+)"
+    )
+)
+def _t_logged_not_ready(st, value):
+    """The not-ready line names the vendor value read and says nothing more touches the card."""
+    assert _logged(st, f"vendor ID reads {value}"), st["log"]
+    assert _logged(st, "not ready"), st["log"]
+    assert _logged(st, "no register read or write"), st["log"]
+
+
+@then("the helper logged that PCI_COMMAND read all ones while the vendor ID read 0x10de")
+def _t_logged_misread(st):
+    """The message tells the misread apart from a card that left: the vendor value is named."""
+    assert _logged(st, "PCI_COMMAND reads 0xffff while its vendor ID reads 0x10de"), st["log"]
+
+
+@then("the helper logged the vendor ID 0x10de before each of the four register accesses")
+def _t_logged_vendor_each(st):
+    """Each vendor read before a BAR access is logged with its value (four: two writes, two read-backs)."""
+    lines = [line for line in st["log"] if "vendor ID 0x10de before" in line]
+    assert len(lines) == 4, st["log"]

@@ -43,6 +43,18 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   a resume killed with SIGKILL right after it reads its checkpoint, and another inside a checkpoint write, leave
   one the next resume finishes from, with the uninterrupted S11 byte for byte. Skipped on Windows.
 
+### Changed (TinyGPU quiesce: only NVIDIA's vendor ID lets a register access through, 2026-12-29)
+- After a failed boot, the helper's quiesce reads the card's vendor ID before each register (BAR) access. Before,
+  anything but all ones counted as answering. Now only NVIDIA's 0x10de does: 0x0001, which a card still
+  initializing after a reset may answer (CRS; read in the PCI Express spec and Apple's IOPCIFamily, not measured
+  on our cards), or any other vendor makes the card "not ready" and no register access is made. Each vendor read
+  is logged with its value.
+- A PCI_COMMAND of all ones still gets no write and no register access. A vendor-ID read now says which case it
+  is: the card left, or PCI_COMMAND misread while the vendor still answers.
+- Known limit, unchanged: a vendor read that raises still counts as answering (changing it could skip the falcon
+  holds on a card that is present).
+- From the lessons swap with the femto-gpu-driver session.
+
 ### Changed (the CPU queue's grant caps every thread request, 2026-12-29)
 - With a CPU-queue grant (`EMFDTD_CPU_CORES_GRANTED`, set by `scripts/with_cpu_lock.sh`; the whole budget
   without `-c`) the solver now uses min(asked, grant) threads whatever the source: `--threads`,
