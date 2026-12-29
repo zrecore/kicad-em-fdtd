@@ -171,7 +171,8 @@ struct Model {
 
 // centreFrequencyHz sets the conductivity that represents dielectric loss tangent. Throws MeshLimit
 // (board/mesh.hpp) before the grid's arrays are allocated when an axis would have more lines than
-// plan.maxLinesPerAxis or the cell arrays would take more than plan.memoryBudgetBytes.
+// plan.maxLinesPerAxis or the cell arrays would take more than plan.memoryBudgetBytes, and SnapshotError for
+// a snapshot it cannot model (no dielectric layer; copper, a via end or a port on a layer the stackup lacks).
 Model voxelize(const Snapshot& s, const Selection& selection, const GridPlan& plan, double centreFrequencyHz);
 
 // The run note that says the model's dielectric loss is exact only at f0 (docs/lessons.md 37): `text` for the

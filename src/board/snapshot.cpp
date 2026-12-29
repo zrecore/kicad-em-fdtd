@@ -1,6 +1,7 @@
 #include "board/snapshot.hpp"
 
 #include <cmath>
+#include <cstdint>
 
 #include <nlohmann/json.hpp>
 
@@ -23,6 +24,15 @@ double bounded(double v, const std::string& what) {
                         std::to_string(kMaxBoardCoordinateM) +
                         " m (the largest distance a KiCad board can hold)");
   return v;
+}
+
+// One point, [x, y] in metres; throws SnapshotError for anything else. Checked before either element is read:
+// indexing an empty array is undefined behaviour in nlohmann::json (the fuzz target found "a":[] on a port,
+// docs/fuzzing.md).
+Point point(const Json& j, const std::string& what) {
+  if (!j.is_array() || j.size() != 2)
+    throw SnapshotError(what + ": a point must be [x, y]");
+  return {bounded(j[0].get<double>(), what), bounded(j[1].get<double>(), what)};
 }
 
 Ring ring(const Json& j, const char* what) {
@@ -53,7 +63,9 @@ Snapshot parseSnapshot(std::string_view textIn) {
   try {
     if (text(j, "format") != "kicad-em-fdtd.snapshot")
       throw SnapshotError("not a kicad-em-fdtd snapshot (field 'format')");
-    if (require(j, "version").get<int>() != 1)
+    // a whole number before it is converted: a float such as 1e300 cast to int is undefined behaviour (found
+    // while triaging a fuzz finding of the same kind, docs/fuzzing.md)
+    if (!require(j, "version").is_number_integer() || require(j, "version").get<std::int64_t>() != 1)
       throw SnapshotError("unsupported snapshot version " + require(j, "version").dump() +
                           " (this build reads 1)");
     Snapshot s;
@@ -161,11 +173,8 @@ Snapshot parseSnapshot(std::string_view textIn) {
         port.layer = require(p, "layer").get<std::string>();
         port.layerB = text(p, "layer_b");
         const std::string where = "port '" + port.name + "'";
-        port.a = {bounded(require(p, "a")[0].get<double>(), where),
-                  bounded(require(p, "a")[1].get<double>(), where)};
-        port.b = port.layerB.empty() ? Point{bounded(require(p, "b")[0].get<double>(), where),
-                                             bounded(require(p, "b")[1].get<double>(), where)}
-                                     : port.a;
+        port.a = point(require(p, "a"), where);
+        port.b = port.layerB.empty() ? point(require(p, "b"), where) : port.a;
         port.netA = text(p, "net_a"), port.netB = text(p, "net_b");
         port.width = bounded(p.value("width", 0.0), where + " width");
         port.impedance = p.value("impedance", 50.0);
