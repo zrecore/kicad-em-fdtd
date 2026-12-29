@@ -348,9 +348,9 @@ def _store_files(farm, monkeypatch, ctx):
     coming = config.home() / "jobs" / ("b" * 32) / "input"
     coming.mkdir(parents=True)
     (coming / "input.json.part").write_bytes(b"\0" * MIB)
-    # the diskspace module the running coordinator holds (another scenario may have reloaded the package,
-    # which leaves the coordinator's module with the copy it was imported with)
-    diskspace = sys.modules[type(farm.coord).__module__].diskspace
+    # the diskspace module the running coordinator's code holds: another scenario (test_farm_gate) removes the
+    # package from sys.modules, so an import here may give a different copy from the coordinator's
+    diskspace = type(farm.coord)._measure_store.__globals__["diskspace"]
     real = diskspace.tree_bytes
     ctx["walks"] = []
 
