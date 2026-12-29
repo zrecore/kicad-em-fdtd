@@ -15,6 +15,10 @@ allocating what a small file cannot justify. Added 2026-12-28 (the user approved
 | Random exploration with libFuzzer | by hand: `scripts/fuzz.sh TARGET SECONDS` on the `fuzz` preset's build | no |
 | Property tests of the farm protocol (Hypothesis) | the plugin suite (`plugin/tests/test_farm_protocol_properties.py`) | yes (derandomized) |
 
+`fuzz/` is formatted (clang-format) and comment-checked (`scripts/doc_check.py`) by `scripts/check.sh`; clang-tidy
+(`scripts/tidy.sh`) covers `src/` and `apps/` only. The harness and the replay build in every preset; so far
+they have been compiled by Apple clang (ci) and Homebrew clang (fuzz), not yet by MSVC or GCC.
+
 `scripts/check.sh` never fuzzes at random: a health gate that found a new input by chance would fail one run
 and pass the next, and `--fast` would slow down.
 
@@ -130,6 +134,18 @@ in the corpus (`regress-*`):
 | port record | `"steps": 3.3e98` cast to `size_t` (UBSan, float-cast-overflow) | `fuzz/corpus/port_record/regress-steps-huge-float` |
 | farm protocol | 100 000 nested brackets raised `RecursionError` from `decode` | the outline row "a deeply nested frame body" |
 | farm protocol | a blob named `.` raised `OSError` from `recv_blob` | the blob property (Hypothesis) |
+
+Ten minutes per target on the final code (2026-12-28, `scripts/fuzz.sh T 600`, 2 cores each, three at a
+time on the M1 Pro), none with a finding: snapshot 2.08 M inputs (3456/s, 2516 edges), voxelize 1.08 M (1790/s,
+8684), settings 0.67 M (1106/s, 2207), selection 0.19 M (318/s, 1635), port_record 2.77 M (4605/s, 1258),
+phasors 4.71 M (7829/s, 183), checkpoint 1.09 M (1821/s, 469), fixed_lines 0.20 M (326/s, 1371). Peak resident
+memory 316 to 508 MB.
+
+Open, not fuzzed and not fixed: the same float-to-integer cast in two readers without a target. The DRC result
+file's `"schema": 1e300` (`app/drc_gate.cpp`, `get<int>()`) and a farm status job's `"percent": 1e300`
+(`app/farm_client.cpp`, guarded only by `is_number()`) would each be undefined behaviour. The checkpoint target
+stops at `Store::load`: the host and engine sections it returns are parsed by the solver at a resume
+(`sim/`), which no target reaches.
 
 Seen, not changed: the selection and fixed-lines targets run at about 320 inputs a second under ASan, against
 about 1800 for the checkpoint target, which writes two files and reads them back. Likely (inferred, not
