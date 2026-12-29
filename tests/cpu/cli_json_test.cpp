@@ -201,6 +201,24 @@ SCENARIO("A dry run and a run share one set of facts") {
         REQUIRE_FALSE(j.contains("results_dir"));
       }
     }
+    WHEN("it carries the disk figures, with a checkpoint file size for each backend") {
+      f.disk.push_back({"/p/em-fdtd/results", std::uint64_t(5'000'000'000), 1'200'000'000, true});
+      f.checkpointStateBytes = 53'000'123;
+      f.checkpointStateBytesCpu = 92'000'456;
+      f.checkpointStateBytesGpu = 53'000'123;
+      const Json j = Json::parse(cj::dryRun("9.9.9", f));
+      THEN("disk.checkpoint_state_bytes_by_backend names both as integers, beside the run's own figure, and "
+           "the host memory figures of estimate.host_bytes keep their names") {
+        const Json& by = j.at("disk").at("checkpoint_state_bytes_by_backend");
+        REQUIRE(by.size() == 2);
+        REQUIRE(by.at("cpu").is_number_unsigned());
+        REQUIRE(by.at("cpu") == 92'000'456u);
+        REQUIRE(by.at("gpu") == 53'000'123u);
+        REQUIRE(j.at("disk").at("checkpoint_state_bytes") == 53'000'123u);
+        REQUIRE(j.at("estimate").at("host_bytes").contains("checkpoint_cpu"));
+        REQUIRE(j.at("estimate").at("host_bytes").contains("checkpoint_gpu"));
+      }
+    }
     WHEN("it is written for a finished run") {
       cj::RunOutcome o;
       o.runDir = "/x/run-1";

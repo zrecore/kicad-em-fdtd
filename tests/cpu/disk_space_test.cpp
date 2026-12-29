@@ -1,7 +1,8 @@
 // BDD scenarios for free disk space and the checkpoint folder's lock (the 2026-12-28 resource-safety audit,
 // findings 3.2 and 6.2): a run that would not fit is refused with both figures and the folder, a periodic
 // checkpoint that would not fit is skipped, the checkpoint size estimate holds against a real file, and one
-// run holds a checkpoint folder at a time. Files written whole or not at all (3.5) are in
+// run holds a checkpoint folder at a time; a refusal carries the farm's marker lines (exit 73) and a plan the
+// checkpoint file size of each backend. Files written whole or not at all (3.5) are in
 // result_files_test.cpp.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -9,7 +10,9 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "../checkpoint_model.hpp"
 #include "app/checkpoint.hpp"
@@ -209,6 +212,91 @@ SCENARIO("One run holds a checkpoint folder at a time", "[checkpoint]") {
       }
     }
     first.reset();
+    fs::remove_all(dir);
+  }
+}
+
+SCENARIO("A disk refusal carries one marker line per volume short of room, with the exact byte counts") {
+  // The marker is the solver's own line for the farm (out/resource-audit-20261228/pr-c/DISK-GATING-DESIGN.md,
+  // section 1, "73"): it reads the integers, never the rounded GB of the human text (docs/lessons.md 63).
+  GIVEN("three volumes: one short of room by figures above 2^53, one that fits, one of unknown free space") {
+    std::vector<app::DiskNeed> needs(3);
+    needs[0].folder = "/results";
+    needs[0].needBytes = 9007199254740993ull; // 2^53 + 1: a double would round it to 2^53
+    needs[0].freeBytes = 9007199254740991ull; // 2^53 - 1
+    needs[1].folder = "/ck";
+    needs[1].needBytes = 1324 * kMB;
+    needs[1].freeBytes = 5000 * kMB;
+    needs[2].folder = "/unknown";
+    needs[2].needBytes = 1324 * kMB;
+    WHEN("their markers are made") {
+      const std::vector<std::string> markers = app::diskRefusedMarkers(needs);
+      THEN("there is exactly one, for the short volume, with both integers written out in full") {
+        REQUIRE(markers.size() == 1);
+        REQUIRE(markers[0] == "emfdtd disk-refused: need_bytes=9007199254740993 free_bytes=9007199254740991");
+      }
+    }
+    WHEN("the fitting volume is short too") {
+      needs[1].freeBytes = 999 * kMB;
+      THEN("there is one marker per short volume, in the order of the needs") {
+        const std::vector<std::string> markers = app::diskRefusedMarkers(needs);
+        REQUIRE(markers.size() == 2);
+        REQUIRE(markers[1] == "emfdtd disk-refused: need_bytes=1324000000 free_bytes=999000000");
+      }
+    }
+    WHEN("the refusal is raised as the typed exception the command line turns into exit 73") {
+      const app::DiskRefusal refusal(needs);
+      THEN("its text is the refusal unchanged and its markers are the same lines") {
+        REQUIRE(std::string(refusal.what()) == app::diskRefusal(needs));
+        REQUIRE(refusal.markers() == app::diskRefusedMarkers(needs));
+        const std::runtime_error& base = refusal; // a caller that knows nothing of it still sees an error
+        REQUIRE_THAT(base.what(), ContainsSubstring("not enough free disk space"));
+      }
+    }
+  }
+}
+
+SCENARIO("A plan names one checkpoint file's size for each backend, as the checkpoint code plans it",
+         "[checkpoint]") {
+  // disk.checkpoint_state_bytes_by_backend (docs/cli-json.md): a farm places a job on a CPU or a GPU worker
+  // from one dry run, so it needs both figures; they are FILE sizes (checkpointFileBytes: the state plus the
+  // port histories), not the host memory of estimate.host_bytes.checkpoint_* (the state alone).
+  GIVEN("the checkpoint scenarios' board, coarse, 160 steps") {
+    const fs::path dir = scratch("disk_by_backend");
+    app::Settings s(catalog());
+    s.set("mesh_preset", std::string("coarse"));
+    s.set("max_steps", 160.0);
+    app::Prepared p = app::prepare(checkpoint_test::snapshot(), s, board::Selection{});
+    const app::Estimate cpuEst = app::estimate(p, false, 0), gpuEst = app::estimate(p, true, 0);
+    const std::size_t strips = p.model.ports.front().parallel;
+    THEN("the estimate's checkpoint figures and steps do not depend on the backend it was made for") {
+      REQUIRE(cpuEst.steps == gpuEst.steps);
+      REQUIRE(cpuEst.hostCheckpointCpuBytes == gpuEst.hostCheckpointCpuBytes);
+      REQUIRE(cpuEst.hostCheckpointGpuBytes == gpuEst.hostCheckpointGpuBytes);
+    }
+    WHEN("a CPU plan and a GPU plan are made") {
+      const app::DiskPlan cpu = app::diskPlanFor(s, p, cpuEst, false, dir / "results", dir / "ck", 0);
+      const app::DiskPlan gpu = app::diskPlanFor(s, p, gpuEst, true, dir / "results", dir / "ck", 0);
+      const std::uint64_t cpuFile = app::checkpointFileBytes(cpuEst, false, cpuEst.steps, strips);
+      const std::uint64_t gpuFile = app::checkpointFileBytes(cpuEst, true, cpuEst.steps, strips);
+      THEN("both carry each backend's checkpointFileBytes, and the run's own figure is its backend's") {
+        REQUIRE(cpuFile != gpuFile); // the two layouts differ on this board, so a mix-up would show
+        for (const app::DiskPlan* plan : {&cpu, &gpu}) {
+          REQUIRE(plan->checkpointStateBytesCpu == cpuFile);
+          REQUIRE(plan->checkpointStateBytesGpu == gpuFile);
+        }
+        REQUIRE(cpu.checkpointStateBytes == cpuFile);
+        REQUIRE(gpu.checkpointStateBytes == gpuFile);
+        // the file holds the port histories as well, so it is more than the host figure of the same name
+        REQUIRE(static_cast<double>(cpuFile) > cpuEst.hostCheckpointCpuBytes);
+      }
+      AND_THEN("the facts a dry run prints carry both") {
+        app::clijson::RunFacts facts;
+        app::fillDiskFacts(facts, cpu, app::diskNeeds(cpu, freeIs(10000 * kMB)), "on");
+        REQUIRE(facts.checkpointStateBytesCpu == cpuFile);
+        REQUIRE(facts.checkpointStateBytesGpu == gpuFile);
+      }
+    }
     fs::remove_all(dir);
   }
 }

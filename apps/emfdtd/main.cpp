@@ -36,6 +36,7 @@
 #include "app/dir_lock.hpp"
 #include "app/disk_space.hpp"
 #include "app/durable_file.hpp"
+#include "app/exit_codes.hpp"
 #include "app/far_field.hpp"
 #include "app/far_record.hpp"
 #include "app/field_recorder.hpp"
@@ -83,8 +84,8 @@ namespace {
 
 // The exit status of a --resume whose checkpoint cannot be used (sysexits EX_DATAERR): with the line
 // "emfdtd: checkpoint refused: ...", it tells a farm worker to start the job again from step 0. Not 1, which
-// any failure gives (a full disk among them), nor 75, a pause (docs/checkpoint.md).
-constexpr int kResumeRefusedExit = 65;
+// any other failure gives, nor 73, no disk room, nor 75, a pause (docs/checkpoint.md; app/exit_codes.hpp).
+constexpr int kResumeRefusedExit = app::kExitResumeRefused;
 
 // The machine's RAM for the host memory decision (app::runMemoryVerdict): app::hostRam, unless the test aid
 // EMFDTD_TEST_HOST_RAM="TOTAL,AVAILABLE" (bytes) stands in for it, so scripts/host_memory_check.sh can show
@@ -138,7 +139,8 @@ void usage() {
       "wifi)\n"
       "  --set KEY=VALUE          change any setting (repeatable); --list-settings shows them\n"
       "  --version                print the version (semver) and exit\n"
-      "  --build-info             print the git revision this binary was built from (rev=... dirty=0|1)\n"
+      "  --build-info             print the git revision this binary was built from (rev=... dirty=0|1),\n"
+      "                           then the exit statuses a caller may act on (exits=65,73,75)\n"
       "  --list-settings          print every setting with its default, tier and help, then exit\n"
       "  --include REF[,REF...]   model only these footprints (default: the whole board)\n"
       "  --body-label REF=TEXT    note printed with that body (for example how well it matches a datasheet)\n"
@@ -494,9 +496,10 @@ int main(int argc, char** argv) {
       printFar(recording.farField(hz));
       return 0;
     }
-    if (std::string(argv[1]) ==
-        "--build-info") { // one line, read by scripts/solver_rev_check.py and the farm
-      std::printf("%s\n", app::buildInfoLine().c_str());
+    if (std::string(argv[1]) == "--build-info") {
+      // the build identity, read per line by scripts/solver_rev_check.py and the farm (farm/solver_rev.py),
+      // then the exit statuses this build raises (app/exit_codes.hpp; DISK-GATING-DESIGN.md, section 2)
+      std::printf("%s\n%s\n", app::buildInfoLine().c_str(), app::exitsLine().c_str());
       return 0;
     }
     if (std::string(argv[1]) == "--version") {
@@ -1418,8 +1421,8 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (const std::string why = app::diskRefusal(diskNeeds); !why.empty()) {
-      if (settings.text("disk_space_check") == "on")
-        throw std::runtime_error(why);
+      if (settings.text("disk_space_check") == "on") // exit 73 with the marker lines (the catch below)
+        throw app::DiskRefusal(diskNeeds);
       std::printf("note: %s (disk_space_check is off: the run goes on)\n", why.c_str());
     }
     if (est.exceedsMemory)
@@ -1736,7 +1739,7 @@ int main(int argc, char** argv) {
       std::printf("paused: checkpoint at step %zu\n", r.steps);
       if (jsonMode)
         emitJson(app::clijson::paused(FDTD_VERSION, runDir.string(), r.steps, checkpointDir));
-      return 75; // EX_TEMPFAIL: not an error, resume with --resume
+      return app::kExitPaused; // EX_TEMPFAIL: not an error, resume with --resume
     }
     if (gStopSignal.load()) { // a TinyGPU run asked to stop: the helper has closed the card; no results
       std::printf("stopped: SIGTERM at step %zu, the TinyGPU helper closed the card\n", r.steps);
@@ -1923,6 +1926,14 @@ int main(int argc, char** argv) {
     return fail(kResumeRefusedExit, std::string("checkpoint refused: ") + e.what());
   } catch (const sim::ResumeRefused& e) { // the checkpoint does not fit the run (grid, CPML, format, size)
     return fail(kResumeRefusedExit, std::string("checkpoint refused: ") + e.what());
+  } catch (const app::DiskRefusal& e) { // no disk room, before any solver was built: its own status, 73
+    // The marker lines first, on stderr in both modes (stdout stays one JSON document with --json), then the
+    // refusal exactly as any other error prints it, so the last lines read as before (docs/cli-json.md,
+    // "disk").
+    for (const std::string& marker : e.markers())
+      std::fprintf(stderr, "%s\n", marker.c_str());
+    std::fprintf(stderr, "emfdtd: %s\n", e.what());
+    return fail(app::kExitDiskRefused, e.what());
 #ifdef FDTD_HAVE_TINYGPU
   } catch (const fdtd_tg::CardSelectionError& e) { // --device names no single TinyGPU card: a usage error
     return fail(2, e.what());

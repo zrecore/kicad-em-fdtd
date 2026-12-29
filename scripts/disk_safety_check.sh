@@ -36,15 +36,38 @@ J
 }
 FLAGS="--cpu --set mesh_preset=coarse --set max_steps=800"
 
-# 1. A margin no disk has (1e9 MB = 1 PB, the setting's top): the run is refused before the solver is built,
-#    naming both figures and the folder, and leaves no run folder.
+# The marker lines a disk refusal writes on stderr (docs/cli-json.md, "disk"): exactly COUNT of them in FILE, each
+# `emfdtd disk-refused: need_bytes=<integer> free_bytes=<integer>` with free below need. Usage: markers FILE COUNT
+markers() {
+  n=$(grep -c "^emfdtd disk-refused: " "$1" || true)
+  [ "$n" = "$2" ] || fail "$1 has $n disk-refused lines, not $2: $(grep "disk-refused" "$1" | head -3)"
+  grep "^emfdtd disk-refused: " "$1" > "$1.markers" || true
+  while IFS= read -r line; do
+    echo "$line" | grep -Eq '^emfdtd disk-refused: need_bytes=[0-9]+ free_bytes=[0-9]+$' ||
+      fail "a malformed marker: $line"
+    need=$(echo "$line" | sed 's/.*need_bytes=\([0-9]*\) .*/\1/')
+    free=$(echo "$line" | sed 's/.*free_bytes=\([0-9]*\)$/\1/')
+    "$PY" -I -c "import sys; sys.exit(0 if int(sys.argv[1]) < int(sys.argv[2]) else 1)" "$free" "$need" ||
+      fail "a marker whose free space is not below its need: $line"
+  done < "$1.markers"
+}
+
+# 1. A margin no disk has (1e9 MB = 1 PB, the setting's top): the run is refused before the solver is built with
+#    exit 73 (sysexits EX_CANTCREAT: a farm can hold the job instead of failing it), one marker line on stderr for
+#    the one volume, then the refusal naming both figures and the folder; it leaves no run folder.
 mkdir -p "$T/full"
 write_board "$T/full"
 set +e
-"$BIN" "$T/full/snap.json" $FLAGS --set disk_free_margin_mb=1e9 > "$T/full.out" 2>&1
+"$BIN" "$T/full/snap.json" $FLAGS --set disk_free_margin_mb=1e9 > "$T/full.stdout" 2> "$T/full.err"
 code=$?
 set -e
-[ "$code" = 1 ] || fail "a run that cannot fit exited $code, not 1: $(tail -3 "$T/full.out")"
+cat "$T/full.stdout" "$T/full.err" > "$T/full.out"
+[ "$code" = 73 ] || fail "a run that cannot fit exited $code, not 73: $(tail -3 "$T/full.out")"
+markers "$T/full.err" 1
+grep -q "disk-refused" "$T/full.stdout" && fail "a disk-refused line went to stdout"
+grep -q "^emfdtd: not enough free disk space: " "$T/full.err" || fail "the refusal is not on stderr: $(tail -3 "$T/full.err")"
+# the refusal still comes last: the marker lines go before it, so a reader of the last lines sees what it saw before
+tail -1 "$T/full.err" | grep -q "^emfdtd: not enough free disk space: " || fail "the refusal is not the last line"
 grep -q "not enough free disk space" "$T/full.out" || fail "the refusal does not say why: $(tail -3 "$T/full.out")"
 grep -q "disk_space_check=off" "$T/full.out" || fail "the refusal does not name the override: $(tail -3 "$T/full.out")"
 grep -q "em-fdtd.results" "$T/full.out" || fail "the refusal does not name the folder: $(tail -3 "$T/full.out")"
@@ -57,13 +80,50 @@ ls -d "$T"/full/em-fdtd/results/run-* >/dev/null 2>&1 && fail "the refused run m
 mkdir -p "$T/words/ck"
 write_board "$T/words"
 set +e
-"$BIN" "$T/words/snap.json" $FLAGS --set disk_free_margin_mb=1e9 --checkpoint-dir "$T/words/ck" > "$T/words.out" 2>&1
+"$BIN" "$T/words/snap.json" $FLAGS --set disk_free_margin_mb=1e9 --checkpoint-dir "$T/words/ck" \
+  > "$T/words.stdout" 2> "$T/words.err"
 code=$?
 set -e
-[ "$code" = 1 ] || fail "a checkpointed run that cannot fit exited $code, not 1: $(tail -3 "$T/words.out")"
+cat "$T/words.stdout" "$T/words.err" > "$T/words.out"
+[ "$code" = 73 ] || fail "a checkpointed run that cannot fit exited $code, not 73: $(tail -3 "$T/words.out")"
+markers "$T/words.err" 1 # the checkpoint folder is on the results folder's volume: one volume, one line
 grep -E "^disk:|not enough free disk space" "$T/words.out" > "$T/words.lines" || fail "no disk lines: $(tail -3 "$T/words.out")"
 grep -qi "checkpoint" "$T/words.lines" && fail "a disk line says checkpoint: $(grep -i checkpoint "$T/words.lines" | head -1)"
 grep -q "saved run state" "$T/words.lines" || fail "the disk lines do not count the saved run state: $(head -2 "$T/words.lines")"
+
+# 1d. --json: stdout is still one document, the error, whose text is the refusal; the marker line goes to stderr
+#     only; the status is the same 73.
+set +e
+"$BIN" "$T/full/snap.json" $FLAGS --set disk_free_margin_mb=1e9 --json > "$T/fulljs.out" 2> "$T/fulljs.err"
+code=$?
+set -e
+[ "$code" = 73 ] || fail "a --json run that cannot fit exited $code, not 73: $(tail -3 "$T/fulljs.err")"
+markers "$T/fulljs.err" 1
+"$PY" -I - "$T/fulljs.out" "$T/full.err" <<'EOF' || fail "the --json refusal document is wrong: $(head -c 300 "$T/fulljs.out")"
+import json, sys
+text = open(sys.argv[1]).read()
+d = json.loads(text)  # exactly one document: json.loads refuses anything after it
+assert d["schema"] == 1 and d["error"].startswith("not enough free disk space: "), d
+assert "disk-refused" not in text, text
+# the text run's refusal, up to the free figure (which moves with every other program on the disk)
+last = open(sys.argv[2]).read().splitlines()[-1]
+assert last.startswith("emfdtd: not enough free disk space: "), last
+assert d["error"].split(" has ")[0] == last[len("emfdtd: "):].split(" has ")[0], (last, d)
+EOF
+
+# 1e. A --sweep is refused once, for the whole sweep, before its first point (the check comes before the sweep
+#     starts, so the per-point catch in app::runSweep never sees it): exit 73, one marker, no sweep folder.
+mkdir -p "$T/sweep"
+write_board "$T/sweep"
+set +e
+"$BIN" "$T/sweep/snap.json" $FLAGS --set disk_free_margin_mb=1e9 --sweep max_steps=700,800 \
+  > "$T/sweep.stdout" 2> "$T/sweep.err"
+code=$?
+set -e
+[ "$code" = 73 ] || fail "a sweep that cannot fit exited $code, not 73: $(tail -3 "$T/sweep.err")"
+markers "$T/sweep.err" 1
+grep -q "^sweep 1/" "$T/sweep.stdout" && fail "the refused sweep started a point: $(grep '^sweep' "$T/sweep.stdout")"
+ls -d "$T"/sweep/em-fdtd/results/sweep-* >/dev/null 2>&1 && fail "the refused sweep made a sweep folder"
 
 # 1c. --prune-runs keeps going past a run whose run.json cannot be rewritten (a folder of that name is in the way),
 #     names it, prunes the others and exits 1 at the end (it stopped at the first such run, mid-way).
@@ -89,14 +149,22 @@ grep -q '"fields": false' "$R/run-20260101-000001/run.json" || fail "the older r
 # 2. The dry run reports the free space and the need (docs/cli-json.md, "disk"), and does not refuse.
 "$BIN" "$T/full/snap.json" $FLAGS --set disk_free_margin_mb=1e9 --dry-run --json > "$T/dry.json" 2> "$T/dry.err" ||
   fail "the dry run failed: $(tail -3 "$T/dry.err")"
-"$PY" -I - "$T/dry.json" <<'EOF' || fail "the dry run's disk figures are wrong"
-import json, sys
+"$PY" -I - "$T/dry.json" "$T/full.err" <<'EOF' || fail "the dry run's disk figures are wrong"
+import json, re, sys
 d = json.load(open(sys.argv[1]))["disk"]
 assert d["check"] == "on" and d["fits"] is False, d
 assert d["margin_bytes"] == 1e9 * 1e6 and d["need_bytes"] >= d["margin_bytes"], d
 assert isinstance(d["free_bytes"], int) and d["free_bytes"] > 0, d
 assert d["folder"].endswith("results"), d
 assert d["checkpoint_state_bytes"] > 0, d
+# one checkpoint file per backend (a farm places the job from this one document): integers, the CPU's equal to
+# the run's own figure on this --cpu run, the GPU's its own (an upper bound: docs/cli-json.md)
+by = d["checkpoint_state_bytes_by_backend"]
+assert sorted(by) == ["cpu", "gpu"] and all(isinstance(v, int) and v > 0 for v in by.values()), by
+assert by["cpu"] == d["checkpoint_state_bytes"] and by["gpu"] != by["cpu"], (by, d)
+# the refused run's marker carries this need exactly (the same inputs give the same need, to the byte)
+need = int(re.search(r"^emfdtd disk-refused: need_bytes=(\d+) ", open(sys.argv[2]).read(), re.M).group(1))
+assert need == d["need_bytes"] == d["volumes"][0]["need_bytes"], (need, d)
 EOF
 
 # 3. A second run on a checkpoint folder another process holds (here a Python flock(2) holder, the call the

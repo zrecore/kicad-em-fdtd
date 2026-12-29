@@ -101,7 +101,9 @@ DiskPlan diskPlanFor(const Settings& settings, const Prepared& prepared, const E
   plan.fieldBytes = fieldBytes;
   if (settings.text("port_record") == "on")
     plan.portRecordBytes = portRecordDataBytes(estimate.steps, strips);
-  plan.checkpointStateBytes = checkpointFileBytes(estimate, gpu, estimate.steps, strips);
+  plan.checkpointStateBytesCpu = checkpointFileBytes(estimate, false, estimate.steps, strips);
+  plan.checkpointStateBytesGpu = checkpointFileBytes(estimate, true, estimate.steps, strips);
+  plan.checkpointStateBytes = gpu ? plan.checkpointStateBytesGpu : plan.checkpointStateBytesCpu;
   if (!checkpointFolder.empty())
     plan.existingCheckpointBytes = existingCheckpointBytes(checkpointFolder);
   plan.marginBytes = static_cast<std::uint64_t>(settings.number("disk_free_margin_mb") * 1e6);
@@ -157,6 +159,18 @@ std::string diskRefusal(const std::vector<DiskNeed>& needs) {
          "figures are estimates)";
 }
 
+std::vector<std::string> diskRefusedMarkers(const std::vector<DiskNeed>& needs) {
+  std::vector<std::string> out;
+  for (const DiskNeed& n : needs)
+    if (n.freeBytes && *n.freeBytes < n.needBytes) // the volumes diskRefusal names
+      out.push_back("emfdtd disk-refused: need_bytes=" + std::to_string(n.needBytes) +
+                    " free_bytes=" + std::to_string(*n.freeBytes));
+  return out;
+}
+
+DiskRefusal::DiskRefusal(const std::vector<DiskNeed>& needs)
+    : std::runtime_error(diskRefusal(needs)), markers_(diskRefusedMarkers(needs)) {}
+
 std::string diskLine(const DiskNeed& n) {
   return "disk: " + (n.freeBytes ? sizeText(*n.freeBytes) : std::string("unknown")) + " free in " +
          n.folder.string() + ", the run needs about " + sizeText(n.needBytes) + " (" +
@@ -185,6 +199,8 @@ void fillDiskFacts(clijson::RunFacts& facts, const DiskPlan& plan, const std::ve
   facts.diskFieldBytes = plan.fieldBytes;
   facts.diskPortRecordBytes = plan.portRecordBytes;
   facts.checkpointStateBytes = plan.checkpointStateBytes;
+  facts.checkpointStateBytesCpu = plan.checkpointStateBytesCpu;
+  facts.checkpointStateBytesGpu = plan.checkpointStateBytesGpu;
   facts.diskCheck = check;
 }
 

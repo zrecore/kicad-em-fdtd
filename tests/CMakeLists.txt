@@ -65,6 +65,11 @@ fdtd_sh_test(port_record_cli cpu_slow ${CMAKE_SOURCE_DIR}/scripts/port_record_ch
 add_test(NAME cpu_slow COMMAND tests_cpu "[slow]")
 set_tests_properties(cpu_slow PROPERTIES LABELS cpu_slow)
 
+# requirement (f) on the Vulkan GPU: a resume SIGKILLed twice still finishes with the uninterrupted S11 (the CPU
+# case runs inside checkpoint_cli); several solver runs, Vulkan only (no TinyGPU card is ever opened), SKIPPED on
+# Windows
+fdtd_sh_test(checkpoint_kill_gpu gpu ${CMAKE_SOURCE_DIR}/scripts/checkpoint_kill_check.sh $<TARGET_FILE:emfdtd>
+             ${CMAKE_BINARY_DIR}/test-tmp/checkpoint_kill_gpu_e2e gpu)
 add_executable(tests_gpu gpu/vkcore_test.cpp gpu/gpu_solver_test.cpp gpu/sweep_gpu_test.cpp gpu/volume_gpu_test.cpp gpu/slice_gpu_test.cpp gpu/line2d_gpu_test.cpp gpu/checkpoint_gpu_test.cpp gpu/dispersion_gpu_test.cpp)
 target_link_libraries(tests_gpu PRIVATE fdtd_vk viz_vk vkcore appcore fdtd_options fdtd_shaders Catch2::Catch2WithMain)
 add_test(NAME gpu COMMAND tests_gpu)
