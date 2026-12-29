@@ -5,6 +5,13 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (farm certificates: SHA-256 with macOS's own openssl, 2026-12-29)
+- The farm's certificate authority names its signature digest (`-sha256`) when it makes the CA, a request and a
+  device certificate. With macOS's `/usr/bin/openssl` (LibreSSL 3.3.6) first on the coordinator's PATH, device
+  certificates came out signed with SHA-1, which a Python with OpenSSL 3 refuses (`CA_MD_TOO_WEAK`), so a worker
+  or the coordinator could not load them. Found by the Intel Mac's plugin suite (179 of 900 failed there).
+  Certificates already issued with Homebrew's OpenSSL were SHA-256 and are unaffected.
+
 ### Added (fuzz testing, 2026-12-28)
 - Fuzz targets for every reader of untrusted input (`fuzz/`, docs/fuzzing.md): the board snapshot, the snapshot
   through the voxelizer, settings files, the selection sidecar, port records, phasor files, checkpoints and

@@ -75,6 +75,7 @@ def init_ca():
             "req",
             "-x509",
             "-new",
+            "-sha256",  # named: LibreSSL (/usr/bin/openssl on macOS) picks SHA-1, which OpenSSL 3 refuses
             "-key",
             str(key),
             "-days",
@@ -102,7 +103,7 @@ def issue(role, name, days=DEVICE_DAYS, hosts=()):
         t = Path(t)
         key, csr, crt, ext = t / "d.key", t / "d.csr", t / "d.pem", t / "ext.cnf"
         _run("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key))
-        _run("req", "-new", "-key", str(key), "-subj", "/CN=" + cn, "-out", str(csr))
+        _run("req", "-new", "-sha256", "-key", str(key), "-subj", "/CN=" + cn, "-out", str(csr))
         sans = []
         for h in hosts:
             is_ip = h.replace(".", "").isdigit() or ":" in h
@@ -121,6 +122,7 @@ def issue(role, name, days=DEVICE_DAYS, hosts=()):
         _run(
             "x509",
             "-req",
+            "-sha256",  # the device certificate: LibreSSL signed it with SHA-1 when none was named
             "-in",
             str(csr),
             "-CA",

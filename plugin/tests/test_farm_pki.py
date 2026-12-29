@@ -1,7 +1,9 @@
 import asyncio
 import json
+import os
 import socket
 import ssl
+import subprocess
 import time
 
 import pytest
@@ -290,3 +292,34 @@ def _now_fails(ctx):
 def _stopped(ctx):
     assert ctx["bundle"] is not None
     assert ctx["listening"] is False
+
+
+# --- signature digest (2026-12-29: LibreSSL signed with SHA-1 when no digest was named) ---
+
+
+@given(parsers.parse("the coordinator's openssl is {which}"))
+def _which_openssl(monkeypatch, which):
+    """Points pki at one openssl: the PATH's (as today) or the system's /usr/bin/openssl (LibreSSL on macOS,
+    which signs a request with SHA-1 unless told otherwise); skipped where that file does not exist."""
+    if "/usr/bin/openssl" in which:
+        if not os.path.exists("/usr/bin/openssl"):
+            pytest.skip("no /usr/bin/openssl on this machine")
+        monkeypatch.setattr(pki, "_openssl", lambda: "/usr/bin/openssl")
+
+
+@then("every certificate of the farm is signed with SHA-256")
+def _sha256(ctx):
+    """The CA, the coordinator's and the worker's certificates all name ecdsa-with-SHA256, read back by the
+    same openssl that issued them."""
+    for pem in (ctx["coord"]["ca"], ctx["coord"]["cert"], ctx["worker"]["cert"]):
+        text = subprocess.run(
+            [pki._openssl(), "x509", "-noout", "-text"], input=pem.encode(), capture_output=True, check=True
+        ).stdout.decode()
+        algs = {line.split(":", 1)[1].strip() for line in text.splitlines() if "Signature Algorithm" in line}
+        assert algs == {"ecdsa-with-SHA256"}, algs
+
+
+@then("the coordinator's certificate loads in this Python")
+def _loads(ctx):
+    """Python's OpenSSL 3 refuses a SHA-1 signed certificate (CA_MD_TOO_WEAK) when the context is made."""
+    pki.server_context(ctx["coord"])

@@ -44,6 +44,17 @@ Feature: Devices are identified by certificates from the farm's own CA
       | x/y        |
       | ../escape  |
 
+  Scenario Outline: Certificates are signed with SHA-256 whichever openssl issues them
+    Given the coordinator's openssl is <which>
+    And a farm with a coordinator and a worker named "win4060"
+    Then every certificate of the farm is signed with SHA-256
+    And the coordinator's certificate loads in this Python
+
+    Examples:
+      | which                          |
+      | the first on the PATH          |
+      | the system's /usr/bin/openssl  |
+
   Scenario: A Python without TLS 1.3 cannot run the farm
     Given a farm with a coordinator and a worker named "win4060"
     When the Python has no TLS 1.3
