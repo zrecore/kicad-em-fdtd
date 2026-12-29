@@ -7,6 +7,7 @@ backoff; any job it was running is the coordinator's to requeue.
 """
 
 import asyncio
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -14,6 +15,7 @@ import random
 import re
 import shutil
 import ssl
+import stat
 import statistics
 import sys
 import time
@@ -21,6 +23,7 @@ import uuid
 from pathlib import Path
 
 from . import (
+    diskspace,
     hostmem,
     jobs,
     memguard,
@@ -121,13 +124,23 @@ def enable_device(work_root, uuid_):
 # marker (on stderr: a dry run's stdout is its JSON) and then becomes the solver (execv; on Windows it runs it
 # and passes its exit status on): the
 # ceiling's clock starts at the marker (procs.pump). The worker's own Python runs it, wherever that is.
+# Inside the queue's turn it also lowers the solver's --threads (the owner's cpu_threads) to the cores the
+# queue granted (EMFDTD_CPU_CORES_GRANTED, set by with_cpu_lock.sh -c): the solver takes an explicit --threads
+# over the grant, and a queue shared by core count would then run more threads than it gave out (the
+# 2026-12-28 resource audit, 5.1). Only the queue knows the grant, and only once the turn has come.
 CPU_TURN_MARKER = "emfdtd-farm: the CPU queue let this job start"
 CPU_TURN_LAUNCHER = (
     "import os, subprocess, sys\n"
     "print(sys.argv[1], file=sys.stderr, flush=True)\n"
+    "argv = sys.argv[2:]\n"
+    "g = os.environ.get('EMFDTD_CPU_CORES_GRANTED', '')\n"
+    "if g.isdigit() and int(g) > 0 and '--threads' in argv:\n"
+    "    i = len(argv) - argv[::-1].index('--threads')\n"
+    "    if i < len(argv) and argv[i].isdigit() and int(argv[i]) > int(g):\n"
+    "        argv[i] = str(int(g))\n"
     "if os.name == 'nt':\n"
-    "    sys.exit(subprocess.call(sys.argv[2:]))\n"
-    "os.execv(sys.argv[2], sys.argv[2:])\n"
+    "    sys.exit(subprocess.call(argv))\n"
+    "os.execv(argv[0], argv)\n"
 )
 
 
@@ -192,10 +205,78 @@ def task_settings_problem(on, cpu_slot, commands, capabilities=(), wrapper=(), e
 CHECKPOINT_REFUSED = (
     "checkpoint refused:"  # scheduler.CHECKPOINT_REFUSED: the coordinator starts the job again
 )
+# How the solver refuses a checkpoint it cannot use (since 2026-12-29; docs/checkpoint.md): exit status 65
+# and this line. Before, the worker took any failure of a resume with the word "checkpoint" in its last three
+# lines for a refusal and started the job again from step 0, and a disk refusal ("checkpoints 3 x ...") or
+# the solver's own "resuming from the checkpoint at step N" line read that way too (the 2026-12-28 resource
+# audit).
+RESUME_REFUSED_EXIT = 65
+RESUME_REFUSED_LINE = "emfdtd: checkpoint refused: "
+# A solver from before that refused with exit status 1 and this line (Store::load's text, the only refusal
+# that names itself): such a solver is still pinned on a worker until its next build.
+OLD_RESUME_REFUSED_LINE = "emfdtd: no checkpoint can be resumed in "
+
+
+def resume_refusal(code, lines):
+    """The solver's refusal line when a resumed run ended because the solver refused its checkpoint (exit 65
+    and RESUME_REFUSED_LINE; an older solver's exit 1 and OLD_RESUME_REFUSED_LINE), else None: any other
+    failure of a resume (a full disk, a lost device) is a failure, not a reason to start again from step 0. An
+    older solver's refusal from inside the restore (another grid, CPML or format) is then a failure as well:
+    the job fails, and `emfdtd-farm restart JOB` starts it again."""
+    want = {RESUME_REFUSED_EXIT: RESUME_REFUSED_LINE, 1: OLD_RESUME_REFUSED_LINE}.get(code)
+    if want is None:
+        return None
+    return next((x for x in reversed(lines[-6:]) if x.startswith(want)), None)
+
+
+# The farm's file work (unpacking a source archive, packing outputs) runs on a pool of its own this size, not
+# on Python's default pool (up to 32 threads): two jobs' file work at once is enough, and more only competes
+# for the disk with the solver (the 2026-12-28 resource audit, 5.2).
+FILE_THREADS = 2
+# A task job's build tree (builds/NAME: the source and its kept build folder) not used for this long is
+# removed when the worker connects; the next job of that build starts from a clean tree. Before 2026-12-29
+# none was ever removed (the 2026-12-28 resource audit, 3.4).
+BUILD_RETENTION_S = 14 * 24 * 3600
+
+
+def rotate_log(path, stream, limit=None):
+    """Rotate the agent's log while the worker writes it: when the file `stream` writes to is `path` and is
+    over `limit` bytes (default diskspace.LOG_ROTATE_BYTES), copy it to PATH.1 and empty it in place. In
+    place, not by a rename: the worker's stdout and stderr are the descriptor `agent start` opened, so a
+    renamed file would go on growing. After the truncation the descriptor is moved to the start (POSIX opens
+    it in append mode, so that changes nothing there; Windows hands a child no append flag, so without it the
+    next line would land at the old size, after a hole). Returns True when it rotated. Before 2026-12-29 the
+    log was rotated only at `agent start` (the 2026-12-28 resource audit, 3.3)."""
+    limit = diskspace.LOG_ROTATE_BYTES if limit is None else limit
+    try:
+        fd = stream.fileno()
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= limit:
+            return False
+        disk = os.stat(str(path))
+        if (disk.st_dev, disk.st_ino) != (st.st_dev, st.st_ino):
+            return False  # stdout is not that file (a worker started by hand)
+        stream.flush()
+        # A line written between the copy and the truncation is lost: only this worker writes the log, from
+        # its event loop, which runs nothing else meanwhile; a thread's print in that window (rare: file work
+        # does not print) would be the one loss. There is no log lock to take.
+        shutil.copyfile(str(path), str(path) + ".1")
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        return True
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 class DeviceGone(Exception):
     pass
+
+
+def _report_sweep(task):
+    """The build sweep's task ended: a failure is a log line (the sweep is housekeeping; the worker goes on),
+    not an exception nobody retrieves."""
+    if not task.cancelled() and task.exception() is not None:
+        print(f"worker: removing old build trees failed: {task.exception()!r}", flush=True)
 
 
 class JobCancelled(Exception):
@@ -519,6 +600,14 @@ class Worker:
         if problem:
             raise ValueError(problem)
         self._build_locks = {}  # build name -> asyncio.Lock: one job at a time in a build's tree
+        self._pool = None  # the file work's own threads (FILE_THREADS), made at first use
+        self._starts = {}  # solver pid -> its start time (procs.start_time), for `agent stop` (solver_starts)
+        # jobs whose discard came while their run still had the folder: its cleanup removes the folder even
+        # when the run would keep it (a checkpoint the coordinator no longer wants)
+        self._discarded = set()
+        # The agent's log (agent.log), when this worker writes it through stdout (`worker --from-agent`):
+        # rotated by size at each heartbeat (rotate_log)
+        self.log_file = None
         # Reconnecting (run_forever): the pauses, how to wait (a test gives a fake clock) and the platform the
         # connection-error hints are judged for (None: this one; netdiag)
         self.backoff = Backoff()
@@ -559,11 +648,34 @@ class Worker:
         newest = list(self._jobs.values())[-1] if self._jobs else None
         self._status(
             job=newest, jobs=list(self._jobs.values()), job_devices=dict(self._job_devices),
-            solver_pids=self._pids(),
+            solver_pids=self._pids(), solver_starts=self._live_starts(),
         )  # fmt: skip
 
     def _pids(self):
         return sorted(r.proc.pid for r in self.running.values())
+
+    def _note_solver(self, running):
+        """List a solver (or a task job's commands) that has just started in the status file, and its start
+        time once read, so `agent stop` signals it only while it is still that process (agent._solver_is_ours;
+        the 2026-12-28 resource audit, 4.1). The time is read in a thread: `ps` (PowerShell on Windows) must
+        not hold up the event loop."""
+        pid = running.proc.pid
+        self._status(solver_pids=sorted({*self._pids(), pid}))
+
+        async def record():
+            """Read the start time and write it to the status file while the process is still listed."""
+            start = await asyncio.get_running_loop().run_in_executor(None, procs.start_time, pid)
+            if start and pid in self._pids():
+                self._starts[pid] = start
+                self._status(solver_starts=self._live_starts())
+
+        asyncio.ensure_future(record())
+
+    def _live_starts(self):
+        """{pid: start time} of the solvers running now, for the status file (the others are forgotten)."""
+        live = set(self._pids())
+        self._starts = {p: t for p, t in self._starts.items() if p in live}
+        return {str(p): t for p, t in sorted(self._starts.items())}
 
     def _fresh(self):
         loop = asyncio.get_running_loop()
@@ -861,7 +973,15 @@ class Worker:
         self._carry_speed_to_new_uuids()
         self._jobs.clear()
         self._job_devices.clear()
-        self._status(connected=False, last_error=None, job=None, jobs=[], job_devices={}, solver_pids=[])
+        self._status(
+            connected=False,
+            last_error=None,
+            job=None,
+            jobs=[],
+            job_devices={},
+            solver_pids=[],
+            solver_starts={},
+        )
         while not self._stop:
             why = "closed by the coordinator"
             refused = False
@@ -890,7 +1010,7 @@ class Worker:
             self.connected.clear()
             self._jobs.clear()
             self._job_devices.clear()
-            self._status(connected=False, job=None, jobs=[], job_devices={}, solver_pids=[])
+            self._status(connected=False, job=None, jobs=[], job_devices={}, solver_pids=[], solver_starts={})
             if self._stop:
                 break
             delay = self.backoff.next()
@@ -920,6 +1040,13 @@ class Worker:
             self._memory_watch.on_change = lambda _lvl: None
         for r in list(self.running.values()):
             r.kill_tree()
+        self.close_pool()
+
+    def close_pool(self):
+        """Let the file work's threads end once their work is done (a new pool is made if more comes)."""
+        if self._pool is not None:
+            self._pool.shutdown(wait=False)
+            self._pool = None
 
     async def graceful_stop(self, wait=None):
         """Stop the worker politely: every running solver that can checkpoint is asked to write one and leave
@@ -1012,10 +1139,34 @@ class Worker:
             build_dir, _ = tasks.read_manifest(src.parent)
             tasks.clear_tree(src, build_dir or jobs.DEFAULT_BUILD_DIR)
 
+    async def sweep_builds(self, now=None):
+        """Remove the build trees (builds/NAME) no task job has used for BUILD_RETENTION_S: the newest time
+        stamp of the folder, its manifest and its source tree (each job of the build changes them) says when.
+        A tree is removed holding its build lock, in the file pool (a large tree must not hold up the event
+        loop, whose watchdog would kill a running solve), and never while a job has the lock; a job that wants
+        that build meanwhile waits for the lock and then starts from a clean tree."""
+        now = time.time() if now is None else now
+        for folder in sorted((self.work_root / "builds").glob("*")):
+            if not folder.is_dir():
+                continue
+            used = 0.0
+            for p in (folder, folder / tasks.MANIFEST, folder / "src"):
+                with contextlib.suppress(OSError):
+                    used = max(used, p.stat().st_mtime)
+            lock = self._build_lock(folder.name)
+            if now - used < BUILD_RETENTION_S or lock.locked():
+                continue
+            async with lock:
+                await self._in_thread(shutil.rmtree, str(folder), True)
+
     def _discard(self, job):
-        """The coordinator does not need this job's checkpoint any more (cancelled, restarted, abandoned)."""
+        """The coordinator does not need this job's checkpoint any more (cancelled, restarted, abandoned).
+        While a run of the job still has the folder, the run's own cleanup removes it, kept or not
+        (_run_offer); before 2026-12-29 a discard in that window was lost when the run kept its folder (the
+        review of 8a9ea75)."""
         if job in self.tasks or job in self.running:
-            return  # a run is using the folder: its own cleanup removes it
+            self._discarded.add(job)
+            return
         if isinstance(job, str) and re.match(r"^[0-9a-f]{32}$", job):
             shutil.rmtree(str(self._job_folder(job)), ignore_errors=True)
 
@@ -1029,6 +1180,8 @@ class Worker:
             devs = await self.devices_for_hello()
             self.sweep_jobs()  # before the hello lists what is held: nothing past its retention is reported
             await self._send(writer, self.hello(devs, data_hash, solver_version))
+            # after the hello: a large tree's removal must not hold it past the coordinator's 30 s wait
+            asyncio.ensure_future(self.sweep_builds()).add_done_callback(_report_sweep)
             self._heard = asyncio.get_running_loop().time()
             self.connected.set()
             self._status(connected=True, last_error=None, device=devs[0]["name"] if devs else None)
@@ -1122,6 +1275,8 @@ class Worker:
             await self._send(writer, msg)
             self._heartbeat_level(msg)
             self._status()  # the file's "updated" time is the agent's proof of life
+            if self.log_file is not None:
+                rotate_log(self.log_file, sys.stdout)
             await self._maybe_switch_solver(writer)
 
     def _heartbeat_message(self):
@@ -1387,7 +1542,10 @@ class Worker:
             if ckpt:
                 self._ckpt_dirs[job] = work / "ckpt"
             check = preflight.ModelCheck(spec["fingerprint"], work / "run") if "fingerprint" in spec else None
-            keep = await self._solve(job, lease, argv, work, device, limits, ctl, ckpt, check) == "paused"
+            ended = await self._solve(job, lease, argv, work, device, limits, ctl, ckpt, check)
+            # paused: the checkpoint is the job's; wedged (an eGPU that would not open): the scheduler holds
+            # the job for this worker, so a checkpoint it already has must still be here for that resume
+            keep = ended == "paused" or (ended == "wedged" and (work / "checkpoint.json").exists())
         except jobs.JobError as e:
             await self._send(ctl, {**fail, "reason": str(e)[:300]})
         except DeviceGone as e:
@@ -1420,6 +1578,9 @@ class Worker:
             self._ckpt_dirs.pop(job, None)
             self.tasks.pop(job, None)
             self._job_done(job)
+            if job in self._discarded:  # the coordinator discarded its checkpoint meanwhile
+                self._discarded.discard(job)
+                keep = False
             if not keep:
                 shutil.rmtree(str(work), ignore_errors=True)
 
@@ -1534,7 +1695,9 @@ class Worker:
         return False
 
     async def _solve(self, job, lease, argv, work, device, limits, ctl, ckpt=None, check=None):  # noqa: C901
-        """Run the solver and report. Returns "paused" when it left a checkpoint (the folder is kept). `check`
+        """Run the solver and report. Returns "paused" when it left a checkpoint (the folder is kept),
+        "wedged" when an eGPU would not open (_wedge_check: the job goes back to the queue if it has an
+        attempt left, and the folder is kept when it holds a checkpoint), else None. `check`
         (preflight.ModelCheck) compares the run's grid with the submitter's as the solver prints it, and stops
         a run whose model differs before it solves."""
         self._check_cancelled(job)
@@ -1550,7 +1713,7 @@ class Worker:
         if self.recorded_backend(device) == "tinygpu":  # every kill of it: SIGTERM, a grace, then SIGKILL
             running.grace_s = self.checkpoint_wait_s
         self._track(job, running)
-        self._status(solver_pids=sorted({*self._pids(), running.proc.pid}))
+        self._note_solver(running)
         loop = asyncio.get_running_loop()
         state = {"last": 0.0, "speed": None, "seconds": None, "ckpt_step": None, "differs": None}
         resumed = bool(ckpt and ckpt["resume"])
@@ -1633,13 +1796,15 @@ class Worker:
             )
             return
         if code != 0:
-            if ckpt and ckpt["resume"] and any("checkpoint" in x for x in last[-3:]):
-                await self._send(
-                    ctl, {**fail, "reason": f"{CHECKPOINT_REFUSED} " + " | ".join(last[-2:])[:200]}
-                )
+            refusal = resume_refusal(code, last) if ckpt and ckpt["resume"] else None
+            if refusal:
+                why = refusal.split(":", 1)[1].strip()  # the reason, after "emfdtd:"
+                if why.startswith(CHECKPOINT_REFUSED):
+                    why = why[len(CHECKPOINT_REFUSED) :].strip()
+                await self._send(ctl, {**fail, "reason": f"{CHECKPOINT_REFUSED} {why}"[:300]})
                 return
             if await self._wedge_check(ctl, job, lease, device, last):
-                return
+                return "wedged"  # the job goes back to the queue, held for this worker's checkpoint
             await self._send(ctl, {**fail, "reason": f"the solver exited with {code}: " + last_words(last)})
             return
         await self._deliver(job, lease, ctl, work, "--keep-fields" in argv, limits)
@@ -1673,7 +1838,8 @@ class Worker:
             self._wedged.pop(device, None)
             reason = (
                 f"the eGPU would not open again; this worker STANDS IT DOWN (no more attempts): "
-                f"{STAND_DOWN_HOW.format(uuid=device)}; the job goes back to the queue"
+                f"{STAND_DOWN_HOW.format(uuid=device)}; the job goes back to the queue if it has an attempt "
+                "left (after two, it fails and its checkpoint is dropped)"
             )
         else:
             self._wedged[device] = asyncio.get_running_loop().time() + self.wedge_retry_s
@@ -1681,7 +1847,8 @@ class Worker:
             reason = (
                 f"the eGPU would not open (TinyGPU: {said}); this worker offers it again in "
                 f"{minutes:g} min (docs/tinygpu.md, recovering a card), stands it down if that fails too, "
-                "and the job goes back to the queue"
+                "and the job goes back to the queue if it has an attempt left (after two, it fails and its "
+                "checkpoint is dropped)"
             )
         self._save_stand_downs()
         with contextlib.suppress(Exception):
@@ -1758,7 +1925,7 @@ class Worker:
         )
         running = await procs.start(cmd, cwd=str(work / "run"), stdout_path=str(out))
         self._track(job, running)
-        self._status(solver_pids=sorted({*self._pids(), running.proc.pid}))
+        self._note_solver(running)
         limit = limits["max_result_bytes"]
         code, timed_out, last = await procs.pump(
             running, str(work / "run.log"), lambda line: None, MAX_LOG_BYTES, limits["max_minutes"] * 60,
@@ -1887,11 +2054,18 @@ class Worker:
             self._build_locks[name] = asyncio.Lock()
         return self._build_locks[name]
 
-    @staticmethod
-    async def _in_thread(fn, *args):
-        """Run file work (unpacking, packing) in a thread. A cancel waits for the thread to finish before it
-        goes on, so the tree is never cleaned while the thread still writes into it."""
-        fut = asyncio.get_running_loop().run_in_executor(None, fn, *args)
+    def _file_pool(self):
+        """The file work's own pool of FILE_THREADS threads (made at first use: a worker that never unpacks
+        starts none)."""
+        if self._pool is None:
+            self._pool = concurrent.futures.ThreadPoolExecutor(FILE_THREADS, thread_name_prefix="farm-files")
+        return self._pool
+
+    async def _in_thread(self, fn, *args):
+        """Run file work (unpacking, packing, removing a tree) on the worker's file pool. A cancel waits for
+        the thread to finish before it goes on, so the tree is never cleaned while the thread still writes
+        into it."""
+        fut = asyncio.get_running_loop().run_in_executor(self._file_pool(), fn, *args)
         try:
             return await asyncio.shield(fut)
         except asyncio.CancelledError:
@@ -1990,7 +2164,7 @@ class Worker:
         )  # fmt: skip
         running = await procs.start(cmd, cwd=str(tree), env=self._task_env())
         self._track(job, running)
-        self._status(solver_pids=sorted({*self._pids(), running.proc.pid}))
+        self._note_solver(running)
         state = {"started": None, "last": 0.0}
 
         def on_start():

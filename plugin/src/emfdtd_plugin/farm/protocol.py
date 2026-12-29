@@ -200,10 +200,14 @@ async def send_blob(writer, name, path):
     await writer.drain()
 
 
-async def recv_blob(reader, dest_dir, max_bytes, expect_name=None, header=None):
+async def recv_blob(reader, dest_dir, max_bytes, expect_name=None, header=None, min_free=None):
     """Receive one blob into dest_dir. Returns (name, bytes, sha256). Raises ProtocolError if the header is
-    wrong, the size is over the cap, the name is not allowed, or the hash does not match."""
+    wrong, the size is over the cap, the name is not allowed, the disk would be left with less than
+    `min_free` bytes free (default diskspace.MIN_FREE_BYTES; checked before a byte is written, the 2026-12-28
+    resource audit, 3.3), or the hash does not match."""
     import os
+
+    from . import diskspace
 
     if header is None:
         header = await read_message(reader)
@@ -215,6 +219,13 @@ async def recv_blob(reader, dest_dir, max_bytes, expect_name=None, header=None):
     size = header["bytes"]
     if size < 0 or size > max_bytes:
         raise ProtocolError(f"blob of {size} bytes is over the limit of {max_bytes}")
+    floor = diskspace.MIN_FREE_BYTES if min_free is None else min_free
+    free = diskspace.free_bytes(dest_dir)
+    if free is not None and free - size < floor:
+        raise ProtocolError(
+            f"not enough free disk space to receive {name} ({diskspace.gib(size)}): the disk has "
+            f"{diskspace.gib(free)} free and keeps {diskspace.gib(floor)} free"
+        )
     os.makedirs(dest_dir, exist_ok=True)
     final = os.path.join(dest_dir, name)
     part = final + ".part"

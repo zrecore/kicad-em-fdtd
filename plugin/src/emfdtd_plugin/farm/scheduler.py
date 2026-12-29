@@ -121,6 +121,7 @@ class Scheduler:
         quick_s=QUICK_SECONDS, long_wait_s=LONG_WAIT_SECONDS, max_slowdown=MAX_SLOWDOWN,
     ):  # fmt: skip
         self.quick_s = float(quick_s)  # see QUICK_SECONDS
+        self.assume_host_bytes = float(self.UNKNOWN_HOST_BYTES)  # see UNKNOWN_HOST_BYTES
         self.max_slowdown = float(max_slowdown)  # see MAX_SLOWDOWN
         self.long_wait_s = float(long_wait_s)  # see LONG_WAIT_SECONDS
         self._held_back = {}  # job id -> why it waits for a busy device that finishes it sooner (this pass)
@@ -541,6 +542,7 @@ class Scheduler:
                 or job.spec.get("solver_revs")
                 or job.hold_worker
                 or wants_cpu(job.spec)  # it waits for a CPU slot: say so even without an estimate
+                or self._held_by_host(job)  # a solve without an estimate, held by its assumed need
             ):
                 why = self._wait_reason(job)
             ahead = self._quick_note(job, now)
@@ -549,6 +551,18 @@ class Scheduler:
             if why:
                 job.reason = job._waiting = why
         return offers
+
+    def _held_by_host(self, job):
+        """True when an idle device the job's backend could use is kept from it by host memory alone: the job
+        then says why (a solve without an estimate otherwise waits with no reason)."""
+        for w in self.workers.values():
+            if not w["online"]:
+                continue
+            for d in w["devices"].values():
+                idle = d.get("busy") is None and d.get("ok", True) and self._backend_ok(job, d)
+                if idle and not self._fits_host(job, w, d):
+                    return True
+        return False
 
     def _wait_reason(self, job):
         """Why a queued job with an estimate or a pin is not running, in words for the person who sent it."""
@@ -766,18 +780,35 @@ class Scheduler:
         0.5 * GIB
     )  # the solver process itself, on top of its arrays (about 0.4 GB measured on the Mac)
 
+    # A solve that came without the dry run's host figure (--no-estimate, a dry run that could not run, an
+    # older submitter) is counted as needing this much host memory, base included, until a report after its
+    # first step line shows what it took. Before 2026-12-29 it was placed as if it needed nothing, so a second
+    # one could land beside the first (or beside a large job) on a worker with room for one (the 2026-12-28
+    # resource audit, 2.3). 2 GiB: the solver's base (0.5 GiB) and a small board; the farm's usual boards peak
+    # at 1 to 3 GiB (out/host-mem-20261213), so it keeps unknown jobs from piling onto a busy worker without
+    # holding one on an idle worker. `serve --assume-host-gib` changes it (0: not counted, the old rule). A
+    # larger board sent without an estimate is still refused by the solver's own check (host_memory_check)
+    # when it cannot fit the machine at all.
+    UNKNOWN_HOST_BYTES = 2 * GIB
+
+    @staticmethod
+    def _assumes_host(job):
+        """True when a job without a host figure is counted at assume_host_bytes: a solve. A dry run (it has
+        no estimate by nature and holds only the model) and a task job (commands, not the solver) are not."""
+        return not job.spec.get("dry_run") and not is_task(job.spec)
+
     def _host_need(self, job, dev, w=None):
         """Host bytes the job needs at its peak on `dev` (the dry run's figure for that backend, plus the
         process's base, plus the checkpoint transient when worker `w` writes checkpoints and the job can pause
-        at one), or None when the job did not say."""
+        at one); UNKNOWN_HOST_BYTES for a solve that did not say (_assumes_host); None for a dry run or a task
+        job that did not."""
         figures = (job.spec.get("estimate") or {}).get("host_bytes")
-        if not isinstance(figures, dict):
-            return None
         cpu = self._is_cpu(dev)
         key = "cpu" if cpu else ("gpu_discrete" if dev.get("discrete", True) else "gpu_unified")
-        need = figures.get(key)
+        need = figures.get(key) if isinstance(figures, dict) else None
         if not isinstance(need, (int, float)) or isinstance(need, bool) or need <= 0:
-            return None
+            assumed = float(self.assume_host_bytes)
+            return assumed if assumed > 0 and self._assumes_host(job) else None
         extra = 0.0
         if w is not None and self._can_pause(job, w):
             ckpt = figures.get("checkpoint_cpu" if cpu else "checkpoint_gpu")
@@ -802,8 +833,9 @@ class Scheduler:
         return host["available_bytes"] - pending, host["available_bytes"], pending
 
     def _fits_host(self, job, w, dev):
-        """False when the job's host need is over HOST_BUDGET of what the worker has available. A job without
-        the figure, or a worker that did not report its RAM, is not refused."""
+        """False when the job's host need (assumed for a solve without the figure: _host_need) is over
+        HOST_BUDGET of what the worker has available. A worker that did not report its RAM (an agent from
+        before 2026-12-13) is not refused, nor a dry run or task job without the figure."""
         need = self._host_need(job, dev, w)
         have = self._host_have(w, exclude=job)
         return need is None or have is None or need <= self.HOST_BUDGET * have[0]
@@ -817,9 +849,16 @@ class Scheduler:
             if pending
             else ""
         )
+        figures = (job.spec.get("estimate") or {}).get("host_bytes")
+        what = (
+            f"needs about {need / GIB:.1f} GiB of host memory"
+            if isinstance(figures, dict)
+            else f"no memory estimate: counted as {need / GIB:.1f} GiB of host memory (send it with an "
+            "estimate, no --no-estimate, so the farm knows its real need)"
+        )
         return (
-            f"needs about {need / GIB:.1f} GiB of host memory; {name} has about {have / GIB:.1f} GiB "
-            f"available{since}, of which a job may use {self.HOST_BUDGET:.0%}"
+            f"{what}; {name} has about {have / GIB:.1f} GiB available{since}, of which a job may use "
+            f"{self.HOST_BUDGET:.0%}"
         )
 
     MEMORY_BUDGET = 0.8  # the share of a GPU's memory a job may need: the solver's own rule (exceedsMemory)

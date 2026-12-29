@@ -28,6 +28,32 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   a huge float were cast to integers (undefined behaviour); the DRC result is refused, the farm values clamped.
 - `src/board/mesh.cpp` built only through another header's `<string>` (LLVM 23's libc++ refused it).
 
+### Changed (resource safety: the farm, 2026-12-29)
+- A refused checkpoint is now its own exit status: `--resume` exits 65 with `emfdtd: checkpoint refused: ...` when
+  no checkpoint can be used or its state does not fit the run (it was exit 1, as any failure); a device or helper
+  fault while the state goes back in stays exit 1 (an eGPU that would not open is requeued with its checkpoint
+  kept while the job has an attempt left; any other such failure fails the farm job and drops its checkpoint, as
+  before). The farm worker
+  starts a job again from step 0 only for that; any other failure of a resumed run (a full disk, a lost device)
+  fails the job with its reason (it read the word "checkpoint" in the last lines, which the solver's own
+  `resuming from the checkpoint` line and a disk refusal both have). Results are bit-identical to before.
+- Farm: a received input or fetch must leave 2 GiB free on its disk (checked before a byte is written; results
+  are refused only by a full disk, and `submit` checks the coordinator's room for them instead); the coordinator's
+  job store is capped at 20 GiB (`serve --max-store-gib`); `agent.log` is rotated by size while the worker runs;
+  `agent doctor` warns when the farm folder's disk is low, and its work folder figure counts the worker's own input
+  limit; build trees of task jobs unused for 14 days are removed.
+- The window's farm Run no longer sends this computer's own settings (`cpu_threads`, `host_memory_check`, `disk_space_check`, `disk_free_margin_mb`).
+- Farm: a solve sent without an estimate is placed as needing 2 GiB of host memory (`serve --assume-host-gib`), so
+  it no longer lands beside another job on a worker without room for both.
+- Farm: a task job's archive is read as a stream with every member counted and headers capped at 1 MiB; one device
+  may hold 64 connections and, besides them, 256 lock requests (a lock request counts as a connection until its
+  first message, at most 30 s); `lock --hold` no longer keeps what arrives on stdin; the
+  worker's file work runs on two threads of its own; `agent stop` signals a listed solver only if its start time is
+  the one the worker recorded, names any it left alone (the window too), and touches only the status file of the
+  worker its own agent started.
+- Farm: behind a CPU queue that grants cores, a CPU job's `--threads` is lowered to the grant; a job may no longer
+  set `host_memory_check`, `disk_space_check`, `disk_free_margin_mb` or `cpu_threads`.
+
 ### Changed (resource safety: sizes capped, host memory checked, 2026-12-28)
 - A run whose host memory peak is above this computer's total memory is now refused (it was only warned
   about): by the command line (exit 1), by each point of a sweep and by the window's Run (not when Run goes to

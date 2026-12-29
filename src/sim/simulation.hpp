@@ -2,6 +2,7 @@
 #pragma once
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,6 +26,14 @@ struct Checkpoint {
   std::function<void(core::ByteWriter&)> writeEngine;
   // A copy that outlives the run: `engine` filled by writeEngine if it is set, and no writer.
   Checkpoint inMemory() const;
+};
+
+// A resume that cannot use the checkpoint it was given (another grid, port count, CPML, precision or
+// format; bytes cut short or left over). Its own type so a caller tells it from any other failure: emfdtd
+// exits 65 with "emfdtd: checkpoint refused: ..." for it, and a farm worker then starts the job again from
+// step 0 rather than failing it (docs/checkpoint.md).
+struct ResumeRefused : std::runtime_error {
+  using std::runtime_error::runtime_error;
 };
 
 struct RunOptions {

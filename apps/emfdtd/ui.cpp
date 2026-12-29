@@ -3938,8 +3938,7 @@ void Ui::startFarmRun() {
   r.variant = env_.settings.text("variant");
   for (const std::string& key : env_.settings.modifiedKeys()) {
     const auto& def = env_.settings.def(key);
-    if (key == "profile" || key == "variant" || key == "backend" || def.group == "View" ||
-        def.kind == app::Kind::Colour)
+    if (!farm::sendsSetting(def)) // this computer's settings and the window's looks stay here
       continue;
     r.sets.emplace_back(key, def.kind == app::Kind::Number ? strf("%.10g", env_.settings.number(key))
                                                            : env_.settings.text(key));

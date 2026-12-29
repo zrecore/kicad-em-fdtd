@@ -377,7 +377,7 @@ Loaded Store::load(const Identity& expect) {
       note(c.generation, e.what());
     }
   }
-  throw Error("no checkpoint can be resumed in " + dir_.string() + ": " + why);
+  throw Unresumable("no checkpoint can be resumed in " + dir_.string() + ": " + why);
 }
 
 } // namespace app::checkpoint

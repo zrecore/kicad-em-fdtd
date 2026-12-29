@@ -13,6 +13,17 @@
 
 namespace core {
 
+// A checkpoint whose bytes do not fit the run that reads them: another format, version, grid, port count,
+// CPML, precision, sample interval or length, cut short or with bytes left over. Only this is a refused
+// checkpoint (sim::runOnePort turns it into sim::ResumeRefused, emfdtd exit 65); a device, helper or I/O
+// failure while the state goes back in is not, and fails the run as any failure (exit 1): a farm worker then
+// does not start the job again from step 0, and an eGPU's failure still reaches its wedge check (2026-12-29
+// review of the resource audit's resume rule). The farm requeues the eGPU case with its checkpoint kept while
+// the job has an attempt left, and fails any other such job and drops its checkpoint.
+struct StateMismatch : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 // Writes values into memory, or, given a sink, hands each run of bytes to it in order and keeps none: a
 // checkpoint then goes from the engine's buffers to the file without a full copy in memory (that copy and the
 // vector's regrowth cost 2 x the state at the peak on the PC: out/host-mem-20261213/RESULT.md, r4n).
@@ -70,9 +81,9 @@ public:
     static_assert(std::is_trivially_copyable_v<T>);
     const std::uint64_t n = get<std::uint64_t>();
     if (expected != npos && n != expected)
-      throw std::runtime_error("the checkpoint holds an array of a different size than this run needs");
+      throw StateMismatch("the checkpoint holds an array of a different size than this run needs");
     if (n > (bytes_.size() - pos_) / sizeof(T))
-      throw std::runtime_error("the checkpoint is truncated");
+      throw StateMismatch("the checkpoint is truncated");
     out.resize(static_cast<std::size_t>(n));
     std::memcpy(out.data(), bytes_.data() + pos_, out.size() * sizeof(T));
     pos_ += out.size() * sizeof(T);
@@ -82,7 +93,7 @@ public:
   template <class T> void getArrayInto(std::span<T> out) {
     static_assert(std::is_trivially_copyable_v<T>);
     if (get<std::uint64_t>() != out.size())
-      throw std::runtime_error("the checkpoint holds an array of a different size than this run needs");
+      throw StateMismatch("the checkpoint holds an array of a different size than this run needs");
     need(out.size_bytes());
     if (!out.empty())
       std::memcpy(out.data(), bytes_.data() + pos_, out.size_bytes());
@@ -96,7 +107,7 @@ public:
 private:
   void need(std::size_t n) const {
     if (n > bytes_.size() - pos_)
-      throw std::runtime_error("the checkpoint is truncated");
+      throw StateMismatch("the checkpoint is truncated");
   }
   std::span<const std::uint8_t> bytes_;
   std::size_t pos_ = 0;

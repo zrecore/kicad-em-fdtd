@@ -66,6 +66,71 @@ def _two(farm, who):
     submit(farm, who, TWO_RUNS)
 
 
+# a failure after the checkpoint was read whose last lines name checkpoints (a skipped checkpoint just before
+# an unrelated error, a disk refusal that names them): not a refusal of the checkpoint
+DISK_REFUSAL = (
+    "checkpoint: skipped at step 40: it needs about 1.1 GB and /w has 0.9 GB free\n"
+    "emfdtd: not enough free disk space: /w has 1.0 GB free and the run needs about 3.4 GB there "
+    "(checkpoints 3 x 1.1 GB, margin 0.1 GB)"
+)
+
+
+@when(parsers.parse('"{who}" submits a job that needs two runs and fails on resume with a disk refusal'))
+def _two_disk(farm, who):
+    """TWO_RUNS whose resumed run reads its checkpoint and then fails for want of disk space."""
+    submit(farm, who, {**TWO_RUNS, "fail_on_resume": DISK_REFUSAL})
+
+
+# PR B's disk refusal names the folder and nothing else of checkpoints; the folder is the worker's work
+# folder, whose path the owner chooses (agent configure --work) and may contain the word
+FOLDER_REFUSAL = (
+    "emfdtd: not enough free disk space: {cwd} has 1.0 GB free and the run needs about 3.4 GB there "
+    "(fields 3.3 GB, margin 0.1 GB)"
+)
+
+
+@given(parsers.parse('the worker "{old}" is replaced by "{new}" with a time limit of {m:f} minutes'))
+def _renamed(farm, old, new, m):
+    """Worker `new` (its work folder is work-NEW, so its path holds the name) takes the place of `old`."""
+    farm.kill_worker(old)
+    farm.add_worker(new, "stub gpu a", limits={"max_minutes": m})
+
+
+@when(
+    parsers.parse(
+        '"{who}" submits a job that needs two runs and fails on resume with a disk refusal naming its folder'
+    )
+)
+def _two_folder(farm, who):
+    """TWO_RUNS whose resumed run fails with a disk refusal that names the run's folder (the work folder)."""
+    submit(farm, who, {**TWO_RUNS, "fail_on_resume": FOLDER_REFUSAL})
+
+
+# what a solver prints when its GPU is lost while a checkpoint's state goes back in (exit 1, not 65)
+DEVICE_LOST = "emfdtd: vkQueueSubmit failed: VK_ERROR_DEVICE_LOST (src/vkcore/vk_check.hpp)"
+
+
+@when(parsers.parse('"{who}" submits a job that needs two runs and loses its device on resume'))
+def _two_lost(farm, who):
+    """TWO_RUNS whose resumed run reads its checkpoint and then fails as a lost GPU would."""
+    submit(farm, who, {**TWO_RUNS, "fail_on_resume": DEVICE_LOST})
+
+
+@then("the job was not started again from step 0")
+def _no_restart(farm):
+    """The job did not start again from step 0: it failed (no second run from the start), with no checkpoint
+    left and no "starting again from step 0" in its reason."""
+    info = farm.job_info(farm.who, farm.jobs[0])
+    assert info["state"] == "failed" and info["checkpoint_step"] is None, info
+    assert "starting again from step 0" not in info["reason"], info
+
+
+@when(parsers.parse('"{who}" submits a job that needs two runs on an older solver'))
+def _two_old(farm, who):
+    """TWO_RUNS on a solver from before 2026-12-29: a refused checkpoint is exit 1 and bare text."""
+    submit(farm, who, {**TWO_RUNS, "old_refusal": True})
+
+
 @given(parsers.parse('the worker "{name}" has a measured speed of {s:d} Mcells/s'))
 def _speed(farm, name, s):
     """The worker's measured GPU speed, as it reports it in its heartbeats (a stub run measures none)."""

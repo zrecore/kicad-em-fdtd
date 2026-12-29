@@ -40,6 +40,14 @@ def _memory_pressure_normal(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _host_ram_fixed(monkeypatch):
+    """Every worker a test starts reports 32 GiB of RAM with 16 GiB available (hostmem's test aid), not the
+    machine's own figures: a solve without an estimate is placed by RAM (2026-12-29), so a busy machine would
+    otherwise hold the farm scenarios' jobs. A scenario about RAM sets its own figures."""
+    monkeypatch.setenv("EMFDTD_TEST_HOST_RAM", f"{32 << 30},{16 << 30}")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_memory_source(monkeypatch):
     """No test arms a real macOS memory-pressure source: arming one fails the test loudly. A real source
     in the pytest process gets real events from the machine, which once crashed the whole run (2026-12-24).

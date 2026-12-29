@@ -45,7 +45,11 @@ MAX_FILE_BYTES = (
     16 << 20
 )  # a single file over this is refused (a stray capture, a binary): say so, send nothing
 MAX_UNPACKED_BYTES = 2 << 30  # a worker refuses an archive that unpacks to more (a compression bomb)
-MAX_UNPACKED_FILES = 200_000
+MAX_UNPACKED_FILES = 200_000  # members of every kind (folders too: the 2026-12-28 resource audit, 1.4)
+# The bytes tarfile may read between two members: the next header, with its pax or GNU long-name records and
+# the padding of the member before it. tarfile reads such a record into memory whole, whatever size its header
+# claims (a 48 MiB pax header from a peer was 48 MiB held); real ones are a few hundred bytes.
+MAX_HEADER_BYTES = 1 << 20
 MAX_OUTPUT_FILES = 10_000
 GITLINK = "160000"  # a nested repository or submodule in a git index: its content is not this tree's
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()  # the patch hash of a job sent from a clean checkout
@@ -263,43 +267,91 @@ def _member_path(name, keep_dir):
     return rel
 
 
+class _Bounded:
+    """The uncompressed archive as tarfile reads it, refusing (SourceError) a read past `limit` bytes from the
+    start: extract_source moves the limit before each header and each member's data, so a header that claims
+    more than MAX_HEADER_BYTES or data longer than its member is refused while it is read, before tarfile has
+    gathered it in memory."""
+
+    def __init__(self, raw):
+        self.raw = raw
+        self.pos = 0
+        self.limit = 0
+
+    def read(self, n=-1):
+        """Up to `n` bytes (never more than the limit allows; SourceError past it)."""
+        room = self.limit - self.pos
+        if room <= 0:
+            raise SourceError(
+                f"the source holds a header over {MAX_HEADER_BYTES >> 10} KiB or a member longer than it says"
+            )
+        data = self.raw.read(room if n is None or n < 0 else min(n, room))
+        self.pos += len(data)
+        return data
+
+
 def extract_source(archive, tree, keep_dir=None, manifest=None, max_bytes=MAX_UNPACKED_BYTES, now_ns=None):
     """Unpack the source archive into `tree` (which holds nothing but `keep_dir`, if anything). Only folders
     and regular files are made; a link, a device or an unsafe path is refused (SourceError). A file whose
     content has the SHA-256 recorded for its path in `manifest` ({path: [sha256, mtime_ns]}) gets that time
     stamp back; any other file gets the time of unpacking, so a build tool sees exactly the changed files as
-    new. Returns the manifest of this tree."""
+    new. Returns the manifest of this tree.
+
+    The archive comes from a peer, so it is read as a stream (tarfile's "r|" over our own gzip reader: the
+    same as "r|gz", but the uncompressed bytes pass through _Bounded) and nothing grows with it: each member,
+    folders included, counts toward MAX_UNPACKED_FILES; tarfile's list of the members it has read is emptied
+    at each one (it keeps every member otherwise, even in stream mode); and the bytes read between members
+    are capped at MAX_HEADER_BYTES (the 2026-12-28 resource audit, 1.4)."""
     tree = Path(tree)
     manifest = manifest or {}
     now_ns = time.time_ns() if now_ns is None else now_ns
     out, total, count = {}, 0, 0
     try:
-        tar = tarfile.open(str(archive), mode="r:gz")  # noqa: SIM115  (closed by the with below)
-    except (OSError, tarfile.TarError) as e:
+        raw = gzip.open(str(archive), "rb")  # noqa: SIM115  (closed by the with below)
+    except OSError as e:
         raise SourceError(f"the source archive cannot be read: {e}") from None
-    with tar:
-        for member in tar:
-            if member.isdir():
-                (tree / _member_path(member.name, keep_dir)).mkdir(parents=True, exist_ok=True)
-                continue
-            if not member.isfile():
-                raise SourceError(
-                    f"the source holds a link or a special file, which is not unpacked: {member.name[:80]!r}"
-                )
-            rel = _member_path(member.name, keep_dir)
-            count += 1
-            total += member.size
-            if total > max_bytes or count > MAX_UNPACKED_FILES:
-                raise SourceError("the source unpacks to more than this worker allows")
-            target = tree / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            sha = _write_member(tar.extractfile(member), target)
-            if member.mode & 0o111 and os.name != "nt":
-                target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-            old = manifest.get(rel)
-            stamp = int(old[1]) if isinstance(old, list) and len(old) == 2 and old[0] == sha else now_ns
-            os.utime(str(target), ns=(stamp, stamp))
-            out[rel] = [sha, stamp]
+    with raw:
+        bounded = _Bounded(raw)
+        try:
+            bounded.limit = MAX_HEADER_BYTES
+            tar = tarfile.open(fileobj=bounded, mode="r|")  # noqa: SIM115  (closed by the with below)
+            with tar:
+                while True:
+                    bounded.limit = bounded.pos + MAX_HEADER_BYTES
+                    member = tar.next()
+                    tar.members = []  # stream mode reads each member once: keep none of them
+                    if member is None:
+                        break
+                    count += 1
+                    if count > MAX_UNPACKED_FILES:
+                        raise SourceError("the source unpacks to more than this worker allows")
+                    if member.isdir():
+                        (tree / _member_path(member.name, keep_dir)).mkdir(parents=True, exist_ok=True)
+                        continue
+                    if not member.isfile():
+                        raise SourceError(
+                            "the source holds a link or a special file, which is not unpacked: "
+                            f"{member.name[:80]!r}"
+                        )
+                    rel = _member_path(member.name, keep_dir)
+                    total += member.size
+                    if total > max_bytes:
+                        raise SourceError("the source unpacks to more than this worker allows")
+                    # the member's data, plus what tarfile reads ahead (a record) before the next header
+                    bounded.limit = bounded.pos + member.size + tarfile.RECORDSIZE
+                    target = tree / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    sha = _write_member(tar.extractfile(member), target)
+                    if member.mode & 0o111 and os.name != "nt":
+                        target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                    old = manifest.get(rel)
+                    stamp = (
+                        int(old[1]) if isinstance(old, list) and len(old) == 2 and old[0] == sha else now_ns
+                    )
+                    os.utime(str(target), ns=(stamp, stamp))
+                    out[rel] = [sha, stamp]
+        except (OSError, EOFError, tarfile.TarError) as e:
+            raise SourceError(f"the source archive cannot be read: {e}") from None
     return out
 
 

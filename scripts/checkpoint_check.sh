@@ -57,13 +57,13 @@ grep -q "^resumed at step $STEP" "$(dirname "$GOT")/summary.txt" || fail "summar
 # Refusals, each with the reason.
 set +e
 "$BIN" "$T/pr/snap.json" $FLAGS --set max_steps=801 --checkpoint-dir "$T/pr/ck" --resume > "$T/other.out" 2>&1
-[ $? = 1 ] && grep -q "other inputs" "$T/other.out" || { set -e; fail "a changed setting was not refused: $(tail -2 "$T/other.out")"; }
+[ $? = 65 ] && grep -q "^emfdtd: checkpoint refused: .*other inputs" "$T/other.out" || { set -e; fail "a changed setting was not refused: $(tail -2 "$T/other.out")"; }
 "$BIN" "$T/pr/snap.json" $FLAGS --resume > "$T/nodir.out" 2>&1
 [ $? = 2 ] || { set -e; fail "--resume without --checkpoint-dir was not exit 2"; }
 "$BIN" "$T/pr/snap.json" $FLAGS --view --checkpoint-dir "$T/pr/ck" > "$T/view.out" 2>&1
 [ $? = 2 ] || { set -e; fail "--checkpoint-dir with --view was not exit 2"; }
 "$BIN" "$T/pr/snap.json" $FLAGS --checkpoint-dir "$T/empty" --resume > "$T/none.out" 2>&1
-[ $? = 1 ] && grep -q "no checkpoint can be resumed" "$T/none.out" || { set -e; fail "resuming from an empty folder was not refused"; }
+[ $? = 65 ] && grep -q "^emfdtd: checkpoint refused: no checkpoint can be resumed" "$T/none.out" || { set -e; fail "resuming from an empty folder was not refused"; }
 set -e
 
 # JSON mode: a paused run is one document with "paused": true and the exit status 75 ...
@@ -143,9 +143,9 @@ grep -q "settings.json" "$T/blk2.out" || fail "the failure does not name the fil
 [ -e "$BLK/s11.s1p" ] && fail "a run that could not write its results left an s11.s1p"
 [ -z "$(ls "$BLK" | grep '\.tmp')" ] || fail "temporary files were left: $(ls "$BLK")"
 
-# A resume refused for disk space keeps its checkpoint, and its last three lines never say "checkpoint": the farm
-# worker reads a failed resume with that word there as a refused checkpoint (worker.py, CHECKPOINT_REFUSED: a
-# lowercase match on the last three lines), and the scheduler then discards the checkpoint and starts at step 0.
+# A resume refused for disk space keeps its checkpoint, and its last three lines never say "checkpoint": a farm
+# worker from before 2026-12-29 read a failed resume with that word there as a refused checkpoint and restarted the
+# job at step 0; since then it reads exit 65 with "emfdtd: checkpoint refused:" only (worker.py, resume_refusal).
 mkdir -p "$T/dk/ck"
 write_board "$T/dk"
 ( sleep 1; touch "$T/dk/ck/stop" ) &

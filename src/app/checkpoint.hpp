@@ -59,13 +59,21 @@ public:
   // sections). Throws Error if the disk refuses; an exception from the writer passes through, with no file
   // left.
   std::uint64_t save(const Identity& identity, const sim::Checkpoint& state);
-  // The newest generation that is intact and matches `expect`. Throws Error naming why each generation was
-  // not usable (damaged, written by another version, for another device, for other inputs, missing).
+  // The newest generation that is intact and matches `expect`. Throws Unresumable (an Error) naming why each
+  // generation was not usable (damaged, written by another version, for another device, for other inputs,
+  // missing).
   Loaded load(const Identity& expect);
 
 private:
   std::filesystem::path dir_;
   char next_ = 'a'; // the generation the next save overwrites
+};
+
+// What Store::load throws when no generation can be resumed: an Error of its own kind, so emfdtd exits 65
+// with "emfdtd: checkpoint refused: ..." for it (a farm worker then starts the job again from step 0), not 1
+// as for a checkpoint that cannot be written (docs/checkpoint.md).
+struct Unresumable : Error {
+  using Error::Error;
 };
 
 } // namespace app::checkpoint

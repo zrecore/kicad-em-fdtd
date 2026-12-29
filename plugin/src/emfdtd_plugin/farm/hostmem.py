@@ -31,7 +31,19 @@ _win_low = []  # the Windows low-memory notification handle, made once
 
 def available():
     """{"total_bytes": int, "available_bytes": int, "pressure": str} (pressure only where the system has a
-    level), or {} when this system did not say."""
+    level), or {} when this system did not say. The test aid EMFDTD_TEST_HOST_RAM="TOTAL,AVAILABLE" (bytes,
+    the solver's own aid of that name) stands in for the system's figures, so the farm's scenarios do not
+    depend on how busy the machine that runs them is (a solve without an estimate is placed by RAM since
+    2026-12-29)."""
+    fake = os.environ.get("EMFDTD_TEST_HOST_RAM")
+    if fake:
+        try:
+            total, avail = (int(x) for x in fake.split(","))
+        except ValueError:
+            return {}
+        out = {"total_bytes": total, "available_bytes": avail}
+        level = pressure()
+        return {**out, "pressure": level} if level else out
     try:
         if sys.platform == "win32":
             out = _windows()

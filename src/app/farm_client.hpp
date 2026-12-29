@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "app/settings.hpp"
 #include "board/parts.hpp"
 #include "board/voxelize.hpp"
 #include "core/thread_annotations.hpp"
@@ -98,8 +99,8 @@ bool parseAgentStatus(const std::string& json, Snapshot& out, std::string& error
 bool parseAgentDoctor(const std::string& json, Snapshot& out, std::string& error);
 // The last `n` non-empty lines of `agent logs` output, oldest first.
 std::vector<std::string> lastLines(const std::string& text, std::size_t n);
-// What `agent start|stop|restart --json` said, as a sentence; the error text for {"error": ...}; "" if the
-// text is not JSON.
+// What `agent start|stop|restart --json` said, as a sentence (after a stop, a line for each listed solver it
+// left alone, with why: "solvers_left"); the error text for {"error": ...}; "" if the text is not JSON.
 std::string agentActionWords(const std::string& json);
 // "progress: 41200 steps, about 37%, 312 s": -1 if the text is not that line.
 int percentFromProgressLine(const std::string& line);
@@ -122,6 +123,11 @@ struct RunRequest {
 };
 // The arguments after the tool command: `submit SNAPSHOT --profile ... --set K=V ... --json`.
 std::vector<std::string> submitArgs(const RunRequest& r);
+// Whether a changed setting goes with a farm run as `--set`: not the profile and variant (sent on their own),
+// not the backend (the worker chooses it), not how the window looks (View, colours), and not this computer's
+// own settings (app::isPersonal: cpu_threads, host_memory_check; and the disk rules disk_space_check and
+// disk_free_margin_mb), which the farm refuses from a job (plugin farm/jobs.py, DENIED_SETTINGS).
+bool sendsSetting(const app::SettingDef& def);
 // 1e-7 -> "100n", 600 -> "600", 2e-13 -> "200f": the notation --part values are written in.
 std::string siValue(double v);
 std::string partTreatmentText(const board::PartTreatment& t);

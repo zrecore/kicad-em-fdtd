@@ -72,6 +72,33 @@ class Running:
                 os.killpg(self.proc.pid, signal.SIGKILL)
 
 
+def start_time(pid):
+    """When process `pid` started, as text that, with the pid, names that one process (a pid the system gives
+    to another process later comes with another start time), or None when it cannot be read (no such
+    process). POSIX: `ps -o lstart=` with LC_ALL=C, so the text is the same whoever reads it (the worker
+    records it, `agent stop` compares it; -ww as everywhere, docs/lessons.md 43); Windows: the process's
+    creation time in ticks, from PowerShell."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    if sys.platform == "win32":
+        argv = [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            f"(Get-Process -Id {pid}).StartTime.ToUniversalTime().Ticks",
+        ]
+    else:
+        argv = ["ps", "-ww", "-o", "lstart=", "-p", str(pid)]
+    try:
+        r = subprocess.run(
+            argv, capture_output=True, text=True, timeout=15, check=False, env={**os.environ, "LC_ALL": "C"}
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = " ".join((r.stdout or "").split())
+    return text if r.returncode == 0 and text else None
+
+
 def _kill_late(fut):
     """The start was cancelled before its caller got the handle: kill the child as soon as it exists."""
     if not fut.cancelled() and fut.exception() is None:

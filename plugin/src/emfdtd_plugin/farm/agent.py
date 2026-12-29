@@ -23,15 +23,12 @@ import sys
 import time
 from pathlib import Path
 
-from . import autostart, config, enroll, jobs, netdiag, pki, procs, solver_rev
+from . import autostart, config, diskspace, enroll, jobs, netdiag, pki, policy, procs, solver_rev
 
 TOOL = Path(__file__).resolve().parents[3] / "tools" / "emfdtd_farm.py"
 STATUS_FRESH_S = 45.0  # a worker that has not touched its status file for this long is hung or gone
-LOG_ROTATE_BYTES = 10 * 1024 * 1024
-MIN_FREE_BYTES = 2 * (1 << 30)
-# A job may leave a checkpoint: two generations of about 28 bytes per cell (0.5 GB for the 20 M cell board).
-# The size of the biggest job is not known, so the check allows 2 x 1 GiB for it.
-CHECKPOINT_RESERVE_BYTES = 2 * (1 << 30)
+LOG_ROTATE_BYTES = diskspace.LOG_ROTATE_BYTES
+MIN_FREE_BYTES = diskspace.MIN_FREE_BYTES
 CONFIG_KEYS = (
     "solver",
     "devices",
@@ -73,6 +70,7 @@ CHECK_TITLES = {
     "settings": "The solver lists its settings",
     "devices": "The GPUs to offer are recorded",
     "workdir": "The work folder is writable and has room",
+    "farmdisk": "The farm folder's disk has room",
     "config": "The agent is configured",
     "tinygpu": "The eGPU's TinyGPU helper is ready",
 }
@@ -711,6 +709,33 @@ def start(wait_s=10.0, wait_for_coordinator=False, notes=None):
     return status()
 
 
+def _solver_is_ours(pid, starts, work):
+    """(verdict, why) for listed solver `pid`: "ours" when it is still the process the worker started
+    (its start time is the one the worker recorded in `solver_starts`, procs.start_time; or, in a status file
+    from a worker before 2026-12-29 that recorded none, its command line names the work folder, as every
+    solver and task command the worker starts has a path in it); "other" when it is proven another process
+    (another start time, or a readable command line without the work folder); "unknown" when the check could
+    not run (the start time or the command line could not be read). Only "ours" is signalled (the 2026-12-28
+    resource audit, 4.1: only liveness was checked); the others are named to the person."""
+    recorded = (starts or {}).get(str(pid))
+    if recorded:
+        now = procs.start_time(pid)
+        if now is None:
+            return "unknown", "its start time could not be read (ps or PowerShell failed)"
+        if now != recorded:
+            return "other", f"it started at {now}, not at {recorded} as the worker recorded: another process"
+        return "ours", ""
+    line = cmdline(pid)
+    if not line:
+        return "unknown", "the worker recorded no start time and its command line could not be read"
+    if not (work and str(work) in line):
+        return (
+            "other",
+            f"the worker recorded no start time and its command line does not name the work folder {work}",
+        )
+    return "ours", ""
+
+
 def _kill_pids(pids, force):
     for pid in pids:
         if not pid_alive(pid):
@@ -722,16 +747,59 @@ def _kill_pids(pids, force):
                 os.killpg(pid, signal.SIGKILL if force else signal.SIGTERM)  # a session leader: its group
 
 
+def _stop_listed_solvers(state):
+    """Stop the solvers our own worker's status file (`state`, None when the file is not its: stop()) lists
+    that are still that worker's (_solver_is_ours); returns the ones left alone, [{"pid", "why"}], which
+    `agent stop` names to the person. The list in the status file is cleared, as before 2026-12-29 (the worker
+    writes a fresh one when it starts)."""
+    starts = (state or {}).get("solver_starts")
+    work = work_dir()
+    left, ours = [], []
+    for p in list((state or {}).get("solver_pids") or []):
+        if not pid_alive(p):
+            continue
+        verdict, why = _solver_is_ours(p, starts, work)
+        if verdict == "ours":
+            ours.append(p)
+        else:
+            left.append({"pid": p, "why": why})
+    _kill_pids(ours, force=True)
+    for p in ours:
+        for _ in range(20):
+            if not pid_alive(p):
+                break
+            time.sleep(0.1)
+    if state:
+        _write_json(
+            status_file(),
+            {**state, "connected": False, "job": None, "solver_pids": [], "solver_starts": {}},
+        )
+    return left
+
+
+def _stop_result(was_running, agent_gone, forced, left):
+    """stop()'s answer: `stopped` says whether the agent is gone (as before 2026-12-29: the window, the GUI
+    controller and a systemd ExecStop read it, and the exit status, as the stop's success); "solvers_left",
+    the listed solvers it did not signal, with why, only when there are some (`agent stop --json` keeps its
+    fixed shape otherwise, docs/farm.md)."""
+    out = {"was_running": was_running, "stopped": agent_gone, "forced": forced}
+    if left:
+        out["solvers_left"] = left
+    return out
+
+
 def stop(timeout=90.0):
-    """End the agent and its solver. Returns {"was_running", "stopped", "forced"}. The worker first asks a
-    running solver to write a checkpoint and leave (up to about 75 s); an idle agent leaves at once."""
+    """End the agent and its solver. Returns {"was_running", "stopped", "forced"}, plus "solvers_left":
+    [{"pid", "why"}] when it left listed solvers alone (_stop_listed_solvers). The worker first asks a
+    running solver to write a checkpoint and leave (up to about 75 s); an idle agent leaves at once. With no
+    agent of its own running it touches nothing: the status file may be a worker's started by hand, whose live
+    solvers are not this command's to stop (the review of 2c48975)."""
     info = _read_json(pid_file()) or {}
     state = _read_json(status_file())
-    solver_pids = list((state or {}).get("solver_pids") or [])
     if not _is_ours(info, state):
         with contextlib.suppress(OSError):
             pid_file().unlink()
-        return {"was_running": False, "stopped": True, "forced": False}
+        return _stop_result(False, True, False, [])
     launched, worker = _pids(info, state)
     procs = list(dict.fromkeys((worker, launched)))  # one pid, or the worker and the launcher that started it
     forced = False
@@ -754,19 +822,15 @@ def stop(timeout=90.0):
         _kill_pids([launched], force=True)
         _kill_pids([worker], force=True)
         time.sleep(0.3)
-    _kill_pids(solver_pids, force=True)  # a solver left behind by a killed worker
-    for p in solver_pids:
-        for _ in range(20):
-            if not pid_alive(p):
-                break
-            time.sleep(0.1)
+    # a solver left behind by a killed worker, if it is still that process; only from the status file of the
+    # worker this agent started (its token): a worker started by hand writes the same file, and the agent can
+    # be found alive by its command line while the hand-run one wrote last (the review of 8a9ea75)
+    left = _stop_listed_solvers(state if _matches(info, state) else None)
     with contextlib.suppress(OSError):
         pid_file().unlink()
     with contextlib.suppress(OSError):
         stop_file().unlink()
-    if state:
-        _write_json(status_file(), {**state, "connected": False, "job": None, "solver_pids": []})
-    return {"was_running": True, "stopped": not any(pid_alive(p) for p in procs), "forced": forced}
+    return _stop_result(True, not any(pid_alive(p) for p in procs), forced, left)
 
 
 def _tail(path, n):
@@ -1027,6 +1091,7 @@ def _doctor():
     if cfg is None:
         for cid in ("solver", "build", "settings", "devices", "workdir"):
             checks.append(_check(cid, False, f"not checked: {cfg_error}", fix_cfg))
+        checks.append(_farmdisk_check(config.home()))  # needs no configuration
         checks.append(_check("config", False, cfg_error, fix_cfg))
         checks.append(_check("tinygpu", False, f"not checked: {cfg_error}", fix_cfg))
         return {"ok": False, "checks": checks}, reach
@@ -1093,6 +1158,7 @@ def _doctor():
             check["blocks_start"] = False
         checks.append(check)
     checks.append(_workdir_check(work))
+    checks.append(_farmdisk_check(config.home()))
     checks.append(
         _check("config", True, f"turn: {cfg['turn']['mode']}, devices: {', '.join(cfg['devices'])}")
     )
@@ -1176,13 +1242,43 @@ def _workdir_check(work):
             "workdir", False, f"{work}: {e}", "choose a writable folder with `agent configure --work`"
         )
     gib = free / (1 << 30)
-    need = (MIN_FREE_BYTES + CHECKPOINT_RESERVE_BYTES) / (1 << 30)
+    # What one job may write in the work folder at most: the largest input this worker accepts, its results at
+    # the default limit and a checkpoint (the doctor's 2 + 2 GiB since 2026-11-26, plus those two), with
+    # diskspace.MIN_FREE_BYTES kept free. The worker does not check it per job (that is split out:
+    # DISK-GATING-DESIGN.md); the doctor says so before a start instead of the solver refusing a run later.
+    lim = policy.DEFAULT_LIMITS
+    mb = (load() or {}).get("max_input_mb")  # the worker's own input limit, as it uses it (cli: caps)
+    largest = int(mb * policy.MIB) if isinstance(mb, (int, float)) and mb > 0 else lim["max_input_bytes"]
+    floor = diskspace.worker_floor(lim["max_result_bytes"], largest)
     return _check(
         "workdir",
-        free >= MIN_FREE_BYTES + CHECKPOINT_RESERVE_BYTES,
-        f"{work}: {gib:.1f} GiB free ({need:g} needed: room to work plus a job's checkpoint)",
+        free >= floor,
+        f"{work}: {gib:.1f} GiB free ({floor / (1 << 30):.2f} needed: room to work, a job's results and its "
+        "checkpoint)",
         "free some disk space or choose another folder with `agent configure --work`",
     )
+
+
+def _farmdisk_check(folder):
+    """Whether the disk of the farm folder (keys, agent.log; on a coordinator the job store; on the boot disk
+    by default) has twice MIN_FREE_BYTES free. A warning only: it never blocks a start (`blocks_start`
+    False), since nothing a worker runs is written there unless the work folder is inside it, which
+    `workdir` checks (the 2026-12-28 resource audit, 3.3)."""
+    free = diskspace.free_bytes(folder)
+    want = 2 * MIN_FREE_BYTES
+    if free is None:
+        return _check("farmdisk", True, f"{folder}: free space unknown")
+    check = _check(
+        "farmdisk",
+        free >= want,
+        f"{folder}: {diskspace.gib(free)} free ({diskspace.gib(want)} wanted; files are refused below "
+        f"{diskspace.gib(MIN_FREE_BYTES)})",
+        "free some space on that disk, or move the farm folder (EMFDTD_FARM_HOME) and the work folder "
+        "(`agent configure --work`) to a larger one",
+    )
+    if not check["ok"]:
+        check["blocks_start"] = False
+    return check
 
 
 # ---- the command line --------------------------------------------------------------------------------------
@@ -1387,6 +1483,31 @@ def _configure_document(args):
         ) from None
 
 
+def _stop_command(args, out):
+    """`agent stop`: stop(), its text or JSON, exit 0; AgentError (exit 1) only when the agent outlived its
+    kill.
+    Listed solvers it left alone are named in the text and in `solvers_left`, but are no failure of the stop:
+    the window, the GUI controller and a systemd ExecStop read a nonzero exit as a failed stop."""
+    r = stop(args.timeout)
+    if r["was_running"] and not r["stopped"]:
+        raise AgentError("the agent is still running after being killed: check pid " + str(status()["pid"]))
+    _emit(args, out, r, _stop_text(r))
+    return 0
+
+
+def _stop_text(r):
+    """What `agent stop` prints for stop()'s result, with a line for each listed solver it left alone (the
+    person checks those by hand: the start-time check could not run, or the pid is another process now)."""
+    text = (
+        "the agent was not running"
+        if not r["was_running"]
+        else "the agent stopped" + (" (it had to be killed)" if r["forced"] else "")
+    )
+    for s in r.get("solvers_left", []):
+        text += f"\nsolver pid {s['pid']} was not stopped: {s['why']}; check it by hand"
+    return text
+
+
 def _agent(args, out, stdin):
     cmd = args.agent_cmd
     if cmd == "configure":
@@ -1432,18 +1553,7 @@ def _agent(args, out, stdin):
         _emit(args, out, st, "\n".join(notes + [f"agent started (pid {st['pid']}); log: {st['log']}"]))
         return 0
     if cmd == "stop":
-        r = stop(args.timeout)
-        text = (
-            "the agent was not running"
-            if not r["was_running"]
-            else "the agent stopped" + (" (it had to be killed)" if r["forced"] else "")
-        )
-        if r["was_running"] and not r["stopped"]:
-            raise AgentError(
-                "the agent is still running after being killed: check pid " + str(status()["pid"])
-            )
-        _emit(args, out, r, text)
-        return 0
+        return _stop_command(args, out)
     if cmd == "restart":
         stop()
         st = start()

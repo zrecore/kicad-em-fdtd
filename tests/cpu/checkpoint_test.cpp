@@ -3,6 +3,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cstring>
+#include <memory>
+#include <stdexcept>
 
 #include "../checkpoint_model.hpp"
 #include "sim/simulation.hpp"
@@ -127,6 +129,121 @@ SCENARIO("A checkpoint that does not fit the run is refused with a reason", "[ch
       THEN("the resume throws instead of reading past the end") {
         REQUIRE_THROWS_WITH(sim::runOnePort(model, other, sim::makeCpuEngine),
                             Catch::Matchers::ContainsSubstring("truncated"));
+      }
+    }
+  }
+}
+
+// A farm worker must tell a checkpoint the run cannot use (start the job again from step 0) from any other
+// failure (a full disk, a lost device): the refusal is its own type, which main turns into exit status 65 and
+// an "emfdtd: checkpoint refused:" line (docs/checkpoint.md; the 2026-12-28 resource audit).
+SCENARIO("A checkpoint the run cannot use is refused as a refusal, not as a plain failure", "[checkpoint]") {
+  GIVEN("a checkpoint of a run with CPML") {
+    const auto model = loadModel();
+    sim::RunOptions opt = options();
+    opt.maxSteps = 64;
+    sim::Checkpoint saved;
+    opt.checkpointDue = [](std::size_t steps) { return steps == 32; };
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
+    sim::runOnePort(model, opt, sim::makeCpuEngine);
+    REQUIRE(saved.steps == 32);
+    WHEN("a run with other options resumes from it") {
+      sim::RunOptions other = options();
+      other.cpmlCells = 0;
+      other.resume = &saved;
+      THEN("it throws sim::ResumeRefused, which still names what differs") {
+        REQUIRE_THROWS_AS(sim::runOnePort(model, other, sim::makeCpuEngine), sim::ResumeRefused);
+        REQUIRE_THROWS_WITH(sim::runOnePort(model, other, sim::makeCpuEngine),
+                            Catch::Matchers::ContainsSubstring("CPML"));
+      }
+    }
+    WHEN("its bytes are cut short") {
+      sim::Checkpoint cut = saved;
+      cut.engine.resize(cut.engine.size() / 2);
+      sim::RunOptions other = options();
+      other.resume = &cut;
+      THEN("it throws sim::ResumeRefused") {
+        REQUIRE_THROWS_AS(sim::runOnePort(model, other, sim::makeCpuEngine), sim::ResumeRefused);
+      }
+    }
+  }
+}
+
+namespace {
+// A device fault while a state goes back in (a lost GPU, a TinyGPU helper that timed out): a runtime_error,
+// as vkcore::VkError and fdtd_tg::HelperError are.
+struct FakeDeviceLost : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+// The CPU engine, except that restoring a state fails as a lost device would.
+class LosesDeviceOnRestore : public sim::Engine {
+public:
+  // Wraps `inner`, the CPU engine every other call goes to.
+  explicit LosesDeviceOnRestore(std::unique_ptr<sim::Engine> inner) : inner_(std::move(inner)) {}
+  void advance(std::uint32_t steps) override { inner_->advance(steps); }
+  const std::vector<double>& edgeVoltage(std::size_t edge) const override {
+    return inner_->edgeVoltage(edge);
+  }
+  std::span<const float> field(fdtd::Kind kind, fdtd::Axis component) const override {
+    return inner_->field(kind, component);
+  }
+  double time() const override { return inner_->time(); }
+  std::size_t addPhasorList(std::vector<fdtd::PhasorChannel> channels,
+                            std::vector<double> frequenciesHz) override {
+    return inner_->addPhasorList(std::move(channels), std::move(frequenciesHz));
+  }
+  void accumulate(std::size_t list, double weight) override { inner_->accumulate(list, weight); }
+  std::complex<double> phasor(std::size_t list, std::size_t frequency, std::size_t channel) const override {
+    return inner_->phasor(list, frequency, channel);
+  }
+  void copyPhasors(std::size_t list, std::span<float> re, std::span<float> im) const override {
+    inner_->copyPhasors(list, re, im);
+  }
+  void saveState(core::ByteWriter& w) const override { inner_->saveState(w); }
+  void restoreState(core::ByteReader&) override {
+    throw FakeDeviceLost("vkQueueSubmit: VK_ERROR_DEVICE_LOST");
+  }
+  bool runsDispersion() const override { return inner_->runsDispersion(); }
+
+private:
+  std::unique_ptr<sim::Engine> inner_;
+};
+} // namespace
+
+// Only a checkpoint that does not fit is refused: a device fault during the restore fails the run as it is
+// (emfdtd exit 1, not 65), so a farm worker does not start the job again from step 0 and, for an eGPU that
+// would not open, reaches its wedge check, which keeps the checkpoint while the job has an attempt left (the
+// 2026-12-29 review: catching every
+// runtime_error there made a lost RTX a restart).
+SCENARIO("A device fault while a checkpoint goes back in is a failure, not a refused checkpoint",
+         "[checkpoint]") {
+  GIVEN("a good checkpoint and an engine that loses its device when it restores a state") {
+    const auto model = loadModel();
+    sim::RunOptions opt = options();
+    opt.maxSteps = 64;
+    sim::Checkpoint saved;
+    opt.checkpointDue = [](std::size_t steps) { return steps == 32; };
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
+    sim::runOnePort(model, opt, sim::makeCpuEngine);
+    REQUIRE(saved.steps == 32);
+    const sim::EngineFactory losing = [](fdtd::Solver<float>& s) -> std::unique_ptr<sim::Engine> {
+      return std::make_unique<LosesDeviceOnRestore>(sim::makeCpuEngine(s));
+    };
+    WHEN("a run resumes from it") {
+      sim::RunOptions again = options();
+      again.resume = &saved;
+      THEN("the device's own error comes out, not sim::ResumeRefused") {
+        bool refused = false, device = false;
+        try {
+          sim::runOnePort(model, again, losing);
+        } catch (const sim::ResumeRefused&) {
+          refused = true;
+        } catch (const FakeDeviceLost&) {
+          device = true;
+        }
+        REQUIRE_FALSE(refused);
+        REQUIRE(device);
       }
     }
   }

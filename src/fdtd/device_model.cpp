@@ -385,20 +385,20 @@ void writeStateHeader(core::ByteWriter& w, const Layout& layout, std::uint64_t s
 // See the header.
 std::uint64_t readStateHeader(core::ByteReader& r, const Layout& layout) {
   if (r.get<std::uint32_t>() != kGpuTag)
-    throw std::runtime_error("the checkpoint's GPU state has another format");
+    throw core::StateMismatch("the checkpoint's GPU state has another format");
   if (const auto version = r.get<std::uint32_t>(); version != kGpuVersion)
-    throw std::runtime_error("the checkpoint's GPU state has format version " + std::to_string(version) +
-                             "; this build reads version " + std::to_string(kGpuVersion));
+    throw core::StateMismatch("the checkpoint's GPU state has format version " + std::to_string(version) +
+                              "; this build reads version " + std::to_string(kGpuVersion));
   if (r.get<std::uint64_t>() != layout.nodes)
-    throw std::runtime_error("the checkpoint was written for a grid of another size");
+    throw core::StateMismatch("the checkpoint was written for a grid of another size");
   if (r.get<std::uint64_t>() != layout.portCount)
-    throw std::runtime_error("the checkpoint was written for another number of ports");
+    throw core::StateMismatch("the checkpoint was written for another number of ports");
   if (r.get<std::uint64_t>() != layout.psiFloats)
-    throw std::runtime_error("the checkpoint was written with another number of CPML layers");
+    throw core::StateMismatch("the checkpoint was written with another number of CPML layers");
   if (const auto disp = r.get<std::uint64_t>(); disp != layout.dispStateFloats)
-    throw std::runtime_error("the checkpoint was written with another dielectric model (a pole state of " +
-                             std::to_string(disp) + " floats; this run has " +
-                             std::to_string(layout.dispStateFloats) + ")");
+    throw core::StateMismatch("the checkpoint was written with another dielectric model (a pole state of " +
+                              std::to_string(disp) + " floats; this run has " +
+                              std::to_string(layout.dispStateFloats) + ")");
   return r.get<std::uint64_t>();
 }
 

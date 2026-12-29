@@ -81,6 +81,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// The exit status of a --resume whose checkpoint cannot be used (sysexits EX_DATAERR): with the line
+// "emfdtd: checkpoint refused: ...", it tells a farm worker to start the job again from step 0. Not 1, which
+// any failure gives (a full disk among them), nor 75, a pause (docs/checkpoint.md).
+constexpr int kResumeRefusedExit = 65;
+
 // The machine's RAM for the host memory decision (app::runMemoryVerdict): app::hostRam, unless the test aid
 // EMFDTD_TEST_HOST_RAM="TOTAL,AVAILABLE" (bytes) stands in for it, so scripts/host_memory_check.sh can show
 // the refusal and the warning on any machine without a run that large (the precedent is
@@ -1909,6 +1914,10 @@ int main(int argc, char** argv) {
     return 0;
   } catch (const board::DielectricRefusal& e) { // a model the wideband dielectric cannot represent: a refusal
     return fail(2, e.what());
+  } catch (const app::checkpoint::Unresumable& e) { // --resume found no checkpoint it can use: its own status
+    return fail(kResumeRefusedExit, std::string("checkpoint refused: ") + e.what());
+  } catch (const sim::ResumeRefused& e) { // the checkpoint does not fit the run (grid, CPML, format, size)
+    return fail(kResumeRefusedExit, std::string("checkpoint refused: ") + e.what());
 #ifdef FDTD_HAVE_TINYGPU
   } catch (const fdtd_tg::CardSelectionError& e) { // --device names no single TinyGPU card: a usage error
     return fail(2, e.what());
