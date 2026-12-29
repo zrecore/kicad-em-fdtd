@@ -1199,7 +1199,8 @@ def _workdir_check(work):
         )
     gib = free / (1 << 30)
     # the figure the worker's own check asks of a job (Worker._disk_short), with the default result limit
-    floor = diskspace.worker_floor(policy.DEFAULT_LIMITS["max_result_bytes"])
+    lim = policy.DEFAULT_LIMITS
+    floor = diskspace.worker_floor(lim["max_result_bytes"], True, lim["max_input_bytes"])
     return _check(
         "workdir",
         free >= floor,

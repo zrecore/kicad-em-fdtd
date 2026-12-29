@@ -16,12 +16,15 @@ CHECKPOINT_RESERVE_BYTES = 2 * GIB
 LOG_ROTATE_BYTES = 10 * 1024 * 1024
 
 
-def worker_floor(result_bytes, checkpoints=True):
-    """The free bytes a worker's work folder needs before it takes a job, its input aside: MIN_FREE_BYTES kept
-    free, room for the results at the worker's limit (`result_bytes`) and, when its jobs write checkpoints,
-    CHECKPOINT_RESERVE_BYTES. The worker's per-job check and `agent doctor` use this one figure, so the doctor
-    never passes a disk on which every job would be handed back."""
-    return MIN_FREE_BYTES + int(result_bytes) + (CHECKPOINT_RESERVE_BYTES if checkpoints else 0)
+def worker_floor(result_bytes, checkpoints=True, input_bytes=0):
+    """The free bytes a worker's work folder needs before it takes a job: MIN_FREE_BYTES kept free, room for
+    the input (`input_bytes`: the job's own, or the largest the worker accepts), the results at the worker's
+    limit (`result_bytes`) and, when its jobs write checkpoints, CHECKPOINT_RESERVE_BYTES. The worker's
+    per-job check, its heartbeats and `agent doctor` use this one figure, so the doctor never passes a disk on
+    which every job would be handed back, and a heartbeat never offers a device a job would be handed back
+    from."""
+    reserve = CHECKPOINT_RESERVE_BYTES if checkpoints else 0
+    return MIN_FREE_BYTES + int(input_bytes) + int(result_bytes) + reserve
 
 
 def free_bytes(path):

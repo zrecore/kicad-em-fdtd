@@ -269,6 +269,13 @@ class DeviceGone(Exception):
     pass
 
 
+def _report_sweep(task):
+    """The build sweep's task ended: a failure is a log line (the sweep is housekeeping; the worker goes on),
+    not an exception nobody retrieves."""
+    if not task.cancelled() and task.exception() is not None:
+        print(f"worker: removing old build trees failed: {task.exception()!r}", flush=True)
+
+
 class DiskShort(Exception):
     """The work folder's disk has no room for the offered job: the worker reports its devices not ok, then
     hands the job back (Worker._check_disk)."""
@@ -1172,7 +1179,7 @@ class Worker:
             self._offered = [d["uuid"] for d in devs]
             await self._send(writer, self.hello(devs, data_hash, solver_version))
             # after the hello: a large tree's removal must not hold it past the coordinator's 30 s wait
-            asyncio.ensure_future(self.sweep_builds())
+            asyncio.ensure_future(self.sweep_builds()).add_done_callback(_report_sweep)
             self._heard = asyncio.get_running_loop().time()
             self.connected.set()
             self._status(connected=True, last_error=None, device=devs[0]["name"] if devs else None)
@@ -1587,9 +1594,10 @@ class Worker:
         every device is then reported not ok in the heartbeats (the coordinator offers it nothing), and they
         are offered again at the first heartbeat after space comes back."""
         free = diskspace.free_bytes(self.work_root)
-        return free is not None and free < diskspace.worker_floor(
-            self.caps["max_result_bytes"], self.checkpoint
-        )
+        floor = diskspace.worker_floor(
+            self.caps["max_result_bytes"], self.checkpoint, self.caps["max_input_bytes"]
+        )  # with the largest input it accepts: no device is offered that a job would be handed back from
+        return free is not None and free < floor
 
     def _check_disk(self, offer, ckpt):
         """DiskShort when the work folder's disk lacks room for the offered job: its input, its results at
@@ -1603,8 +1611,9 @@ class Worker:
         if free is None:
             return
         limits = clamp_limits(offer.get("limits") or {}, self.caps)
-        need = diskspace.worker_floor(limits["max_result_bytes"], bool(ckpt))
-        need += max(0, int(offer.get("input_bytes") or 0))
+        need = diskspace.worker_floor(
+            limits["max_result_bytes"], bool(ckpt), max(0, int(offer.get("input_bytes") or 0))
+        )
         what = "its input, room for its results"
         if ckpt:
             what += ", a checkpoint"
