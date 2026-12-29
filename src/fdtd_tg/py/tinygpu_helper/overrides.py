@@ -60,9 +60,10 @@ meaningful, and a different tinygrad stops the run instead of half-applying an o
 import contextlib
 import hashlib
 import importlib.util
-import os
 import pathlib
 import platform
+import re
+import subprocess
 
 from . import access_guard, iokit
 from . import trace as T
@@ -615,30 +616,61 @@ def require_guard_on_intel_mac(names, host=None):
         )
 
 
-# On an Intel Mac card_power_page needs these switches on too, and (until the Intel session's warm series with
-# the page on has passed) a test run: EMFDTD_TINYGPU_TESTING=1 (the user's wish, relayed 2026-12-28).
+# On an Intel Mac card_power_page needs these switches on too, and the self-built TinyGPU driver at build 4 or
+# later: build 4 turns the card's bus mastering off when its client goes away, so a helper killed with the
+# page linked cannot leave the firmware writing freed host memory. The Intel session's series (session 14,
+# 2026-12-28, RTX 4060 Ti on mbp-intel): 30 of 30 warm runs with the page on, a 60,000-step run at no
+# measurable cost, and a helper SIGKILLed mid-run with "bus master off" logged by the driver in the same
+# second; S11 identical in all 38 runs. The test-only gate (EMFDTD_TINYGPU_TESTING=1) it needed until then is
+# lifted.
 POWER_PAGE_INTEL_NEEDS = ("guard_card_access", "sysmem_flush_page")
-POWER_PAGE_INTEL_TESTING = "EMFDTD_TINYGPU_TESTING"
+POWER_PAGE_INTEL_DRIVER_BUILD = 4
+TINYGPU_DRIVER_ID = "org.tinygrad.tinygpu.driver2"
 
 
-def refuse_power_page_where_unsafe(names, host=None, environ=None):
-    """Raises OverrideError for card_power_page with gsp_resident_at_exit (a GSP left running at exit would go
-    on writing a page the TinyGPU server frees), and on an Intel Mac unless POWER_PAGE_INTEL_NEEDS are on and
-    POWER_PAGE_INTEL_TESTING is "1" in `environ` (default os.environ): the GSP writing host memory on its own
-    is new there, so it runs only in a test series until one has passed (the message names what is
-    missing)."""
+def intel_driver_build(listing=None):
+    """The build number N of the enabled TinyGPU driver extension: the largest N on a `systemextensionsctl
+    list` line that names TINYGPU_DRIVER_ID with a version "(X.Y.Z/N)" and "[activated enabled]". None when no
+    such line is listed or the listing cannot be read. `listing` is that command's text (tests pass their
+    own); by default the command is run (10 s timeout; it reads macOS's records and touches no card)."""
+    if listing is None:
+        try:
+            listing = subprocess.run(
+                ["systemextensionsctl", "list"], capture_output=True, text=True, timeout=10, check=False
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+    builds = []
+    for line in listing.splitlines():
+        if TINYGPU_DRIVER_ID in line and "[activated enabled]" in line:
+            found = re.search(r"\(\d+(?:\.\d+)*/(\d+)\)", line)
+            if found:
+                builds.append(int(found.group(1)))
+    return max(builds) if builds else None
+
+
+def refuse_power_page_where_unsafe(names, host=None, driver_build=None):
+    """Raises OverrideError for card_power_page with gsp_resident_at_exit (a GSP left running at exit would
+    go on writing a page the TinyGPU server frees), and on an Intel Mac unless POWER_PAGE_INTEL_NEEDS are
+    on and `driver_build()` (default this module's intel_driver_build, looked up at the call; asked only
+    on an Intel Mac) is POWER_PAGE_INTEL_DRIVER_BUILD or later: there the card's firmware writes host
+    memory on its own, so it needs the guard, the flush page and a driver that stops the card's DMA when a
+    client dies (the message names what is missing)."""
     if "card_power_page" not in names:
         return
     if is_intel_mac(host):
-        env = os.environ if environ is None else environ
         missing = [n for n in POWER_PAGE_INTEL_NEEDS if n not in names]
-        if env.get(POWER_PAGE_INTEL_TESTING) != "1":
-            missing.append(f"{POWER_PAGE_INTEL_TESTING}=1 (a test series only, for now)")
+        build = (driver_build or intel_driver_build)()
+        if build is None or build < POWER_PAGE_INTEL_DRIVER_BUILD:
+            missing.append(
+                f"the TinyGPU driver at build {POWER_PAGE_INTEL_DRIVER_BUILD} or later, enabled "
+                f"(systemextensionsctl list shows {'none' if build is None else f'build {build}'}; "
+                "rebuild and record it: scripts/tinygpu/intel-setup.sh)"
+            )
         if missing:
             raise OverrideError(
                 "card_power_page on an Intel Mac needs " + ", ".join(missing) + " (the card's firmware "
-                "writes host memory on its own there; it is allowed only with the guard and the flush page, "
-                "and only in a test series until one has passed)"
+                "writes host memory on its own there)"
             )
     if "gsp_resident_at_exit" in names:
         raise OverrideError(

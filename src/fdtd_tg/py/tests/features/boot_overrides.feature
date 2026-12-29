@@ -196,16 +196,30 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     And tinygrad unloads the card cleanly at exit
     Then after the GSP's unload the card saw PCI_COMMAND written 0x0402 and read back, and no flush register was written
 
-  Scenario Outline: On an Intel Mac card_power_page needs the guard, the flush page and a test run
+  Scenario Outline: On an Intel Mac card_power_page needs the guard, the flush page and driver build 4 or later
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
-    When card_power_page is installed on an Intel Mac with <switches> on and EMFDTD_TINYGPU_TESTING=<testing>
+    When card_power_page is installed on an Intel Mac with <switches> on and TinyGPU driver build <build>
     Then it is <verdict>
 
     Examples:
-      | switches                                 | testing | verdict                                              |
-      | guard_card_access                        | 1       | refused naming "sysmem_flush_page"                   |
-      | guard_card_access and sysmem_flush_page  | 0       | refused naming "EMFDTD_TINYGPU_TESTING=1"            |
-      | guard_card_access and sysmem_flush_page  | 1       | accepted                                             |
+      | switches                                 | build | verdict                                              |
+      | guard_card_access                        | 4     | refused naming "sysmem_flush_page"                   |
+      | guard_card_access and sysmem_flush_page  | 3     | refused naming "build 4 or later"                    |
+      | guard_card_access and sysmem_flush_page  | none  | refused naming "build 4 or later"                    |
+      | guard_card_access and sysmem_flush_page  | 4     | accepted                                             |
+      | guard_card_access and sysmem_flush_page  | 5     | accepted                                             |
+
+  Scenario Outline: The TinyGPU driver build is read from the system extension listing
+    When the system extension listing is <listing>
+    Then the driver build read is <build>
+
+    Examples:
+      | listing                                                                                         | build |
+      | "*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/4)\tTinyGPU\t[activated enabled]"               | 4     |
+      | "*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/3)\tTinyGPU\t[terminated waiting to uninstall]" | none  |
+      | "*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/3)\tTinyGPU\t[activated enabled]"               | 3     |
+      | "*\t*\t-\tcom.example.other (2.0.0/9)\tOther\t[activated enabled]"                            | none  |
+      | ""                                                                                              | none  |
 
   Scenario: card_power_page is refused with gsp_resident_at_exit
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules

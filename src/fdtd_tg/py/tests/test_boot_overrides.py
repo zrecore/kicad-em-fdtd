@@ -841,12 +841,13 @@ def _t_power_close(st):
 
 @when(
     parsers.parse(
-        "card_power_page is installed on an Intel Mac with {switches} on and EMFDTD_TINYGPU_TESTING={testing}"
+        "card_power_page is installed on an Intel Mac with {switches} on and TinyGPU driver build {build}"
     )
 )
-def _w_power_intel(st, monkeypatch, switches, testing):
-    """card_power_page and `switches` on, on an x86_64 Mac, with the test variable set to `testing`."""
-    monkeypatch.setenv("EMFDTD_TINYGPU_TESTING", testing)
+def _w_power_intel(st, monkeypatch, switches, build):
+    """card_power_page and `switches` on, on an x86_64 Mac whose enabled TinyGPU driver is at `build` ("none":
+    no enabled driver listed); the listing is replaced, so no system command runs."""
+    monkeypatch.setattr(O, "intel_driver_build", lambda: None if build == "none" else int(build))
     flags = dict.fromkeys(["card_power_page"] + [n.strip() for n in switches.split(" and ")], True)
     got = _install_on(st, flags, INTEL_MAC)
     st["error"] = got if isinstance(got, O.OverrideError) else None
@@ -860,6 +861,18 @@ def _t_power_intel(st, verdict, missing):
     else:
         assert st["error"] is not None and missing in str(st["error"]), st["error"]
         assert _seams(st) == st["before"]
+
+
+@when(parsers.parse("the system extension listing is {listing}"))
+def _w_listing(st, listing):
+    """Reads the driver build from `listing` (quoted; \\t stands for a tab, as systemextensionsctl prints)."""
+    st["build"] = O.intel_driver_build(listing.strip('"').replace("\\t", "\t"))
+
+
+@then(parsers.parse("the driver build read is {build}"))
+def _t_listing(st, build):
+    """The build read equals `build` ("none": None)."""
+    assert st["build"] == (None if build == "none" else int(build)), st["build"]
 
 
 @when("card_power_page and gsp_resident_at_exit are installed for a Blackwell card")
