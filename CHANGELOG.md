@@ -39,7 +39,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   job store is capped at 20 GiB (`serve --max-store-gib`); a worker short of disk reports its devices out and
   hands the job back until space returns; `agent.log` is rotated by size while the worker runs; `agent doctor`
   warns when the farm folder's disk is low; build trees of task jobs unused for 14 days are removed.
-- The window's farm Run no longer sends this computer's own settings (`cpu_threads`, `host_memory_check`).
+- The window's farm Run no longer sends this computer's own settings (`cpu_threads`, `host_memory_check`, `disk_space_check`, `disk_free_margin_mb`).
 - Farm: a solve sent without an estimate is placed as needing 2 GiB of host memory (`serve --assume-host-gib`), so
   it no longer lands beside another job on a worker without room for both.
 - Farm: a task job's archive is read as a stream with every member counted and headers capped at 1 MiB; one device
@@ -47,7 +47,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   worker's file work runs on two threads of its own; `agent stop` signals a listed solver only if its start time is
   the one the worker recorded.
 - Farm: behind a CPU queue that grants cores, a CPU job's `--threads` is lowered to the grant; a job may no longer
-  set `host_memory_check` or `cpu_threads`.
+  set `host_memory_check`, `disk_space_check`, `disk_free_margin_mb` or `cpu_threads`.
 
 ### Changed (resource safety: sizes capped, host memory checked, 2026-12-28)
 - A run whose host memory peak is above this computer's total memory is now refused (it was only warned

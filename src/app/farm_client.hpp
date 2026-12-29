@@ -125,7 +125,8 @@ struct RunRequest {
 std::vector<std::string> submitArgs(const RunRequest& r);
 // Whether a changed setting goes with a farm run as `--set`: not the profile and variant (sent on their own),
 // not the backend (the worker chooses it), not how the window looks (View, colours), and not this computer's
-// own settings (app::isPersonal: cpu_threads, host_memory_check), which the farm refuses from a job.
+// own settings (app::isPersonal: cpu_threads, host_memory_check; and the disk rules disk_space_check and
+// disk_free_margin_mb), which the farm refuses from a job (plugin farm/jobs.py, DENIED_SETTINGS).
 bool sendsSetting(const app::SettingDef& def);
 // 1e-7 -> "100n", 600 -> "600", 2e-13 -> "200f": the notation --part values are written in.
 std::string siValue(double v);

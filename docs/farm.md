@@ -486,8 +486,9 @@ been run on a Windows machine.
   (`"max_connections"`, `"max_lock_requests"`). A task job's source archive is read as a stream: every member,
   folders included, counts toward the 200,000 limit, and a header over 1 MiB is refused while it is read.
 - **Settings a job may not set:** `backend`, `host_memory_check` (a run above the worker's RAM is refused there;
-  a job cannot switch that off) and `cpu_threads` (the worker's owner sets it: "CPU jobs" below), whatever the
-  device's tier. (Once the solver has `disk_space_check` and `disk_free_margin_mb`, they join this list, and the window's farm Run stops sending them.)
+  a job cannot switch that off), `disk_space_check` and `disk_free_margin_mb` (likewise the worker's disk) and
+  `cpu_threads` (the worker's owner sets it: "CPU jobs" below), whatever the device's tier. The window's farm Run
+  does not send them.
 
 The farm folder (`~/Library/Application Support/emfdtd/farm` on macOS, `%APPDATA%\emfdtd\farm` on Windows,
 `~/.config/emfdtd/farm` elsewhere; override with `EMFDTD_FARM_HOME`) holds private keys. It is created readable by

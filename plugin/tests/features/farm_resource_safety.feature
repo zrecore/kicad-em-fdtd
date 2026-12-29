@@ -165,3 +165,11 @@ Feature: The farm bounds what peers and jobs can make it hold: members, memory, 
   Scenario: A job may not set the CPU threads of the worker
     When a job with the setting cpu_threads "64" is validated
     Then it is refused with "cpu_threads"
+
+  Scenario: A job may not switch the disk space check off
+    When a job with the setting disk_space_check "off" is validated
+    Then it is refused with "disk_space_check"
+
+  Scenario: A job may not change the free space the worker keeps on its disk
+    When a job with the setting disk_free_margin_mb "0" is validated
+    Then it is refused with "disk_free_margin_mb"

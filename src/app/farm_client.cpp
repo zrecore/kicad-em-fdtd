@@ -384,8 +384,10 @@ std::string farmBlockedReason(const board::Selection& s) {
 }
 
 bool sendsSetting(const app::SettingDef& def) {
+  // the disk rules are this computer's too (its disk), though a board may keep them (not personal)
+  const bool disk = def.key == "disk_space_check" || def.key == "disk_free_margin_mb";
   return def.key != "profile" && def.key != "variant" && def.key != "backend" && def.group != "View" &&
-         def.kind != app::Kind::Colour && !app::isPersonal(def.key);
+         def.kind != app::Kind::Colour && !app::isPersonal(def.key) && !disk;
 }
 
 std::vector<std::string> submitArgs(const RunRequest& r) {
