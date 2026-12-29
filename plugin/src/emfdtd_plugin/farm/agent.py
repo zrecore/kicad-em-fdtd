@@ -23,7 +23,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import autostart, config, diskspace, enroll, jobs, netdiag, pki, procs, solver_rev
+from . import autostart, config, diskspace, enroll, jobs, netdiag, pki, policy, procs, solver_rev
 
 TOOL = Path(__file__).resolve().parents[3] / "tools" / "emfdtd_farm.py"
 STATUS_FRESH_S = 45.0  # a worker that has not touched its status file for this long is hung or gone
@@ -1198,11 +1198,13 @@ def _workdir_check(work):
             "workdir", False, f"{work}: {e}", "choose a writable folder with `agent configure --work`"
         )
     gib = free / (1 << 30)
-    need = (MIN_FREE_BYTES + CHECKPOINT_RESERVE_BYTES) / (1 << 30)
+    # the figure the worker's own check asks of a job (Worker._disk_short), with the default result limit
+    floor = diskspace.worker_floor(policy.DEFAULT_LIMITS["max_result_bytes"])
     return _check(
         "workdir",
-        free >= MIN_FREE_BYTES + CHECKPOINT_RESERVE_BYTES,
-        f"{work}: {gib:.1f} GiB free ({need:g} needed: room to work plus a job's checkpoint)",
+        free >= floor,
+        f"{work}: {gib:.1f} GiB free ({floor / (1 << 30):.2f} needed: room to work, a job's results and its "
+        "checkpoint)",
         "free some disk space or choose another folder with `agent configure --work`",
     )
 

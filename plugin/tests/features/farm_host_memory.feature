@@ -3,7 +3,8 @@ Feature: A job goes only to a worker with the host memory for it
   with unified memory, or a discrete GPU (whose memory Windows charges to the process). A worker says in its hello and every
   heartbeat how much RAM is available; a job fits when its need plus 0.5 GiB for the process is at most 90
   percent of that, less what the worker's running jobs will take until a report comes after their first step
-  line (the peak is the setup, before stepping). A worker or a job that did not say is not refused
+  line (the peak is the setup, before stepping). A worker that did not say is not refused; a solve that did not
+  say is counted at an assumed need (farm_resource_safety.feature, 2026-12-29)
   (out/host-mem-20261213: the PC once ran out of RAM on a job its GPU had room for).
 
   Scenario: A job that fits the worker's available RAM is offered

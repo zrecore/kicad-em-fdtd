@@ -66,8 +66,10 @@ def _two(farm, who):
     submit(farm, who, TWO_RUNS)
 
 
-# what PR B's solver prints when the disk has no room for a run (it names checkpoints, and is not a refusal)
+# a failure after the checkpoint was read whose last lines name checkpoints (a skipped checkpoint just before
+# an unrelated error, a disk refusal that names them): not a refusal of the checkpoint
 DISK_REFUSAL = (
+    "checkpoint: skipped at step 40: it needs about 1.1 GB and /w has 0.9 GB free\n"
     "emfdtd: not enough free disk space: /w has 1.0 GB free and the run needs about 3.4 GB there "
     "(checkpoints 3 x 1.1 GB, margin 0.1 GB)"
 )

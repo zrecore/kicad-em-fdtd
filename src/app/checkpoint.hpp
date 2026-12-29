@@ -60,7 +60,8 @@ public:
   // left.
   std::uint64_t save(const Identity& identity, const sim::Checkpoint& state);
   // The newest generation that is intact and matches `expect`. Throws Unresumable (an Error) naming why each
-  // generation was not usable (damaged, written by another version, for another device, for other inputs, missing).
+  // generation was not usable (damaged, written by another version, for another device, for other inputs,
+  // missing).
   Loaded load(const Identity& expect);
 
 private:

@@ -269,6 +269,11 @@ class DeviceGone(Exception):
     pass
 
 
+class DiskShort(Exception):
+    """The work folder's disk has no room for the offered job: the worker reports its devices not ok, then
+    hands the job back (Worker._check_disk)."""
+
+
 class JobCancelled(Exception):
     pass
 
@@ -592,6 +597,8 @@ class Worker:
         self._build_locks = {}  # build name -> asyncio.Lock: one job at a time in a build's tree
         self._pool = None  # the file work's own threads (FILE_THREADS), made at first use
         self._starts = {}  # solver pid -> its start time (procs.start_time), for `agent stop` (solver_starts)
+        self._offered = []  # the device uuids the last hello offered (all said not ok while disk is short)
+        self._was_short = False  # the last heartbeat said the disk was short (the next one after says ok)
         # The agent's log (agent.log), when this worker writes it through stdout (`worker --from-agent`):
         # rotated by size at each heartbeat (rotate_log)
         self.log_file = None
@@ -1162,8 +1169,10 @@ class Worker:
             await self.probe_build()
             devs = await self.devices_for_hello()
             self.sweep_jobs()  # before the hello lists what is held: nothing past its retention is reported
-            await self.sweep_builds()
+            self._offered = [d["uuid"] for d in devs]
             await self._send(writer, self.hello(devs, data_hash, solver_version))
+            # after the hello: a large tree's removal must not hold it past the coordinator's 30 s wait
+            asyncio.ensure_future(self.sweep_builds())
             self._heard = asyncio.get_running_loop().time()
             self.connected.set()
             self._status(connected=True, last_error=None, device=devs[0]["name"] if devs else None)
@@ -1272,10 +1281,15 @@ class Worker:
                 self.bad_devices.discard(uuid_)
                 back.add(uuid_)  # said ok once, even with no speed measured yet
         down = {u for u in self._stand_downs if self._stood_down(u)}
+        short = self._disk_short()
         known = set(self._speed) | self.bad_devices | back | down
+        if short or self._was_short:  # every device out while the disk is short, and back once after it
+            known |= set(self._offered)
+        self._was_short = short
         payload = []
         for u in known:
-            d = {"uuid": u, "ok": u not in self.bad_devices, "mcells_per_s": self._speed.get(u, 0.0)}
+            ok = u not in self.bad_devices and not short
+            d = {"uuid": u, "ok": ok, "mcells_per_s": self._speed.get(u, 0.0)}
             if u in down:
                 d["stood_down"] = self._stand_downs[u].get("reason") or "stood down"
             payload.append(d)
@@ -1531,6 +1545,13 @@ class Worker:
         except DeviceGone as e:
             keep = (work / "checkpoint.json").exists()  # a retry may still resume from an earlier checkpoint
             await self._send(ctl, {**fail, "reason": str(e), "retry": True})
+        except DiskShort as e:
+            # nothing of this attempt was written; a checkpoint of an earlier one is kept
+            keep = (work / "checkpoint.json").exists()
+            with contextlib.suppress(Exception):  # the devices out first, so the job is not offered back here
+                await self._send(ctl, self._heartbeat_message())
+            await self._send(ctl, {**fail, "reason": str(e)[:300], "retry": True})
+            self._status(last_error=str(e)[:300])
         except (protocol.ProtocolError, OSError, asyncio.TimeoutError, ssl.SSLError, RuntimeError) as e:
             keep = (work / "checkpoint.json").exists()
             with contextlib.suppress(Exception):
@@ -1561,29 +1582,38 @@ class Worker:
             if not keep:
                 shutil.rmtree(str(work), ignore_errors=True)
 
+    def _disk_short(self):
+        """True while the work folder's disk is below diskspace.worker_floor for this worker's result limit:
+        every device is then reported not ok in the heartbeats (the coordinator offers it nothing), and they
+        are offered again at the first heartbeat after space comes back."""
+        free = diskspace.free_bytes(self.work_root)
+        return free is not None and free < diskspace.worker_floor(
+            self.caps["max_result_bytes"], self.checkpoint
+        )
+
     def _check_disk(self, offer, ckpt):
-        """Refuse the job (JobError: failed, not retried) when the work folder's disk lacks room for it: its
-        input, its results at this worker's limit, a checkpoint's reserve when it writes checkpoints, and
-        diskspace.MIN_FREE_BYTES kept free. The coordinator keeps the estimate to itself, so this is a floor,
-        not the job's real need (the solver checks that itself, docs/checkpoint.md); not retried, because the
-        scheduler would offer it straight back to this idle worker (the 2026-12-28 resource audit, 3.4)."""
+        """DiskShort when the work folder's disk lacks room for the offered job: its input, its results at
+        this worker's limit, a checkpoint's reserve when it writes checkpoints, and diskspace.MIN_FREE_BYTES
+        kept free (diskspace.worker_floor plus the input). The coordinator keeps the estimate to itself, so
+        this is a floor, not the job's real need (the solver checks that itself, docs/checkpoint.md). As for
+        an eGPU that would not open (_wedge_check), the devices are reported not ok first and the job goes
+        back to the queue, so it is not offered straight back here and this worker takes jobs again once space
+        returns (the 2026-12-28 resource audit, 3.4)."""
         free = diskspace.free_bytes(self.work_root)
         if free is None:
             return
         limits = clamp_limits(offer.get("limits") or {}, self.caps)
-        need = (
-            diskspace.MIN_FREE_BYTES + max(0, int(offer.get("input_bytes") or 0)) + limits["max_result_bytes"]
-        )
+        need = diskspace.worker_floor(limits["max_result_bytes"], bool(ckpt))
+        need += max(0, int(offer.get("input_bytes") or 0))
         what = "its input, room for its results"
         if ckpt:
-            need += diskspace.CHECKPOINT_RESERVE_BYTES
             what += ", a checkpoint"
         if free < need:
-            raise jobs.JobError(
+            raise DiskShort(
                 f"not enough free disk space on this worker: its work folder {self.work_root} has "
                 f"{diskspace.gib(free)} free and a job needs about {diskspace.gib(need)} there ({what} and "
                 f"{diskspace.gib(diskspace.MIN_FREE_BYTES)} kept free); free some space or move the work "
-                "folder (emfdtd-farm agent configure --work)"
+                "folder (emfdtd-farm agent configure --work); the job goes back to the queue"
             )
 
     def _checkpoint_plan(self, offer, work):

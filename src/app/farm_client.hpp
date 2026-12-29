@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "app/settings.hpp"
 #include "board/parts.hpp"
 #include "board/voxelize.hpp"
 #include "core/thread_annotations.hpp"
@@ -122,6 +123,10 @@ struct RunRequest {
 };
 // The arguments after the tool command: `submit SNAPSHOT --profile ... --set K=V ... --json`.
 std::vector<std::string> submitArgs(const RunRequest& r);
+// Whether a changed setting goes with a farm run as `--set`: not the profile and variant (sent on their own),
+// not the backend (the worker chooses it), not how the window looks (View, colours), and not this computer's
+// own settings (app::isPersonal: cpu_threads, host_memory_check), which the farm refuses from a job.
+bool sendsSetting(const app::SettingDef& def);
 // 1e-7 -> "100n", 600 -> "600", 2e-13 -> "200f": the notation --part values are written in.
 std::string siValue(double v);
 std::string partTreatmentText(const board::PartTreatment& t);

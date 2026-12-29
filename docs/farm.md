@@ -188,7 +188,7 @@ Details: "Pausing and resuming" below.
 |---|---|
 | `agent status` | running or not, connected or not, the current job and percent, the GPU, the last error (`--json` for scripts) |
 | `agent logs` | the agent's log |
-| `agent doctor` | checks the solver, disk space for checkpoints (4 GiB), TLS and settings |
+| `agent doctor` | checks the solver, disk space for a job (4.25 GiB: 2 kept free, a job's results, a checkpoint), TLS and settings |
 | `agent stop`, `start`, `restart` | `stop` is polite: it pauses a running job at a checkpoint (waits up to 90 s). Prefer it to killing the process |
 
 **6. When something looks stuck.**
@@ -474,12 +474,13 @@ been run on a Windows machine.
 - Workers never listen. The coordinator listens only on the address you give it. Use a firewall rule that
   allows that one port from your LAN only.
 - Finished jobs, their inputs and results are deleted from the coordinator after 7 days.
-- **Disk, memory and connections are bounded (2026-12-29, the resource audit's part C).** A file is received
-  (a job's input, its results, a fetch) only if the disk keeps 2 GiB free after it, checked before a byte is
-  written (`not enough free disk space to receive input.json ...`). The coordinator's job store (`jobs/` in the
-  farm folder, on the boot disk by default) holds at most 20 GiB (`serve --max-store-gib N`, 0 for no cap): a
-  submission whose input would pass it is refused with what it holds. `serve` warns at start when the farm
-  folder's disk has less than 4 GiB free, and `agent doctor`'s `farmdisk` check says the same (a warning: it
+- **Disk, memory and connections are bounded (2026-12-29, the resource audit's part C).** A job's input and a
+  fetch are received only if the disk keeps 2 GiB free after them, checked before a byte is written (`not enough
+  free disk space to receive input.json ...`). Results are not held to that floor (a refused upload would make
+  the worker solve the job again): instead `submit` is refused when the coordinator's disk lacks 2 GiB plus the
+  input plus the result limit (`not enough free disk space on the coordinator for this job ...`). The
+  coordinator's job store (`jobs/` in the farm folder, on the boot disk by default) holds at most 20 GiB (`serve
+  --max-store-gib N`, 0 for no cap): a submission whose input would pass it is refused with what it holds. `serve` warns at start when the farm folder's disk has less than 4 GiB free, and `agent doctor`'s `farmdisk` check says the same (a warning: it
   never blocks a start). One device may hold 64 connections and 32 lock requests (held or waiting) at once;
   more are refused with the reason, and a device's `"limits"` in `policy.json` can set its own
   (`"max_connections"`, `"max_lock_requests"`). A task job's source archive is read as a stream: every member,
@@ -782,7 +783,7 @@ paused at step 91200 on mac-m1 (ceiling reached); resume with: emfdtd-farm resum
 - **`agent stop` signals only its own solver (2026-12-29).** A solver a killed worker left behind is stopped only while it is still that process: the worker records each solver's start time beside its pid in the status file (`solver_starts`), and `agent stop` compares it first, so a pid the system has given to another program since is left alone. A status file from an older worker has no times; then the process's command line must name the work folder.
 - **`agent stop` and a worker's SIGTERM** are polite: the worker first tells the coordinator its GPUs are out (so the paused job is not offered back to it), asks the solver for a checkpoint and waits for it (up to 75 s; a second signal kills at once). The job shows `paused at step N (the worker stopped); it resumes when WORKER is back` and continues when the agent starts again. This does not count as a failed attempt. `agent stop` now waits up to 90 s by default for that.
 - The GPU turn of a paused job is given back exactly like the turn of a finished job (the coordinator-held turn after the worker confirms the solver is gone; the lock command ends with the solver).
-- **Disk.** `agent doctor` now wants 2 GiB free for work plus 2 GiB for a job's checkpoint (2 x 1 GiB, because the size of the biggest job is not known). `queue --json` shows `checkpoint_step` for a job that has one; a paused job's reason says how to resume it. Since 2026-12-29 a worker also checks its work folder's disk before each job: below 2 GiB free plus the job's input, its result limit and (for a job with checkpoints) 2 GiB, the job fails at once, not retried (the scheduler would give it straight back to this worker), with both figures and the fix. The 7-day retention of a paused job's folder is unchanged: the folder is what a resume needs, so the worker never removes it for space; `restart` or `cancel` frees it.
+- **Disk.** `agent doctor` now wants 2 GiB free for work plus 2 GiB for a job's checkpoint (2 x 1 GiB, because the size of the biggest job is not known). `queue --json` shows `checkpoint_step` for a job that has one; a paused job's reason says how to resume it. Since 2026-12-29 a worker also checks its work folder's disk before each job: below 2 GiB free plus the job's input, its result limit and (for a job with checkpoints) 2 GiB, it reports all its devices not ok and hands the job back to the queue (like an eGPU that would not open), with both figures and the fix in the job's reason and the agent's last error; while the disk stays below that figure (4.25 GiB with the default result limit, the doctor's `workdir` figure) every heartbeat keeps its devices out, and the first one after space returns offers them again. The 7-day retention of a paused job's folder is unchanged: the folder is what a resume needs, so the worker never removes it for space; `restart` or `cancel` frees it.
 - **A refused checkpoint (2026-12-29).** The solver refuses a checkpoint it cannot use (`docs/checkpoint.md`) with exit status 65 and a line `emfdtd: checkpoint refused: ...`; only that makes the job start again from step 0. Any other failure of a resumed run (a full disk, a lost device) fails the job with its own reason. Before, the worker took any failure whose last three lines held the word "checkpoint" for a refusal, which the solver's own `resuming from the checkpoint` line and a disk refusal (`checkpoints 3 x ...`) both did. A solver built before this refuses with exit 1: the worker still recognises its `no checkpoint can be resumed in` line; its refusals from inside the restore (another grid, CPML or format) then fail the job, and `restart JOB` starts it again.
 
 Not covered: moving a checkpoint to another machine or device, jobs with animation views (those are not farmed), sweeps (each point is its own job and pauses on its own).

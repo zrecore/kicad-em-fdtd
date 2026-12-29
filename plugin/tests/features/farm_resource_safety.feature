@@ -85,13 +85,30 @@ Feature: The farm bounds what peers and jobs can make it hold: members, memory, 
     Then the check fails, does not block a start, and names 1.0 GiB free
 
   # 3.4: the worker's own disk
-  Scenario: A worker does not start a job it lacks the disk for
+  Scenario: A worker short of disk hands the job back and offers nothing until space returns
     Given a farm with a coordinator
     And a client "alice"
     And a worker "w1" offering "stub gpu a"
     And the work folder of "w1" has 2 GiB free
     When "alice" submits a job
-    Then the job fails with "free disk space" without being retried
+    Then the job is queued again saying "free disk space" and "w1" offers no device
+    When the work folder of "w1" has 100 GiB free
+    Then the job finishes
+
+  Scenario: The coordinator's disk going low while a job runs does not cost the job its results
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "w1" offering "stub gpu a"
+    When "alice" submits a job that runs for two seconds
+    And the coordinator's job store disk has 1 GiB free once the job runs
+    Then the job finishes
+
+  Scenario: The coordinator refuses a job its disk has no room for
+    Given a farm with a coordinator
+    And a client "alice"
+    And the coordinator's job store disk has 1 GiB free
+    When "alice" submits a job
+    Then the submission is refused with "free disk space on the coordinator"
 
   Scenario: An old build tree is removed, the one in use and a recent one are kept
     Given a worker with build trees "old" and "busy" last used 30 days ago and "recent" used today

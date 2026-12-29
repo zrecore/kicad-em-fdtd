@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
-from emfdtd_plugin.farm import agent, client, config, jobs, policy, procs, protocol, tasks, worker
+from emfdtd_plugin.farm import agent, client, config, jobs, policy, protocol, tasks, worker
 from emfdtd_plugin.farm.scheduler import Scheduler
 
 scenarios("features/farm_resource_safety.feature")
@@ -339,10 +339,58 @@ def _work_free(farm, monkeypatch, name, gib):
     monkeypatch.setattr("shutil.disk_usage", usage)
 
 
-@then(parsers.parse('the job fails with "{text}" without being retried'))
-def _fails_once(farm, ctx, text):
-    info = farm.wait_state("alice", ctx["job"], ("failed", "done"))
-    assert info["state"] == "failed" and text in info["reason"] and info["attempts"] == 1, info
+@when(parsers.parse('the work folder of "{name}" has {gib:d} GiB free'))
+def _work_free_now(farm, monkeypatch, name, gib):
+    _work_free(farm, monkeypatch, name, gib)
+
+
+@then(parsers.parse('the job is queued again saying "{text}" and "{name}" offers no device'))
+def _handed_back(farm, ctx, text, name):
+    end = time.time() + 15
+    info = None
+    while time.time() < end:
+        info = farm.job_info("alice", ctx["job"])
+        devs = farm.coord.sched.workers[name]["devices"].values()
+        out = not any(d.get("ok", True) for d in devs)
+        if info and info["state"] == "queued" and text in info["reason"] and out:
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"not handed back with the devices out: {info}")
+
+
+@then("the job finishes")
+def _finishes(farm, ctx):
+    info = farm.wait_state("alice", ctx["job"], ("done", "failed"))
+    assert info["state"] == "done", info
+
+
+@when(parsers.parse('"{who}" submits a job that runs for two seconds'))
+def _submit_slow(farm, ctx, who):
+    ctx["job"] = farm.submit(who, {"profile": "bluetooth", "sets": {}}, lines=20, sleep=0.1)
+
+
+def _store_disk(monkeypatch, gib):
+    """The disk of the coordinator's farm folder (its job store, jobs/, included) has `gib` GiB free; every
+    other disk (the worker's work folder) has 1 TiB."""
+    jobs_dir = str(config.home())
+
+    def usage(path):
+        """shutil.disk_usage as the scenario wants it."""
+        free = gib * GIB if str(path).startswith(jobs_dir) else 1 << 40
+        return Usage(1 << 41, (1 << 41) - free, free)
+
+    monkeypatch.setattr("shutil.disk_usage", usage)
+
+
+@given(parsers.parse("the coordinator's job store disk has {gib:d} GiB free"))
+def _store_disk_now(monkeypatch, gib):
+    _store_disk(monkeypatch, gib)
+
+
+@when(parsers.parse("the coordinator's job store disk has {gib:d} GiB free once the job runs"))
+def _store_disk_later(farm, ctx, monkeypatch, gib):
+    farm.wait_state("alice", ctx["job"], ("running",))
+    _store_disk(monkeypatch, gib)
 
 
 def _bare_worker(tmp):
@@ -407,6 +455,15 @@ def _orphan_sleep():
     )
 
 
+def _ps_start(pid):
+    """The start time `ps` gives for `pid`, read by the scenario itself (procs.start_time is under test)."""
+    out = subprocess.run(
+        ["ps", "-ww", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+        env={**os.environ, "LC_ALL": "C"}, check=False,
+    ).stdout  # fmt: skip
+    return " ".join(out.split())
+
+
 def _alive(pid):
     """True while `pid` exists."""
     try:
@@ -424,7 +481,7 @@ def started():
     mine = {}
     yield mine
     for pid, start in mine.items():
-        if _alive(pid) and procs.start_time(pid) == start:
+        if _alive(pid) and _ps_start(pid) == start:
             os.kill(pid, signal.SIGKILL)
 
 
@@ -435,7 +492,7 @@ def _agent_status(ctx, started):
     config.ensure_home()
     agent_pid, real, other = _orphan_sleep(), _orphan_sleep(), _orphan_sleep()
     for pid in (agent_pid, real, other):
-        started[pid] = procs.start_time(pid)
+        started[pid] = _ps_start(pid)
     token = "t" * 32
     agent._write_json(agent.pid_file(), {"pid": agent_pid, "token": token, "started": time.time()})
     state = {

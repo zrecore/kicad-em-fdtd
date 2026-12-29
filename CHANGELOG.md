@@ -34,10 +34,12 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   starts a job again from step 0 only for that; any other failure of a resumed run (a full disk, a lost device)
   fails the job with its reason (it read the word "checkpoint" in the last lines, which the solver's own
   `resuming from the checkpoint` line and a disk refusal both have). Results are bit-identical to before.
-- Farm: a received file must leave 2 GiB free on its disk (checked before a byte is written); the coordinator's
-  job store is capped at 20 GiB (`serve --max-store-gib`); a worker checks its work folder's disk before each job;
-  `agent.log` is rotated by size while the worker runs; `agent doctor` warns when the farm folder's disk is low;
-  build trees of task jobs unused for 14 days are removed.
+- Farm: a received input or fetch must leave 2 GiB free on its disk (checked before a byte is written; results
+  are refused only by a full disk, and `submit` checks the coordinator's room for them instead); the coordinator's
+  job store is capped at 20 GiB (`serve --max-store-gib`); a worker short of disk reports its devices out and
+  hands the job back until space returns; `agent.log` is rotated by size while the worker runs; `agent doctor`
+  warns when the farm folder's disk is low; build trees of task jobs unused for 14 days are removed.
+- The window's farm Run no longer sends this computer's own settings (`cpu_threads`, `host_memory_check`).
 - Farm: a solve sent without an estimate is placed as needing 2 GiB of host memory (`serve --assume-host-gib`), so
   it no longer lands beside another job on a worker without room for both.
 - Farm: a task job's archive is read as a stream with every member counted and headers capped at 1 MiB; one device

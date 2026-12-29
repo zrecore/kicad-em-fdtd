@@ -383,6 +383,11 @@ std::string farmBlockedReason(const board::Selection& s) {
   return {};
 }
 
+bool sendsSetting(const app::SettingDef& def) {
+  return def.key != "profile" && def.key != "variant" && def.key != "backend" && def.group != "View" &&
+         def.kind != app::Kind::Colour && !app::isPersonal(def.key);
+}
+
 std::vector<std::string> submitArgs(const RunRequest& r) {
   std::vector<std::string> a = {"submit", r.snapshot};
   if (!r.profile.empty())

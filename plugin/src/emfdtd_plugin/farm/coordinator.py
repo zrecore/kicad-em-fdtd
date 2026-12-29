@@ -336,7 +336,9 @@ class Coordinator:
                 if not 0 < msg["input_bytes"] <= limits["max_input_bytes"]:
                     return {"type": "refused", "reason": "input size is outside the allowed range"}
                 spec = jobs.validate(msg["spec"], None, limits)
-                why = self._fields_too_big(spec, limits) or self._store_full(msg["input_bytes"])
+                why = self._fields_too_big(spec, limits) or self._store_full(
+                    msg["input_bytes"], limits["max_result_bytes"]
+                )
                 if why:
                     return {"type": "refused", "reason": why}
                 if jobs.is_task(spec):  # commands, not the solver: a grant of its own, in no role's defaults
@@ -396,11 +398,21 @@ class Coordinator:
         except (jobs.JobError, SchedulerError) as e:
             return {"type": "refused", "reason": str(e)}
 
-    def _store_full(self, input_bytes):
-        """Why a submission is refused for the job store, or "": the files under jobs/ plus the inputs
-        announced and not yet arrived plus this one would pass max_store_bytes. Results are not reserved (most
-        are a few kB; a keep-fields job's are capped by its result limit): what a result may take of the disk
-        is held by the free-space floor of every received file (protocol.recv_blob)."""
+    def _store_full(self, input_bytes, result_bytes):
+        """Why a submission is refused for the job store, or "": the store's disk would keep less than
+        diskspace.MIN_FREE_BYTES once this input and its results at the device's limit arrived, or the files
+        under jobs/ plus the inputs announced and not yet arrived plus this one would pass max_store_bytes.
+        Checked here, not when the results arrive: a refused upload would make the worker solve the job again
+        (results are received with no floor, protocol.recv_blob min_free=0)."""
+        free = diskspace.free_bytes(store.root())
+        want = diskspace.MIN_FREE_BYTES + input_bytes + result_bytes
+        if free is not None and free < want:
+            return (
+                f"not enough free disk space on the coordinator for this job: its job store's disk has "
+                f"{diskspace.gib(free)} free and the job needs about {diskspace.gib(want)} there (its input, "
+                f"room for its results and {diskspace.gib(diskspace.MIN_FREE_BYTES)} kept free); ask the "
+                "coordinator's owner to free some space"
+            )
         if not self.max_store_bytes:
             return ""
         coming = sum(j.input_bytes for j in self.sched.jobs.values() if j.state == "receiving")
@@ -939,8 +951,10 @@ class Coordinator:
                         m["name"], jobs.is_task(job.spec)
                     ):
                         raise protocol.ProtocolError("unexpected result file")
+                    # no free-space floor here: a refused upload would make the worker solve the job again;
+                    # the floor is checked at submit (_store_full); only a disk with no room at all refuses
                     _, size, _ = await protocol.recv_blob(
-                        reader, store.result_dir(job.id), remaining, header=m
+                        reader, store.result_dir(job.id), remaining, header=m, min_free=0
                     )
                     remaining -= size
                 await self._send(writer, {"type": "blob_ack", "ok": True, "reason": ""})

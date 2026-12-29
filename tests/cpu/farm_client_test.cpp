@@ -425,6 +425,29 @@ SCENARIO("Where a run goes is remembered in the farm folder, and the client role
 
 // Needs /bin/sh, /bin/sleep or the .sh stub tool; the real tool is tested in plugin/tests.
 #if !defined(_WIN32)
+// The window sends a farm run the settings the person changed, but not this computer's own (its threads, its
+// memory rule) nor how the window looks: the farm refuses a job that sets cpu_threads or host_memory_check,
+// so a person who had set either here could no longer run on the farm (2026-12-29, the resource audit).
+SCENARIO("A farm run carries the board's settings, not this computer's or the window's", "[farm]") {
+  GIVEN("a setting of each kind") {
+    const auto def = [](const std::string& key, const std::string& group, app::Kind kind) {
+      return app::SettingDef{key, key, "", group, "", app::Tier::Common, kind};
+    };
+    THEN("a board setting is sent") {
+      REQUIRE(farm::sendsSetting(def("mesh_preset", "Mesh", app::Kind::Choice)));
+      REQUIRE(farm::sendsSetting(def("decay_threshold", "Run", app::Kind::Number)));
+    }
+    THEN("this computer's settings, the window's looks, the backend and the profile are not") {
+      REQUIRE_FALSE(farm::sendsSetting(def("cpu_threads", "Run", app::Kind::Choice)));
+      REQUIRE_FALSE(farm::sendsSetting(def("host_memory_check", "Run", app::Kind::Choice)));
+      REQUIRE_FALSE(farm::sendsSetting(def("ui_theme", "View", app::Kind::Choice)));
+      REQUIRE_FALSE(farm::sendsSetting(def("colour_field_pos", "View", app::Kind::Colour)));
+      REQUIRE_FALSE(farm::sendsSetting(def("backend", "Run", app::Kind::Choice)));
+      REQUIRE_FALSE(farm::sendsSetting(def("profile", "Band", app::Kind::Choice)));
+    }
+  }
+}
+
 SCENARIO("The window's submit and fetch run the tool and keep its answers", "[farm]") {
   setEnv("EMFDTD_FARM_COMMAND", FDTD_FARM_STUB);
   farm::Client client;

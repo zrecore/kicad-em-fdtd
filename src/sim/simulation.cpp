@@ -227,7 +227,7 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
       for (std::size_t i = 0; i < port.edges.size(); ++i)
         if (engine->edgeVoltage(i).size() != r.steps)
           throw std::runtime_error("the checkpoint's port histories do not match its step count");
-    } catch (const std::exception& e) {
+    } catch (const std::runtime_error& e) { // the restore's refusals; not bad_alloc, which is no refusal
       throw ResumeRefused(e.what());
     }
     r.resumedFromStep = r.steps;
