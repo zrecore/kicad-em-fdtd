@@ -65,6 +65,17 @@ struct RunFacts {
   std::string backend, device;  // backend: "gpu" or "cpu"; device: the GPU's name, empty on the CPU
   std::vector<std::string> changedSettings, notes;
   std::string mesh; // app::meshReport as JSON text; empty: not made (then the document has no "mesh")
+  // Free disk space (app/disk_space.hpp; added 2026-12-28): the need on each volume the run writes to, first
+  // the results folder's. Empty: not worked out (then the document has no "disk").
+  struct DiskVolume {
+    std::string folder;
+    std::optional<std::uint64_t> freeBytes; // empty: the system did not say
+    std::uint64_t needBytes = 0;
+    bool fits = true;
+  };
+  std::vector<DiskVolume> disk;
+  std::uint64_t diskMarginBytes = 0, diskFieldBytes = 0, diskPortRecordBytes = 0, checkpointStateBytes = 0;
+  std::string diskCheck; // the setting disk_space_check: "on" or "off"
 };
 RunFacts runFacts(const Settings& settings, const Prepared& prepared, const Estimate& estimate, bool gpu,
                   const std::string& device, const std::vector<std::string>& extraNotes);

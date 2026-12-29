@@ -431,10 +431,13 @@ def synthetic(modes, dt, steps, lo, hi):
 
 
 def selftest():
-    """Runs selftest_in() in a temporary folder that is removed afterwards."""
+    """Runs selftest_in() in a temporary folder under the repository's out/selftest (git-ignored; not the
+    system temp folder: the 2026-12-28 audit, 3.6) that is removed afterwards."""
     import tempfile
 
-    with tempfile.TemporaryDirectory(prefix="port-record-selftest-") as d:
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out", "selftest")
+    os.makedirs(root, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="port-record-selftest-", dir=root) as d:
         return selftest_in(d)
 
 

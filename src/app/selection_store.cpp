@@ -5,6 +5,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 
+#include "app/durable_file.hpp"
 #include "app/settings.hpp"
 
 namespace app {
@@ -93,14 +94,11 @@ void saveSelection(const std::filesystem::path& file, const StoredSelection& s) 
   for (const auto& [id, c] : s.refinement)
     j["refinement"][id] = {{"enabled", c.enabled}, {"cell_mm", c.cellMm}, {"chosen", true}};
   std::filesystem::create_directories(file.parent_path());
-  const auto tmp = std::filesystem::path(file).concat(".tmp"); // write whole or not at all
-  {
-    std::ofstream out(tmp);
-    if (!out)
-      throw SettingsError("cannot write " + tmp.string());
-    out << j.dump(2) << "\n";
+  try { // whole or not at all
+    writeFileAtomic(file, j.dump(2) + "\n", FileMode::Text);
+  } catch (const WriteError& e) {
+    throw SettingsError(e.what());
   }
-  std::filesystem::rename(tmp, file);
 }
 
 StoredSelection loadSelection(const std::filesystem::path& file) {

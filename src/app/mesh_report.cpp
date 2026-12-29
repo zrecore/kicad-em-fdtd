@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "app/durable_file.hpp"
 #include "app/paths.hpp"
 #include "app/settings.hpp"
 #include "board/continuity.hpp"
@@ -108,7 +109,8 @@ std::string meshReport(const Prepared& p) {
 }
 
 void writeMeshReport(const std::filesystem::path& runDir, const Prepared& prepared) {
-  std::ofstream(runDir / "mesh.json") << meshReport(prepared) << "\n";
+  // whole or absent: the farm worker reads it while the run goes on (docs/farm.md); text mode, as before
+  writeFileAtomic(runDir / "mesh.json", meshReport(prepared) + "\n", FileMode::Text);
 }
 
 void writeMeshEdges(const std::filesystem::path& file, const board::Snapshot& snapshot,

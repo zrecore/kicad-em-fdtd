@@ -667,6 +667,22 @@ void Settings::build() {
       "ringing dies away (scripts/port_record.py). Its size is 8 bytes times (2 + strips) per step: 24 MB "
       "for a million steps of a one-strip port. It changes nothing the run computes.",
       "Run", Tier::Advanced, {"port", "voltage", "record", "time", "ringing", "decay", "beat", "save"});
+  // Free disk space before a headless run (src/app/disk_space.hpp; the 2026-12-28 resource-safety audit,
+  // 3.2). The margin is a choice, not a measurement: room for the small files of the run (summary, mesh.json,
+  // the log), for the estimates being rough (the far-field table is about 0.6 MB off), and for the system and
+  // other programs, which misbehave on a full disk (this Mac's internal disk had 27 GiB free of 460 when the
+  // audit was made).
+  num("disk_free_margin_mb", "Free disk space to leave",
+      "A headless run refuses to start when the disk of its results folder (and of --checkpoint-dir) would "
+      "have less than this left after what the run writes: the field data of --keep-fields, the port voltage "
+      "record, and three checkpoint files at the peak. A periodic checkpoint that would leave less than this "
+      "is skipped, with a line in the log, instead of failing the run.",
+      "Run", "MB", Tier::Advanced, 0, 1e9, {"disk", "space", "free", "full", "checkpoint", "margin"});
+  choice("disk_space_check", "Check free disk space before a run",
+         "on (default): a headless run that would not fit on its disk, with disk_free_margin_mb to spare, is "
+         "refused before the solve, naming both figures and the folder. off: it starts anyway (the figures "
+         "are estimates); a periodic checkpoint that does not fit is still skipped.",
+         "Run", Tier::Advanced, {"disk", "space", "free", "full", "check", "override"});
   num("antenna_keepout_along_mm", "Antenna keepout, width",
       "Width of the antenna's copper-free keepout along the board edge, from the part's datasheet. 0 uses "
       "the value of the antenna rule that matches the part, if any. Used by the Antenna tab.",
@@ -831,6 +847,10 @@ Value Settings::defaultValue(const std::string& key) const {
     return std::string("on");
   if (key == "port_record")
     return std::string("off");
+  if (key == "disk_free_margin_mb")
+    return 1024.0; // 1024 MB (about 1 GB): see the registry entry
+  if (key == "disk_space_check")
+    return std::string("on");
   if (key == "far_field_mode")
     return std::string("channels"); // what a product transmits on; even points mostly miss a narrow resonance
   if (key == "far_field_ghz")
@@ -937,6 +957,8 @@ std::vector<std::string> Settings::choices(const std::string& key) const {
     return {"on", "off"};
   if (key == "port_record")
     return {"off", "on"};
+  if (key == "disk_space_check")
+    return {"on", "off"};
   if (key == "antenna_keepout_placement")
     return {"rule", "edge", "corner"};
   if (key == "pcb_profile") {

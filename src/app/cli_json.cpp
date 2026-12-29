@@ -73,6 +73,25 @@ Json facts(const RunFacts& f) {
   j["notes"] = f.notes;
   if (!f.mesh.empty())
     j["mesh"] = Json::parse(f.mesh);
+  if (!f.disk.empty()) { // docs/cli-json.md, "disk": the results folder's volume, then every volume
+    Json volumes = Json::array();
+    bool fits = true;
+    for (const RunFacts::DiskVolume& v : f.disk) {
+      volumes.push_back({{"folder", v.folder},
+                         {"free_bytes", v.freeBytes ? Json(*v.freeBytes) : Json(nullptr)},
+                         {"need_bytes", v.needBytes},
+                         {"fits", v.fits}});
+      fits = fits && v.fits;
+    }
+    j["disk"] = volumes[0];
+    j["disk"]["fits"] = fits;
+    j["disk"]["volumes"] = volumes;
+    j["disk"]["margin_bytes"] = f.diskMarginBytes;
+    j["disk"]["field_bytes"] = f.diskFieldBytes;
+    j["disk"]["port_record_bytes"] = f.diskPortRecordBytes;
+    j["disk"]["checkpoint_state_bytes"] = f.checkpointStateBytes;
+    j["disk"]["check"] = f.diskCheck;
+  }
   return j;
 }
 

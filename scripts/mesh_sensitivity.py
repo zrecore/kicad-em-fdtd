@@ -754,7 +754,10 @@ def selftest():
     import tempfile
     from contextlib import redirect_stderr, redirect_stdout
 
-    top = tempfile.mkdtemp(prefix="mesh-sensitivity-selftest-")
+    # scratch in the repository's out/ (git-ignored), not the system temp folder (the 2026-12-28 audit, 3.6)
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out", "selftest")
+    os.makedirs(root, exist_ok=True)
+    top = tempfile.mkdtemp(prefix="mesh-sensitivity-selftest-", dir=root)
     for name, cpw, fixed in (("f1", 24, ""), ("f2", 30, ""), ("h1", 24, "223 x"), ("h2", 30, "193 x")):
         for sub in ("", os.path.join("em-fdtd", "results", "run-1")):
             d = os.path.join(top, "res", name, sub)

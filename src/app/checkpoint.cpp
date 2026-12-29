@@ -9,13 +9,8 @@
 #include <optional>
 #include <vector>
 
+#include "app/durable_file.hpp"
 #include "core/bytes.hpp"
-
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
 
 namespace app::checkpoint {
 namespace {
@@ -110,85 +105,6 @@ void appendSection(std::vector<std::uint8_t>& out, std::uint32_t tag,
   out.insert(out.end(), h.begin(), h.end());
   out.insert(out.end(), bytes.begin(), bytes.end());
 }
-
-// Moves `f` to byte `at` (64-bit offsets: a checkpoint passes 4 GB).
-bool seekTo(std::FILE* f, std::uint64_t at) {
-#ifdef _WIN32
-  return _fseeki64(f, static_cast<__int64>(at), SEEK_SET) == 0;
-#else
-  return fseeko(f, static_cast<off_t>(at), SEEK_SET) == 0;
-#endif
-}
-
-// Moves `f` to its end.
-bool seekEnd(std::FILE* f) {
-#ifdef _WIN32
-  return _fseeki64(f, 0, SEEK_END) == 0;
-#else
-  return fseeko(f, 0, SEEK_END) == 0;
-#endif
-}
-
-// A checkpoint file being written: removed again unless commit() saw every byte reach the disk, so a
-// failure (a full disk, an engine that cannot save) leaves no half file. Throws Error when the disk refuses.
-class DurableFile {
-public:
-  // Opens `file` for writing (replacing it); throws Error if it cannot.
-  explicit DurableFile(std::filesystem::path file)
-      : file_(std::move(file)), f_(std::fopen(file_.string().c_str(), "wb")) {
-    if (!f_)
-      throw Error("cannot write the checkpoint " + file_.string());
-  }
-  // Closes and removes a file that was not committed.
-  ~DurableFile() {
-    if (f_) {
-      std::fclose(f_);
-      std::error_code ec;
-      std::filesystem::remove(file_, ec);
-    }
-  }
-  DurableFile(const DurableFile&) = delete;
-  DurableFile& operator=(const DurableFile&) = delete;
-  // Appends `b`.
-  void write(std::span<const std::uint8_t> b) {
-    if (!b.empty() && std::fwrite(b.data(), 1, b.size(), f_) != b.size())
-      fail();
-    offset_ += b.size();
-  }
-  // Bytes written so far (where the next write lands).
-  std::uint64_t offset() const { return offset_; }
-  // Writes `b` over earlier bytes at `at` (a header whose length and checksum are known only now), then
-  // goes back to the end.
-  void overwrite(std::uint64_t at, std::span<const std::uint8_t> b) {
-    if (!seekTo(f_, at) || std::fwrite(b.data(), 1, b.size(), f_) != b.size() || !seekEnd(f_))
-      fail();
-  }
-  // Flushes, syncs and closes: the bytes are on the disk before the caller renames the file.
-  void commit() {
-    bool ok = std::fflush(f_) == 0;
-#ifdef _WIN32
-    ok = ok && _commit(_fileno(f_)) == 0;
-#else
-    ok = ok && fsync(fileno(f_)) == 0;
-#endif
-    ok = (std::fclose(f_) == 0) && ok;
-    f_ = nullptr;
-    if (!ok) {
-      std::error_code ec;
-      std::filesystem::remove(file_, ec);
-      fail();
-    }
-  }
-
-private:
-  // Throws the disk's refusal; the destructor removes the half file.
-  [[noreturn]] void fail() const {
-    throw Error("the disk refused the checkpoint " + file_.string() + " (full?)");
-  }
-  std::filesystem::path file_;
-  std::FILE* f_;
-  std::uint64_t offset_ = 0;
-};
 
 // A checkpoint file read one section at a time, straight into each section's own buffer: no copy of the
 // whole file in memory (it doubled the state at a resume). Throws Error("is missing"), Error("is damaged:
@@ -377,10 +293,10 @@ std::uint64_t Store::save(const Identity& id, const sim::Checkpoint& state) {
   fv.put(kFormat);
   head.insert(head.end(), fv.bytes().begin(), fv.bytes().end());
   appendSection(sections, kMeta, metaBytes(id, state.steps));
-  const std::filesystem::path tmp = dir_ / "ckpt.tmp", target = path(next_);
+  const std::filesystem::path target = path(next_);
   std::uint64_t engineBytes = 0;
-  {
-    DurableFile f(tmp);
+  try { // the temporary file has a fixed name: the folder's lock (app::DirLock) keeps one run per folder
+    DurableFile f(target, FileMode::Binary, dir_ / "ckpt.tmp");
     f.write(head);
     f.write(sections);
     f.write(sectionHeader(kHost, state.host.size(), crc32cExtend(0, state.host)));
@@ -411,11 +327,8 @@ std::uint64_t Store::save(const Identity& id, const sim::Checkpoint& state) {
       f.write(state.engine);
     }
     f.commit();
-  }
-  std::filesystem::rename(tmp, target, ec);
-  if (ec) {
-    std::filesystem::remove(tmp, ec);
-    throw Error("could not replace " + target.string() + ": " + ec.message());
+  } catch (const WriteError& e) { // the disk refused: no file is left, and the caller sees a checkpoint error
+    throw Error(std::string("checkpoint: ") + e.what());
   }
   next_ = next_ == 'a' ? 'b' : 'a';
   return state.host.size() + engineBytes;

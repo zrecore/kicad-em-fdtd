@@ -16,7 +16,8 @@ struct ProjectPaths {
   explicit ProjectPaths(
       const std::filesystem::path& projectDir); // throws SettingsError if it is not a directory
   std::filesystem::path root, settingsFile, selectionFile, resultsRoot, antennaRulesFile;
-  // Creates results/run-<stamp>, or run-<stamp>-2, -3, ... if that name exists, and returns it.
+  // Creates results/run-<stamp>, or run-<stamp>-2, -3, ... if that name exists, and returns it: a folder no
+  // other run (in this or another process) was given. Throws std::filesystem::filesystem_error if it cannot.
   std::filesystem::path newRunDir(const std::string& stamp) const;
 };
 

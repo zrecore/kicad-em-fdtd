@@ -14,6 +14,7 @@
 #include <span>
 #include <sstream>
 
+#include "app/durable_file.hpp"
 #include "app/open_url.hpp"
 #include "app/phasor_feed.hpp"
 #include "app/results.hpp"
@@ -1578,11 +1579,14 @@ void Ui::drawOpenRun() {
   ImGui::EndDisabled();
   sameLineIfFits("Remove the fields of older runs (keep the newest 3)");
   if (button("Remove the fields of older runs (keep the newest 3)")) {
-    const std::uint64_t freed = app::pruneFields(env_.paths.resultsRoot, 3);
+    // never throws for one run (app::pruneFields): the runs it could not finish are listed below
+    const app::PruneResult pruned = app::pruneFields(env_.paths.resultsRoot, 3);
     runList_ = app::scanRuns(env_.paths.resultsRoot);
     runPick_ = -1;
-    runListMessage_ =
-        strf("Freed %.1f MB. Their S11 and summaries are kept.", static_cast<double>(freed) / 1e6);
+    runListMessage_ = strf("Freed %.1f MB. Their S11 and summaries are kept.",
+                           static_cast<double>(pruned.freedBytes) / 1e6);
+    for (const std::string& f : pruned.failed)
+      runListMessage_ += "\nNot pruned: " + f;
   }
   sameLineIfFits("Close");
   if (button("Close"))
@@ -1595,7 +1599,10 @@ void Ui::drawOpenRun() {
 void Ui::applyToProject() {
   try {
     fs::create_directories(env_.paths.root);
-    std::ofstream(env_.paths.settingsFile) << env_.settings.toJson(app::Scope::Board);
+    // whole or not at all: a cut file would lose the board's settings at the next start (the 2026-12-28
+    // audit)
+    app::writeFileAtomic(env_.paths.settingsFile, env_.settings.toJson(app::Scope::Board),
+                         app::FileMode::Text);
     message_ = "Saved for this board: " + env_.paths.settingsFile.string();
   } catch (const std::exception& e) {
     message_ = std::string("Could not save: ") + e.what();
@@ -1800,10 +1807,7 @@ void Ui::syncPreferences() {
     return;
   try {
     fs::create_directories(prefsFile_.parent_path());
-    std::ofstream out(prefsFile_);
-    out << prefsStore_->toJson(app::Scope::Personal);
-    if (!out)
-      throw std::runtime_error("the file could not be written");
+    app::writeFileAtomic(prefsFile_, prefsStore_->toJson(app::Scope::Personal), app::FileMode::Text);
   } catch (const std::exception& e) {
     message_ =
         "Could not save your view and accessibility settings in " + prefsFile_.string() + ": " + e.what();

@@ -186,7 +186,12 @@ def with_fake(standard, fn, **kw):
 
 def main():
     """The scenarios."""
-    out = tempfile.mkdtemp(prefix="nanovna-selftest-")
+    # scratch in the repository's out/ (git-ignored), not the system temp folder (the 2026-12-28 audit, 3.6);
+    # only regular files go in it (the fake device is a pty, not a path here)
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    root = os.path.join(repo, "out", "selftest")
+    os.makedirs(root, exist_ok=True)
+    out = tempfile.mkdtemp(prefix="nanovna-selftest-", dir=root)
     try:
         info = with_fake(lambda f: 0, lambda d, fk: d.identify())
         check(

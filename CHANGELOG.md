@@ -26,6 +26,27 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   `sysmem_flush_page`, and now also the self-built TinyGPU driver at build 4 or later, enabled (read from
   `systemextensionsctl list` before the card is opened; build 4 turns bus mastering off when a client goes away).
 
+### Fixed (resource safety: disk space, whole results, concurrent runs, 2026-12-28)
+- A headless run is refused before its solver is built when the disk of its results folder (or of
+  `--checkpoint-dir`) lacks room for what it will write (`--keep-fields` data, the port record, three checkpoint
+  files) plus `disk_free_margin_mb` (a new setting, default 1024 MB); the message names both figures and the folder.
+  `--set disk_space_check=off` (new) runs anyway. A periodic checkpoint that would not fit is skipped with a line
+  instead of failing the run. The dry run's JSON has a `disk` object ([docs/cli-json.md](docs/cli-json.md)).
+- These files are now written whole or not at all (a temporary name, synced, then renamed): `s11.s1p`,
+  `settings.json`, `board.json`, `summary.txt`, `mesh.json`, the `.f16` phasor files, `farfield.json`, `run.json`,
+  `index.json`, the board's `settings.json`, the user's `preferences.json` and `selection.json`. In a headless run
+  (the farm's) and in `writeResults`, `s11.s1p` appears last, so a run that cannot write one of its files fails and
+  leaves no `s11.s1p` (the farm worker takes one as a finished run); the window still writes its field data,
+  `run.json` and `probes.csv` after that. Still written in place: `port_record.f64` (removed when cut short), the
+  far-field recording, `sweep.json` and `probes.csv`.
+- `--prune-runs` and the window's "Remove the fields of older runs" go on past a run whose `run.json` cannot be
+  rewritten and name it; `--prune-runs` then exits 1.
+- Two runs started in the same second could be given one run folder; each now gets its own.
+- A run holds a lock on its `--checkpoint-dir`; a second run on the same folder is refused instead of deleting the
+  first one's checkpoints ([docs/checkpoint.md](docs/checkpoint.md)).
+- `scripts/plugin_linux_check.sh` copies only the source into its container (not `out/`, `build/`, `.venv`, `.git`,
+  `.claude`) and refuses a copy above 1 GiB; `--list` shows what it would copy. Four selftests keep their scratch in
+  `out/selftest` instead of the system temp folder.
 
 ### Added (TinyGPU card sensors, follow-up, 2026-12-28)
 - With either card sensor switch on, the run's `summary.txt` (which the farm returns with every job) has one line:

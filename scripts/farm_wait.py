@@ -101,7 +101,10 @@ def selftest():
     import tempfile
     import threading
 
-    d = tempfile.mkdtemp(prefix="farm-wait-selftest-")
+    # scratch in the repository's out/ (git-ignored), not the system temp folder (the 2026-12-28 audit, 3.6)
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out", "selftest")
+    os.makedirs(root, exist_ok=True)
+    d = tempfile.mkdtemp(prefix="farm-wait-selftest-", dir=root)
     log = os.path.join(d, "audit.log")
     with open(log, "w") as f:
         f.write(json.dumps({"job": "j0", "action": "job_done"}) + "\n")  # another job's, before: ignored
