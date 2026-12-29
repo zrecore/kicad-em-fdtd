@@ -143,6 +143,27 @@ grep -q "settings.json" "$T/blk2.out" || fail "the failure does not name the fil
 [ -e "$BLK/s11.s1p" ] && fail "a run that could not write its results left an s11.s1p"
 [ -z "$(ls "$BLK" | grep '\.tmp')" ] || fail "temporary files were left: $(ls "$BLK")"
 
+# A resume refused for disk space keeps its checkpoint, and its last three lines never say "checkpoint": the farm
+# worker reads a failed resume with that word there as a refused checkpoint (worker.py, CHECKPOINT_REFUSED: a
+# lowercase match on the last three lines), and the scheduler then discards the checkpoint and starts at step 0.
+mkdir -p "$T/dk/ck"
+write_board "$T/dk"
+( sleep 1; touch "$T/dk/ck/stop" ) &
+set +e
+"$BIN" "$T/dk/snap.json" $FLAGS --checkpoint-dir "$T/dk/ck" --checkpoint-every 0.05 > "$T/dk.out" 2>&1
+code=$?
+set -e
+wait
+[ "$code" = 75 ] || fail "the run to refuse on resume exited $code, not 75: $(tail -3 "$T/dk.out")"
+set +e
+"$BIN" "$T/dk/snap.json" $FLAGS --checkpoint-dir "$T/dk/ck" --resume --set disk_free_margin_mb=1e9 > "$T/dk2.out" 2>&1
+code=$?
+set -e
+[ "$code" = 1 ] || fail "a resume with no disk room exited $code, not 1: $(tail -3 "$T/dk2.out")"
+grep -q "not enough free disk space" "$T/dk2.out" || fail "the resume was not refused for disk space: $(tail -3 "$T/dk2.out")"
+tail -3 "$T/dk2.out" | grep -q checkpoint && fail "the refused resume's last lines say checkpoint: $(tail -3 "$T/dk2.out")"
+[ -e "$T/dk/ck/ckpt.a" ] || [ -e "$T/dk/ck/ckpt.b" ] || fail "the refused resume removed the checkpoint"
+
 # Free space (the 2026-12-28 audit, 3.2): with a margin no disk has and the check turned off, the run goes on;
 # every periodic checkpoint that would not fit is skipped with a line instead of failing the run, and the S11
 # is the uninterrupted run's.
@@ -156,4 +177,5 @@ grep -q "^checkpoint: step .* written" "$T/sk.out" && fail "a checkpoint that co
 [ -e "$T/sk/ck/ckpt.a" ] || [ -e "$T/sk/ck/ckpt.b" ] && fail "a checkpoint file was written"
 cmp "$REF" "$(ls -d "$T"/sk/em-fdtd/results/run-*)/s11.s1p" || fail "skipping checkpoints changed the S11"
 echo "checkpoint_check: ok (paused at step $STEP, resumed, identical S11; the wideband dielectric case too;"
-echo "  a result that cannot be written leaves no s11.s1p; a checkpoint that does not fit is skipped)"
+echo "  a result that cannot be written leaves no s11.s1p; a resume with no disk room keeps its checkpoint; a"
+echo "  checkpoint that does not fit is skipped)"
