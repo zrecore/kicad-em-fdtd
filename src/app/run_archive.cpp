@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -27,11 +28,14 @@ constexpr std::uint32_t kVersion = 1;
 template <class T> void put(DurableFile& out, const T& v) {
   out.write(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(&v), sizeof v));
 }
-template <class T> void get(std::ifstream& in, T& v, const char* what) {
+template <class T> void get(std::istream& in, T& v, const char* what) {
   in.read(reinterpret_cast<char*>(&v), sizeof v);
   if (!in)
     throw std::runtime_error(std::string("phasor file: truncated at ") + what);
 }
+
+std::unique_ptr<viz::PhasorAccumulator> readPhasors(std::istream& in, std::uint64_t fileBytes,
+                                                    const HostRam& ram, const std::string& name);
 
 } // namespace
 
@@ -127,19 +131,33 @@ std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path&
   std::ifstream in(file, std::ios::binary);
   if (!in)
     throw std::runtime_error("cannot read " + file.string());
+  return readPhasors(in, fileBytes, ram, file.string());
+}
+
+std::unique_ptr<viz::PhasorAccumulator> parsePhasors(std::string_view bytes, const HostRam& ram,
+                                                     const std::string& name) {
+  std::istringstream in(std::string(bytes), std::ios::binary);
+  return readPhasors(in, bytes.size(), ram, name);
+}
+
+namespace {
+// The reader of both forms: a stream of `fileBytes` bytes, read as it goes (the file is never held whole, so
+// the peak stays the 16 bytes per value the memory check counts); `name` ends each refusal.
+std::unique_ptr<viz::PhasorAccumulator> readPhasors(std::istream& in, std::uint64_t fileBytes,
+                                                    const HostRam& ram, const std::string& name) {
   char magic[4];
   in.read(magic, 4);
   if (!in || std::memcmp(magic, kMagic, 4) != 0)
-    throw std::runtime_error("not a phasor file: " + file.string());
+    throw std::runtime_error("not a phasor file: " + name);
   std::uint32_t version;
   std::uint64_t nf, nv;
   get(in, version, "the version");
   if (version > kVersion)
-    throw std::runtime_error("phasor file written by a newer version: " + file.string());
+    throw std::runtime_error("phasor file written by a newer version: " + name);
   get(in, nf, "the frequency count");
   get(in, nv, "the voxel count");
   if (nf == 0 || nf > 4096 || nv == 0 || nv > (1ull << 31))
-    throw std::runtime_error("phasor file: implausible sizes in " + file.string());
+    throw std::runtime_error("phasor file: implausible sizes in " + name);
   // The header must describe the file exactly (savePhasors writes 24 + 8 nf + nf (4 + 4 nv) bytes: the
   // header, the frequencies, then per frequency a scale and the re and im halves), and the floats it unpacks
   // into must fit in memory: both checked before anything is allocated, so a short file that claims 2^31
@@ -152,7 +170,7 @@ std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path&
   if (!expected || *expected != fileBytes)
     throw std::runtime_error("phasor file: the header claims " +
                              (expected ? std::to_string(*expected) : std::string("more than 2^64")) +
-                             " bytes and the file has " + std::to_string(fileBytes) + ": " + file.string());
+                             " bytes and the file has " + std::to_string(fileBytes) + ": " + name);
   // At the peak the reader holds re and im (4 B each per value) and the accumulator's own two arrays.
   // Compared with the machine's total memory, which is fixed (the available figure moves with other programs:
   // app::hostAvailableBytes).
@@ -164,7 +182,7 @@ std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path&
         "phasor file: reading it needs %.0f bytes of memory and this computer has %.0f bytes in all "
         "(this run's fields are larger than it can hold): ",
         needBytes, total);
-    throw std::runtime_error(buf + file.string());
+    throw std::runtime_error(buf + name);
   }
   std::vector<double> freqs(nf);
   for (double& f : freqs)
@@ -177,7 +195,7 @@ std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path&
     for (int part = 0; part < 2; ++part) {
       in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(nv * sizeof(std::uint16_t)));
       if (!in)
-        throw std::runtime_error("phasor file: truncated in the data of " + file.string());
+        throw std::runtime_error("phasor file: truncated in the data of " + name);
       float* dst = (part == 0 ? re.data() : im.data()) + k * nv;
       for (std::size_t v = 0; v < nv; ++v)
         dst[v] = fromHalf(buf[v]) * peak;
@@ -187,5 +205,6 @@ std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path&
   acc->load(re, im);
   return acc;
 }
+} // namespace
 
 } // namespace app

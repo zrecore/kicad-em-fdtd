@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <string>
+#include <string_view>
 
 #include "app/host_memory.hpp"
 #include "viz/phasor.hpp"
@@ -29,5 +31,9 @@ void savePhasors(const std::filesystem::path& file, const viz::PhasorAccumulator
 std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path& file);
 // The same against a given machine's RAM (a test gives a fixed one).
 std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path& file, const HostRam& ram);
+// The same from a phasor file's bytes, with the same checks and refusals; `name` (the file's) ends each
+// refusal. The fuzz target drives this one with a small `ram` (fuzz/, docs/fuzzing.md).
+std::unique_ptr<viz::PhasorAccumulator> parsePhasors(std::string_view bytes, const HostRam& ram,
+                                                     const std::string& name);
 
 } // namespace app

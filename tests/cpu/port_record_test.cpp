@@ -235,3 +235,68 @@ SCENARIO("A port record of no steps that claims strips is refused before the str
     }
   }
 }
+
+SCENARIO("A port record whose header counts are not whole numbers of 0 or more is refused, never cast",
+         "[port_record][fuzz]") {
+  // the fuzz target found it (docs/fuzzing.md): "steps": 3.3e98 was converted to an integer, undefined
+  // behaviour that UBSan reports as a value outside the range of unsigned long
+  GIVEN("headers whose steps or strips are a huge float, a fraction, a negative number or text") {
+    const std::vector<std::string> headers = {
+        R"({"steps": 3.3e98, "strips": 0, "dt_s": 1e-12})", R"({"steps": 1.5, "strips": 0, "dt_s": 1e-12})",
+        R"({"steps": -1, "strips": 0, "dt_s": 1e-12})",     R"({"steps": 1, "strips": 1e300, "dt_s": 1e-12})",
+        R"({"steps": "1", "strips": 0, "dt_s": 1e-12})",
+    };
+    THEN("each is refused with a std::runtime_error naming the count") {
+      for (std::size_t i = 0; i < headers.size(); ++i) {
+        const fs::path file = headerOnlyRecord("counts" + std::to_string(i), headers[i]);
+        REQUIRE_THROWS_AS(app::readPortRecord(file), std::runtime_error);
+        REQUIRE_THROWS_WITH(app::readPortRecord(file), ContainsSubstring("whole number"));
+      }
+    }
+  }
+}
+
+SCENARIO("A port record parsed from its bytes is the record read from its file, refusals included",
+         "[port_record][fuzz]") {
+  // parsePortRecord is the reader the fuzz target drives (fuzz/, docs/fuzzing.md); readPortRecord reads the
+  // file and hands its bytes to it, so both must agree on every record and every refusal.
+  GIVEN("the record of the 640-step run, written to a file") {
+    const fs::path file = scratch("bytes") / app::kPortRecordFile;
+    (void)app::writePortRecord(file, runs().whole, app::portRecordFacts(prepared()));
+    const std::string bytes = bytesOf(file);
+    WHEN("its bytes are parsed") {
+      const app::PortRecord fromBytes = app::parsePortRecord(bytes, file.string());
+      const app::PortRecord fromFile = app::readPortRecord(file);
+      THEN("the header and every column are the file's, exactly (tolerance 0)") {
+        REQUIRE(fromBytes.headerJson == fromFile.headerJson);
+        REQUIRE(fromBytes.steps == fromFile.steps);
+        REQUIRE(fromBytes.strips == fromFile.strips);
+        REQUIRE(fromBytes.dt == fromFile.dt);
+        REQUIRE(same(fromBytes.voltage, fromFile.voltage));
+        REQUIRE(same(fromBytes.source, fromFile.source));
+        for (std::size_t k = 0; k < fromBytes.strips; ++k)
+          REQUIRE(same(fromBytes.strip[k], fromFile.strip[k]));
+      }
+    }
+    WHEN("the bytes are cut by one value") {
+      const std::string cut = bytes.substr(0, bytes.size() - 8);
+      std::ofstream(file, std::ios::binary | std::ios::trunc) << cut;
+      std::string fromBytes, fromFile;
+      try {
+        (void)app::parsePortRecord(cut, file.string());
+      } catch (const std::runtime_error& e) {
+        fromBytes = e.what();
+      }
+      try {
+        (void)app::readPortRecord(file);
+      } catch (const std::runtime_error& e) {
+        fromFile = e.what();
+      }
+      THEN("parsing them is refused with the same message as reading the cut file, naming it") {
+        REQUIRE_THAT(fromBytes, ContainsSubstring("another number of values"));
+        REQUIRE_THAT(fromBytes, ContainsSubstring(file.string()));
+        REQUIRE(fromBytes == fromFile);
+      }
+    }
+  }
+}

@@ -161,29 +161,39 @@ std::uint64_t writePortRecord(const fs::path& file, const sim::RunResult& r, con
 
 PortRecord readPortRecord(const fs::path& file) {
   // the whole file, size-capped before it is read (app::readBinaryFile; the review of PR #20)
-  const std::string bytes = readBinaryFile(file);
+  return parsePortRecord(readBinaryFile(file), file.string());
+}
+
+PortRecord parsePortRecord(std::string_view bytes, const std::string& name) {
   const auto* p = reinterpret_cast<const unsigned char*>(bytes.data());
   if (bytes.size() < 16 || std::memcmp(p, kMagic, sizeof kMagic) != 0)
-    throw std::runtime_error(file.string() + " is not a port record");
+    throw std::runtime_error(name + " is not a port record");
   if (getU32(p + 8) != kVersion)
-    throw std::runtime_error(file.string() + " is a port record of another version");
+    throw std::runtime_error(name + " is a port record of another version");
   const std::size_t hlen = getU32(p + 12);
   if (16 + hlen > bytes.size())
-    throw std::runtime_error(file.string() + " is cut short in its header");
+    throw std::runtime_error(name + " is cut short in its header");
   PortRecord rec;
-  rec.headerJson = bytes.substr(16, hlen);
+  rec.headerJson = std::string(bytes.substr(16, hlen));
   const nlohmann::json h = nlohmann::json::parse(rec.headerJson);
-  rec.steps = h.at("steps").get<std::size_t>();
-  rec.strips = h.at("strips").get<std::size_t>();
+  // a count is a JSON whole number of 0 or more, checked before it is converted: nlohmann converts a float
+  // such as 3.3e98 to an integer by a cast, undefined behaviour (the fuzz target found it, docs/fuzzing.md)
+  const auto count = [&](const char* key) {
+    const nlohmann::json& v = h.at(key);
+    if (!v.is_number_unsigned())
+      throw std::runtime_error(name + ": the header's " + key + " is not a whole number of 0 or more");
+    return v.get<std::size_t>();
+  };
+  rec.steps = count("steps");
+  rec.strips = count("strips");
   rec.dt = h.at("dt_s").get<double>();
   // 0 steps make the data 0 bytes whatever the strip count, so the size check below cannot bound the strips:
   // a header of 0 steps and 2^60 strips once grew the strip list one empty column at a time (the review of
   // PR #20). A run always takes at least one step, so such a record is not ours.
   if (rec.steps == 0 && rec.strips > 0)
-    throw std::runtime_error(file.string() + " claims " + std::to_string(rec.strips) +
-                             " strips and no steps");
+    throw std::runtime_error(name + " claims " + std::to_string(rec.strips) + " strips and no steps");
   if (bytes.size() != 16 + hlen + portRecordDataBytes(rec.steps, rec.strips))
-    throw std::runtime_error(file.string() + " holds another number of values than its header says");
+    throw std::runtime_error(name + " holds another number of values than its header says");
   const unsigned char* d = p + 16 + hlen;
   const std::size_t column = 8 * rec.steps;
   rec.voltage = readColumn(d, rec.steps);

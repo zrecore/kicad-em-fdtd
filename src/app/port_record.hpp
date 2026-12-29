@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "sim/simulation.hpp"
@@ -60,6 +61,11 @@ std::uint64_t writePortRecord(const std::filesystem::path& file, const sim::RunR
 
 // Reads a record written by writePortRecord; throws std::runtime_error for another format or a cut file.
 PortRecord readPortRecord(const std::filesystem::path& file);
+// The same from the record's bytes (the whole file as written); `name` (the file's) begins each refusal, so
+// both forms refuse with the same words. The fuzz target drives this one (fuzz/, docs/fuzzing.md). Throws
+// std::runtime_error for another format, a cut record or a header that does not match its data, and
+// nlohmann::json::exception for a header that is not JSON of the expected types.
+PortRecord parsePortRecord(std::string_view bytes, const std::string& name);
 
 // What a run did about its record, for its summary and its JSON document.
 struct PortRecordOutcome {
