@@ -105,7 +105,7 @@ std::vector<SweepPoint> runSweep(const SweepEnv& env, const Settings& base, cons
         throw SettingsError("the model would not fit in device memory");
       // the same host memory decision as a single run (out/resource-audit-20261228/REPORT.md, 2.1): a
       // refusal is this point's error, before any solver is built; a warning goes into its notes
-      const HostMemoryVerdict host = runMemoryVerdict(est, env.gpu, env.unifiedMemory, false,
+      const HostMemoryVerdict host = runMemoryVerdict(est, env.gpu, env.unifiedMemory, CheckpointUse::None,
                                                       env.hostRam ? env.hostRam() : hostRam(), s);
       if (host.refuse)
         throw SettingsError(host.text);

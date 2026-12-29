@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "../checkpoint_model.hpp"
+#include "app/host_memory.hpp"
 #include "app/port_record.hpp"
 #include "app/prepare.hpp"
 #include "app/settings.hpp"
@@ -186,21 +187,51 @@ SCENARIO("The setting port_record is off by default and writes nothing then; a f
   }
 }
 
+namespace {
+// Writes a port record of only a header (magic, version 1, the JSON `header`) and no data, in a fresh scratch
+// folder `name`; returns its path. For the size checks: the header claims what it likes.
+fs::path headerOnlyRecord(const std::string& name, const std::string& header) {
+  const fs::path file = scratch(name) / "port_record.f64";
+  std::ofstream out(file, std::ios::binary);
+  out.write("EMFDTDPR", 8);
+  const std::uint32_t version = 1, hlen = static_cast<std::uint32_t>(header.size());
+  out.write(reinterpret_cast<const char*>(&version), 4);
+  out.write(reinterpret_cast<const char*>(&hlen), 4);
+  out << header;
+  return file;
+}
+} // namespace
+
 SCENARIO("A port record whose header counts multiply past 2^64 is refused before its columns are sized",
          "[port_record][resource]") {
   GIVEN("a record whose header claims 2^61 steps and no strips: 8 x 2^61 x 2 bytes wraps to 0, the size of "
         "its (empty) data") {
-    const fs::path file = scratch("wrapped") / "port_record.f64";
-    const std::string header = R"({"steps": 2305843009213693952, "strips": 0, "dt_s": 1e-12})";
-    std::ofstream out(file, std::ios::binary);
-    out.write("EMFDTDPR", 8);
-    const std::uint32_t version = 1, hlen = static_cast<std::uint32_t>(header.size());
-    out.write(reinterpret_cast<const char*>(&version), 4);
-    out.write(reinterpret_cast<const char*>(&hlen), 4);
-    out << header;
-    out.close();
+    const fs::path file =
+        headerOnlyRecord("wrapped", R"({"steps": 2305843009213693952, "strips": 0, "dt_s": 1e-12})");
     THEN("reading it is refused for its size, not by an allocation of 2^61 doubles") {
       REQUIRE_THROWS_WITH(app::readPortRecord(file), ContainsSubstring("2^64"));
+    }
+  }
+}
+
+SCENARIO("A port record of no steps that claims strips is refused before the strip list is grown",
+         "[port_record][resource]") {
+  // 0 steps make the data 0 bytes whatever the strip count, so the size check passes; develop at 2ea79ae then
+  // pushed one empty column per claimed strip (the review of PR #20)
+  GIVEN("a record whose header claims 0 steps and 2^24 strips (400 MB of empty columns before the fix)") {
+    const fs::path file = headerOnlyRecord("nosteps", R"({"steps": 0, "strips": 16777216, "dt_s": 1e-12})");
+    WHEN("it is read") {
+      const std::uint64_t before = app::hostMemoryPeak().peakBytes;
+      std::string error;
+      try {
+        (void)app::readPortRecord(file);
+      } catch (const std::exception& e) {
+        error = e.what();
+      }
+      THEN("it is refused, and the memory peak grows by less than 64 MiB") {
+        REQUIRE_THAT(error, ContainsSubstring("strips"));
+        REQUIRE(app::hostMemoryPeak().peakBytes - before < (64ull << 20));
+      }
     }
   }
 }

@@ -1,4 +1,5 @@
 #include "app/selection_store.hpp"
+#include "app/paths.hpp"
 
 #include <cmath>
 #include <fstream>
@@ -106,10 +107,16 @@ StoredSelection loadSelection(const std::filesystem::path& file) {
   StoredSelection s;
   if (!std::filesystem::exists(file))
     return s;
-  std::ifstream in(file);
   Json j;
   try {
-    in >> j;
+    // an untrusted file (a shared sidecar): size-capped before it is read (app::readTextFile)
+    try {
+      j = Json::parse(readTextFile(file));
+    } catch (const Json::exception&) {
+      throw;
+    } catch (const std::runtime_error& e) {
+      throw SettingsError("selection file " + file.string() + ": " + e.what());
+    }
     if (j.value("format", "") != "kicad-em-fdtd.selection")
       throw SettingsError("not a selection file: " + file.string());
     s.antennaRef = j.value("antenna_ref", "");

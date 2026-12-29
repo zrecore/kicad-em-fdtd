@@ -150,6 +150,11 @@ SCENARIO("A mesh with more lines than the cap is refused before it is allocated"
       REQUIRE_THROWS_WITH(board::gradedEdges(0, 1.0, 1e-3, {{0, 1.0, 1e-5}}, 1.3, {}, false, 20000),
                           ContainsSubstring("max_lines_per_axis"));
     }
+    THEN("an axis that ends with exactly the cap's lines once its last sliver is merged is laid, not refused "
+         "by the pre-check (100.3 coarse cells: 101 lines at a cap of 101; the review of PR #20)") {
+      REQUIRE(board::gradedEdges(0, 100.3e-3, 1e-3, {}, 1.3, {}, false, 101).size() == 101);
+      REQUIRE_THROWS_AS(board::gradedEdges(0, 100.3e-3, 1e-3, {}, 1.3, {}, false, 100), board::MeshLimit);
+    }
     THEN("the same axis with no cap set is laid as before (the cap is off by default for tools and tests)") {
       REQUIRE(board::gradedEdges(0, 0.01, 1e-3, {{0, 0.01, 1e-5}}).size() >= 1000);
     }
@@ -196,6 +201,21 @@ SCENARIO("Input files are size-capped before they are read whole (audit 1.7)", "
     THEN("it is read under a 100-byte cap and refused under a 99-byte one, naming the file") {
       REQUIRE(app::readTextFile(file, 100).size() == 100);
       REQUIRE_THROWS_WITH(app::readTextFile(file, 99), ContainsSubstring("hundred.txt"));
+    }
+  }
+#ifndef _WIN32
+  GIVEN("a device that never ends and has no size, /dev/zero (develop's reader passed 1 GiB on it within "
+        "seconds: out/resource-audit-20261228/pr-a/EVIDENCE-item2-devzero-89be88c.txt)") {
+    THEN("it is refused as not a regular file, without reading it") {
+      REQUIRE_THROWS_WITH(app::readTextFile("/dev/zero"), ContainsSubstring("not a regular file"));
+      REQUIRE_THROWS_WITH(app::readBinaryFile("/dev/zero"), ContainsSubstring("not a regular file"));
+    }
+  }
+#endif
+  GIVEN("a folder and a missing file") {
+    THEN("both are refused, naming them") {
+      REQUIRE_THROWS_WITH(app::readTextFile(dir), ContainsSubstring("mesh_limits"));
+      REQUIRE_THROWS_WITH(app::readTextFile(dir / "missing.json"), ContainsSubstring("cannot open"));
     }
   }
   GIVEN("a --fixed-lines file with 20001 x lines, one more than max_lines_per_axis allows") {

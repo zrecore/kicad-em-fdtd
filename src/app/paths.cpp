@@ -57,19 +57,51 @@ std::string timestamp() {
   return buf;
 }
 
-std::string readTextFile(const std::filesystem::path& file, std::uintmax_t maxBytes) {
+namespace {
+
+// The whole of a regular file, in text or binary mode, never more than maxBytes: refused (std::runtime_error)
+// when it is not a regular file (a FIFO, /dev/zero and /dev/stdin have no size to check and never end: the
+// review of PR #20), when its size is above maxBytes, and when it grows past maxBytes while it is read (read
+// in 1 MiB pieces, so the cap holds whatever the size said).
+std::string readWholeFile(const std::filesystem::path& file, std::uintmax_t maxBytes,
+                          std::ios::openmode mode) {
   std::error_code ec;
+  if (!std::filesystem::is_regular_file(file, ec))
+    throw std::runtime_error(ec || !std::filesystem::exists(file, ec)
+                                 ? "cannot open " + file.string()
+                                 : file.string() + " is not a regular file");
   const std::uintmax_t bytes = std::filesystem::file_size(file, ec);
-  if (!ec && bytes > maxBytes)
-    throw std::runtime_error(file.string() + " is " + std::to_string(bytes) +
-                             " bytes, more than the largest text file read whole (" +
-                             std::to_string(maxBytes) + ")");
-  std::ifstream in(file);
+  auto tooLarge = [&](std::uintmax_t n) {
+    return std::runtime_error(file.string() + " is " + std::to_string(n) +
+                              " bytes or more, more than the largest file read whole (" +
+                              std::to_string(maxBytes) + ")");
+  };
+  if (ec)
+    throw std::runtime_error("cannot read the size of " + file.string());
+  if (bytes > maxBytes)
+    throw tooLarge(bytes);
+  std::ifstream in(file, mode);
   if (!in)
     throw std::runtime_error("cannot open " + file.string());
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
+  std::string out;
+  out.reserve(static_cast<std::size_t>(bytes));
+  std::string piece(std::size_t{1} << 20, '\0');
+  while (in.read(piece.data(), static_cast<std::streamsize>(piece.size())) || in.gcount() > 0) {
+    out.append(piece.data(), static_cast<std::size_t>(in.gcount()));
+    if (out.size() > maxBytes)
+      throw tooLarge(out.size());
+  }
+  return out;
+}
+
+} // namespace
+
+std::string readTextFile(const std::filesystem::path& file, std::uintmax_t maxBytes) {
+  return readWholeFile(file, maxBytes, std::ios::in);
+}
+
+std::string readBinaryFile(const std::filesystem::path& file, std::uintmax_t maxBytes) {
+  return readWholeFile(file, maxBytes, std::ios::in | std::ios::binary);
 }
 
 } // namespace app

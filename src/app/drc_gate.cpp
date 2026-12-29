@@ -1,4 +1,5 @@
 #include "app/drc_gate.hpp"
+#include "app/paths.hpp"
 
 #include <algorithm>
 #include <array>
@@ -198,8 +199,7 @@ Report readReport(const std::filesystem::path& folder, const std::string& key, d
           key, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '-'; }))
     return r;
   try {
-    std::ifstream in(folder / (key + ".json"));
-    const Json j = Json::parse(in);
+    const Json j = Json::parse(readTextFile(folder / (key + ".json"))); // size-capped (app::readTextFile)
     if (j.at("schema").get<int>() != 1 || j.at("key").get<std::string>() != key)
       return r;
     Report read;

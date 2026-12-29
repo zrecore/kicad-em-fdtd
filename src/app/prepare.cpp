@@ -301,12 +301,20 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
   return p;
 }
 
-double hostBytesFor(const Estimate& e, bool gpu, bool unified, bool checkpoints) {
+double hostBytesFor(const Estimate& e, bool gpu, bool unified, CheckpointUse checkpoints) {
   const double run = !gpu ? e.hostCpuBytes : unified ? e.hostGpuUnifiedBytes : e.hostGpuDiscreteBytes;
-  return run + (checkpoints ? (gpu ? e.hostCheckpointGpuBytes : e.hostCheckpointCpuBytes) : 0.0);
+  switch (checkpoints) {
+  case CheckpointUse::Resume:
+    return run + (gpu ? e.hostCheckpointGpuBytes : e.hostCheckpointCpuBytes);
+  case CheckpointUse::Write: // streamed to the file: a GPU stages one buffer, the CPU nothing
+    return run + (gpu ? e.hostCheckpointWriteGpuBytes : 0.0);
+  case CheckpointUse::None:
+    break;
+  }
+  return run;
 }
 
-HostMemoryVerdict runMemoryVerdict(const Estimate& e, bool gpu, bool unified, bool checkpoints,
+HostMemoryVerdict runMemoryVerdict(const Estimate& e, bool gpu, bool unified, CheckpointUse checkpoints,
                                    const HostRam& ram, const Settings& settings) {
   return hostMemoryVerdict(hostBytesFor(e, gpu, unified, checkpoints), ram,
                            settings.text("host_memory_check") == "warn");
@@ -357,6 +365,7 @@ Estimate estimate(const Prepared& p, bool gpu, double deviceBytes) {
   const double gpuState = e.memoryBytes - 4.0 * nodes, cpmlBuffer = e.memoryBytes - 28.0 * nodes - poleState;
   e.hostCheckpointCpuBytes = nodes * (24.0 + (p.plan.pmlCells ? 48.0 : 0.0)) + poleState;
   e.hostCheckpointGpuBytes = gpuState + std::max(4.0 * nodes, cpmlBuffer);
+  e.hostCheckpointWriteGpuBytes = std::max(4.0 * nodes, cpmlBuffer); // the one buffer a write stages
   // as runOnePort has them: an excitation that would start below 0 Hz starts where the sweep does
   const double exMin = p.options.excitationMinHz > 0 ? p.options.excitationMinHz : p.options.fMinHz;
   const double exMax = p.options.excitationMaxHz > 0 ? p.options.excitationMaxHz : p.options.fMaxHz;

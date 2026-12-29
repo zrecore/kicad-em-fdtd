@@ -922,7 +922,7 @@ void Ui::refreshPrepared(double now) {
     prepareError_.clear();
     backend_ = env_.chooseBackend(prepared_->plan.backend);
     estimate_ = app::estimate(*prepared_, backend_.gpu, backend_.deviceBytes);
-    hostVerdict_ = app::runMemoryVerdict(estimate_, backend_.gpu, backend_.unified, false,
+    hostVerdict_ = app::runMemoryVerdict(estimate_, backend_.gpu, backend_.unified, app::CheckpointUse::None,
                                          env_.hostRam ? env_.hostRam() : app::hostRam(), env_.settings);
     addGateNotes();
   } catch (const std::exception& e) {
@@ -1771,10 +1771,8 @@ void Ui::setPreferencesFile(const fs::path& file) {
   prefsSeen_.clear(); // taken at the first frame, after the command line
   if (fs::exists(file)) {
     std::vector<std::string> problems; // already reported when the caller applied the file
-    std::ifstream in(file);
-    std::stringstream text;
-    text << in.rdbuf();
-    prefsStore_->fromJson(text.str(), problems, app::Scope::Personal);
+    // size-capped like every file read whole (app::readTextFile); the caller read it the same way first
+    prefsStore_->fromJson(app::readTextFile(file), problems, app::Scope::Personal);
   }
 }
 
@@ -1965,11 +1963,12 @@ void Ui::drawSettings() {
     if (loadOpen) {
       for (const auto& f : fs::directory_iterator(dir))
         if (f.path().extension() == ".json" && selectable(f.path().stem().string(), false)) {
-          std::ifstream in(f.path());
-          std::stringstream ss;
-          ss << in.rdbuf();
           std::vector<std::string> problems;
-          env_.settings.fromJson(ss.str(), problems, app::Scope::Board);
+          try { // size-capped like every file read whole (app::readTextFile)
+            env_.settings.fromJson(app::readTextFile(f.path()), problems, app::Scope::Board);
+          } catch (const std::exception& e) {
+            problems.emplace_back(e.what());
+          }
           message_ = problems.empty() ? "Loaded profile '" + f.path().stem().string() + "'" : problems[0];
           dirty_ = true;
           lastEdit_ = now_;
@@ -3586,11 +3585,8 @@ void Ui::drawProbePanel() {
 void Ui::drawAntennaTab(float, float) {
   if (!antennaRulesLoaded_) {
     antennaRulesLoaded_ = true;
-    auto slurp = [](const fs::path& f) {
-      std::ifstream in(f);
-      std::stringstream ss;
-      ss << in.rdbuf();
-      return ss.str();
+    auto slurp = [](const fs::path& f) { // size-capped (app::readTextFile); a missing file reads as empty
+      return fs::exists(f) ? app::readTextFile(f) : std::string();
     };
     try {
       antennaRules_ =

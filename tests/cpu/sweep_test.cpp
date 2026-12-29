@@ -133,6 +133,35 @@ SCENARIO("A sweep runs one point per value, keeps each S11 and each results fold
   }
 }
 
+SCENARIO(
+    "A fresh run with a checkpoint folder is charged what writing checkpoints costs, a resume what reading "
+    "one back costs",
+    "[host_memory][resource]") {
+  // develop at 2ea79ae charged every run with --checkpoint-dir the resume figure (the review of PR #20)
+  constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+  GIVEN("a CPU run of 1 GiB whose resume would add 2 GiB, a GPU run of 1 GiB whose resume adds 2 GiB and "
+        "whose write stages 0.25 GiB, on a machine of 2 GiB in all") {
+    app::Estimate e;
+    e.hostCpuBytes = e.hostGpuUnifiedBytes = 1.0 * kGiB;
+    e.hostCheckpointCpuBytes = e.hostCheckpointGpuBytes = 2.0 * kGiB;
+    e.hostCheckpointWriteGpuBytes = 0.25 * kGiB;
+    const app::HostRam ram{2ull << 30, 2ull << 30, 0};
+    const app::Settings s(catalog());
+    THEN("a fresh run that writes checkpoints is not refused, on the CPU (1.5 GiB with the process) or the "
+         "GPU "
+         "(1.75 GiB)") {
+      REQUIRE_FALSE(app::runMemoryVerdict(e, false, false, app::CheckpointUse::Write, ram, s).refuse);
+      REQUIRE_FALSE(app::runMemoryVerdict(e, true, true, app::CheckpointUse::Write, ram, s).refuse);
+      REQUIRE(app::hostBytesFor(e, false, false, app::CheckpointUse::Write) == e.hostCpuBytes);
+      REQUIRE(app::hostBytesFor(e, true, true, app::CheckpointUse::Write) == 1.25 * kGiB);
+    }
+    THEN("the same run resumed (3.5 GiB with the process) is refused on both") {
+      REQUIRE(app::runMemoryVerdict(e, false, false, app::CheckpointUse::Resume, ram, s).refuse);
+      REQUIRE(app::runMemoryVerdict(e, true, true, app::CheckpointUse::Resume, ram, s).refuse);
+    }
+  }
+}
+
 SCENARIO("A run larger than the machine's memory is refused on the CPU path, by the command line's decision "
          "and by a sweep, before any solver is built",
          "[sweep][host_memory][resource]") {
@@ -143,13 +172,13 @@ SCENARIO("A run larger than the machine's memory is refused on the CPU path, by 
     const app::HostRam ram{kTotal, kTotal, 0};
     app::Settings s(catalog());
     THEN("the decision the command line and the window make refuses it, naming both figures") {
-      const auto v = app::runMemoryVerdict(e, false, false, false, ram, s);
+      const auto v = app::runMemoryVerdict(e, false, false, app::CheckpointUse::None, ram, s);
       REQUIRE(v.refuse);
       REQUIRE_THAT(v.text, ContainsSubstring("2.5 GiB") && ContainsSubstring("1.0 GiB in all"));
     }
     THEN("with host_memory_check = warn it is a warning") {
       s.set("host_memory_check", std::string("warn"));
-      const auto v = app::runMemoryVerdict(e, false, false, false, ram, s);
+      const auto v = app::runMemoryVerdict(e, false, false, app::CheckpointUse::None, ram, s);
       REQUIRE_FALSE(v.refuse);
       REQUIRE_THAT(v.text, ContainsSubstring("warning"));
     }

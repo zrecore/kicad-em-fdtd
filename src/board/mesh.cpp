@@ -112,7 +112,11 @@ std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::ve
   const double ds = hMin / 4;
   const double samples = std::ceil((hi - lo) / ds) + 1; // in doubles: the size_t cast below must not wrap
   auto mm = [](double v) { return std::to_string(v * 1e3); };
-  if (maxLines > 0 && (hi - lo) / hMax + 1 > static_cast<double>(maxLines))
+  // No cell is larger than hMax but the last (a sliver merged into it reaches 1.5 hMax), so a mesh has at
+  // least (hi - lo) / hMax + 0.5 lines: one of more than maxLines coarse cells can never fit, and one that
+  // ends with exactly maxLines lines after the merge is not refused here (the post-checks below count the
+  // real lines).
+  if (maxLines > 0 && (hi - lo) / hMax > static_cast<double>(maxLines))
     throw MeshLimit("the mesh needs more than " + std::to_string(maxLines) + " lines over " + mm(hi - lo) +
                     " mm even at its coarse cell of " + mm(hMax) + " mm (max_lines_per_axis)");
   if (maxLines > 0 && samples > static_cast<double>(kSizeSamplesPerLine * maxLines))

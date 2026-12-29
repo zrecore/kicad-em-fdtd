@@ -1331,11 +1331,15 @@ int main(int argc, char** argv) {
     std::printf("estimate: ~%zu steps, %.0f MB, about %.0f s on the %s%s\n", est.steps,
                 est.memoryBytes * 1e-6, est.seconds, gpu ? "GPU" : "CPU",
                 est.exceedsMemory ? "  ** exceeds the device memory budget **" : "");
-    const double hostNeed = app::hostBytesFor(est, gpu, ctx && ctx->unifiedMemory(), !checkpointDir.empty());
+    // a resume reads the state back first; a fresh run with a checkpoint folder only writes them (streamed)
+    const app::CheckpointUse checkpointUse = resumeRun                ? app::CheckpointUse::Resume
+                                             : !checkpointDir.empty() ? app::CheckpointUse::Write
+                                                                      : app::CheckpointUse::None;
+    const double hostNeed = app::hostBytesFor(est, gpu, ctx && ctx->unifiedMemory(), checkpointUse);
     std::printf("host memory: about %.1f GiB at the peak\n", hostNeed / (1024.0 * 1024.0 * 1024.0));
     // one decision with the sweeps and the window; the CPU path too (no device memory to refuse it on)
     const app::HostMemoryVerdict hostVerdict = app::runMemoryVerdict(
-        est, gpu, ctx && ctx->unifiedMemory(), !checkpointDir.empty(), hostRamForRun(), settings);
+        est, gpu, ctx && ctx->unifiedMemory(), checkpointUse, hostRamForRun(), settings);
     if (!hostVerdict.text.empty()) // also on a dry run, which a farm submission makes first
       std::printf("%s\n", hostVerdict.text.c_str());
     for (const auto& key : settings.modifiedKeys())

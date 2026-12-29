@@ -321,8 +321,10 @@ SCENARIO("A board is prepared and estimated from the settings alone") {
       const double nodes = static_cast<double>(p.model.grid.nodeCount());
       REQUIRE(e.hostCheckpointGpuBytes >= e.memoryBytes - 4.0 * nodes);
       REQUIRE(e.hostCheckpointGpuBytes < 1.3 * e.memoryBytes);
-      REQUIRE(app::hostBytesFor(e, true, false, true) == e.hostGpuDiscreteBytes + e.hostCheckpointGpuBytes);
-      REQUIRE(app::hostBytesFor(e, false, false, true) == e.hostCpuBytes + e.hostCheckpointCpuBytes);
+      REQUIRE(app::hostBytesFor(e, true, false, app::CheckpointUse::Resume) ==
+              e.hostGpuDiscreteBytes + e.hostCheckpointGpuBytes);
+      REQUIRE(app::hostBytesFor(e, false, false, app::CheckpointUse::Resume) ==
+              e.hostCpuBytes + e.hostCheckpointCpuBytes);
     }
   }
 }

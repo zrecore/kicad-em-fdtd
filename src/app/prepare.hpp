@@ -54,18 +54,25 @@ struct Estimate {
   // (they keep no staging copy). Leaves out the process's own base (about 0.4 GB measured) and --keep-fields
   // (which brings back a staging copy of each field it reads, up to the six field buffers).
   double hostCpuBytes = 0, hostGpuUnifiedBytes = 0, hostGpuDiscreteBytes = 0;
-  // What writing a checkpoint adds while it lasts: the run's state serialized into memory, then copied on its
-  // way to the file (measured: +1.9 GB on a GPU run of 41 M nodes, about 1.5 times the state). The CPU state
-  // holds full-size CPML arrays (72 B per node), the GPU state only the slabs.
+  // What a resume adds while it lasts: the file's state read into memory once until the engine has it (the
+  // CPU state holds full-size CPML arrays, 72 B per node; the GPU's only the slabs, plus one staged buffer).
+  // The --json estimate reports these as checkpoint_cpu and checkpoint_gpu.
   double hostCheckpointCpuBytes = 0, hostCheckpointGpuBytes = 0;
+  // What writing a checkpoint adds while it lasts: it is streamed to the file, so one staged buffer on a GPU
+  // (the larger of a field buffer and the CPML buffer) and nothing on the CPU (app::checkpoint::Store::save).
+  double hostCheckpointWriteGpuBytes = 0;
 };
-// The host estimate for a backend: the CPU, or a GPU with unified memory or a discrete one; `checkpoints`
-// adds the transient of writing one.
-double hostBytesFor(const Estimate& e, bool gpu, bool unified, bool checkpoints = false);
+// What checkpoints add to a run's host peak: none, writing them (a fresh run with --checkpoint-dir), or a
+// resume (--resume, which reads the state back first; the larger).
+enum class CheckpointUse { None, Write, Resume };
+// The host estimate for a backend: the CPU, or a GPU with unified memory or a discrete one, plus what
+// `checkpoints` adds.
+double hostBytesFor(const Estimate& e, bool gpu, bool unified,
+                    CheckpointUse checkpoints = CheckpointUse::None);
 // The host memory verdict (app::hostMemoryVerdict) for that estimate under the setting host_memory_check: the
 // one decision the command line, a sweep's points and the window's Run button share, so the CPU path (no
 // device memory to check) is refused above this computer's memory too (out/resource-audit-20261228, 2.1).
-HostMemoryVerdict runMemoryVerdict(const Estimate& e, bool gpu, bool unified, bool checkpoints,
+HostMemoryVerdict runMemoryVerdict(const Estimate& e, bool gpu, bool unified, CheckpointUse checkpoints,
                                    const HostRam& ram, const Settings& settings);
 // Rough, and labelled so in the UI: the steps are sim/ring_down.hpp's expectedSeconds (the pulse, an
 // antenna's ring-down, the span it is judged over), the speed is the throughput measured on the M1 Pro

@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "app/paths.hpp"
 #include "app/prepare.hpp"
 #include "app/settings.hpp"
 #include "core/checked.hpp"
@@ -159,8 +160,8 @@ std::uint64_t writePortRecord(const fs::path& file, const sim::RunResult& r, con
 }
 
 PortRecord readPortRecord(const fs::path& file) {
-  std::ifstream in(file, std::ios::binary);
-  const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  // the whole file, size-capped before it is read (app::readBinaryFile; the review of PR #20)
+  const std::string bytes = readBinaryFile(file);
   const auto* p = reinterpret_cast<const unsigned char*>(bytes.data());
   if (bytes.size() < 16 || std::memcmp(p, kMagic, sizeof kMagic) != 0)
     throw std::runtime_error(file.string() + " is not a port record");
@@ -175,6 +176,12 @@ PortRecord readPortRecord(const fs::path& file) {
   rec.steps = h.at("steps").get<std::size_t>();
   rec.strips = h.at("strips").get<std::size_t>();
   rec.dt = h.at("dt_s").get<double>();
+  // 0 steps make the data 0 bytes whatever the strip count, so the size check below cannot bound the strips:
+  // a header of 0 steps and 2^60 strips once grew the strip list one empty column at a time (the review of
+  // PR #20). A run always takes at least one step, so such a record is not ours.
+  if (rec.steps == 0 && rec.strips > 0)
+    throw std::runtime_error(file.string() + " claims " + std::to_string(rec.strips) +
+                             " strips and no steps");
   if (bytes.size() != 16 + hlen + portRecordDataBytes(rec.steps, rec.strips))
     throw std::runtime_error(file.string() + " holds another number of values than its header says");
   const unsigned char* d = p + 16 + hlen;

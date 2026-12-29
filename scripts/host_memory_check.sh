@@ -3,15 +3,19 @@
 # machine's memory is refused by the command line (exit 1, as the device memory refusal; both figures named,
 # no solver built) and by the window's Run button (the status line a screen reader is told), a run between
 # available and total memory is only warned about, and host_memory_check = warn starts the refused run. The
-# machine's RAM is the test aid
-# EMFDTD_TEST_HOST_RAM="TOTAL,AVAILABLE" (bytes, apps/emfdtd/main.cpp), so this runs the same on any machine.
-# No GPU. Usage:
+# machine's RAM is the test aid EMFDTD_TEST_HOST_RAM="TOTAL,AVAILABLE" (bytes, apps/emfdtd/main.cpp), so this
+# runs the same on any machine. Every run sees a scratch HOME and configuration folder, never the person's own:
+# host_memory_check is a machine key a headless run reads from the person's preferences.json, so a computer where
+# it is warn would pass the refused run (the review of PR #20). No GPU. Usage:
 #   scripts/host_memory_check.sh PATH/TO/emfdtd SCRATCH_DIR
 set -eu
 EMFDTD=${1:?path to emfdtd}
 SCRATCH=${2:?scratch folder}
 rm -rf "$SCRATCH"
-mkdir -p "$SCRATCH/project"
+mkdir -p "$SCRATCH/project" "$SCRATCH/home" "$SCRATCH/config"
+HOME="$SCRATCH/home"
+XDG_CONFIG_HOME="$SCRATCH/config" # app::userConfigDir reads it first, on every system
+export HOME XDG_CONFIG_HOME
 # a 10 mm board with a 50 ohm port: a small grid, so the run that is let through ends in moments
 cat > "$SCRATCH/board.json" <<'EOF'
 {"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"memory"},
@@ -63,6 +67,29 @@ run "$MIB,$MIB" override --set host_memory_check=warn
 [ "$code" = 0 ] || fail "host_memory_check = warn did not let the run start (exit $code; see $SCRATCH/override.log)"
 grep -q "^warning: .* in all; it runs because host_memory_check is warn" "$SCRATCH/override.log" ||
   fail "the overridden run does not say why it runs"
+
+# a fresh run with a checkpoint folder is charged what writing checkpoints costs (streamed: nothing on the CPU),
+# not what a resume costs: on a machine between the two needs it runs (89be88c refused it, the review of PR #20)
+env EMFDTD_TEST_HOST_RAM="$((64 * GIB)),$((64 * GIB))" "$EMFDTD" "$SCRATCH/board.json" --project-dir "$SCRATCH/project" \
+  --profile wifi --cpu --set boundary_distance_wavelengths=0.05 --set refine_copper_edges_mm=0 --dry-run --json \
+  >"$SCRATCH/json.log" 2>/dev/null || fail "the dry run for the JSON estimate failed"
+NEEDS=$("${PYTHON:-python3}" -I -c 'import json, sys
+h = json.load(open(sys.argv[1]))["estimate"]["host_bytes"]
+base = 0.5 * 1024 ** 3  # the process own base, as app::hostMemoryVerdict adds it
+print(int(base + h["cpu"] + h["checkpoint_cpu"] / 2))' "$SCRATCH/json.log" 2>/dev/null) ||
+  fail "no host_bytes in the dry run's JSON (see $SCRATCH/json.log)"
+mkdir -p "$SCRATCH/ckpt"
+run "$NEEDS,$NEEDS" fresh_ckpt --checkpoint-dir "$SCRATCH/ckpt"
+[ "$code" = 0 ] || fail "a fresh run with a checkpoint folder was charged the resume (exit $code; $SCRATCH/fresh_ckpt.log)"
+
+# the same override saved in the person's preferences (here the scratch one) reaches a headless run too: the
+# machine key this check must keep away from the real preferences file
+mkdir -p "$XDG_CONFIG_HOME/kicad-em-fdtd"
+printf '%s\n' '{"format": "kicad-em-fdtd.preferences", "version": 1, "values": {"host_memory_check": "warn"}}' \
+  >"$XDG_CONFIG_HOME/kicad-em-fdtd/preferences.json"
+run "$MIB,$MIB" prefs
+[ "$code" = 0 ] || fail "host_memory_check = warn in the preferences did not let the run start (exit $code)"
+rm "$XDG_CONFIG_HOME/kicad-em-fdtd/preferences.json"
 
 # the window, on a 1 MiB machine and an empty farm folder (the farm client is off, so Run solves here): Run is held
 # back with the refusal as its status, read out to a screen reader, and the estimate says it too
