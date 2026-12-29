@@ -580,11 +580,14 @@ core), or fewer when the CPU
 queue grants fewer (`with_cpu_lock.sh -c 3` lets the job share the queue with others and caps it at 3). `--cpu-threads
 N` (or `"cpu_threads": N` in `agent.json`) passes `--threads N` to every CPU job; `auto` removes it. A solver built
 before 2026-12-20 refuses `--threads`, so set a number only once the pinned solver is newer. Behind a CPU queue that
-grants cores (`EMFDTD_CPU_CORES_GRANTED`, set by `with_cpu_lock.sh -c`), the launcher lowers that `--threads` to the
-grant once the turn comes (2026-12-29: a solver of that date took an explicit `--threads` over the grant, so a queue
-shared by core count ran more threads than it gave out). Since the user's decision of 2026-12-29 (option A) the solver
-itself caps every thread request at the grant and says so on stderr, so the launcher's lowering is belt and braces;
-it stays for a worker pinned to an older solver. A job cannot set `cpu_threads` itself.
+grants cores (`EMFDTD_CPU_CORES_GRANTED`, which `with_cpu_lock.sh` sets on every turn: the `-c` count, or the whole
+budget without `-c`), the launcher lowers that `--threads` to the grant once the turn comes (2026-12-29: a solver of
+that date took an explicit `--threads` over the grant, so a queue shared by core count ran more threads than it gave
+out). Since the user's decision of 2026-12-29 (option A) the solver itself also caps every thread request at the
+grant, so on the farm the launcher's lowering is belt and braces, kept for a worker pinned to an older solver. Because
+the launcher lowers first, the solver sees `--threads` already at the grant: it prints no `CPU threads:` line and the
+run summary reads `CPU threads: 2 of 8 (--threads)`, not the "asked for" form a hand run under a grant shows. A job
+cannot set `cpu_threads` itself.
 An agent older than this version refuses an `agent.json` with these keys (unknown setting): update the agent first,
 then add the keys, then restart it.
 

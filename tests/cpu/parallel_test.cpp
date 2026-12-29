@@ -6,11 +6,13 @@
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <numeric>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -31,6 +33,41 @@ struct KeepChoice {
   core::ThreadChoice saved = core::threadChoice();
   // Puts the saved choice back.
   ~KeepChoice() { core::setThreadChoice(saved); }
+};
+
+// Sets an environment variable for this process (MSVC has no setenv: _putenv_s).
+void setEnvVar(const char* name, const char* value) {
+#if defined(_WIN32)
+  _putenv_s(name, value);
+#else
+  setenv(name, value, 1);
+#endif
+}
+
+// Removes an environment variable (_putenv_s with an empty value removes it on Windows).
+void unsetEnvVar(const char* name) {
+#if defined(_WIN32)
+  _putenv_s(name, "");
+#else
+  unsetenv(name);
+#endif
+}
+
+// Puts EMFDTD_CPU_CORES_GRANTED back as it was when the scenario started (check.sh runs the tests inside a
+// grant of its own) and clears the kept --threads and EMFDTD_THREADS values (the test binary never sets
+// them).
+struct KeepGrantEnv {
+  static constexpr const char* kName = "EMFDTD_CPU_CORES_GRANTED";
+  bool had = std::getenv(kName) != nullptr;
+  std::string value = had ? std::getenv(kName) : "";
+  // Restores the variable and the empty thread sources.
+  ~KeepGrantEnv() {
+    if (had)
+      setEnvVar(kName, value.c_str());
+    else
+      unsetEnvVar(kName);
+    core::setThreadSources("", "");
+  }
 };
 } // namespace
 
@@ -424,6 +461,53 @@ SCENARIO("A CPU-lock grant caps an explicit thread count from every source and t
       const int many = std::max(9, core::cpuCores().logical + 1);
       core::setThreadChoice({many, "flag", false});
       REQUIRE(core::threadBudget() == many);
+    }
+  }
+}
+
+SCENARIO("The process's thread choice reads the CPU lock's grant from the environment", "[env]") {
+  // The wiring the scenario above cannot see: applyThreadSetting must pass EMFDTD_CPU_CORES_GRANTED to
+  // resolveThreads. The request is this machine's logical processors (the largest value allowed, so the
+  // scenario runs on a CI runner with fewer than 8) and the grant 1. Not tagged [threads]: it changes the
+  // environment, which the ThreadSanitizer job need not see.
+  const int logical = core::cpuCores().logical;
+  if (logical < 2)
+    SKIP("one logical processor: no request can be above a grant of 1");
+  KeepChoice keep;
+  KeepGrantEnv env;
+  const std::string all = std::to_string(logical);
+  GIVEN("EMFDTD_CPU_CORES_GRANTED=1 and --threads at the logical processors") {
+    setEnvVar(KeepGrantEnv::kName, "1");
+    core::setThreadSources(all, "");
+    WHEN("the setting is applied") {
+      const core::ThreadChoice c = core::applyThreadSetting("auto");
+      THEN("the process runs 1 thread, keeps the request, and the line names --threads") {
+        REQUIRE(c.threads == 1);
+        REQUIRE(core::threadBudget() == 1);
+        REQUIRE(c.asked == logical);
+        REQUIRE(c.granted == 1);
+        REQUIRE_THAT(core::threadGrantNote(c),
+                     Catch::Matchers::ContainsSubstring("--threads asked for " + all));
+      }
+    }
+  }
+  GIVEN("EMFDTD_CPU_CORES_GRANTED=1 and the setting cpu_threads at the logical processors") {
+    setEnvVar(KeepGrantEnv::kName, "1");
+    core::setThreadSources("", "");
+    THEN("the setting is lowered to 1 as well") {
+      const core::ThreadChoice c = core::applyThreadSetting(all);
+      REQUIRE(c.threads == 1);
+      REQUIRE(c.asked == logical);
+    }
+  }
+  GIVEN("no EMFDTD_CPU_CORES_GRANTED and --threads at the logical processors") {
+    unsetEnvVar(KeepGrantEnv::kName);
+    core::setThreadSources(all, "");
+    THEN("the request stands and there is no line") {
+      const core::ThreadChoice c = core::applyThreadSetting("auto");
+      REQUIRE(c.threads == logical);
+      REQUIRE(c.asked == 0);
+      REQUIRE(core::threadGrantNote(c).empty());
     }
   }
 }
