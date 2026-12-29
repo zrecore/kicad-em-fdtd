@@ -4,6 +4,25 @@
 #include <string>
 
 #include "app/build_info.hpp"
+#include "app/exit_codes.hpp"
+
+SCENARIO("A binary names the exit statuses a caller may act on, on a line of its own") {
+  // the second line of `emfdtd --build-info` (out/resource-audit-20261228/pr-c/DISK-GATING-DESIGN.md, section
+  // 2): a farm worker learns from it which outcomes this solver reports as exit codes; the first line stays
+  // the build identity the farm's per-line regex reads (plugin/src/emfdtd_plugin/farm/solver_rev.py,
+  // BUILD_INFO)
+  GIVEN("the exit statuses this build raises") {
+    THEN("the line lists 65 (checkpoint refused), 73 (no disk room) and 75 (paused), ascending") {
+      REQUIRE(app::kExitResumeRefused == 65);
+      REQUIRE(app::kExitDiskRefused == 73);
+      REQUIRE(app::kExitPaused == 75);
+      REQUIRE(app::exitsLine() == "exits=65,73,75");
+    }
+    AND_THEN("it cannot be mistaken for the build identity line") {
+      REQUIRE_FALSE(std::regex_search(app::exitsLine(), std::regex("^rev=")));
+    }
+  }
+}
 
 SCENARIO("A binary says which commit it was built from, in one line a script can read") {
   GIVEN("the build identity of this test binary") {

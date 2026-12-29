@@ -1,4 +1,5 @@
 #include "app/cli_json.hpp"
+#include "app/exit_codes.hpp"
 #include "app/paths.hpp"
 
 #include "app/mesh_report.hpp"
@@ -90,6 +91,9 @@ Json facts(const RunFacts& f) {
     j["disk"]["field_bytes"] = f.diskFieldBytes;
     j["disk"]["port_record_bytes"] = f.diskPortRecordBytes;
     j["disk"]["checkpoint_state_bytes"] = f.checkpointStateBytes;
+    // a file size per backend (added 2026-12-29), unlike estimate.host_bytes.checkpoint_* (host memory)
+    j["disk"]["checkpoint_state_bytes_by_backend"] = {{"cpu", f.checkpointStateBytesCpu},
+                                                      {"gpu", f.checkpointStateBytesGpu}};
     j["disk"]["check"] = f.diskCheck;
   }
   return j;
@@ -349,7 +353,7 @@ std::string paused(const std::string& version, const std::string& runDir, std::s
   j["checkpoint_step"] = checkpointStep;
   j["checkpoint_dir"] = checkpointDir;
   j["results_dir"] = runDir;
-  j["exit_status"] = 75;
+  j["exit_status"] = kExitPaused;
   return j.dump(2);
 }
 

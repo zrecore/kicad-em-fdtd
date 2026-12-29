@@ -75,6 +75,9 @@ struct RunFacts {
   };
   std::vector<DiskVolume> disk;
   std::uint64_t diskMarginBytes = 0, diskFieldBytes = 0, diskPortRecordBytes = 0, checkpointStateBytes = 0;
+  // one checkpoint FILE of each backend (app::checkpointFileBytes), not the host memory of
+  // hostCheckpointCpuBytes/hostCheckpointGpuBytes
+  std::uint64_t checkpointStateBytesCpu = 0, checkpointStateBytesGpu = 0;
   std::string diskCheck; // the setting disk_space_check: "on" or "off"
 };
 RunFacts runFacts(const Settings& settings, const Prepared& prepared, const Estimate& estimate, bool gpu,

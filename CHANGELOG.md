@@ -5,6 +5,20 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (no disk room is its own exit status, 2026-12-29)
+- A run refused before its solver is built for lack of free disk space now exits 73 (it was 1, as any failure),
+  also a resume and a `--sweep` (refused once, before its first point). One line per volume short of room goes
+  to stderr first, in text and `--json` mode, with the exact figures:
+  `emfdtd disk-refused: need_bytes=<integer> free_bytes=<integer>`. The refusal's text is unchanged. A checkpoint
+  at a pause that does not fit stays exit 1.
+- `emfdtd --build-info` prints a second line, `exits=65,73,75`: the exit statuses a caller may act on. The first
+  line is unchanged, and the farm's reader still finds it.
+- The dry-run and run JSON's `disk` gains `checkpoint_state_bytes_by_backend` (`cpu`, `gpu`): the size of one
+  checkpoint file on each backend. It is a file size, not the host memory of `estimate.host_bytes.checkpoint_*`.
+- `scripts/checkpoint_kill_check.sh` (in `checkpoint_cli`, and the `gpu` ctest `checkpoint_kill_gpu` on Vulkan):
+  a resume killed with SIGKILL right after it reads its checkpoint, and another inside a checkpoint write, leave
+  one the next resume finishes from, with the uninterrupted S11 byte for byte. Skipped on Windows.
+
 ### Changed (the CPU queue's grant caps every thread request, 2026-12-29)
 - With a CPU-queue grant (`EMFDTD_CPU_CORES_GRANTED`, set by `scripts/with_cpu_lock.sh`; the whole budget
   without `-c`) the solver now uses min(asked, grant) threads whatever the source: `--threads`,

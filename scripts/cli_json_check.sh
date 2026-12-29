@@ -3,6 +3,7 @@
 # run folder made in the scratch folder, and the error documents. No GPU, no window. Usage:
 #   scripts/cli_json_check.sh PATH/TO/emfdtd SCRATCH_DIR
 # PYTHON names the Python to use (default python3; ctest sets it on Windows, where python3 is a Store stub).
+# Needs the repository's plugin/src (the farm's own --build-info reader, farm/solver_rev.py; standard library only).
 set -eu
 EMFDTD=${1:?path to emfdtd}
 SCRATCH=${2:?scratch folder}
@@ -30,7 +31,10 @@ cat > "$SCRATCH/run/s11.s1p" <<'EOF'
 2.6e9 -0.3 0
 2.8e9 -0.6 0
 EOF
-EMFDTD="$EMFDTD" SCRATCH="$SCRATCH" "${PYTHON:-python3}" -I - <<'EOF'
+# the repository, for the farm's own reader of --build-info (a path as ctest passed the script, which Windows'
+# Python also reads)
+ROOT=$(dirname "$0")/..
+EMFDTD="$EMFDTD" SCRATCH="$SCRATCH" ROOT="$ROOT" "${PYTHON:-python3}" -I - <<'EOF'
 import json, os, subprocess, sys
 
 exe, scratch = os.environ["EMFDTD"], os.environ["SCRATCH"]
@@ -58,10 +62,17 @@ assert s["points"] == 5 and len(s["table"]) == 5
 assert abs(s["best"]["freq_hz"] - 2.4e9) < 1 and abs(s["best"]["db"] + 20.0) < 1e-6
 assert s["band_10db"] is None or s["band_10db"]["low_hz"] < 2.4e9 < s["band_10db"]["high_hz"]
 
-# The build identity a farm checks (scripts/solver_rev_check.py): one line, rev (12 hex or unknown) and dirty.
+# The build identity a farm checks (scripts/solver_rev_check.py): the first line is rev (12 hex or unknown) and
+# dirty, exactly as before (the farm's regex reads it per line: farm/solver_rev.py, BUILD_INFO); the second names
+# the exit statuses a caller may act on (65 checkpoint refused, 73 no disk room, 75 paused), and nothing follows.
 import re
-line = subprocess.run([exe, "--build-info"], capture_output=True, text=True, check=True).stdout
-assert re.fullmatch(r"rev=([0-9a-f]{12}|unknown) dirty=[01]\n", line), repr(line)
+out = subprocess.run([exe, "--build-info"], capture_output=True, text=True, check=True).stdout
+assert re.fullmatch(r"rev=([0-9a-f]{12}|unknown) dirty=[01]\nexits=65,73,75\n", out), repr(out)
+# the farm's own reader (worker, doctor, solver_rev_check.py) still finds the identity in the two lines
+sys.path.insert(0, os.path.join(os.environ["ROOT"], "plugin", "src"))
+from emfdtd_plugin.farm.solver_rev import parse_build_info
+rev, dirty = parse_build_info(out)
+assert rev == out.split()[0][len("rev="):] and dirty == (out.split()[1] == "dirty=1"), (rev, dirty, repr(out))
 
 assert "error" in run("--run-info", os.path.join(scratch, "nope"), "--json", code=1)
 assert "error" in run(os.path.join(scratch, "no-such-snapshot.json"), "--json", code=1)

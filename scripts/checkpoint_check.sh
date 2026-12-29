@@ -1,7 +1,10 @@
 #!/bin/sh
 # End to end, on the CPU backend: a run that is paused by DIR/stop, then resumed, writes exactly the S11 an
-# uninterrupted run writes; and the refusals say why. Usage: checkpoint_check.sh EMFDTD SCRATCH_DIR
-# (ctest runs it; the scratch folder is recreated). The board is the small two-pad load of the unit tests.
+# uninterrupted run writes; and the refusals say why; and (scripts/checkpoint_kill_check.sh, at the end) a resume
+# SIGKILLed twice still leaves a checkpoint the next resume finishes from. Usage: checkpoint_check.sh EMFDTD SCRATCH_DIR
+# (ctest runs it; the scratch folder is recreated, and must be .../test-tmp/checkpoint... as ctest passes it, since
+# the last block deletes its kill/ subfolder only under such a path). The board is the small two-pad load of the
+# unit tests.
 # PYTHON names the Python to use (default python3; ctest sets it on Windows, where python3 is a Store stub).
 set -eu
 BIN=$1
@@ -146,6 +149,7 @@ grep -q "settings.json" "$T/blk2.out" || fail "the failure does not name the fil
 # A resume refused for disk space keeps its checkpoint, and its last three lines never say "checkpoint": a farm
 # worker from before 2026-12-29 read a failed resume with that word there as a refused checkpoint and restarted the
 # job at step 0; since then it reads exit 65 with "emfdtd: checkpoint refused:" only (worker.py, resume_refusal).
+# The refusal is exit 73 with the solver's marker line on stderr (docs/checkpoint.md), the outcome a farm acts on.
 mkdir -p "$T/dk/ck"
 write_board "$T/dk"
 ( sleep 1; touch "$T/dk/ck/stop" ) &
@@ -156,10 +160,13 @@ set -e
 wait
 [ "$code" = 75 ] || fail "the run to refuse on resume exited $code, not 75: $(tail -3 "$T/dk.out")"
 set +e
-"$BIN" "$T/dk/snap.json" $FLAGS --checkpoint-dir "$T/dk/ck" --resume --set disk_free_margin_mb=1e9 > "$T/dk2.out" 2>&1
+"$BIN" "$T/dk/snap.json" $FLAGS --checkpoint-dir "$T/dk/ck" --resume --set disk_free_margin_mb=1e9 > "$T/dk2.out" 2> "$T/dk2.err"
 code=$?
 set -e
-[ "$code" = 1 ] || fail "a resume with no disk room exited $code, not 1: $(tail -3 "$T/dk2.out")"
+cat "$T/dk2.err" >> "$T/dk2.out"
+[ "$code" = 73 ] || fail "a resume with no disk room exited $code, not 73: $(tail -3 "$T/dk2.out")"
+grep -Eq '^emfdtd disk-refused: need_bytes=[0-9]+ free_bytes=[0-9]+$' "$T/dk2.err" ||
+  fail "the refused resume wrote no disk-refused marker on stderr: $(tail -3 "$T/dk2.err")"
 grep -q "not enough free disk space" "$T/dk2.out" || fail "the resume was not refused for disk space: $(tail -3 "$T/dk2.out")"
 # the message's own words, not the folder names in it: ctest's scratch folder is test-tmp/checkpoint_e2e (each
 # word holding a / or \ is a path and is dropped; the worker side of a path with the word is the farm's to fix)
@@ -179,6 +186,17 @@ grep -q "^saved run state: skipped at step " "$T/sk.out" || fail "no checkpoint 
 grep -q "^checkpoint: step .* written" "$T/sk.out" && fail "a checkpoint that could not fit was written"
 [ -e "$T/sk/ck/ckpt.a" ] || [ -e "$T/sk/ck/ckpt.b" ] && fail "a checkpoint file was written"
 cmp "$REF" "$(ls -d "$T"/sk/em-fdtd/results/run-*)/s11.s1p" || fail "skipping checkpoints changed the S11"
+
+# Requirement (f) (out/resource-audit-20261228/pr-c/DISK-GATING-DESIGN.md): a resume SIGKILLed right after it read
+# its checkpoint, and another inside a checkpoint write, leave one the next resume finishes from, with the
+# uninterrupted run's S11. Its own script, which the gpu ctest checkpoint_kill_gpu runs on the Vulkan backend;
+# SKIPPED on Windows (it says so).
+set +e
+sh "$(dirname "$0")/checkpoint_kill_check.sh" "$BIN" "$T/kill" cpu
+code=$?
+set -e
+# 77: skipped (Windows, said above); the rest of this check still counts
+[ "$code" = 0 ] || [ "$code" = 77 ] || fail "requirement (f) failed (above)"
 echo "checkpoint_check: ok (paused at step $STEP, resumed, identical S11; the wideband dielectric case too;"
-echo "  a result that cannot be written leaves no s11.s1p; a resume with no disk room keeps its checkpoint; a"
-echo "  checkpoint that does not fit is skipped)"
+echo "  a result that cannot be written leaves no s11.s1p; a resume with no disk room keeps its checkpoint (exit"
+echo "  73); a checkpoint that does not fit is skipped; two killed resumes, then the same S11)"

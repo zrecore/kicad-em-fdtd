@@ -529,6 +529,9 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     read as a refusal. Three reviews in a row found the next hole. *Rule:* an outcome the farm acts on travels as an
     exit code (or a marker line the solver owns), raised only where that outcome is decided, never as a word a message
     may happen to contain; a ctest-registered script is verified through ctest, from its own folder. *Enforced:*
-    exit 65 from `app::checkpoint::Unresumable` and `core::StateMismatch` only (docs/checkpoint.md); the
+    exit 65 from `app::checkpoint::Unresumable` and `core::StateMismatch` only (docs/checkpoint.md); exit 73 from
+    `app::DiskRefusal` only, thrown at the one pre-solve disk check, with the integer marker line
+    `emfdtd disk-refused: need_bytes=N free_bytes=M` on stderr (`disk_safety_check.sh`, `disk_space_test.cpp`); the
+    exit statuses a solver raises named on `--build-info`'s second line (`exits=`, `cli_json_check.sh`); the
     farm_checkpoint scenarios (a disk refusal naming a work folder called "checkpoint", a lost device on a resume:
     neither is a refusal); `checkpoint_check.sh` checks the refusal's own words with the paths dropped.
