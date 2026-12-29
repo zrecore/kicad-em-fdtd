@@ -125,9 +125,18 @@ Feature: The farm bounds what peers and jobs can make it hold: members, memory, 
     When the agent is stopped
     Then the solver with the real start time is gone and the other process is still running
     And the stop names the other pid as not stopped, with why
-    And the stop is not reported as a success, and the status file still lists the other pid with its start time
-    When the agent is stopped again
-    Then the stop names the other pid as not stopped, with why
+    And the status file no longer lists the other pid, which is proven another process
+
+  Scenario: A listed solver whose start time cannot be read is named and stays listed, and the stop succeeds
+    Given an agent whose status lists a solver whose start time cannot be read
+    When "agent stop" is run
+    Then it exits 0 and prints "was not stopped: its start time could not be read" for that pid
+    And the status file still lists that pid with its recorded start time
+
+  Scenario: agent stop with no agent leaves a worker started by hand and its solver alone
+    Given a worker started by hand whose status lists its live solver with its real start time
+    When the agent is stopped
+    Then the solver is still running and the status file is unchanged
 
   # 4.3: lock --hold keeps the turn until stdin closes, without keeping what stdin sends
   Scenario: A held lock drains stdin in pieces

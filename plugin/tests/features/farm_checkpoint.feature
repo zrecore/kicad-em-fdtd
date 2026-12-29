@@ -87,7 +87,7 @@ Feature: A job that reaches its time ceiling pauses at a checkpoint and can be r
     And "alice" resumes it
     Then the job fails saying "VK_ERROR_DEVICE_LOST"
     And the worker no longer holds the checkpoint folder
-    And the summary was never written from step 0
+    And the job was not started again from step 0
 
   Scenario: An older solver's refusal of a checkpoint still makes the job start again from step 0
     When "alice" submits a job that needs two runs on an older solver

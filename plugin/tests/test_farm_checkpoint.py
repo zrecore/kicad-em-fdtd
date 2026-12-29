@@ -116,9 +116,10 @@ def _two_lost(farm, who):
     submit(farm, who, {**TWO_RUNS, "fail_on_resume": DEVICE_LOST})
 
 
-@then("the summary was never written from step 0")
+@then("the job was not started again from step 0")
 def _no_restart(farm):
-    """The job did not start again from step 0: it has no results, and it ran one attempt after the pause."""
+    """The job did not start again from step 0: it failed (no second run from the start), with no checkpoint
+    left and no "starting again from step 0" in its reason."""
     info = farm.job_info(farm.who, farm.jobs[0])
     assert info["state"] == "failed" and info["checkpoint_step"] is None, info
     assert "starting again from step 0" not in info["reason"], info

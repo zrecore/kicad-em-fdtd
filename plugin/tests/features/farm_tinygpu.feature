@@ -103,6 +103,16 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     Then within 5 seconds the coordinator shows the eGPU of "mac" not ok and the job queued again
     And the newest job finishes within 20 seconds on the eGPU
 
+  Scenario: An eGPU that will not open on a resume keeps the job's checkpoint, and the next offer resumes from it
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the eGPU with a ceiling of 0.04 minutes, back 2 s after a failed open
+    When "alice" submits a two-run eGPU job whose card will not open on its first resume
+    And the eGPU job pauses at a checkpoint
+    And "alice" resumes the eGPU job
+    Then within 5 seconds the coordinator shows the eGPU of "mac" not ok and the job queued again
+    And the eGPU job finishes within 25 seconds, resumed at its checkpoint step
+
   Scenario: An eGPU that fails to open twice in a row is stood down until a person re-enables it
     Given a farm with a coordinator
     And a client "alice"

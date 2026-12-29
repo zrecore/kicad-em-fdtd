@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
-from emfdtd_plugin.farm import agent, client, config, jobs, policy, protocol, tasks, worker
+from emfdtd_plugin.farm import agent, client, config, jobs, policy, procs, protocol, tasks, worker
 from emfdtd_plugin.farm.scheduler import Scheduler
 
 scenarios("features/farm_resource_safety.feature")
@@ -544,19 +544,73 @@ def _stop(ctx):
     ctx["stopped"] = agent.stop(timeout=5.0)
 
 
-@when("the agent is stopped again")
-def _stop_again(ctx):
-    ctx["stopped"] = agent.stop(timeout=5.0)
-
-
-@then(
-    "the stop is not reported as a success, and the status file still lists the other pid with its start time"
-)
-def _kept_listed(ctx, started):
-    assert ctx["stopped"]["stopped"] is False, ctx["stopped"]
+@then("the status file no longer lists the other pid, which is proven another process")
+def _dropped(ctx):
     state = agent._read_json(agent.status_file())
-    assert state["solver_pids"] == [ctx["other"]], state
-    assert state["solver_starts"] == {str(ctx["other"]): "Thu Jan  1 00:00:00 1970"}, state
+    assert state["solver_pids"] == [] and state["solver_starts"] == {}, state
+
+
+@given("an agent whose status lists a solver whose start time cannot be read")
+def _unreadable(ctx, started, monkeypatch):
+    if sys.platform == "win32":
+        pytest.skip("POSIX processes and signals")
+    config.ensure_home()
+    agent_pid, solver = _orphan_sleep(), _orphan_sleep()
+    for pid in (agent_pid, solver):
+        started[pid] = _ps_start(pid)
+    token = "u" * 32
+    agent._write_json(agent.pid_file(), {"pid": agent_pid, "token": token, "started": time.time()})
+    state = {
+        "pid": agent_pid, "token": token, "updated": time.time(), "connected": True,
+        "solver_pids": [solver], "solver_starts": {str(solver): started[solver]},
+    }  # fmt: skip
+    agent._write_json(agent.status_file(), state)
+    real = procs.start_time
+    monkeypatch.setattr(procs, "start_time", lambda pid: None if pid == solver else real(pid))
+    ctx["solver"] = solver
+
+
+@when('"agent stop" is run')
+def _stop_cli(ctx):
+    out = io.StringIO()
+    args = type("Args", (), {"timeout": 5.0, "json": False})()
+    ctx["code"] = agent._stop_command(args, out)
+    ctx["printed"] = out.getvalue()
+
+
+@then(parsers.parse('it exits 0 and prints "{text}" for that pid'))
+def _printed(ctx, text):
+    assert ctx["code"] == 0, ctx
+    assert f"solver pid {ctx['solver']} {text}" in ctx["printed"], ctx["printed"]
+
+
+@then("the status file still lists that pid with its recorded start time")
+def _still_listed(ctx, started):
+    state = agent._read_json(agent.status_file())
+    assert state["solver_pids"] == [ctx["solver"]], state
+    assert state["solver_starts"] == {str(ctx["solver"]): started[ctx["solver"]]}, state
+
+
+@given("a worker started by hand whose status lists its live solver with its real start time")
+def _hand_worker(ctx, started):
+    if sys.platform == "win32":
+        pytest.skip("POSIX processes and signals")
+    config.ensure_home()
+    worker_pid, solver = _orphan_sleep(), _orphan_sleep()
+    for pid in (worker_pid, solver):
+        started[pid] = _ps_start(pid)
+    state = {
+        "pid": worker_pid, "token": None, "updated": time.time(), "connected": True,
+        "solver_pids": [solver], "solver_starts": {str(solver): started[solver]},
+    }  # fmt: skip
+    agent._write_json(agent.status_file(), state)  # no agent.pid: nobody ran `agent start`
+    ctx["solver"], ctx["before"] = solver, agent.status_file().read_text()
+
+
+@then("the solver is still running and the status file is unchanged")
+def _hand_left(ctx):
+    assert _alive(ctx["solver"]), "agent stop killed the solver of a worker it did not start"
+    assert agent.status_file().read_text() == ctx["before"]
 
 
 @then("the stop names the other pid as not stopped, with why")

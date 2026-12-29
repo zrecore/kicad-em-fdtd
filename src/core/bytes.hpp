@@ -18,7 +18,8 @@ namespace core {
 // checkpoint (sim::runOnePort turns it into sim::ResumeRefused, emfdtd exit 65); a device, helper or I/O
 // failure while the state goes back in is not, and fails the run as any failure (exit 1): a farm worker then
 // does not start the job again from step 0, and an eGPU's failure still reaches its wedge check (2026-12-29
-// review of the resource audit's resume rule). The farm still fails such a job and drops its checkpoint.
+// review of the resource audit's resume rule). The farm requeues the eGPU case with its checkpoint kept, and
+// fails any other such job and drops its checkpoint.
 struct StateMismatch : std::runtime_error {
   using std::runtime_error::runtime_error;
 };

@@ -31,7 +31,6 @@ LOG_ROTATE_BYTES = diskspace.LOG_ROTATE_BYTES
 MIN_FREE_BYTES = diskspace.MIN_FREE_BYTES
 # A job may leave a checkpoint: two generations of about 28 bytes per cell (0.5 GB for the 20 M cell board).
 # The size of the biggest job is not known, so the check allows 2 x 1 GiB for it.
-CHECKPOINT_RESERVE_BYTES = diskspace.CHECKPOINT_RESERVE_BYTES
 CONFIG_KEYS = (
     "solver",
     "devices",
@@ -713,29 +712,30 @@ def start(wait_s=10.0, wait_for_coordinator=False, notes=None):
 
 
 def _solver_is_ours(pid, starts, work):
-    """(True, "") when listed solver `pid` is still the process the worker started: its start time is the one
-    the worker recorded (`solver_starts` in the status file, procs.start_time), or, in a status file from a
-    worker before 2026-12-29 that recorded none, its command line names the work folder (every solver and task
-    command the worker starts has a path in it). Else (False, why): a pid the system gave to another process
-    since is never signalled (the 2026-12-28 resource audit, 4.1: only liveness was checked), and a check that
-    could not run says so, for `agent stop` to tell the person (the review: it reported "stopped")."""
+    """(verdict, why) for listed solver `pid`: "ours" when it is still the process the worker started
+    (its start time is the one the worker recorded in `solver_starts`, procs.start_time; or, in a status file
+    from a worker before 2026-12-29 that recorded none, its command line names the work folder, as every
+    solver and task command the worker starts has a path in it); "other" when it is proven another process
+    (another start time, or a readable command line without the work folder); "unknown" when the check could
+    not run (the start time or the command line could not be read). Only "ours" is signalled (the 2026-12-28
+    resource audit, 4.1: only liveness was checked); the others are named, and only "unknown" stays listed."""
     recorded = (starts or {}).get(str(pid))
     if recorded:
         now = procs.start_time(pid)
         if now is None:
-            return False, "its start time could not be read (ps or PowerShell failed)"
+            return "unknown", "its start time could not be read (ps or PowerShell failed)"
         if now != recorded:
-            return False, f"it started at {now}, not at {recorded} as the worker recorded: another process"
-        return True, ""
+            return "other", f"it started at {now}, not at {recorded} as the worker recorded: another process"
+        return "ours", ""
     line = cmdline(pid)
     if not line:
-        return False, "the worker recorded no start time and its command line could not be read"
+        return "unknown", "the worker recorded no start time and its command line could not be read"
     if not (work and str(work) in line):
         return (
-            False,
+            "other",
             f"the worker recorded no start time and its command line does not name the work folder {work}",
         )
-    return True, ""
+    return "ours", ""
 
 
 def _kill_pids(pids, force):
@@ -751,17 +751,22 @@ def _kill_pids(pids, force):
 
 def _stop_listed_solvers(state):
     """Stop the solvers the status file lists that are still the worker's (_solver_is_ours); returns the ones
-    left alone, [{"pid", "why"}]. Those stay listed in the status file with their recorded start times, so a
-    later `agent stop` names them again; the others are cleared from it (the review of 1148fb6: it cleared
-    them all, and a second stop said nothing)."""
+    left alone, [{"pid", "why"}]. Those whose check could not run stay listed in the status file with their
+    recorded start times (until the worker next starts, which writes a fresh list); those proven another
+    process, and those stopped, are cleared from it (the reviews of 1148fb6 and 2c48975)."""
     starts = (state or {}).get("solver_starts")
     work = work_dir()
-    left, ours = [], []
+    left, ours, uncertain = [], [], []
     for p in list((state or {}).get("solver_pids") or []):
         if not pid_alive(p):
             continue
-        mine, why = _solver_is_ours(p, starts, work)
-        (ours if mine else left).append(p if mine else {"pid": p, "why": why})
+        verdict, why = _solver_is_ours(p, starts, work)
+        if verdict == "ours":
+            ours.append(p)
+            continue
+        left.append({"pid": p, "why": why})
+        if verdict == "unknown":
+            uncertain.append(p)
     _kill_pids(ours, force=True)
     for p in ours:
         for _ in range(20):
@@ -769,7 +774,7 @@ def _stop_listed_solvers(state):
                 break
             time.sleep(0.1)
     if state:
-        kept = [x["pid"] for x in left]
+        kept = uncertain
         recorded = {k: t for k, t in (starts or {}).items() if k in {str(p) for p in kept}}
         _write_json(
             status_file(),
@@ -779,10 +784,11 @@ def _stop_listed_solvers(state):
 
 
 def _stop_result(was_running, agent_gone, forced, left):
-    """stop()'s answer: `stopped` is true only when the agent is gone and no listed solver was left alone (one
-    it did not signal is no success); "solvers_left" only when there are some (`agent stop --json` keeps its
+    """stop()'s answer: `stopped` says whether the agent is gone (as before 2026-12-29: the window, the GUI
+    controller and a systemd ExecStop read it, and the exit status, as the stop's success); "solvers_left",
+    the listed solvers it did not signal, with why, only when there are some (`agent stop --json` keeps its
     fixed shape otherwise, docs/farm.md)."""
-    out = {"was_running": was_running, "stopped": agent_gone and not left, "forced": forced}
+    out = {"was_running": was_running, "stopped": agent_gone, "forced": forced}
     if left:
         out["solvers_left"] = left
     return out
@@ -792,14 +798,14 @@ def stop(timeout=90.0):
     """End the agent and its solver. Returns {"was_running", "stopped", "forced"}, plus "solvers_left":
     [{"pid", "why"}] when it left listed solvers alone (_stop_listed_solvers). The worker first asks a
     running solver to write a checkpoint and leave (up to about 75 s); an idle agent leaves at once. With no
-    agent running it still looks at the solvers the status file lists (an earlier stop may have left some)."""
+    agent of its own running it touches nothing: the status file may be a worker's started by hand, whose live
+    solvers are not this command's to stop (the review of 2c48975)."""
     info = _read_json(pid_file()) or {}
     state = _read_json(status_file())
     if not _is_ours(info, state):
         with contextlib.suppress(OSError):
             pid_file().unlink()
-        left = _stop_listed_solvers(state) if (state or {}).get("solver_pids") else []
-        return _stop_result(False, True, False, left)
+        return _stop_result(False, True, False, [])
     launched, worker = _pids(info, state)
     procs = list(dict.fromkeys((worker, launched)))  # one pid, or the worker and the launcher that started it
     forced = False
@@ -1239,11 +1245,14 @@ def _workdir_check(work):
             "workdir", False, f"{work}: {e}", "choose a writable folder with `agent configure --work`"
         )
     gib = free / (1 << 30)
-    # room for the largest input this worker accepts, a job's results at the default limit and a checkpoint
+    # What one job may write in the work folder at most: the largest input this worker accepts, its results at
+    # the default limit and a checkpoint (the doctor's 2 + 2 GiB since 2026-11-26, plus those two), with
+    # diskspace.MIN_FREE_BYTES kept free. The worker does not check it per job (that is split out:
+    # DISK-GATING-DESIGN.md); the doctor says so before a start instead of the solver refusing a run later.
     lim = policy.DEFAULT_LIMITS
     mb = (load() or {}).get("max_input_mb")  # the worker's own input limit, as it uses it (cli: caps)
     largest = int(mb * policy.MIB) if isinstance(mb, (int, float)) and mb > 0 else lim["max_input_bytes"]
-    floor = diskspace.worker_floor(lim["max_result_bytes"], True, largest)
+    floor = diskspace.worker_floor(lim["max_result_bytes"], largest)
     return _check(
         "workdir",
         free >= floor,
@@ -1478,16 +1487,14 @@ def _configure_document(args):
 
 
 def _stop_command(args, out):
-    """`agent stop`: stop(), its text or JSON, and the exit status: 1 when it left listed solvers alone (the
-    agent is gone, but that is no success) or the agent outlived its kill (AgentError), else 0."""
+    """`agent stop`: stop(), its text or JSON, exit 0; AgentError (exit 1) only when the agent outlived its
+    kill.
+    Listed solvers it left alone are named in the text and in `solvers_left`, but are no failure of the stop:
+    the window, the GUI controller and a systemd ExecStop read a nonzero exit as a failed stop."""
     r = stop(args.timeout)
-    text = _stop_text(r)
-    if r.get("solvers_left"):
-        _emit(args, out, r, text)
-        return 1
     if r["was_running"] and not r["stopped"]:
         raise AgentError("the agent is still running after being killed: check pid " + str(status()["pid"]))
-    _emit(args, out, r, text)
+    _emit(args, out, r, _stop_text(r))
     return 0
 
 

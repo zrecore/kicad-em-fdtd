@@ -99,8 +99,8 @@ bool parseAgentStatus(const std::string& json, Snapshot& out, std::string& error
 bool parseAgentDoctor(const std::string& json, Snapshot& out, std::string& error);
 // The last `n` non-empty lines of `agent logs` output, oldest first.
 std::vector<std::string> lastLines(const std::string& text, std::size_t n);
-// What `agent start|stop|restart --json` said, as a sentence; the error text for {"error": ...}; "" if the
-// text is not JSON.
+// What `agent start|stop|restart --json` said, as a sentence (after a stop, a line for each listed solver it
+// left alone, with why: "solvers_left"); the error text for {"error": ...}; "" if the text is not JSON.
 std::string agentActionWords(const std::string& json);
 // "progress: 41200 steps, about 37%, 312 s": -1 if the text is not that line.
 int percentFromProgressLine(const std::string& line);

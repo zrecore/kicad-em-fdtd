@@ -16,14 +16,13 @@ CHECKPOINT_RESERVE_BYTES = 2 * GIB
 LOG_ROTATE_BYTES = 10 * 1024 * 1024
 
 
-def worker_floor(result_bytes, checkpoints=True, input_bytes=0):
-    """The free bytes a worker's work folder needs before it takes a job: MIN_FREE_BYTES kept free, room for
-    the input (`input_bytes`: the job's own, or the largest the worker accepts), the results at the worker's
-    limit (`result_bytes`) and, when its jobs write checkpoints, CHECKPOINT_RESERVE_BYTES. `agent doctor`'s
-    `workdir` check asks it, with the largest input the worker accepts (the worker itself does not gate jobs
-    on disk space yet: the solver's own check refuses a run its disk cannot hold, docs/checkpoint.md)."""
-    reserve = CHECKPOINT_RESERVE_BYTES if checkpoints else 0
-    return MIN_FREE_BYTES + int(input_bytes) + int(result_bytes) + reserve
+def worker_floor(result_bytes, input_bytes=0):
+    """The free bytes a worker's work folder should have for a job: MIN_FREE_BYTES kept free, room for the
+    input (`input_bytes`: the largest the worker accepts), the results at the worker's limit (`result_bytes`)
+    and CHECKPOINT_RESERVE_BYTES for a checkpoint. `agent doctor`'s `workdir` check asks it (the worker itself
+    does not gate jobs on disk space yet: the solver's own check refuses a run its disk cannot hold,
+    docs/checkpoint.md)."""
+    return MIN_FREE_BYTES + int(input_bytes) + int(result_bytes) + CHECKPOINT_RESERVE_BYTES
 
 
 def free_bytes(path):

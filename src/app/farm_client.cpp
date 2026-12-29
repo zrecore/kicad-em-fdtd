@@ -270,10 +270,18 @@ std::string agentActionWords(const std::string& json) {
     if (j.contains("error"))
       return str(j, "error");
     if (j.contains("was_running")) {
-      if (!j.value("was_running", false))
-        return "the agent was not running";
-      return j.value("forced", false) ? "the agent stopped (it had to be ended by force)"
-                                      : "the agent stopped";
+      std::string words = !j.value("was_running", false) ? "the agent was not running"
+                          : j.value("forced", false)     ? "the agent stopped (it had to be ended by force)"
+                                                         : "the agent stopped";
+      // listed solvers the stop left alone (agent.py, _stop_listed_solvers): the person checks those by hand
+      if (j.contains("solvers_left") && j["solvers_left"].is_array())
+        for (const auto& s : j["solvers_left"]) {
+          if (!s.is_object() || !s.contains("pid") || !s["pid"].is_number_integer())
+            continue; // a pid that is not a whole number is not shown, never cast
+          words += "\nsolver pid " + std::to_string(s["pid"].get<long long>()) +
+                   " was not stopped: " + str(s, "why") + "; check it by hand";
+        }
+      return words;
     }
     if (j.contains("pid") && !j["pid"].is_null()) // a pid that is not a whole number is not shown, never cast
       return j["pid"].is_number_integer()

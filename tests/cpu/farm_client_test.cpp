@@ -608,6 +608,13 @@ SCENARIO("The window reads the worker agent's state, checks and log", "[farm]") 
               "cannot start: the solver");
       REQUIRE(farm::agentActionWords("plain text").empty());
     }
+    THEN("a stop that left a listed solver alone says which pid to check, and why") {
+      const std::string left = R"({"was_running":true,"stopped":true,"forced":false,)"
+                               R"("solvers_left":[{"pid":4243,"why":"its start time could not be read"}]})";
+      REQUIRE(farm::agentActionWords(left) ==
+              "the agent stopped\nsolver pid 4243 was not stopped: its start time "
+              "could not be read; check it by hand");
+    }
   }
 }
 

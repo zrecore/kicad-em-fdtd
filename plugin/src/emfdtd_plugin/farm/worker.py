@@ -1535,7 +1535,10 @@ class Worker:
             if ckpt:
                 self._ckpt_dirs[job] = work / "ckpt"
             check = preflight.ModelCheck(spec["fingerprint"], work / "run") if "fingerprint" in spec else None
-            keep = await self._solve(job, lease, argv, work, device, limits, ctl, ckpt, check) == "paused"
+            ended = await self._solve(job, lease, argv, work, device, limits, ctl, ckpt, check)
+            # paused: the checkpoint is the job's; wedged (an eGPU that would not open): the scheduler holds
+            # the job for this worker, so a checkpoint it already has must still be here for that resume
+            keep = ended == "paused" or (ended == "wedged" and (work / "checkpoint.json").exists())
         except jobs.JobError as e:
             await self._send(ctl, {**fail, "reason": str(e)[:300]})
         except DeviceGone as e:
@@ -1789,7 +1792,7 @@ class Worker:
                 await self._send(ctl, {**fail, "reason": f"{CHECKPOINT_REFUSED} {why}"[:300]})
                 return
             if await self._wedge_check(ctl, job, lease, device, last):
-                return
+                return "wedged"  # the job goes back to the queue, held for this worker's checkpoint
             await self._send(ctl, {**fail, "reason": f"the solver exited with {code}: " + last_words(last)})
             return
         await self._deliver(job, lease, ctl, work, "--keep-fields" in argv, limits)

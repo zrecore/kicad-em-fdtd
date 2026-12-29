@@ -297,6 +297,49 @@ def _w_open_fail(farm):
     _submit(farm, "mac:7467", open_fail_once=str(farm.tmp / "opened-once"))
 
 
+@given(
+    parsers.parse(
+        'a worker "mac" offering the eGPU with a ceiling of {m:f} minutes, back {s:d} s after a failed open'
+    )
+)
+def _g_mac_ceiling(farm, m, s):
+    """An eGPU-only worker whose jobs pause at a short ceiling, with a short wedge wait."""
+    w = _mac_worker(farm, "mac", ["7467"], no_lock=True, device_locks={"7467": []}, caps={"max_minutes": m})
+    w.wedge_retry_s = float(s)
+
+
+@when('"alice" submits a two-run eGPU job whose card will not open on its first resume')
+def _w_two_runs_wedge(farm):
+    """Two runs (a pause at the ceiling, then the rest); the first resume fails to open once, as a wedge."""
+    _submit(
+        farm, "mac:7467", lines=60, sleep=0.05, checkpoint_lines=5,
+        open_fail_on_resume_once=str(farm.tmp / "resume-opened-once"),
+    )  # fmt: skip
+
+
+@when("the eGPU job pauses at a checkpoint")
+def _w_paused(farm):
+    """Waits for the job to pause at its ceiling with a checkpoint step."""
+    farm.paused = farm.wait_state("alice", farm.jobs[0], ("paused",))
+    assert farm.paused["checkpoint_step"], farm.paused
+
+
+@when('"alice" resumes the eGPU job')
+def _w_resume(farm):
+    """emfdtd-farm resume JOB."""
+    farm.call(client.resume, "alice", farm.jobs[0])
+
+
+@then("the eGPU job finishes within 25 seconds, resumed at its checkpoint step")
+def _t_resumed(farm):
+    """It ends done, and its summary says it resumed (its checkpoint survived the failed open)."""
+    info = farm.wait_state("alice", farm.jobs[0], ("done", "failed"), timeout=25)
+    assert info["state"] == "done", info
+    got = farm.call(client.fetch, "alice", farm.jobs[0], str(farm.tmp / "got-resumed"))
+    text = Path(got["summary.txt"]).read_text()
+    assert "resumed at step" in text, text
+
+
 @then(
     parsers.parse(
         'within {n:d} seconds the coordinator shows the eGPU of "{worker}" not ok and the job queued again'
