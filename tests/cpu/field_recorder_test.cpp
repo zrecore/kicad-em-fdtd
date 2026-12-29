@@ -11,6 +11,7 @@
 
 #include "../checkpoint_model.hpp"
 #include "app/field_recorder.hpp"
+#include "app/host_memory.hpp"
 #include "app/run_store.hpp"
 #include "board/snapshot.hpp"
 
@@ -674,6 +675,46 @@ SCENARIO("A size estimate counts the far-field and current channels without buil
         sizes.layoutSizes(boards[1].snap, boards[1].p);
         REQUIRE_THROWS_AS(sizes.allocate(), std::logic_error);
         REQUIRE_THROWS_AS(sizes.startRecord(boards[1].p, scratch("sizes_only")), std::logic_error);
+      }
+    }
+  }
+}
+
+SCENARIO("A far-field recording whose strip count does not fit in the file is refused before it is used",
+         "[far_record][resource]") {
+  GIVEN("a finished recording with no port history, its strip count changed to 2^24 (400 MB of empty "
+        "vectors on develop at 7841653, then a 'truncated' error)") {
+    fdtd::NtffPlan plan;
+    plan.channels = {{fdtd::Kind::E, fdtd::X, 0}};
+    const fs::path file = scratch("strips") / "fields" / "ntff_time.f16";
+    {
+      app::FarRecorder rec(file, plan, 10);
+      sim::RunResult r;
+      r.dt = 1e-12;
+      rec.finish(r, 50);
+    }
+    // the footer's first word is where the port block starts: dt, impedance, strip resistance (8 B each),
+    // the two empty histories (an 8-byte count each), then the strip count
+    std::fstream io(file, std::ios::in | std::ios::out | std::ios::binary);
+    const auto size = static_cast<std::streamoff>(fs::file_size(file));
+    std::uint64_t portAt = 0;
+    io.seekg(size - 20);
+    io.read(reinterpret_cast<char*>(&portAt), 8);
+    const std::uint64_t strips = 1ull << 24;
+    io.seekp(static_cast<std::streamoff>(portAt + 40));
+    io.write(reinterpret_cast<const char*>(&strips), 8);
+    io.close();
+    WHEN("it is read") {
+      const std::uint64_t before = app::hostMemoryPeak().peakBytes;
+      std::string error;
+      try {
+        app::FarRecording read(file);
+      } catch (const std::exception& e) {
+        error = e.what();
+      }
+      THEN("it is refused as inconsistent and the memory peak grows by less than 64 MiB") {
+        REQUIRE(error.find("inconsistent") != std::string::npos);
+        REQUIRE(app::hostMemoryPeak().peakBytes - before < (64ull << 20));
       }
     }
   }

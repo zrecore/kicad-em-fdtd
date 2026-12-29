@@ -3,12 +3,15 @@
 #include <bit>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
+#include <string>
 
 #include <nlohmann/json.hpp>
 
 #include "app/prepare.hpp"
 #include "app/settings.hpp"
+#include "core/checked.hpp"
 #include "sim/ring_down.hpp"
 
 namespace fs = std::filesystem;
@@ -91,7 +94,14 @@ PortRecordFacts portRecordFacts(const Prepared& prepared) {
 }
 
 std::uint64_t portRecordDataBytes(std::size_t steps, std::size_t strips) {
-  return 8ull * static_cast<std::uint64_t>(steps) * (2ull + strips);
+  // checked: a header's counts whose product wrapped to the file's size once passed the size check and sized
+  // the columns (out/resource-audit-20261228/REPORT.md, 1.5)
+  const auto columns = core::checkedAdd(2, strips);
+  const auto bytes = columns ? core::checkedProduct({8, steps, *columns}) : std::nullopt;
+  if (!bytes)
+    throw std::runtime_error("a port record of " + std::to_string(steps) + " steps and " +
+                             std::to_string(strips) + " strips is larger than 2^64 bytes");
+  return *bytes;
 }
 
 std::uint64_t writePortRecord(const fs::path& file, const sim::RunResult& r, const PortRecordFacts& facts) {

@@ -257,7 +257,12 @@ FarRecording::FarRecording(const fs::path& file) : file_(file) {
   run_.stripResistance = r.get<double>();
   r.getArray(run_.portVoltage);
   r.getArray(run_.portSource);
-  run_.stripVoltage.resize(static_cast<std::size_t>(r.get<std::uint64_t>()));
+  // each strip's array starts with its 8-byte count, so no more strips than that fit in what is left: a
+  // damaged count once sized this vector unchecked (out/resource-audit-20261228/REPORT.md, 1.6)
+  const auto strips = r.get<std::uint64_t>();
+  if (strips > r.remaining() / sizeof(std::uint64_t))
+    throw std::runtime_error("the far-field recording is inconsistent: " + file.string());
+  run_.stripVoltage.resize(static_cast<std::size_t>(strips));
   for (auto& s : run_.stripVoltage)
     r.getArray(s);
   r.getArray(run_.s.frequenciesHz);

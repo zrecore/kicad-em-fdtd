@@ -185,3 +185,22 @@ SCENARIO("The setting port_record is off by default and writes nothing then; a f
     }
   }
 }
+
+SCENARIO("A port record whose header counts multiply past 2^64 is refused before its columns are sized",
+         "[port_record][resource]") {
+  GIVEN("a record whose header claims 2^61 steps and no strips: 8 x 2^61 x 2 bytes wraps to 0, the size of "
+        "its (empty) data") {
+    const fs::path file = scratch("wrapped") / "port_record.f64";
+    const std::string header = R"({"steps": 2305843009213693952, "strips": 0, "dt_s": 1e-12})";
+    std::ofstream out(file, std::ios::binary);
+    out.write("EMFDTDPR", 8);
+    const std::uint32_t version = 1, hlen = static_cast<std::uint32_t>(header.size());
+    out.write(reinterpret_cast<const char*>(&version), 4);
+    out.write(reinterpret_cast<const char*>(&hlen), 4);
+    out << header;
+    out.close();
+    THEN("reading it is refused for its size, not by an allocation of 2^61 doubles") {
+      REQUIRE_THROWS_WITH(app::readPortRecord(file), ContainsSubstring("2^64"));
+    }
+  }
+}
