@@ -125,13 +125,13 @@ def enable_device(work_root, uuid_):
 # and passes its exit status on): the
 # ceiling's clock starts at the marker (procs.pump). The worker's own Python runs it, wherever that is.
 # Inside the queue's turn it also lowers the solver's --threads (the owner's cpu_threads) to the cores the
-# queue granted (EMFDTD_CPU_CORES_GRANTED, which with_cpu_lock.sh sets on every turn: the -c count, or the whole
-# budget without -c): a solver built before 2026-12-29 takes an explicit --threads over the grant, and a queue
-# shared by core count would then run more threads than it gave out (the 2026-12-28 resource audit, 5.1). Only
-# the queue knows the grant, and only once the turn has come. A newer solver caps every request at the grant
-# itself (core::resolveThreads; the user's decision, 2026-12-29, option A), so for it this is belt and braces;
-# it stays for workers pinned to an older solver. Since this lowers first, that solver sees --threads already at
-# the grant and prints no "CPU threads:" line (its summary reads "(--threads)").
+# queue granted (EMFDTD_CPU_CORES_GRANTED, which with_cpu_lock.sh sets on every turn: the -c count, or the
+# whole budget without -c): a solver built before 2026-12-29 takes an explicit --threads over the grant, and a
+# queue shared by core count would then run more threads than it gave out (the 2026-12-28 resource audit,
+# 5.1). Only the queue knows the grant, and only once the turn has come. A newer solver caps every request at
+# the grant itself (core::resolveThreads; the user's decision, 2026-12-29, option A), so for it this is belt
+# and braces; it stays for workers pinned to an older solver. Since this lowers first, that solver sees
+# --threads already at the grant and prints no "CPU threads:" line (its summary reads "(--threads)").
 CPU_TURN_MARKER = "emfdtd-farm: the CPU queue let this job start"
 CPU_TURN_LAUNCHER = (
     "import os, subprocess, sys\n"
