@@ -6,8 +6,8 @@
 #   scripts/fuzz.sh TARGET SECONDS [LIBFUZZER ARGS...]   explore for SECONDS; new inputs go to out/fuzz/TARGET/corpus,
 #                                                        crashes to out/fuzz/TARGET/crashes/, the stats to
 #                                                        out/fuzz/TARGET/run-<time>.log
-#   scripts/fuzz.sh --merge TARGET                       libFuzzer's merge of the working and committed corpus
-#                                                        (out/fuzz/TARGET/merged-<time>/), then the replay corpus
+#   scripts/fuzz.sh --merge TARGET                       libFuzzer's set-cover merge of the working and committed
+#                                                        corpus (out/fuzz/TARGET/merged-<time>/), then the replay corpus
 #                                                        picked from it: every regress-* reproducer and at most
 #                                                        FUZZ_PICK_MAX (40) inputs, greedy by coverage edges
 #                                                        (scripts/fuzz_pick.py), in out/fuzz/TARGET/picked-<time>/
@@ -47,13 +47,17 @@ case "$1" in
     bin=$(binary "$target")
     merged="out/fuzz/$target/merged-$STAMP"
     control="$PWD/out/fuzz/$target/merge-$STAMP.control"
-    mkdir -p "$merged" "out/fuzz/$target/corpus" "out/fuzz/$target/scratch"
+    mkdir -p "$merged" "out/fuzz/$target/corpus" "out/fuzz/$target/scratch" "out/fuzz/$target/crashes"
+    # set cover, so the control file lists every feature of each input (scripts/fuzz_pick.py needs that);
+    # -use_counters=0 makes a feature one covered edge; a crash, timeout or OOM during the merge lands in
+    # out/fuzz/TARGET/crashes/, never in the checkout's root (libFuzzer's default artifact folder is the cwd)
     # shellcheck disable=SC2086
     EMFDTD_FUZZ_SCRATCH="$PWD/out/fuzz/$target/scratch" scripts/with_cpu_lock.sh -c 2 -l "fuzz merge $target" \
       python3 -I scripts/guard.py --stop-only --label "fuzz merge $target" -- \
-      "$bin" $LIMITS -merge=1 -merge_control_file="$control" "$merged" "out/fuzz/$target/corpus" "fuzz/corpus/$target"
-    echo "fuzz.sh: libFuzzer's merge kept $(find "$merged" -type f | wc -l | tr -d ' ') inputs in $merged"
-    # the replay corpus: reproducers plus at most FUZZ_PICK_MAX (40) inputs, greedy by coverage edges
+      "$bin" $LIMITS -set_cover_merge=1 -use_counters=0 -merge_control_file="$control" \
+      -artifact_prefix="out/fuzz/$target/crashes/" "$merged" "out/fuzz/$target/corpus" "fuzz/corpus/$target"
+    echo "fuzz.sh: libFuzzer's set-cover merge kept $(find "$merged" -type f | wc -l | tr -d ' ') inputs in $merged"
+    # the replay corpus: every regress-* reproducer plus at most FUZZ_PICK_MAX (40) inputs, greedy by edges
     python3 -I scripts/fuzz_pick.py "$control" "out/fuzz/$target/picked-$STAMP" --max "${FUZZ_PICK_MAX:-40}"
     echo "fuzz.sh: candidates for fuzz/corpus/$target in out/fuzz/$target/picked-$STAMP"
     exit 0

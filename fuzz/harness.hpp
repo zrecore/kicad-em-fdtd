@@ -49,7 +49,8 @@ app::checkpoint::Identity checkpointIdentity();
 
 // A folder of this process's own for targets whose reader takes a path (selection, fixed lines, checkpoint):
 // $EMFDTD_FUZZ_SCRATCH, else the build tree's test-tmp/fuzz, then <target>-<process id>, created on first
-// use. Throws std::logic_error if it cannot be made (a broken harness, not a refusal of the input).
+// use, and removed with its contents when the process exits normally. Throws std::logic_error if it cannot be
+// made (a broken harness, not a refusal of the input).
 std::filesystem::path scratchDir(const char* target);
 // Writes `size` bytes at `data` to `file`, replacing it; throws std::logic_error if the write fails (a broken
 // harness, not a refusal of the input).

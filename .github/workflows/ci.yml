@@ -31,7 +31,7 @@ jobs:
       - name: Version
         run: scripts/version.sh check
       - name: Format
-        run: find src apps tests -name '*.cpp' -o -name '*.hpp' | xargs clang-format --dry-run --Werror
+        run: find src apps tests fuzz -name '*.cpp' -o -name '*.hpp' | xargs clang-format --dry-run --Werror
       - name: Build (warnings are errors, ASan and UBSan)
         timeout-minutes: 20
         run: |

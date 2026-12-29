@@ -16,8 +16,9 @@ allocating what a small file cannot justify. Added 2026-12-28 (the user approved
 | Property tests of the farm protocol (Hypothesis) | the plugin suite (`plugin/tests/test_farm_protocol_properties.py`) | yes (derandomized) |
 
 `fuzz/` is formatted (clang-format) and comment-checked (`scripts/doc_check.py`) by `scripts/check.sh`; clang-tidy
-(`scripts/tidy.sh`) covers `src/` and `apps/` only. The harness and the replay build in every preset; so far
-they have been compiled by Apple clang (ci) and Homebrew clang (fuzz), not yet by MSVC or GCC.
+(`scripts/tidy.sh`) covers `src/` and `apps/` only. The harness and the replay are in every configuration
+(the debug, ci, release and fuzz presets build them; the tsan preset builds only `tests_cpu` and `tsan_canary`); so
+far they have been compiled by Apple clang (ci) and Homebrew clang (fuzz), not yet by MSVC or GCC.
 
 `scripts/check.sh` never fuzzes at random: a health gate that found a new input by chance would fail one run
 and pass the next, and `--fast` would slow down.
@@ -29,7 +30,7 @@ and pass the next, and `--fast` would slow down.
 | Target | Reader | Notes |
 |---|---|---|
 | `snapshot` | `board::parseSnapshot`, then `board::restrictToBoardProper` | |
-| `voxelize` | `board::parseSnapshot`, then `board::voxelize` | cells no finer than 0.25 mm, 100 lines per axis, the memory budget of a 256 MiB machine; copper as a slab on odd-length inputs |
+| `voxelize` | `board::parseSnapshot`, then `board::voxelize` | a mesh capped at 100 lines per axis (requested cells 0.25 mm and up; snapping to the copper can add finer ones) and the memory budget of a 256 MiB machine; copper as a slab on odd-length inputs |
 | `settings` | `app::Settings::fromJson` | what loaded must save and load back to the same settings (a round trip), or it is a finding |
 | `selection` | `app::loadSelection` (through a scratch file) | |
 | `port_record` | `app::parsePortRecord` (the bytes form of `readPortRecord`) | |
@@ -89,10 +90,12 @@ not scale this way (the port record, whose data must match its size exactly) nee
 ## The corpus
 
 `fuzz/corpus/<target>/` holds a few dozen small inputs per target, picked by `scripts/fuzz.sh --merge` and
-replaced by hand (`git rm -r fuzz/corpus/T`, copy the picked folder in). libFuzzer's own merge keeps every input
-that adds a feature, hundreds for the richer targets (1142 for the voxelizer on 2026-12-28), so
-`scripts/fuzz_pick.py` then reads the merge's control file and keeps every `regress-*` reproducer plus at most
-40 inputs, each the one that adds the most coverage edges not yet covered; it prints how many edges that keeps.
+replaced by hand (`git rm -r fuzz/corpus/T`, copy the picked folder in). libFuzzer's own merge keeps hundreds of
+inputs for the richer targets (1142 for the voxelizer on 2026-12-28), so the merge runs as
+`-set_cover_merge=1 -use_counters=0`, whose control file lists every covered edge of each input, and
+`scripts/fuzz_pick.py` keeps every `regress-*` reproducer plus at most 40 more inputs, each the one that covers
+the most edges not yet covered; it prints how many edges that keeps of all the inputs cover. (A plain
+`-merge=1` control file lists only the edges an input reaches first, so it cannot be picked from.)
 A reproducer of every fixed finding stays in the corpus (named `regress-*`), so the replay keeps the fix.
 
 **Only synthetic or public inputs are seeds**: inputs the harness makes (`--write-seeds`, from the program's own
@@ -134,6 +137,8 @@ in the corpus (`regress-*`):
 | port record | `"steps": 3.3e98` cast to `size_t` (UBSan, float-cast-overflow) | `fuzz/corpus/port_record/regress-steps-huge-float` |
 | farm protocol | 100 000 nested brackets raised `RecursionError` from `decode` | the outline row "a deeply nested frame body" |
 | farm protocol | a blob named `.` raised `OSError` from `recv_blob` | the blob property (Hypothesis) |
+| farm protocol | a frame nested just under the recursion limit decoded, and could raise `RecursionError` when serialised again; frames are now capped at 64 levels (`protocol.MAX_JSON_DEPTH`) | the outline row "a frame nested 65 deep", the decode property |
+| DRC result, farm status (review, no target) | `"schema"`, a running check's `"pid"`, a job's `"percent"` and `"attempts"`, an agent's `"pid"`: a huge float cast to an integer (UBSan) | scenarios in `drc_gate_test.cpp` and `farm_client_test.cpp` |
 
 Ten minutes per target on the final code (2026-12-28, `scripts/fuzz.sh T 600`, 2 cores each, three at a
 time on the M1 Pro), none with a finding: snapshot 2.08 M inputs (3456/s, 2516 edges), voxelize 1.08 M (1790/s,
@@ -141,11 +146,8 @@ time on the M1 Pro), none with a finding: snapshot 2.08 M inputs (3456/s, 2516 e
 phasors 4.71 M (7829/s, 183), checkpoint 1.09 M (1821/s, 469), fixed_lines 0.20 M (326/s, 1371). Peak resident
 memory 316 to 508 MB.
 
-Open, not fuzzed and not fixed: the same float-to-integer cast in two readers without a target. The DRC result
-file's `"schema": 1e300` (`app/drc_gate.cpp`, `get<int>()`) and a farm status job's `"percent": 1e300`
-(`app/farm_client.cpp`, guarded only by `is_number()`) would each be undefined behaviour. The checkpoint target
-stops at `Store::load`: the host and engine sections it returns are parsed by the solver at a resume
-(`sim/`), which no target reaches.
+Not reached: the checkpoint target stops at `Store::load`; the host and engine sections it returns are parsed
+by the solver at a resume (`sim/`), which no target reaches.
 
 Seen, not changed: the selection and fixed-lines targets run at about 320 inputs a second under ASan, against
 about 1800 for the checkpoint target, which writes two files and reads them back. Likely (inferred, not

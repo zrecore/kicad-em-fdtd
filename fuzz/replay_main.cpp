@@ -1,25 +1,29 @@
 // The corpus replay (docs/fuzzing.md): runs every committed input of fuzz/corpus/<target>/ through its
 // target, in sorted order, so each build checks under its own compiler and sanitizers that no input found so
 // far crashes, throws an undocumented exception or trips a sanitizer. Deterministic: no random input is made
-// here (random exploration is scripts/fuzz.sh, by hand). Our own driver, not libFuzzer's main, so it builds
-// with any compiler (the ci preset's Apple clang, MSVC).
+// here (random exploration is scripts/fuzz.sh, by hand). Our own driver, not libFuzzer's main, so it needs no
+// libFuzzer: standard C++ only (compiled so far by Apple clang and Homebrew clang, not yet by MSVC or GCC).
 //
-//   fuzz_replay CORPUS_ROOT             every target over CORPUS_ROOT/<target>/; a missing or empty folder
-//   fails fuzz_replay --target NAME FILE...   the given files through one target (a reproducer) fuzz_replay
-//   --list                  the targets and what each reads fuzz_replay --write-seeds DIR       synthetic
-//   seed inputs, from the program's own writers, in DIR/<target>/ fuzz_replay --selftest              shows
-//   that the replay can fail: an empty folder, a missing folder and
-//                                       an undocumented exception are each reported
+// Usage, one mode per item:
+// - fuzz_replay CORPUS_ROOT: every target over CORPUS_ROOT/<target>/; a missing or empty folder fails.
+// - fuzz_replay --target NAME FILE...: the given files through one target (a reproducer).
+// - fuzz_replay --list: the targets and what each reads.
+// - fuzz_replay --write-seeds DIR: synthetic seed inputs, from the program's own writers, in DIR/<target>/.
+// - fuzz_replay --selftest: shows that the replay can fail (an empty folder, a missing folder and an
+//   undocumented exception are each reported).
 // Exit 0 when every input was accepted or refused with a documented refusal; 1 on a finding or a bad corpus;
 // 2 on bad arguments.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <exception>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <typeinfo>
 #include <utility>
 #include <vector>
@@ -176,6 +180,11 @@ void writeSeeds(const fs::path& dir) {
     s.set("port_record", std::string("on"));
     seed(dir, "settings", "changed.json", s.toJson());
     seed(dir, "settings", "personal.json", s.toJson(app::Scope::Personal));
+    // the disk-space settings (resource safety B, 2026-12-29)
+    app::Settings disk(catalog);
+    disk.set("disk_free_margin_mb", 0.0);
+    disk.set("disk_space_check", std::string("off"));
+    seed(dir, "settings", "disk.json", disk.toJson());
   }
   {
     app::StoredSelection sel;

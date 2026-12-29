@@ -4,9 +4,14 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -70,6 +75,40 @@ void fixSectionChecksums(std::vector<std::uint8_t>& bytes) {
   }
 }
 
+// The scratch folders this process made, removed when it exits normally (libFuzzer's -max_total_time and
+// -runs, the replay, each -fork child): left behind they piled up, one per process, in test-tmp/fuzz and
+// out/fuzz/<target>/scratch. A crash leaves its folder, beside the crash it may help to read.
+class ScratchFolders {
+public:
+  ScratchFolders() = default;
+  ScratchFolders(const ScratchFolders&) = delete;
+  ScratchFolders& operator=(const ScratchFolders&) = delete;
+  // Removes every folder add() was given (each the path scratchDir built, never one from outside).
+  ~ScratchFolders() {
+    for (const fs::path& dir : dirs_) {
+      std::error_code ec;
+      fs::remove_all(dir, ec);
+    }
+  }
+  // Remembers `dir` for removal at exit, once. One thread only: libFuzzer and the replay run each input on
+  // one.
+  void add(const fs::path& dir) {
+    for (const fs::path& d : dirs_)
+      if (d == dir)
+        return;
+    dirs_.push_back(dir);
+  }
+
+private:
+  std::vector<fs::path> dirs_;
+};
+
+// The one registry of this process's scratch folders.
+ScratchFolders& scratchFolders() {
+  static ScratchFolders folders;
+  return folders;
+}
+
 } // namespace
 
 const std::vector<Target>& targets() {
@@ -131,6 +170,7 @@ fs::path scratchDir(const char* target) {
   fs::create_directories(dir, ec);
   if (ec)
     throw std::logic_error("fuzz: cannot make the scratch folder " + dir.string() + ": " + ec.message());
+  scratchFolders().add(dir);
   return dir;
 }
 
@@ -151,10 +191,10 @@ void snapshotTarget(const std::uint8_t* data, std::size_t size) {
 // Parses the snapshot and voxelizes it on a mesh no legal board can make large (see the plan below).
 void voxelizeTarget(const std::uint8_t* data, std::size_t size) {
   const board::Snapshot s = board::parseSnapshot(text(data, size));
-  // Cells no finer than 0.25 mm and at most 100 lines per axis (max_lines_per_axis's floor), with the memory
-  // budget of the 256 MiB machine: a legal board cannot make a mesh of gigabytes, so a timeout or memory
-  // overrun is a finding and not a large board. The copper is a slab on odd-length inputs and a sheet on even
-  // ones, so mutations reach both models.
+  // A mesh capped at 100 lines per axis (max_lines_per_axis's floor; the requested cells are 0.25 mm and up,
+  // snapping to the copper can add finer ones), with the memory budget of the 256 MiB machine: a legal board
+  // cannot make a mesh of gigabytes, so a timeout or memory overrun is a finding and not a large board. The
+  // copper is a slab on odd-length inputs and a sheet on even ones, so mutations reach both models.
   const board::GridPlan plan{
       .lateralCell = 1e-3,
       .maxDielectricCell = 0.5e-3,

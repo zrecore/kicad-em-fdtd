@@ -21,8 +21,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - The voxelizer refused a stackup with no dielectric, or copper, a via or a port on a layer the stackup lacks,
   with `std::invalid_argument`; it is a snapshot error now (same message, the readers' documented refusal).
 - The farm protocol: a frame of deeply nested JSON (under the 1 MiB cap) raised RecursionError instead of a
-  protocol error, also from a peer that is still enrolling; a blob named "." raised OSError instead of being
-  refused.
+  protocol error, also from a peer that is still enrolling, and frames are now refused past 64 levels of
+  nesting (one just under the recursion limit could fail later, when serialised again); a blob named "." raised
+  OSError instead of being refused.
+- The DRC result file's `"schema"` and `"pid"` and the farm tool's `"percent"`, `"attempts"` and `"pid"` given as
+  a huge float were cast to integers (undefined behaviour); the DRC result is refused, the farm values clamped.
 - `src/board/mesh.cpp` built only through another header's `<string>` (LLVM 23's libc++ refused it).
 
 ### Changed (resource safety: sizes capped, host memory checked, 2026-12-28)

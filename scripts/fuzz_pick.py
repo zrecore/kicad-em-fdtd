@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Picks a small replay corpus from a libFuzzer merge control file (docs/fuzzing.md, "The corpus").
+"""Picks a small replay corpus from a libFuzzer set-cover merge's control file (docs/fuzzing.md, "The corpus").
 
-libFuzzer's own merge keeps every input that adds a feature (hit counts included), which for a rich target is
-hundreds of files; the committed corpus should be a few dozen, replayed by every build under the sanitizers.
-This reads the control file a merge wrote (-merge=1 -merge_control_file=F: the input paths, then a COV line of
-coverage edges per input) and picks greedily: every reproducer of a fixed finding (a file named regress-*),
-then, one at a time, the input that covers the most edges not yet covered (the smaller file on a tie), until
---max inputs or no input adds an edge. The picks are copied, names kept, into OUT_DIR, which must not exist.
+libFuzzer's own merge keeps every input that adds a feature, which for a rich target is hundreds of files; the
+committed corpus should be a few dozen, replayed by every build under the sanitizers. scripts/fuzz.sh --merge
+runs the merge as -set_cover_merge=1 -use_counters=0 -merge_control_file=F: in that mode each input's FT line in
+the control file lists every feature the input reaches (with -use_counters=0, one feature per covered edge, no
+hit-count buckets). A plain -merge=1 writes only the features an input reaches first (inputs run smallest
+first), so its sets are disjoint and a greedy pick over them is meaningless (checked 2026-12-29: on all eight
+targets the per-input sets of a -merge=1 control file summed to exactly their union; on the phasors target a
+-set_cover_merge=1 file's summed to about 20 times it).
+
+The pick: every reproducer of a fixed finding (a file named regress-*), then up to --max more inputs, one at a
+time, each the input that reaches the most features not yet reached (the smaller file on a tie), stopping early
+when no input adds one. The picks are copied, names kept, into OUT_DIR, which must not exist.
 
     python3 scripts/fuzz_pick.py CONTROL_FILE OUT_DIR [--max N]
 
-Prints how many edges the picks cover of all the inputs cover. Standard library only (Python 3.9).
+Prints how many features the picks reach of all the inputs reach (a true figure only for a set-cover control
+file). Standard library only (Python 3.9).
 """
 
 import argparse
@@ -20,38 +27,39 @@ import sys
 
 
 def read_control(path):
-    """(paths, edges) from a merge control file: the input paths in order, and per input index the set of
-    coverage edges its COV line lists (inputs that crashed or never started have none)."""
+    """(paths, features) from a merge control file: the input paths in order, and per input index the set of
+    features its FT line lists (inputs that crashed or never started have none)."""
     with open(path, encoding="utf-8", errors="replace") as f:
         lines = f.read().splitlines()
     count = int(lines[0])
     paths = lines[2 : 2 + count]
-    edges = {}
+    features = {}
     for line in lines[2 + count :]:
-        if line.startswith("COV "):
+        if line.startswith("FT "):
             parts = line.split()
-            edges[int(parts[1])] = set(parts[2:])
-    return paths, edges
+            features[int(parts[1])] = set(parts[2:])
+    return paths, features
 
 
-def pick(paths, edges, limit):
-    """The chosen input indexes: the regress-* reproducers first, then greedy by new edges (ties: the
-    smaller file, then the earlier index), at most `limit` in all unless the reproducers alone are more."""
+def pick(paths, features, extra):
+    """(chosen indexes, features reached): every regress-* reproducer, then at most `extra` more inputs, greedy
+    by new features (ties: the smaller file, then the earlier index)."""
     chosen = [i for i, p in enumerate(paths) if os.path.basename(p).startswith("regress-")]
-    covered = set()
+    reached = set()
     for i in chosen:
-        covered |= edges.get(i, set())
+        reached |= features.get(i, set())
     sizes = {i: os.path.getsize(p) for i, p in enumerate(paths) if os.path.exists(p)}
-    left = [i for i in edges if i in sizes and i not in chosen]
-    while len(chosen) < limit and left:
-        best = max(left, key=lambda i: (len(edges[i] - covered), -sizes[i], -i))
-        gain = len(edges[best] - covered)
-        if gain == 0:
+    left = [i for i in features if i in sizes and i not in chosen]
+    for _ in range(extra):
+        if not left:
+            break
+        best = max(left, key=lambda i: (len(features[i] - reached), -sizes[i], -i))
+        if not features[best] - reached:
             break
         chosen.append(best)
-        covered |= edges[best]
+        reached |= features[best]
         left.remove(best)
-    return chosen, covered
+    return chosen, reached
 
 
 def main(argv):
@@ -59,14 +67,14 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("control")
     ap.add_argument("out_dir")
-    ap.add_argument("--max", type=int, default=40)
+    ap.add_argument("--max", type=int, default=40, help="inputs beyond the regress-* reproducers")
     args = ap.parse_args(argv)
     if os.path.exists(args.out_dir):
         print(f"fuzz_pick: {args.out_dir} exists; give a new folder", file=sys.stderr)
         return 2
-    paths, edges = read_control(args.control)
-    chosen, covered = pick(paths, edges, args.max)
-    total = set().union(*edges.values()) if edges else set()
+    paths, features = read_control(args.control)
+    chosen, reached = pick(paths, features, args.max)
+    total = set().union(*features.values()) if features else set()
     os.makedirs(args.out_dir)
     names = set()
     for i in chosen:
@@ -75,7 +83,11 @@ def main(argv):
             continue
         names.add(name)
         shutil.copy2(paths[i], os.path.join(args.out_dir, name))
-    print(f"fuzz_pick: {len(names)} of {len(paths)} inputs, covering {len(covered)} of {len(total)} edges")
+    regress = sum(1 for n in names if n.startswith("regress-"))
+    print(
+        f"fuzz_pick: {len(names)} of {len(paths)} inputs ({regress} reproducers), reaching {len(reached)} of "
+        f"{len(total)} features (edges, with -use_counters=0)"
+    )
     return 0
 
 
