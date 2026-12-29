@@ -53,6 +53,9 @@ BAD = {
     # 100 000 open brackets: well under the 1 MiB cap, and deeper than Python's JSON decoder can recurse; it
     # raised RecursionError past decode() until 2026-12-28 (found by the property tests, docs/fuzzing.md)
     "a deeply nested frame body": struct.pack(">I", 100_000) + b"[" * 100_000,
+    # 65 levels: decodes in any Python, but one level more than protocol.MAX_JSON_DEPTH (a frame nested just
+    # under the recursion limit could raise RecursionError later, when it is serialised again)
+    "a frame nested 65 deep": _frame({"type": "heartbeat", "devices": json.loads("[" * 64 + "]" * 64)}),
 }
 
 

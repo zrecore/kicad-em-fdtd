@@ -14,6 +14,7 @@ Feature: Farm frames hold up against whatever bytes a peer sends (property tests
   Scenario: Any frame body gives a validated message or a protocol error
     When generated frame bodies, raw bytes and JSON values alike, are decoded
     Then every decode gave a message of a known type with its fields or a protocol error
+    And no decoded message nests deeper than the protocol's limit
 
   Scenario: A received blob lands whole under its own allowed name, or is refused
     When generated blob headers and bodies are received into an empty folder

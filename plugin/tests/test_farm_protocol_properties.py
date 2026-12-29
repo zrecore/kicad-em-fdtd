@@ -94,6 +94,11 @@ BODIES = st.one_of(
     st.tuples(MESSAGES, st.text(max_size=12), JSON_VALUES).map(
         lambda t: json.dumps({**t[0], t[1]: t[2]}).encode()
     ),
+    # a heartbeat whose device list nests 1 to 1500 levels deep: around protocol.MAX_JSON_DEPTH, and past the
+    # depth at which a frame decoded but could not safely be serialised again
+    st.integers(min_value=1, max_value=1500).map(
+        lambda n: ('{"type":"heartbeat","devices":' + "[" * n + "]" * n + "}").encode()
+    ),
 )
 
 # Blob names: any short text, and the ones a careful peer would try.
@@ -169,12 +174,14 @@ def _bodies(ctx):
     @PROPERTY
     @hgiven(BODIES)
     def prop(body):
-        """decode gives a validated message or ProtocolError; nothing else."""
+        """decode gives a validated message no deeper than protocol.MAX_JSON_DEPTH, or ProtocolError; nothing
+        else."""
         try:
             got = protocol.decode(body)
         except protocol.ProtocolError:
             return
         assert isinstance(got, dict) and got["type"] in protocol.MESSAGES
+        assert protocol.json_depth(got) <= protocol.MAX_JSON_DEPTH
         for field, want in protocol.MESSAGES[got["type"]].items():
             value = got[field]
             assert isinstance(value, want) and (want is protocol._BOOL or not isinstance(value, bool))
@@ -235,6 +242,12 @@ def _held(ctx):
     """The property held for every generated input (else Hypothesis's smallest counterexample is shown)."""
     if ctx["error"] is not None:
         raise ctx["error"]
+
+
+@then("no decoded message nests deeper than the protocol's limit")
+def _depth_held(ctx):
+    """The depth assertion is part of the decode property above; this step names it in the scenario."""
+    assert ctx["error"] is None
 
 
 @then("no refused blob left a file behind")
