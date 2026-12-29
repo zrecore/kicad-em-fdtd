@@ -750,8 +750,8 @@ def _kill_pids(pids, force):
 
 
 def stop(timeout=90.0):
-    """End the agent and its solver. Returns {"was_running", "stopped", "forced", "solvers_left": [{"pid",
-    "why"}] (listed solvers it did not signal: _solver_is_ours)}. The worker first asks a
+    """End the agent and its solver. Returns {"was_running", "stopped", "forced"}, plus "solvers_left":
+    [{"pid", "why"}] when it left listed solvers alone (_solver_is_ours). The worker first asks a
     running solver to write a checkpoint and leave (up to about 75 s); an idle agent leaves at once."""
     info = _read_json(pid_file()) or {}
     state = _read_json(status_file())
@@ -807,10 +807,10 @@ def stop(timeout=90.0):
         _write_json(
             status_file(), {**state, "connected": False, "job": None, "solver_pids": [], "solver_starts": {}}
         )
-    return {
-        "was_running": True, "stopped": not any(pid_alive(p) for p in procs), "forced": forced,
-        "solvers_left": left,
-    }  # fmt: skip
+    out = {"was_running": True, "stopped": not any(pid_alive(p) for p in procs), "forced": forced}
+    if left:  # only then: `agent stop --json` keeps its fixed shape otherwise (docs/farm.md)
+        out["solvers_left"] = left
+    return out
 
 
 def _tail(path, n):

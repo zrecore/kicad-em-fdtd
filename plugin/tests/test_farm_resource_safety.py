@@ -348,8 +348,9 @@ def _store_files(farm, monkeypatch, ctx):
     coming = config.home() / "jobs" / ("b" * 32) / "input"
     coming.mkdir(parents=True)
     (coming / "input.json.part").write_bytes(b"\0" * MIB)
-    from emfdtd_plugin.farm import diskspace
-
+    # the diskspace module the running coordinator holds (another scenario may have reloaded the package,
+    # which leaves the coordinator's module with the copy it was imported with)
+    diskspace = sys.modules[type(farm.coord).__module__].diskspace
     real = diskspace.tree_bytes
     ctx["walks"] = []
 

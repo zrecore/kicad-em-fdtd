@@ -415,7 +415,7 @@ the worker runs on, null when nothing runs).
 `"cpu_slot": true, "cpu_lock_command": [..]` only when the CPU slot is on ("CPU jobs" below), and
 `"task_jobs": true, "task_commands": [..], "task_capabilities": [..], "task_wrapper": [..], "task_env": {..}` only
 when task jobs are on ("Task jobs" below), and `"python": path` only when the agent's Python is set (below).
-`agent stop --json`: `{"was_running": bool, "stopped": bool, "forced": bool}`.
+`agent stop --json`: `{"was_running": bool, "stopped": bool, "forced": bool}`, plus `"solvers_left": [{"pid", "why"}]` only when it left a listed solver alone (2026-12-29).
 `agent autostart status --json`: `{"enabled": bool, "mechanism": "launchd"|"systemd"|"schtasks", "detail": str}`.
 **Exit codes:** 0 success; 1 an expected failure (the message goes to stderr, or with `--json` to stdout as `{"error": "..."}`;
 `doctor` prints its report and exits 1 when a check fails); 2 flags the command line could not parse.
