@@ -8,6 +8,12 @@ add_executable(tests_cpu cpu/units_test.cpp cpu/solver_test.cpp cpu/boundary_tes
 target_sources(tests_cpu PRIVATE cpu/dispersion_test.cpp cpu/dispersion_solver_test.cpp)
 # result files whole or absent, run folders, free disk space, the checkpoint folder's lock (the 2026-12-28 audit)
 target_sources(tests_cpu PRIVATE cpu/result_files_test.cpp cpu/disk_space_test.cpp)
+# The standard library's hardened mode in the sanitizer builds (cpu/stdlib_hardening_test.cpp). The expectation is
+# set here and the flag in CMakeLists.txt, apart on purpose: a change that drops the flag fails that test's build.
+target_sources(tests_cpu PRIVATE cpu/stdlib_hardening_test.cpp)
+if(FDTD_SANITIZE AND NOT MSVC)
+  set_source_files_properties(cpu/stdlib_hardening_test.cpp PROPERTIES COMPILE_DEFINITIONS FDTD_EXPECT_HARDENED_STDLIB=1)
+endif()
 # Test scratch files live in the build tree, not in the system temp folder (which is ephemeral).
 target_link_libraries(tests_cpu PRIVATE vkcore fdtd_solver board sim viz viz_vk viz_ui appcore fdtd_options nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
 # Long numerical scenarios are tagged [slow] and run from the optimised preset (the sanitizer build is ~50x slower).
