@@ -17,7 +17,7 @@ Feature: The farm bounds what peers and jobs can make it hold: members, memory, 
   Scenario: The members of an archive are not kept while it is unpacked
     Given the member limit of an archive is 100000
     When a source archive of 4000 empty folders is unpacked
-    Then the unpacking held less than 1 MiB of memory at its peak
+    Then tarfile kept at most 1 member at a time
 
   # 2.3: placement of a solve that came without a memory estimate
   Scenario: A solve without an estimate waits on a worker with less RAM than the assumed need

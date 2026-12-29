@@ -60,10 +60,24 @@ def _member_limit(monkeypatch, n):
 
 
 def _unpack(ctx, archive):
-    """Unpacks `archive` into a new tree, keeping the result (or the refusal) and the memory peak."""
+    """Unpacks `archive` into a new tree, keeping the result (or the refusal), the memory peak and the most
+    members tarfile held in its list at once (read at each next(): a count, not a memory figure, which the
+    threads other scenarios leave behind can disturb in a full run)."""
     tree = ctx["tmp"] / "tree"
     tree.mkdir()
-    ctx["out"], ctx["peak"] = _peak(lambda: tasks.extract_source(archive, tree))
+    real_next = tarfile.TarFile.next
+    ctx["kept"] = 0
+
+    def counting_next(self):
+        """TarFile.next, noting how many members the TarFile holds before each call."""
+        ctx["kept"] = max(ctx["kept"], len(self.members))
+        return real_next(self)
+
+    tarfile.TarFile.next = counting_next
+    try:
+        ctx["out"], ctx["peak"] = _peak(lambda: tasks.extract_source(archive, tree))
+    finally:
+        tarfile.TarFile.next = real_next
 
 
 @when(parsers.parse("a source archive of {n:d} empty folders is unpacked"))
@@ -92,6 +106,12 @@ def _pax(ctx, mib):
 @then(parsers.parse('the unpacking is refused with "{text}"'))
 def _refused_unpack(ctx, text):
     assert isinstance(ctx["out"], tasks.SourceError) and text in str(ctx["out"]), ctx["out"]
+
+
+@then(parsers.parse("tarfile kept at most {n:d} member at a time"))
+def _kept_members(ctx, n):
+    assert not isinstance(ctx["out"], Exception), ctx["out"]
+    assert ctx["kept"] <= n, f"tarfile held {ctx['kept']} members at once"
 
 
 @then(parsers.parse("the unpacking held less than {mib:d} MiB of memory at its peak"))
