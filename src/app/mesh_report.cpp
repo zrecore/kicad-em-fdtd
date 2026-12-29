@@ -9,9 +9,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "app/durable_file.hpp"
 #include "app/paths.hpp"
 #include "app/settings.hpp"
-#include "app/durable_file.hpp"
 #include "board/continuity.hpp"
 
 namespace app {

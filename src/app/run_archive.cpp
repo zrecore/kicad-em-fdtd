@@ -12,8 +12,8 @@
 #include <string>
 #include <vector>
 
-#include "core/checked.hpp"
 #include "app/durable_file.hpp"
+#include "core/checked.hpp"
 
 namespace app {
 namespace {
