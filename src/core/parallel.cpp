@@ -11,6 +11,8 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -137,7 +139,7 @@ ThreadChoice resolveThreads(const std::string& flag, const std::string& env, con
 namespace {
 // How a line names where an explicit count came from (the ThreadChoice source; the window writes "setting
 // cpu_threads").
-std::string requestSource(const std::string& source) {
+std::string_view requestSource(const std::string& source) {
   return source == "flag"             ? "--threads"
          : source == "EMFDTD_THREADS" ? "EMFDTD_THREADS"
                                       : "the setting cpu_threads";
@@ -147,7 +149,7 @@ std::string requestSource(const std::string& source) {
 std::string threadGrantNote(const ThreadChoice& c) {
   if (c.asked <= 0 || c.granted <= 0)
     return {};
-  return "CPU threads: " + requestSource(c.source) + " asked for " + std::to_string(c.asked) +
+  return "CPU threads: " + std::string(requestSource(c.source)) + " asked for " + std::to_string(c.asked) +
          ", but the CPU queue granted " + std::to_string(c.granted) +
          " cores (EMFDTD_CPU_CORES_GRANTED), so this run uses " + std::to_string(c.threads);
 }
