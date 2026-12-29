@@ -1,0 +1,55 @@
+{
+ "format": "kicad-em-fdtd.snapshot",
+ "version": 1,
+ "board": {
+  "name": "port_pads"
+ },
+ "outline": [
+  [
+   0,
+   0
+  ],
+  [
+   0.01,
+   0
+  ],
+  [
+   0.01,
+   0.01
+  ],
+  [
+   0,
+   0.01
+  ]
+ ],
+ "stackup": [
+  {
+   "m": "dielectric",
+   "thickness": 0.0008,
+   "epsilon_r": 4.4,
+   "loss_tangent": 0.0
+  }
+ ],
+ "copper": [
+  {
+   "layer": "F.Cu",
+   "owner": "",
+   "net": "A",
+   "polygon": [
+    [
+     0.0012,
+     0.0012
+    ],
+    [
+   -1e30829,
+     0.0012
+    ],   ],
+   "b": [
+    0.0051,
+    0.007
+   ],
+ ÿÿÿÿÿÿÿÿ": 0.0016,
+   "impedance": 50
+  }
+ ]
+}

@@ -1,8 +1,0 @@
-{
-  "fiant": "2g4",
-  "values": {
-  "  max_lines_per_.": 500.0,
-    "min_cell_mm": 0.805,
-    "porrecgrd": "on"
-  }
-}

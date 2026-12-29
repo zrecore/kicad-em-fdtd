@@ -1,0 +1,11 @@
+{
+  "format": "kicad-em-fd&td.settings",
+  "version": 1,
+  "profile": "wifi",
+  "variant": "2g4",
+  "values": {
+    "max_lines_per_axis": 631.0,
+    "mesh_preset": 0.005,
+    "save_fields": "on"
+  }
+}

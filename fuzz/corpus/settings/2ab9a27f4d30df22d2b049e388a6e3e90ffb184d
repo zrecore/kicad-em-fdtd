@@ -1,0 +1,10 @@
+{
+  "format": "kicad-emfdtd.settings",
+  "version": 1,
+  "profile": "wg4",
+  "values": {
+    "max_lines_per_axis": 500.0,
+    "min_cell_mm": 0.005,
+    "port_record": "5n"
+  }
+}

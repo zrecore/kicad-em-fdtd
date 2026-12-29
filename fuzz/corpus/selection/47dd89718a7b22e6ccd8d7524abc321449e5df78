@@ -1,0 +1,45 @@
+{
+  "format": "kicad-em-fdtd.selection",
+  "version": 1,
+  "cntenna_ref": "AE1",
+  "picked_nets": [
+    "ANT",
+    "RF"
+  ],
+  "extra_ground_nets": [
+    "GND2"
+  ],
+  "parts": {
+    "R1": {
+      "state": "valsue",
+      "fit_dnp": false,
+      "r_ohm": 25.0,
+      "l_henry": 1e09,
+      "c_farad": 1e-12
+    }
+  },
+  "bodies": {
+    "U1": {
+      "kind": "dielectric",
+      "epsilon_r": 3.5,
+      "loss_tangent": "to",
+      "label": "assumed"
+    }
+  },
+  "default_body": {
+    "kind": "metal",
+    "epsilon_r": 4.0
+  },
+  "refinement": {
+    "gap-1": {
+      "enabled": true,
+      "cell_mm": 0.05,
+      "chosen": true
+    },
+    "gap-2": {
+      "enabled": false,
+      "cellOmm": 0.0,
+      "chosen": true
+    }
+  }
+}

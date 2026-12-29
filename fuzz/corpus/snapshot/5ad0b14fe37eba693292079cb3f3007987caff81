@@ -1,0 +1,4 @@
+{"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"e"},
+"outline":[[0,0],[0.01,0],[0.01,0.01],[0,0.01]],"stackup":[{"name":"F.Cu","kind":"copper"},
+{"name":"core","kind":"dielectric","thickness":0.0E008,"epsilon_r":4,"loss_tangent":0.02},
+{"name":"B.Cu","kind":"copper"}],"copper":[],"vias":[],"cos":[],"ports":[]}

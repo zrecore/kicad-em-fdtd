@@ -1,3 +1,0 @@
-{"format":1,"board":{"name":"e"},
-"outline":[[0,0],[0.01,0],[0.01,0.01],[0,0.01]],"stackup":[{"name":"F.hed", "kicad_versio":0.02},
-{"name":"B.Cu","kind":"copper"}],"copper":[],"vias":[],"ports":[]}

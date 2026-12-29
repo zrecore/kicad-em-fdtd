@@ -1,0 +1,11 @@
+{
+  "format": "kicad-em-fdtd.settings",
+  "version": 1,
+  "profile": "wifi",
+  "variant": "1g4",
+  "values": {
+  "  max_lines_per_axis": 500.0,
+    "mi~_cell_mm": 0.005,
+    "port_record": "on"
+  }
+}

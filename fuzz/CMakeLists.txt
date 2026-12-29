@@ -13,8 +13,8 @@ add_executable(fuzz_replay replay_main.cpp)
 target_link_libraries(fuzz_replay PRIVATE fuzz_harness nlohmann_json::nlohmann_json fdtd_options)
 target_compile_definitions(fuzz_replay PRIVATE FDTD_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 # The committed corpus through every target (a missing or empty target folder fails), and the self-test that
-# shows the replay can fail at all (docs/lessons.md 16). TIMEOUT: the 294-input corpus replays in 1.6 s under
-# the ci sanitizers on the M1 Pro (2026-12-28); 60 s leaves room for slow runners and a corpus that grows.
+# shows the replay can fail at all (docs/lessons.md 16). TIMEOUT: the 286-input corpus replays in 1.3 s under
+# the ci sanitizers on the M1 Pro (2026-12-29); 60 s leaves room for slow runners and a corpus that grows.
 add_test(NAME fuzz_replay COMMAND fuzz_replay ${CMAKE_CURRENT_SOURCE_DIR}/corpus)
 add_test(NAME fuzz_replay_selftest COMMAND fuzz_replay --selftest)
 set_tests_properties(fuzz_replay fuzz_replay_selftest PROPERTIES LABELS cpu TIMEOUT 60)

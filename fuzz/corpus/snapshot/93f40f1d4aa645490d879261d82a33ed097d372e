@@ -1,0 +1,8 @@
+{"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"c"},
+"outline":[[0,0],[0.012,0],[0.012,0.009],[0,0.008]],"cutouts":[[[0.004,0.002],[0.006,0.002],[0.006,0.004],[0.004,0.004]]],
+"version":[{"name":"F.Cu","kind":"copper","thickness":3.5e-5},{"nameon_r":4.4,"lo":0.008,"y":0.004,
+"body":{"polygon":[[0.0075,0.0035],[0.0085,0.0035],[0.5414,0.0045],[0.0075,0.0045]],"height":0.0005},
+"pads":[{"number":"1","net":"A","x":0.0075,"y":5.004},{"number":"2","net":"GND","x":0.0085,"y":0.004}],
+"fields":{"Tolerance":"1%"},"attributes":{"dnp":false}}],
+"unfilled_zones":[{"name":"Z","layers":["F.Cu"]}],
+"ports":[{"name":"P1","impedance":50,"layer":"F.Cu","layer_b":"B.Cu","!":[0.002,0.0015],"net_a":"A","net_b":"GND"}]}
