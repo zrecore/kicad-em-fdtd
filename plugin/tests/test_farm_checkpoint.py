@@ -81,6 +81,31 @@ def _two_disk(farm, who):
     submit(farm, who, {**TWO_RUNS, "fail_on_resume": DISK_REFUSAL})
 
 
+# PR B's disk refusal names the folder and nothing else of checkpoints; the folder is the worker's work
+# folder, whose path the owner chooses (agent configure --work) and may contain the word
+FOLDER_REFUSAL = (
+    "emfdtd: not enough free disk space: {cwd} has 1.0 GB free and the run needs about 3.4 GB there "
+    "(fields 3.3 GB, margin 0.1 GB)"
+)
+
+
+@given(parsers.parse('the worker "{old}" is replaced by "{new}" with a time limit of {m:f} minutes'))
+def _renamed(farm, old, new, m):
+    """Worker `new` (its work folder is work-NEW, so its path holds the name) takes the place of `old`."""
+    farm.kill_worker(old)
+    farm.add_worker(new, "stub gpu a", limits={"max_minutes": m})
+
+
+@when(
+    parsers.parse(
+        '"{who}" submits a job that needs two runs and fails on resume with a disk refusal naming its folder'
+    )
+)
+def _two_folder(farm, who):
+    """TWO_RUNS whose resumed run fails with a disk refusal that names the run's folder (the work folder)."""
+    submit(farm, who, {**TWO_RUNS, "fail_on_resume": FOLDER_REFUSAL})
+
+
 @when(parsers.parse('"{who}" submits a job that needs two runs on an older solver'))
 def _two_old(farm, who):
     """TWO_RUNS on a solver from before 2026-12-29: a refused checkpoint is exit 1 and bare text."""

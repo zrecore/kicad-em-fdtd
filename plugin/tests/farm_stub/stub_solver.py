@@ -281,7 +281,8 @@ if ckdir and "--resume" in opts:
         pass
     print(f"resuming from the checkpoint at step {start}", flush=True)
     if stub.get("fail_on_resume"):  # a failure after the checkpoint was read: not a refusal of it
-        print(stub["fail_on_resume"], file=sys.stderr, flush=True)
+        # "{cwd}": the run's folder, as a real refusal names its folder (the worker's work folder is in it)
+        print(stub["fail_on_resume"].replace("{cwd}", os.getcwd()), file=sys.stderr, flush=True)
         sys.exit(1)
 elif ckdir:
     for n in os.listdir(ckdir):

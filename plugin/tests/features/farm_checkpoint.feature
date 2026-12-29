@@ -69,6 +69,14 @@ Feature: A job that reaches its time ceiling pauses at a checkpoint and can be r
     And "alice" resumes it
     Then the job fails saying "not enough free disk space"
 
+  Scenario: A disk refusal that names a work folder called "checkpoint" is not a refused checkpoint
+    Given the worker "w1" is replaced by "checkpoint-w2" with a time limit of 0.04 minutes
+    When "alice" submits a job that needs two runs and fails on resume with a disk refusal naming its folder
+    And the job is paused with a checkpoint step
+    And the worker "checkpoint-w2" has no time limit
+    And "alice" resumes it
+    Then the job fails saying "not enough free disk space"
+
   Scenario: An older solver's refusal of a checkpoint still makes the job start again from step 0
     When "alice" submits a job that needs two runs on an older solver
     And the job is paused with a checkpoint step
