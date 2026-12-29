@@ -27,7 +27,7 @@ STATUS="" # the status of the last solver reaped by reap
 # exit, after which it is left running and named (never SIGKILLed: it could hold a card).
 end_solver() {
   [ -n "$PID" ] || return 0
-  case "$(ps -p "$PID" -o args= 2>/dev/null || true)" in
+  case "$(ps -ww -p "$PID" -o args= 2>/dev/null || true)" in
   "$BIN "*) ;;
   *) # ended already (a zombie or gone) or not ours: reap our own child if it is one, signal nothing
     wait "$PID" 2>/dev/null || true
@@ -163,7 +163,7 @@ run_to_end() {
 # script's emfdtd binary (ps's command line starts with its path). A pid that is anything else is never sent
 # SIGKILL (a stray one to a TinyGPU helper is the one outcome this check must never cause): the check fails.
 kill_solver() {
-  args=$(ps -p "$PID" -o args= 2>/dev/null || true)
+  args=$(ps -ww -p "$PID" -o args= 2>/dev/null || true)
   case "$args" in
   "$BIN "*) kill -KILL "$PID" ;;
   *) fail "pid $PID is not this check's live solver (ps: '${args:-gone}'; it may have ended first): not killed" ;;
