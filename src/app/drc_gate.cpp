@@ -5,6 +5,7 @@
 #include <array>
 #include <cerrno>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <limits>
@@ -200,7 +201,10 @@ Report readReport(const std::filesystem::path& folder, const std::string& key, d
     return r;
   try {
     const Json j = Json::parse(readTextFile(folder / (key + ".json"))); // size-capped (app::readTextFile)
-    if (j.at("schema").get<int>() != 1 || j.at("key").get<std::string>() != key)
+    // whole numbers before they are converted: "schema": 1e300 cast to int was undefined behaviour (the
+    // review of the fuzzing change, 2026-12-29); a result that breaks this is not ours
+    if (!j.at("schema").is_number_integer() || j.at("schema").get<std::int64_t>() != 1 ||
+        j.at("key").get<std::string>() != key || (j.contains("pid") && !j.at("pid").is_number_integer()))
       return r;
     Report read;
     const std::string state = j.at("state").get<std::string>();

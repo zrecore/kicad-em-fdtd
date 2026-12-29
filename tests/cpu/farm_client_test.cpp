@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <thread>
 
 #include "app/farm_client.hpp"
@@ -580,6 +581,42 @@ SCENARIO("The window reads the worker agent's state, checks and log", "[farm]") 
       REQUIRE(farm::agentActionWords(R"({"error":"cannot start: the solver"})") ==
               "cannot start: the solver");
       REQUIRE(farm::agentActionWords("plain text").empty());
+    }
+  }
+}
+
+SCENARIO("A percentage, attempt count or process id given as a huge or fractional number is read safely",
+         "[farm][fuzz]") {
+  // the review of the fuzzing change (docs/fuzzing.md): "percent": 1e300 was converted to an int by a cast,
+  // undefined behaviour (UBSan float-cast-overflow), as were the queue's percent and attempts and the pid
+  farm::Snapshot s;
+  std::string error;
+  GIVEN("an agent whose job's percent is 1e300, then -1e300, then 42.7") {
+    const auto percent = [&](const std::string& p) {
+      REQUIRE(farm::parseAgentStatus(R"({"running":true,"job":{"id":"j","percent":)" + p + "}}", s, error));
+      return s.agent.jobPercent;
+    };
+    THEN("each reads within -1 to 100, a fraction rounded down (tolerance 0)") {
+      REQUIRE(percent("1e300") == 100);
+      REQUIRE(percent("-1e300") == -1);
+      REQUIRE(percent("42.7") == 42);
+      REQUIRE(percent("37") == 37);
+    }
+  }
+  GIVEN("a queue whose job has percent 1e300 and attempts 1e300") {
+    REQUIRE(farm::parseQueue(
+        R"({"devices":[],"jobs":[{"job":"a","state":"running","attempts":1e300,"percent":1e300}]})", s,
+        error));
+    THEN("the percent is 100 and the attempts the largest int, never a cast of 1e300") {
+      REQUIRE(s.jobs.size() == 1);
+      REQUIRE(s.jobs[0].percent == 100);
+      REQUIRE(s.jobs[0].attempts == std::numeric_limits<int>::max());
+    }
+  }
+  GIVEN("an agent action answer whose pid is 1e300") {
+    THEN("it says the agent is running without a process number") {
+      REQUIRE(farm::agentActionWords(R"({"pid":1e300})") == "the agent is running");
+      REQUIRE(farm::agentActionWords(R"({"pid":4242})") == "the agent is running (process 4242)");
     }
   }
 }
