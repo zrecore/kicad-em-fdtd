@@ -1237,6 +1237,10 @@ says).**
 - Bit-identical (MEASURED): `scripts/bit_identical.sh` against the pinned 7e5ebb2 binary (single-threaded) on its
   three CPU cases: S11, mesh and every field file the same byte for byte at 3 threads and again at the new default of 6 (far-field files compared separately, identical); the scenario
   "The CPU solver gives the same fields, port voltage and S11 at any thread count" at 1, 2, 9 and the default.
+  To repeat that hand comparison now that the CPU queue's grant caps every request (2026-12-29), run it with no
+  grant (outside `with_cpu_lock.sh`, or `env -u EMFDTD_CPU_CORES_GRANTED`) or with a grant at least the largest
+  count: inside `with_cpu_lock.sh -c 3` both runs would use 3, and `bit_identical.sh` keeps the solver's stderr
+  in `run.err`, so only the `CPU threads:` line of each `summary.txt` would show it.
 - Enforced: `scripts/thread_lint.py` (in `check.sh` and CI) refuses a thread started anywhere but
   `src/core/parallel.cpp` and an allowlist of the long-lived threads that are not numerical (the window's solve,
   sweep and feed threads, `--view`, the farm client), each with its reason, matched by line text; a stale entry
@@ -1417,7 +1421,8 @@ of 18 cores, plain stencils ran fastest below the full core count, and FDTD spee
 machine [51]-[53], so the default comes from measuring each machine's knee in B. A setting `cpu_threads` (auto or a number) that belongs to the machine, not to a board or a
 run: kept with the personal preferences and read by headless and farm runs too, since a thread count cannot change
 a result; it stays out of the checkpoint's run hash, so a resume with another count is not refused. Flag
-`--threads N|auto` and environment `EMFDTD_THREADS` (flag over environment over setting). A setting `cpu_priority`
+`--threads N|auto` and environment `EMFDTD_THREADS` (flag over environment over setting; since 2026-12-29 each
+capped by the CPU queue's grant, "CPU and GPU parallelism"). A setting `cpu_priority`
 (low by default, for worker threads only, never the window's own thread) and `--priority`. Research
 (2026-12-20) makes "low" system-specific and unproven: on macOS the UTILITY class (Apple's pages say BACKGROUND is
 "more likely" to use efficiency cores, nowhere that it is confined to them); on Windows a lower thread priority

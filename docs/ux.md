@@ -36,8 +36,9 @@ Prior art (RFsim, an open-source KiCAD 10 plugin) was read for what it does, and
 **CPU threads (built 2026-12-20; the user approved the setting, its texts to be shown before a commit).** Settings,
 group Run, Advanced: "CPU threads", a list of auto and 1 to this computer's logical processors, personal (saved
 with the view and accessibility preferences, never in a board's file). Under its help a line "In use: 6 of 8
-(auto)" says what runs now, and names `--threads` or `EMFDTD_THREADS` when one of them wins; a screen reader reads
-it. A change applies at once. The run summary has the same text after "CPU threads:". While a CPU solve runs and
+(auto)" says what runs now, and names `--threads` or `EMFDTD_THREADS` when one of them wins; when the CPU queue's
+grant lowered a request (2026-12-29) it names both numbers, "In use: 2 of 8 (setting cpu_threads asked for 8; the CPU
+queue granted 2)"; a screen reader reads it. A change applies at once. The run summary has the same text after "CPU threads:". While a CPU solve runs and
 the window draws on the CPU, the drawing uses threads only while it draws the 3D view, and only as many as its
 picture needs, measured as it draws (fewer than half the count); with auto it also measures whether the solve is
 faster with those threads taken from it or added on top of the count, and keeps the faster (the user, 2026-12-21:
