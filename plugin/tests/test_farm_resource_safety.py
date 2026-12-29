@@ -393,39 +393,6 @@ def _farm_warns(ctx, gib):
 # ---- 3.4 the worker's disk ---------------------------------------------------------------------------------
 
 
-@given(parsers.parse('the work folder of "{name}" has {gib:d} GiB free'))
-def _work_free(farm, monkeypatch, name, gib):
-    """The disk of worker `name`'s work folder has `gib` GiB free; every other disk has 1 TiB (the
-    coordinator still receives the input)."""
-    work = str(farm.tmp / f"work-{name}")
-
-    def usage(path):
-        """shutil.disk_usage as the scenario wants it."""
-        free = gib * GIB if str(path).startswith(work) else 1 << 40
-        return Usage(1 << 41, (1 << 41) - free, free)
-
-    monkeypatch.setattr("shutil.disk_usage", usage)
-
-
-@when(parsers.parse('the work folder of "{name}" has {gib:d} GiB free'))
-def _work_free_now(farm, monkeypatch, name, gib):
-    _work_free(farm, monkeypatch, name, gib)
-
-
-@then(parsers.parse('the job is queued again saying "{text}" and "{name}" offers no device'))
-def _handed_back(farm, ctx, text, name):
-    end = time.time() + 15
-    info = None
-    while time.time() < end:
-        info = farm.job_info("alice", ctx["job"])
-        devs = farm.coord.sched.workers[name]["devices"].values()
-        out = not any(d.get("ok", True) for d in devs)
-        if info and info["state"] == "queued" and text in info["reason"] and out:
-            return
-        time.sleep(0.1)
-    raise AssertionError(f"not handed back with the devices out: {info}")
-
-
 @then("the job finishes")
 def _finishes(farm, ctx):
     info = farm.wait_state("alice", ctx["job"], ("done", "failed"))
@@ -577,6 +544,21 @@ def _stop(ctx):
     ctx["stopped"] = agent.stop(timeout=5.0)
 
 
+@when("the agent is stopped again")
+def _stop_again(ctx):
+    ctx["stopped"] = agent.stop(timeout=5.0)
+
+
+@then(
+    "the stop is not reported as a success, and the status file still lists the other pid with its start time"
+)
+def _kept_listed(ctx, started):
+    assert ctx["stopped"]["stopped"] is False, ctx["stopped"]
+    state = agent._read_json(agent.status_file())
+    assert state["solver_pids"] == [ctx["other"]], state
+    assert state["solver_starts"] == {str(ctx["other"]): "Thu Jan  1 00:00:00 1970"}, state
+
+
 @then("the stop names the other pid as not stopped, with why")
 def _stop_names(ctx):
     left = ctx["stopped"].get("solvers_left") or []
@@ -672,6 +654,12 @@ def _status(farm, who):
 def _status_refused(farm, who, text):
     out = _status(farm, who)
     assert isinstance(out, client.ClientError) and text in str(out), out
+
+
+@then(parsers.parse('a status request from "{who}" works'))
+def _status_works(farm, who):
+    out = _status(farm, who)
+    assert isinstance(out, dict), out
 
 
 @then(parsers.parse('a status request from "{who}" works once those connections close'))

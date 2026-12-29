@@ -77,26 +77,17 @@ Feature: A job that reaches its time ceiling pauses at a checkpoint and can be r
     And "alice" resumes it
     Then the job fails saying "not enough free disk space"
 
-  # A worker short of disk (2026-12-29 review): no attempt is spent on its hand-backs or its reconnects, and a
-  # resume of a checkpoint already on its disk wants no room for another checkpoint.
-  Scenario: A paused job keeps its checkpoint and its attempts while its worker is short of disk
-    When "alice" submits a job that needs two runs
+  # A device fault on a resume is exit 1 (2026-12-29): a failure like any other, so the job fails and its checkpoint
+  # is dropped, as on develop; it is not a refusal, so the job is not started again from step 0 either. Keeping the
+  # checkpoint for a later try needs a farm outcome that does not exist yet (DISK-GATING-DESIGN.md).
+  Scenario: A device lost while a resume restores its state fails the job and drops its checkpoint
+    When "alice" submits a job that needs two runs and loses its device on resume
     And the job is paused with a checkpoint step
-    And the work folder of "w1" has 2 GiB free
+    And the worker "w1" has no time limit
     And "alice" resumes it
-    And the worker "w1" reconnects twice
-    Then the job still waits with its checkpoint and no attempt spent
-    When the work folder of "w1" has 100 GiB free
-    Then the job finishes
-    And the summary says the run was resumed at the checkpoint step
-
-  Scenario: A worker with room for a job but not for another checkpoint still resumes its own
-    When "alice" submits a job that needs two runs
-    And the job is paused with a checkpoint step
-    And the work folder of "w1" has 3 GiB free
-    And "alice" resumes it
-    Then the job finishes
-    And the summary says the run was resumed at the checkpoint step
+    Then the job fails saying "VK_ERROR_DEVICE_LOST"
+    And the worker no longer holds the checkpoint folder
+    And the summary was never written from step 0
 
   Scenario: An older solver's refusal of a checkpoint still makes the job start again from step 0
     When "alice" submits a job that needs two runs on an older solver

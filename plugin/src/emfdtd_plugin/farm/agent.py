@@ -749,17 +749,57 @@ def _kill_pids(pids, force):
                 os.killpg(pid, signal.SIGKILL if force else signal.SIGTERM)  # a session leader: its group
 
 
+def _stop_listed_solvers(state):
+    """Stop the solvers the status file lists that are still the worker's (_solver_is_ours); returns the ones
+    left alone, [{"pid", "why"}]. Those stay listed in the status file with their recorded start times, so a
+    later `agent stop` names them again; the others are cleared from it (the review of 1148fb6: it cleared
+    them all, and a second stop said nothing)."""
+    starts = (state or {}).get("solver_starts")
+    work = work_dir()
+    left, ours = [], []
+    for p in list((state or {}).get("solver_pids") or []):
+        if not pid_alive(p):
+            continue
+        mine, why = _solver_is_ours(p, starts, work)
+        (ours if mine else left).append(p if mine else {"pid": p, "why": why})
+    _kill_pids(ours, force=True)
+    for p in ours:
+        for _ in range(20):
+            if not pid_alive(p):
+                break
+            time.sleep(0.1)
+    if state:
+        kept = [x["pid"] for x in left]
+        recorded = {k: t for k, t in (starts or {}).items() if k in {str(p) for p in kept}}
+        _write_json(
+            status_file(),
+            {**state, "connected": False, "job": None, "solver_pids": kept, "solver_starts": recorded},
+        )
+    return left
+
+
+def _stop_result(was_running, agent_gone, forced, left):
+    """stop()'s answer: `stopped` is true only when the agent is gone and no listed solver was left alone (one
+    it did not signal is no success); "solvers_left" only when there are some (`agent stop --json` keeps its
+    fixed shape otherwise, docs/farm.md)."""
+    out = {"was_running": was_running, "stopped": agent_gone and not left, "forced": forced}
+    if left:
+        out["solvers_left"] = left
+    return out
+
+
 def stop(timeout=90.0):
     """End the agent and its solver. Returns {"was_running", "stopped", "forced"}, plus "solvers_left":
-    [{"pid", "why"}] when it left listed solvers alone (_solver_is_ours). The worker first asks a
-    running solver to write a checkpoint and leave (up to about 75 s); an idle agent leaves at once."""
+    [{"pid", "why"}] when it left listed solvers alone (_stop_listed_solvers). The worker first asks a
+    running solver to write a checkpoint and leave (up to about 75 s); an idle agent leaves at once. With no
+    agent running it still looks at the solvers the status file lists (an earlier stop may have left some)."""
     info = _read_json(pid_file()) or {}
     state = _read_json(status_file())
-    solver_pids = list((state or {}).get("solver_pids") or [])
     if not _is_ours(info, state):
         with contextlib.suppress(OSError):
             pid_file().unlink()
-        return {"was_running": False, "stopped": True, "forced": False}
+        left = _stop_listed_solvers(state) if (state or {}).get("solver_pids") else []
+        return _stop_result(False, True, False, left)
     launched, worker = _pids(info, state)
     procs = list(dict.fromkeys((worker, launched)))  # one pid, or the worker and the launcher that started it
     forced = False
@@ -782,35 +822,12 @@ def stop(timeout=90.0):
         _kill_pids([launched], force=True)
         _kill_pids([worker], force=True)
         time.sleep(0.3)
-    # a solver left behind by a killed worker, if it is still that process
-    starts = (state or {}).get("solver_starts")
-    work = work_dir()
-    left = []  # listed solvers not stopped, each with why: the person checks them by hand
-    ours = []
-    for p in solver_pids:
-        if not pid_alive(p):
-            continue
-        mine, why = _solver_is_ours(p, starts, work)
-        (ours if mine else left).append(p if mine else {"pid": p, "why": why})
-    solver_pids = ours
-    _kill_pids(solver_pids, force=True)
-    for p in solver_pids:
-        for _ in range(20):
-            if not pid_alive(p):
-                break
-            time.sleep(0.1)
+    left = _stop_listed_solvers(state)  # a solver left behind by a killed worker, if it is still that process
     with contextlib.suppress(OSError):
         pid_file().unlink()
     with contextlib.suppress(OSError):
         stop_file().unlink()
-    if state:
-        _write_json(
-            status_file(), {**state, "connected": False, "job": None, "solver_pids": [], "solver_starts": {}}
-        )
-    out = {"was_running": True, "stopped": not any(pid_alive(p) for p in procs), "forced": forced}
-    if left:  # only then: `agent stop --json` keeps its fixed shape otherwise (docs/farm.md)
-        out["solvers_left"] = left
-    return out
+    return _stop_result(True, not any(pid_alive(p) for p in procs), forced, left)
 
 
 def _tail(path, n):
@@ -1222,7 +1239,7 @@ def _workdir_check(work):
             "workdir", False, f"{work}: {e}", "choose a writable folder with `agent configure --work`"
         )
     gib = free / (1 << 30)
-    # the figure the worker's own check asks of a job (Worker._disk_short), with the default result limit
+    # room for the largest input this worker accepts, a job's results at the default limit and a checkpoint
     lim = policy.DEFAULT_LIMITS
     mb = (load() or {}).get("max_input_mb")  # the worker's own input limit, as it uses it (cli: caps)
     largest = int(mb * policy.MIB) if isinstance(mb, (int, float)) and mb > 0 else lim["max_input_bytes"]
@@ -1460,6 +1477,20 @@ def _configure_document(args):
         ) from None
 
 
+def _stop_command(args, out):
+    """`agent stop`: stop(), its text or JSON, and the exit status: 1 when it left listed solvers alone (the
+    agent is gone, but that is no success) or the agent outlived its kill (AgentError), else 0."""
+    r = stop(args.timeout)
+    text = _stop_text(r)
+    if r.get("solvers_left"):
+        _emit(args, out, r, text)
+        return 1
+    if r["was_running"] and not r["stopped"]:
+        raise AgentError("the agent is still running after being killed: check pid " + str(status()["pid"]))
+    _emit(args, out, r, text)
+    return 0
+
+
 def _stop_text(r):
     """What `agent stop` prints for stop()'s result, with a line for each listed solver it left alone (the
     person checks those by hand: the start-time check could not run, or the pid is another process now)."""
@@ -1518,14 +1549,7 @@ def _agent(args, out, stdin):
         _emit(args, out, st, "\n".join(notes + [f"agent started (pid {st['pid']}); log: {st['log']}"]))
         return 0
     if cmd == "stop":
-        r = stop(args.timeout)
-        text = _stop_text(r)
-        if r["was_running"] and not r["stopped"]:
-            raise AgentError(
-                "the agent is still running after being killed: check pid " + str(status()["pid"])
-            )
-        _emit(args, out, r, text)
-        return 0
+        return _stop_command(args, out)
     if cmd == "restart":
         stop()
         st = start()

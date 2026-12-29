@@ -97,17 +97,7 @@ Feature: The farm bounds what peers and jobs can make it hold: members, memory, 
     When the farm folder's disk is checked
     Then the check fails, does not block a start, and names 1.0 GiB free
 
-  # 3.4: the worker's own disk
-  Scenario: A worker short of disk hands the job back and offers nothing until space returns
-    Given a farm with a coordinator
-    And a client "alice"
-    And a worker "w1" offering "stub gpu a"
-    And the work folder of "w1" has 2 GiB free
-    When "alice" submits a job
-    Then the job is queued again saying "free disk space" and "w1" offers no device
-    When the work folder of "w1" has 100 GiB free
-    Then the job finishes
-
+  # 3.4: the worker's own disk (its per-job disk gating is split out: wip/farm-disk-gating)
   Scenario: The coordinator's disk going low while a job runs does not cost the job its results
     Given a farm with a coordinator
     And a client "alice"
@@ -135,6 +125,9 @@ Feature: The farm bounds what peers and jobs can make it hold: members, memory, 
     When the agent is stopped
     Then the solver with the real start time is gone and the other process is still running
     And the stop names the other pid as not stopped, with why
+    And the stop is not reported as a success, and the status file still lists the other pid with its start time
+    When the agent is stopped again
+    Then the stop names the other pid as not stopped, with why
 
   # 4.3: lock --hold keeps the turn until stdin closes, without keeping what stdin sends
   Scenario: A held lock drains stdin in pieces
@@ -150,6 +143,12 @@ Feature: The farm bounds what peers and jobs can make it hold: members, memory, 
     When "alice" keeps 2 connections open
     Then a status request from "alice" is refused with "connections open"
     And a status request from "alice" works once those connections close
+
+  Scenario: A device's lock requests do not count against its connection cap
+    Given a farm whose coordinator allows 1 connections per device
+    And a client "alice"
+    When "alice" holds the lock "cpu:box"
+    Then a status request from "alice" works
 
   Scenario: A peer over its lock queue cap is refused with the reason
     Given a farm whose coordinator allows 1 lock request per device

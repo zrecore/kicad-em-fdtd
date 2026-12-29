@@ -17,10 +17,11 @@ from . import audit, config, diskspace, gpulock, jobs, pki, policy, procs, proto
 from .scheduler import Scheduler, SchedulerError
 
 READ_TIMEOUT = 30.0
-# What one enrolled device may hold open at once (the 2026-12-28 resource audit, 4.4: nothing bounded them).
-# Generous: a worker holds its control connection, a few transfers and the lock turns of every tool on its
-# machine that queues through `emfdtd-farm lock` (several agents share this Mac's client identity). A device's
-# "limits" in policy.json can set its own ("max_connections", "max_lock_requests").
+# What one enrolled device may hold open at once (the 2026-12-28 resource audit, 4.4: nothing bounded them). A
+# lock request is a connection of its own; once it says so (its first message) it counts against
+# MAX_LOCK_REQUESTS instead, so the two caps add up and neither hides the other (the review of 1148fb6: 256
+# lock requests were unreachable behind 64 connections). Generous: a worker holds its control connection and a
+# few transfers. A device's "limits" in policy.json can set its own ("max_connections", "max_lock_requests").
 MAX_CONNECTIONS = 64
 # Lock requests bound memory, not concurrency: every tool on a machine that queues through `emfdtd-farm lock`
 # shares its client identity, and a refused request fails at once instead of waiting (client.lock), so the cap
@@ -198,8 +199,17 @@ class Coordinator:
             return own
         return default
 
+    def _release_connection(self, ident):
+        """One connection of device `ident` is no longer counted against its max_connections."""
+        left = self._open.get(ident, 1) - 1
+        if left > 0:
+            self._open[ident] = left
+        else:
+            self._open.pop(ident, None)
+
     async def _handle(self, reader, writer):
         ident = None
+        ident_counted = False  # this connection is counted in self._open (a lock request leaves it)
         try:
             ssl_obj = writer.get_extra_info("ssl_object")
             ident = pki.peer_identity(ssl_obj)
@@ -207,6 +217,7 @@ class Coordinator:
                 audit.record(None, "connect", False, reason="no valid identity")
                 return
             self._open[ident] = self._open.get(ident, 0) + 1
+            ident_counted = True
             cap = self._cap(ident, "max_connections", self.max_connections)
             if cap and self._open[ident] > cap:
                 why = (
@@ -226,18 +237,17 @@ class Coordinator:
             elif first["type"] == "hello":
                 await self._worker_session(ident, der, first, reader, writer)
             elif first["type"] == "lock_hold":
+                # from here on it counts as a lock request (MAX_LOCK_REQUESTS), not a connection
+                self._release_connection(ident)
+                ident_counted = False
                 await self._lock_session(ident, der, first, reader, writer)
             else:
                 await self._client_session(ident, der, first, reader, writer)
         except (protocol.ProtocolError, asyncio.TimeoutError, ConnectionError, ssl.SSLError):
             pass
         finally:
-            if ident is not None:
-                left = self._open.get(ident, 1) - 1
-                if left > 0:
-                    self._open[ident] = left
-                else:
-                    self._open.pop(ident, None)
+            if ident is not None and ident_counted:
+                self._release_connection(ident)
             with contextlib.suppress(Exception):
                 writer.close()
 
@@ -586,8 +596,7 @@ class Coordinator:
                     "solver_dirty": dirty,
                     "agent_rev": agent[0],
                     "agent_dirty": agent[1],
-                    # a worker short of disk offers its devices out from the hello on (Worker._disk_short)
-                    "ok": d.get("ok") is not False,
+                    "ok": True,
                 }
             )
             if isinstance(
@@ -658,7 +667,6 @@ class Coordinator:
                 now,
                 bool(msg.get("retry")),
                 memory=bool(msg.get("memory")),
-                disk=bool(msg.get("disk")),
             ):
                 audit.record(ident, "job_failed", True, msg["job"], str(msg["reason"])[:200])
             self._dispatch()

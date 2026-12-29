@@ -218,7 +218,7 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
     // A checkpoint whose bytes do not fit the run (core::StateMismatch, thrown by the format and shape
     // checks) is refused (ResumeRefused), so a farm worker restarts the job; a device or helper failure while
     // the state goes back in passes unchanged, a failure like any other (the 2026-12-28 resource audit and
-    // its review: catching every runtime_error here turned a lost device into a dropped checkpoint).
+    // its review: catching every runtime_error here made a lost device a restart from step 0).
     try {
       core::ByteReader hr(opt.resume->host), er(opt.resume->engine);
       restoreHost(hr, host, kChunk);
