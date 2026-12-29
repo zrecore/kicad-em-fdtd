@@ -58,7 +58,7 @@ exec docker run --rm -e COLUMNS=80 -e MAX_COPY_BYTES="$MAX_COPY_BYTES" -e LIST="
     exit 2
   fi
   cd /tmp/repo/plugin
-  pip install -q pytest pytest-bdd pytest-cov ruff "kicad-python==0.8.0" "numpy==2.0.2" >/dev/null 2>&1
+  pip install -q pytest pytest-bdd pytest-cov ruff "hypothesis==6.141.1" "kicad-python==0.8.0" "numpy==2.0.2" >/dev/null 2>&1
   ruff check . && ruff format --check .
   set +e
   python -m pytest -q -p no:cacheprovider --basetemp=/tmp/pytest-of-runner-longer-path "$@" > /tmp/pytest.out 2>&1

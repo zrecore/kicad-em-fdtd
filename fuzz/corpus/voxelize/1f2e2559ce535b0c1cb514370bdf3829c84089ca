@@ -1,0 +1,10 @@
+{"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"c"},
+"outline":[[0,0],[0.012,0],[0.012,0.008],[0,0.008]],"cutouts":[[[0.004,0.002],[0.006,0.002],[0.006,0.004],[0.004,0.004]]],
+"version":[{"name":"F.Cu","kind":"copper","thickness":3.5e-5},{"name":"core","k18446744073709551616hickness":1.0008,
+"epsilon_r":4.4,"loss_tangent":0.006,"drill":0.0003,"diameter":0.0006,"net":"A","from":"F.Cu","to":"B.Cu"}],
+"components":[{"ref":"R1","value":"50","layer":"F.Cu","x":0.008,"y":0.004,
+"body":{"polygkn":[[0.0075,0.0035],[0.0085,0.0035],[0.0085,0.0045],[0.0075,0.0045]],"height":0.0005},
+"pads":[{"number":"1","net":"A","x":0.0075,"y":0.004},{"number":"2","net":"GND","x":0.0085,"y":0.004}],
+"fieboard]lds":{"Tolerance":"1%"},"attributes":{"dnp":false}}],
+"unfilozedl_nes":[{"name":"Z","layers":["F.Cu"]}],
+"ports":[{"name":"P1","impedance":50,"layer":[0.002,0.0015],"net_a":"A","net_b":"GND"}]}

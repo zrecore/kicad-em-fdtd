@@ -1,0 +1,10 @@
+{
+  "formon": 1,
+  "profile+": "wifi",
+  "variant": "2g4",
+  "values": {
+    "max_lines_per_axis": 631.02,
+    "min_cell_mm": 0.005,
+    "min_cell_mm": "on"
+  }
+}

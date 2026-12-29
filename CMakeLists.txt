@@ -17,6 +17,7 @@ option(FDTD_VALIDATION "Run GPU tests with the Vulkan validation layer" ON)
 option(FDTD_WARNINGS_AS_ERRORS "-Werror" OFF)
 option(FDTD_TSAN "ThreadSanitizer (not with FDTD_SANITIZE: the two cannot be combined)" OFF)
 option(FDTD_CCACHE "Compile through ccache when it is installed (scripts/check.sh turns it on)" OFF)
+option(FDTD_FUZZ "Build the libFuzzer targets (fuzz/, docs/fuzzing.md; needs LLVM's clang: the fuzz preset)" OFF)
 
 # ccache, opt in: one cache shared by every worktree on a machine (its cache_dir and base_dir live in the user's
 # ccache.conf, not here). Set before the FetchContent dependencies so GLFW (C and Objective-C), Dear ImGui and Catch2
@@ -85,6 +86,15 @@ else()
     target_compile_options(fdtd_options INTERFACE -fsanitize=thread -fno-omit-frame-pointer -g)
     target_link_options(fdtd_options INTERFACE -fsanitize=thread)
   endif()
+endif()
+
+# libFuzzer's coverage instrumentation on everything the fuzz targets link (fuzz/CMakeLists.txt adds the runtime,
+# -fsanitize=fuzzer, to the fuzz executables only). Apple's clang and MSVC have no libFuzzer, hence the check.
+if(FDTD_FUZZ)
+  if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "FDTD_FUZZ needs LLVM's clang (the fuzz preset uses Homebrew's), not ${CMAKE_CXX_COMPILER_ID}")
+  endif()
+  target_compile_options(fdtd_options INTERFACE -fsanitize=fuzzer-no-link)
 endif()
 
 find_package(Vulkan REQUIRED COMPONENTS glslc)
@@ -178,5 +188,6 @@ add_subdirectory(apps/bench)
 add_subdirectory(apps/emfdtd)
 enable_testing()
 add_subdirectory(tests)
+add_subdirectory(fuzz) # the corpus replay always (a cpu test); the libFuzzer targets with FDTD_FUZZ
 
 include(cmake/Package.cmake)

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <regex>
 #include <sstream>
 
@@ -48,6 +49,19 @@ bool flag(const nlohmann::json& j, const char* key) {
 double num(const nlohmann::json& j, const char* key, double fallback = 0) {
   const auto it = j.find(key);
   return it != j.end() && it->is_number() ? it->get<double>() : fallback;
+}
+
+// A whole-number field clamped to [lo, hi] (a fraction rounded toward zero), or `fallback` when absent, not a
+// number or not finite. Clamped before the cast: a float outside int's range cast to int is undefined
+// behaviour, and "percent": 1e300 once reached one (the review of the fuzzing change, 2026-12-29).
+int clampedInt(const nlohmann::json& j, const char* key, int fallback, int lo, int hi) {
+  const auto it = j.find(key);
+  if (it == j.end() || !it->is_number())
+    return fallback;
+  const double v = it->get<double>();
+  if (!std::isfinite(v))
+    return fallback;
+  return static_cast<int>(std::clamp(v, static_cast<double>(lo), static_cast<double>(hi)));
 }
 
 std::vector<std::string> split(const std::string& text) {
@@ -119,9 +133,8 @@ bool parseQueue(const std::string& json, Snapshot& out, std::string& error) {
       job.device = str(r, "device");
       job.dryRun = flag(r, "dry_run");
       job.reason = str(r, "reason");
-      job.attempts = static_cast<int>(num(r, "attempts"));
-      job.percent =
-          r.contains("percent") && r["percent"].is_number() ? static_cast<int>(num(r, "percent")) : -1;
+      job.attempts = clampedInt(r, "attempts", 0, 0, std::numeric_limits<int>::max());
+      job.percent = clampedInt(r, "percent", -1, -1, 100);
       job.started = r.contains("started") && r["started"].is_number() ? num(r, "started") : 0.0;
       jobs.push_back(std::move(job));
     }
@@ -199,8 +212,7 @@ bool parseAgentStatus(const std::string& json, Snapshot& out, std::string& error
       a.jobId = str(*job, "id");
       a.jobLabel = str(*job, "label");
       a.jobPhase = str(*job, "phase");
-      a.jobPercent =
-          job->contains("percent") && (*job)["percent"].is_number() ? (*job)["percent"].get<int>() : -1;
+      a.jobPercent = clampedInt(*job, "percent", -1, -1, 100);
     }
     out.agent = std::move(a);
     return true;
@@ -263,8 +275,10 @@ std::string agentActionWords(const std::string& json) {
       return j.value("forced", false) ? "the agent stopped (it had to be ended by force)"
                                       : "the agent stopped";
     }
-    if (j.contains("pid") && !j["pid"].is_null())
-      return "the agent is running (process " + std::to_string(j["pid"].get<long long>()) + ")";
+    if (j.contains("pid") && !j["pid"].is_null()) // a pid that is not a whole number is not shown, never cast
+      return j["pid"].is_number_integer()
+                 ? "the agent is running (process " + std::to_string(j["pid"].get<long long>()) + ")"
+                 : std::string("the agent is running");
     return "";
   } catch (const std::exception&) {
     return "";

@@ -98,7 +98,7 @@ if [ "$TIDY" = 1 ]; then
   scripts/with_cpu_lock.sh -l "check.sh: clang-tidy" $GUARD --stop-only --label "check.sh: clang-tidy" -- scripts/tidy.sh # needs build/ci
 fi
 
-find src apps tests -name '*.cpp' -o -name '*.hpp' | xargs "$FMT" --dry-run --Werror
+find src apps tests fuzz -name '*.cpp' -o -name '*.hpp' | xargs "$FMT" --dry-run --Werror
 
 if [ ! -x plugin/.venv/bin/pytest ]; then
   # a worktree has no venv of its own: say so, so a skipped suite is never read as a passed one

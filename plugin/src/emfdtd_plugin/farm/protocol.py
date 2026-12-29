@@ -13,6 +13,11 @@ import re
 import struct
 
 MAX_CONTROL_FRAME = 1 << 20  # 1 MiB: job offers and events are small
+# Deepest nesting a frame may hold (the outermost object is level 1). Real messages go a few levels deep (a
+# job's spec, a worker's device list). A frame nested just under Python's recursion limit decodes, and could
+# then raise RecursionError when the coordinator or the audit log serialises it again from a deeper stack
+# (review of the fuzzing change, 2026-12-29). 64 leaves room for any spec we send.
+MAX_JSON_DEPTH = 64
 PROTOCOL_VERSION = 1
 
 
@@ -111,11 +116,31 @@ def validate(message):
 
 
 def decode(body):
+    """One frame body to a validated message. Raises ProtocolError for anything else, including JSON nested
+    deeper than the decoder can recurse (a 1 MiB frame holds far more than Python's recursion limit; such a
+    frame raised RecursionError past this function until 2026-12-28, found by the property tests)."""
     try:
         message = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as e:
         raise ProtocolError(f"frame is not valid UTF-8 JSON: {e}") from None
+    except RecursionError:
+        raise ProtocolError("frame is JSON nested too deeply") from None
+    if json_depth(message) > MAX_JSON_DEPTH:
+        raise ProtocolError(f"frame is JSON nested more than {MAX_JSON_DEPTH} levels deep")
     return validate(message)
+
+
+def json_depth(value):
+    """How deeply `value` (decoded JSON) nests lists and objects: 0 for a scalar, 1 for a flat list or object.
+    Iterative, so it cannot itself run out of stack on the value it measures."""
+    deepest = 0
+    stack = [(value, 1)]
+    while stack:
+        v, depth = stack.pop()
+        if isinstance(v, (list, dict)):
+            deepest = max(deepest, depth)
+            stack.extend((child, depth + 1) for child in (v.values() if isinstance(v, dict) else v))
+    return deepest
 
 
 async def read_message(reader):
@@ -146,7 +171,10 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
 def safe_name(name):
-    if not isinstance(name, str) or not _SAFE_NAME.match(name) or name.startswith(".."):
+    """`name` if it is a plain file name a blob may be stored under, else ProtocolError. "." and names that
+    start with ".." are refused: "." names the folder itself, and a blob called "." raised OSError from
+    os.replace in recv_blob instead of a protocol error until 2026-12-28 (found by the property tests)."""
+    if not isinstance(name, str) or not _SAFE_NAME.match(name) or name == "." or name.startswith(".."):
         raise ProtocolError(f"file name {name!r} is not allowed")
     return name
 

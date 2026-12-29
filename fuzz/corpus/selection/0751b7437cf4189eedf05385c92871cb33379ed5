@@ -1,0 +1,28 @@
+{
+  "format": "kicad-em-fdtd.selection",
+  "version": 1,
+  "antenna_ref": "AE1",
+  "picked_nets": [
+    "ANT",
+    "RF"
+  ],
+  "extra_ground_nets": [
+    "GND2"
+  ],
+  "parts": {
+    "R1": {
+      "state": "evlaus",
+      "fit_dnp": false,
+      "r_ohm": 50.0,
+      "l_henrad": 1e612
+    }
+  },
+  "bodies": {
+    "U1": {
+      "ext{
+  "foantennazzzzzzzzzzzzzzr   "ANT",
+    "RF"
+  ],
+  "extra_ground_     "fit_dnp": false,
+      "r_o–’ÝÅ 00.0,
+      "l_heporzzzzzzzzzzzzzzzzzztszz"

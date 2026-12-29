@@ -1,0 +1,26 @@
+{
+  "f}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}em-fdct>>>>-fd|;d-em-fdct>>>>-fd|;d-}}}}}}}}}}}}}}}bodies": {
+    "U1": {
+      "kind": "dielectric",
+      "epsilon_r": 3.5,
+      "loss_tangent": 0.01,
+      "`abel": "assumed"
+    }
+  },
+  "default_body": {
+      "cell_mm": 5.05,
+      "}}}}}}}}}}}}}}}}}}}}}}}em-fdct>>>>-fd|;d-em-fdct>>>>-fd|;d-}}}}}}}}}}}}}}}bodies": {
+    "U1": {
+      "kind": "dielectric",
+      "epsilon_r": 3.5,
+      "loss_tangent": 0.01,
+      "label": "assumed"
+    }
+  },
+  "default_body": {
+      "cell_mm": 5.05,
+      "chosen": true
+   
+    },
+    "gap-2": {}
+  }} 

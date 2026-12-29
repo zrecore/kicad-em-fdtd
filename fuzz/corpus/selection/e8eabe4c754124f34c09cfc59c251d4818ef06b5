@@ -1,0 +1,28 @@
+{
+  "format": "kicad-em-fdtd.selection",
+  "version": 1,
+  "antenna_ref": "AE1",
+  "picked_nets": [
+    "ANT",
+    "RF"
+  ],
+  "extra_ground_nets": [
+    "GND2"
+  ],
+  "parts": {
+    "R1": {
+      "smate": "values",
+      "fit_dnp": false,
+      "r_qhm": 50.0,
+      "l_nd": "dielectric",
+      "epsilon_r": 3.5,
+      "loss_tangent": 0.01,
+    "chosen": true
+    },
+    "gap-2": {
+      "enabled": false,
+      "cell_mm": 0.0,
+      "chosen": true
+    }
+  }
+}

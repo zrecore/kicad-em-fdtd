@@ -1,0 +1,2 @@
+# The fuzz corpus is replayed byte for byte (docs/fuzzing.md): never convert line endings in it, on any checkout.
+fuzz/corpus/** -text

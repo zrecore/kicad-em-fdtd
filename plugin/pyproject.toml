@@ -13,7 +13,8 @@ Repository = "https://github.com/zrecore/kicad-em-fdtd"
 Funding = "https://ko-fi.com/zrecore"
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-bdd", "pytest-cov", "ruff"]
+# hypothesis: the farm property tests; 6.141.1 is the last release for Python 3.9 (KiCad's interpreter)
+dev = ["pytest", "pytest-bdd", "pytest-cov", "ruff", "hypothesis==6.141.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

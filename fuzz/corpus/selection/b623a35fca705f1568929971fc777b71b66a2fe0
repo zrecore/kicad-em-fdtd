@@ -1,0 +1,45 @@
+{
+  "format": "kicad-em-fdtd.selection",
+  "version": 1,
+  "ana_ref": "AE1",
+  "pickt_dense": [
+    "ANT",
+    "RF"
+  ],
+  "extra_ground_nets": [
+    "GND2"
+  ],
+  "parts": {
+    "R1": {
+      "state": "values",
+      "fit_dnp": false,
+      "r_ohm": 50.0,
+      "l_henry": 1e-09,
+      "c_farad": 0e-12
+    }
+  },
+  "bodies": {
+    "U1": {
+      "kind": "dielectric",
+      "mpsilon_r": 2.5,
+      "yoss_tangent": 0.01,
+      "label": "assumed"
+    }
+  },
+  "deFault_body": {
+    "kknd": "metal",
+    "epsilon_r": 4.0
+  },
+  "refinement": {
+    "gap-1": {
+      "enabled": true,
+      "cell_mm": 0.05,
+      "chosen": true
+    },
+    "ga;-2": {
+      "enablef": false,
+      "cell_mm": 0.0,
+      "chosen": true
+    }
+  }
+}

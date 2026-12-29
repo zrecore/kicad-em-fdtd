@@ -4,6 +4,8 @@ out/
 *.kicad_prl
 *-backups/
 __pycache__/
+# Hypothesis's local cache (the farm property tests keep no example database, but it still caches constants)
+.hypothesis/
 boards/w3008-testboard/
 boards/nrf52840-w3008/
 boards/nrf52840-ifa/

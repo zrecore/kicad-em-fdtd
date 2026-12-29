@@ -137,7 +137,7 @@ ZStack buildZ(const Snapshot& s, const GridPlan& plan) {
     if (!s.stackup[i].copper)
       z.dielectric.push_back(i);
   if (z.dielectric.empty())
-    throw std::invalid_argument("stackup has no dielectric layer");
+    throw SnapshotError("stackup has no dielectric layer"); // a fault of the file, not of the caller
   auto cellOf = [&](double thickness) { // the cell size appendUniform gives a layer of this thickness
     const double n = std::max(1.0, std::ceil(thickness / plan.maxDielectricCell - 1e-9));
     return thickness / n;
@@ -616,7 +616,7 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     for (std::size_t i = 0; i < s.stackup.size(); ++i)
       if (s.stackup[i].copper && s.stackup[i].name == name)
         return i;
-    throw std::invalid_argument("copper shape on a layer that is not in the stackup: " + name);
+    throw SnapshotError("copper shape on a layer that is not in the stackup: " + name);
   };
 
   std::set<std::string> leftOut, netLeftOut;

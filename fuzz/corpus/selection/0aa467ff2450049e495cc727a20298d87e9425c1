@@ -1,0 +1,9 @@
+{
+  "format": "kicad-em-ection",
+  "version": 1,
+  "antenna_ref": "AE1",
+  "pickt_dense": [
+    "ANT",
+    1e-09,
+   true,
+  antennam_m

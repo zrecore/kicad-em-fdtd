@@ -98,6 +98,72 @@ SCENARIO("A board snapshot is read and validated") {
   }
 }
 
+SCENARIO("A port corner that is not a pair of numbers is refused, never read past its end", "[fuzz]") {
+  // the fuzz target found it (docs/fuzzing.md): "a":[] read element 0 of an empty array, undefined behaviour
+  // that UBSan reports as a reference to a null pointer
+  GIVEN("ports whose corner a or b is empty, holds one number, or three") {
+    const std::vector<std::string> ports = {
+        R"({"name":"P","layer":"F.Cu","a":[],"b":[0.001,0]})",
+        R"({"name":"P","layer":"F.Cu","a":[0.001],"b":[0.001,0]})",
+        R"({"name":"P","layer":"F.Cu","a":[0,0],"b":[]})",
+        R"({"name":"P","layer":"F.Cu","a":[0,0,0],"b":[0.001,0]})",
+    };
+    THEN("reading each fails with a snapshot error naming the port") {
+      for (const std::string& port : ports)
+        REQUIRE_THROWS_WITH(board::parseSnapshot(fixture(1, port)), ContainsSubstring("port 'P'"));
+    }
+  }
+  GIVEN("a port whose corners are pairs (the case that must keep working)") {
+    const auto s = board::parseSnapshot(fixture(1, R"({"name":"P","layer":"F.Cu","a":[0,0],"b":[0.001,0]})"));
+    THEN("it is read as before (tolerance 0)") {
+      REQUIRE(s.ports.size() == 1);
+      REQUIRE(s.ports[0].b.x == 0.001);
+    }
+  }
+}
+
+SCENARIO("A snapshot version that is not a whole number is refused, never cast", "[fuzz]") {
+  // found while triaging the port record's finding of the same kind (docs/fuzzing.md): "version": 1e300 was
+  // converted to an int, undefined behaviour that UBSan reports as a value outside the range of int
+  GIVEN("snapshots whose version is 1e300, 1.5 or text") {
+    THEN("each is refused with a snapshot error naming the version") {
+      for (const char* v : {"1e300", "1.5", "\"1\""}) {
+        std::string text = fixture();
+        text.replace(text.find("\"version\":1"), 11, std::string("\"version\":") + v);
+        REQUIRE_THROWS_AS(board::parseSnapshot(text), board::SnapshotError);
+        REQUIRE_THROWS_WITH(board::parseSnapshot(text), ContainsSubstring("version"));
+      }
+    }
+  }
+}
+
+SCENARIO("A snapshot the voxelizer cannot model is refused as a snapshot error, not a programming error",
+         "[fuzz]") {
+  // the fuzz target found both (docs/fuzzing.md): they threw std::invalid_argument, which says the caller
+  // broke a precondition, for what is a fault of the input file; the readers' contract is a runtime_error
+  GIVEN("a stackup with no dielectric layer") {
+    std::string text = fixture();
+    const std::string core =
+        R"({"name":"core","kind":"dielectric","thickness":0.0008,"epsilon_r":4.4,"loss_tangent":0.02},)";
+    REQUIRE(text.find(core) != std::string::npos);
+    text.erase(text.find(core), core.size());
+    const auto s = board::parseSnapshot(text);
+    THEN("voxelizing it throws board::SnapshotError, which names the stackup") {
+      REQUIRE_THROWS_AS(board::voxelize(s, {}, kPlan, kF0), board::SnapshotError);
+      REQUIRE_THROWS_WITH(board::voxelize(s, {}, kPlan, kF0), ContainsSubstring("dielectric"));
+    }
+  }
+  GIVEN("copper on a layer the stackup does not have") {
+    std::string text = fixture();
+    text.replace(text.find(R"("layer":"B.Cu")"), 14, R"("layer":"In9.Cu")");
+    const auto s = board::parseSnapshot(text);
+    THEN("voxelizing it throws board::SnapshotError, which names the layer") {
+      REQUIRE_THROWS_AS(board::voxelize(s, {}, kPlan, kF0), board::SnapshotError);
+      REQUIRE_THROWS_WITH(board::voxelize(s, {}, kPlan, kF0), ContainsSubstring("In9.Cu"));
+    }
+  }
+}
+
 SCENARIO("A snapshot is voxelized into a grid, materials and PEC sheets") {
   GIVEN("the fixture board with every component selected") {
     const auto snap = board::parseSnapshot(fixture());

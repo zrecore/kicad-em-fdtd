@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <fstream>
+#include <string>
 
 #include "app/drc_gate.hpp"
 
@@ -702,6 +703,28 @@ SCENARIO("An override is written down with what was overridden") {
     THEN("the line names both") {
       REQUIRE(drc::overrideLine({"Net ANT: a", "The board outline is not a closed shape"}) ==
               "DRC was overridden by the user: Net ANT: a; The board outline is not a closed shape");
+    }
+  }
+}
+
+SCENARIO("A DRC result whose schema or worker pid is a huge or fractional number is refused, never cast",
+         "[fuzz]") {
+  // the review of the fuzzing change (docs/fuzzing.md): "schema": 1e300 was converted to an int by a cast,
+  // undefined behaviour (UBSan float-cast-overflow); so was a running check's "pid"
+  GIVEN("a result whose schema is 1e300, and one whose schema is 1.0") {
+    THEN("both are refused as not this tool's result") {
+      REQUIRE(read(R"({"schema":1e300,"key":"k1","state":"done","started":1,"off":[],"findings":[]})", "k1")
+                  .state == drc::State::Failed);
+      REQUIRE(read(R"({"schema":1.0,"key":"k1","state":"done","started":1,"off":[],"findings":[]})", "k1")
+                  .state == drc::State::Failed);
+    }
+  }
+  GIVEN("a running check whose pid is 1e300") {
+    const auto r = read(R"({"schema":1,"key":"k1","state":"running","pid":1e300,"started":)" +
+                            std::to_string(kNow - 10) + "}",
+                        "k1");
+    THEN("it is refused, not waited for") {
+      REQUIRE(r.state == drc::State::Failed);
     }
   }
 }

@@ -4,7 +4,9 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
+#include <string>
 
 #include "app/host_memory.hpp"
 #include "app/run_archive.hpp"
@@ -74,6 +76,59 @@ SCENARIO("Phasors are saved in half precision and read back") {
     }
     AND_THEN("the file is about a quarter of the size of the float arrays") {
       REQUIRE(fs::file_size(file) < 3000 * 2 * sizeof(float) / 2 + 200);
+    }
+  }
+}
+
+SCENARIO("Phasors parsed from a file's bytes are the phasors loaded from the file, refusals included",
+         "[run_archive][fuzz]") {
+  // parsePhasors is the reader the fuzz target drives (fuzz/, docs/fuzzing.md); loadPhasors streams the file
+  // through the same code, so both must agree on every value and every refusal.
+  GIVEN("two frequencies over 50 voxels, saved to a file") {
+    viz::PhasorAccumulator acc({2.4e9, 2.5e9}, 50);
+    std::vector<float> re(100), im(100);
+    for (std::size_t i = 0; i < 100; ++i) {
+      re[i] = 1e-9f * static_cast<float>(i);
+      im[i] = -2e-9f * static_cast<float>(i % 7);
+    }
+    acc.load(re, im);
+    const auto file = scratch("bytes.f16");
+    app::savePhasors(file, acc);
+    std::ifstream in(file, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    const app::HostRam ram{1ull << 30, 1ull << 30, 0};
+    WHEN("its bytes are parsed and the file is loaded") {
+      const auto fromBytes = app::parsePhasors(bytes, ram, file.string());
+      const auto fromFile = app::loadPhasors(file, ram);
+      THEN("the frequencies and every value are the same, exactly (tolerance 0)") {
+        REQUIRE(fromBytes->frequencies() == fromFile->frequencies());
+        REQUIRE(fromBytes->voxels() == fromFile->voxels());
+        for (std::size_t k = 0; k < 2; ++k) {
+          REQUIRE(fromBytes->frequencyHz(k) == fromFile->frequencyHz(k));
+          for (std::size_t v = 0; v < 50; ++v)
+            REQUIRE(fromBytes->phasor(k, v) == fromFile->phasor(k, v));
+        }
+      }
+    }
+    WHEN("the bytes are cut by one byte, and the file with them") {
+      const std::string cut = bytes.substr(0, bytes.size() - 1);
+      std::ofstream(file, std::ios::binary | std::ios::trunc) << cut;
+      std::string fromBytes, fromFile;
+      try {
+        (void)app::parsePhasors(cut, ram, file.string());
+      } catch (const std::runtime_error& e) {
+        fromBytes = e.what();
+      }
+      try {
+        (void)app::loadPhasors(file, ram);
+      } catch (const std::runtime_error& e) {
+        fromFile = e.what();
+      }
+      THEN("both are refused with the same message, naming the file and its size") {
+        REQUIRE(fromBytes.find("the header claims") != std::string::npos);
+        REQUIRE(fromBytes.find(file.string()) != std::string::npos);
+        REQUIRE(fromBytes == fromFile);
+      }
     }
   }
 }

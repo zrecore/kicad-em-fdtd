@@ -40,7 +40,7 @@ from pathlib import Path
 ROOT = Path(os.environ.get("DOC_CHECK_ROOT", Path(__file__).resolve().parent.parent)).resolve()
 BASE = ROOT / "scripts" / "doc_baseline.json"
 DB = ROOT / "build" / "ci" / "compile_commands.json"
-CPP_DIRS = ("src", "apps", "tests")
+CPP_DIRS = ("src", "apps", "tests", "fuzz")
 PY_DIRS = ("plugin/src", "plugin/tools", "plugin/tests", "scripts", "boards")
 # Needs windows.h, which libclang cannot find here (scripts/tidy.sh leaves the same files out).
 SKIP_SUFFIX = ("_win.cpp",)

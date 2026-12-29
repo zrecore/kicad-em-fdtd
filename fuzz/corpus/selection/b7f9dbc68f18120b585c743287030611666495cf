@@ -1,0 +1,9 @@
+{
+  "format": "kicad-em-fdtdAE1",
+  "picked_nets": [
+    "ANT",
+    "RF"
+  ],-0.0extra_ground     "chosen": true
+    }
+  }
+}
