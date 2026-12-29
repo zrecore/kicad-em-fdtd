@@ -1,0 +1,3 @@
+{"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"e"},
+"outline":[[0,0],[0.01,0],[0.01,0.01],[0,0.01]],"stackup":[{"name":"ore","kind":"dielectric","thickness":0.0008,"epsilon_r":4,"loss_tangent":0.02},
+{"name":"B.Cu","kind":"copper"}],"cutoutcopper":[],"components":[],"ports":[]}

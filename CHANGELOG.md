@@ -5,6 +5,26 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (fuzz testing, 2026-12-28)
+- Fuzz targets for every reader of untrusted input (`fuzz/`, docs/fuzzing.md): the board snapshot, the snapshot
+  through the voxelizer, settings files, the selection sidecar, port records, phasor files, checkpoints and
+  `--fixed-lines` files. Every build replays the committed corpus as a ctest (`fuzz_replay`, label cpu, under
+  the ci sanitizers too); random exploration with libFuzzer is a hand step (`cmake --preset fuzz`,
+  `scripts/fuzz.sh TARGET SECONDS`). Port records and phasor files can now be read from bytes
+  (`app::parsePortRecord`, `app::parsePhasors`); the file readers call them, unchanged.
+- Property tests (Hypothesis 6.141.1, dev only) of the farm protocol: framing, decoding and blob receipt.
+
+### Fixed (found by fuzzing, 2026-12-28)
+- A snapshot port whose corner was an empty array (`"a": []`) was read past its end (undefined behaviour); a
+  corner must now be a pair `[x, y]`. A snapshot `"version"` or a port record's `"steps"`/`"strips"` given as a
+  huge float was cast to an integer (undefined behaviour); they must be whole numbers.
+- The voxelizer refused a stackup with no dielectric, or copper, a via or a port on a layer the stackup lacks,
+  with `std::invalid_argument`; it is a snapshot error now (same message, the readers' documented refusal).
+- The farm protocol: a frame of deeply nested JSON (under the 1 MiB cap) raised RecursionError instead of a
+  protocol error, also from a peer that is still enrolling; a blob named "." raised OSError instead of being
+  refused.
+- `src/board/mesh.cpp` built only through another header's `<string>` (LLVM 23's libc++ refused it).
+
 ### Changed (resource safety: sizes capped, host memory checked, 2026-12-28)
 - A run whose host memory peak is above this computer's total memory is now refused (it was only warned
   about): by the command line (exit 1), by each point of a sweep and by the window's Run (not when Run goes to

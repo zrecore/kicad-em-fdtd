@@ -1,0 +1,10 @@
+{
+  "format": "kicad-em-fdtd.settings",
+  "version": 1,
+  "profile": "wg;",
+  "values": {
+    "is": 500.0,
+    "min_cell_mm": 0.005,
+    "cpu_threads": "on"
+  }
+}

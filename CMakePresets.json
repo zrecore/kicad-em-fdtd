@@ -7,13 +7,20 @@
     { "name": "release", "inherits": "base",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "FDTD_VALIDATION": "OFF" } },
     { "name": "ci", "inherits": "debug", "cacheVariables": { "FDTD_WARNINGS_AS_ERRORS": "ON" } },
-    { "name": "tsan", "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "FDTD_VALIDATION": "OFF", "FDTD_TSAN": "ON", "FDTD_WARNINGS_AS_ERRORS": "ON" } }
+    { "name": "tsan", "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "FDTD_VALIDATION": "OFF", "FDTD_TSAN": "ON", "FDTD_WARNINGS_AS_ERRORS": "ON" } },
+    { "name": "fuzz", "inherits": "base", "displayName": "libFuzzer targets (macOS, Homebrew LLVM; docs/fuzzing.md)",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O1 -g", "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O1 -g",
+        "CMAKE_C_COMPILER": "/opt/homebrew/opt/llvm/bin/clang", "CMAKE_CXX_COMPILER": "/opt/homebrew/opt/llvm/bin/clang++",
+        "CMAKE_OBJCXX_COMPILER": "/opt/homebrew/opt/llvm/bin/clang++",
+        "CMAKE_EXE_LINKER_FLAGS": "-L/opt/homebrew/opt/llvm/lib/c++ -L/opt/homebrew/opt/llvm/lib/unwind -lunwind -Wl,-rpath,/opt/homebrew/opt/llvm/lib/c++ -Wl,-rpath,/opt/homebrew/opt/llvm/lib/unwind",
+        "FDTD_SANITIZE": "ON", "FDTD_FUZZ": "ON", "FDTD_VALIDATION": "OFF", "FDTD_SCREEN_READER": "OFF" } }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
     { "name": "release", "configurePreset": "release" },
     { "name": "ci", "configurePreset": "ci" },
-    { "name": "tsan", "configurePreset": "tsan", "targets": ["tests_cpu", "tsan_canary"] }
+    { "name": "tsan", "configurePreset": "tsan", "targets": ["tests_cpu", "tsan_canary"] },
+    { "name": "fuzz", "configurePreset": "fuzz", "targets": ["fuzz_snapshot", "fuzz_voxelize", "fuzz_settings", "fuzz_selection", "fuzz_port_record", "fuzz_phasors", "fuzz_checkpoint", "fuzz_fixed_lines", "fuzz_replay"] }
   ],
   "testPresets": [
     { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true },

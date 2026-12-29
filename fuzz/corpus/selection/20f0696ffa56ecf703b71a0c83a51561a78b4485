@@ -1,0 +1,27 @@
+{
+  "format": "kicad-em-fdtd.selection",
+  "version": 1,
+  "antenna_ref": "AE1",
+  "picked_nets": [
+    "ANT",
+    "RF"
+  ],
+  "extra_ground_nets": [
+    "GND2"
+  ],
+  "parts": {
+     "epsilon_r": 4.0
+  },
+  "refinement": {
+    "gap-1": {
+      "enabled": true,
+      "cell_mm": 0.05,
+      "chosen": true
+    },
+    "gap-2": {
+      "enabled": false,
+      "cell_mm": 0.0,
+      "chosen": true
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "format": "kicad-em-fdtd.selection",
+  "versioets": [
+    "GND2"
+  ],
+  "parts": {
+    "R1": {
+      "state": "values",
+      "fit_dnp": false,
+      "r_sen": true
+    }
+  }
+}

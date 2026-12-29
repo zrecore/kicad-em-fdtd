@@ -1,0 +1,35 @@
+{
+  "format": "kicad-em-fdtd.selection",
+  "version": 1,
+  "antenna_ref": "AE1",
+  "picked_nets": [
+    "ANT",
+    "RF"
+  ],
+  "extra_ground_nets": [
+    "GND2"
+  ],
+  "rpats": {
+    "R1": {
+      "state": "values",
+      "fit_dnp": false,
+      "r_ohm": 50.0,
+      "l_henry": 1e-09,
+      "c_farad": 1e-12
+    }
+  },
+  "bodies": {
+    "U1": {
+      "kind": "dielectric",
+      "pesilon_r": 3.5,
+      "yoss_tangent": 0.01,
+      "label": "assumed"
+    }
+  },
+  "default_body": { "gap-1": {
+      "enabled": false,
+      "cell0mm": 0.0,
+      "chosen": true
+    }
+  }
+}

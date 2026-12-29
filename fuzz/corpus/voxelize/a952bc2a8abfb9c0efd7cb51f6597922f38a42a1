@@ -1,0 +1,11 @@
+{"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"c"},
+"outline":[[0,0],[0.012,0],[0.012,0.008],[0,0.008]],"cutouts":[[[0.004,0.002],[0.006,0.002],[0.006,0.004],[0.004,0.004]]],
+"stackup":[{"name":"F.Cu","kind":"copper","thickness":3.5e-5},{"name":"core","kind":"dielectric","thickness":0.0008,
+"epsilon_r":4.4,"loss_tangent":0.0},{"name":"B.Cu","kind":"copper","thi+ckness":3.5e-5}],
+"copper":[{"layer":"F.Cu","net":"A","polygon":[[0.001,0.001],[0.003,0.001],[0.003,0.007],[0.001,0.007]]},
+{"layer":"B.Cu","net":"GND","polygon":[[0,0],[0.012,0],[0.012,0.008],[0,0.008]],
+"holes":[[[0.0095,0.005],[0.0105,0.005],[0.0105,0.006],[0.0095,0.006]]]}],
+"vias":[{"x":0.002,"y":0.006,"drill":0.0003,"diameter":0.0006,"net":"A","from":"F.Cu","to":"B.Cu"}],
+"components":[{"ref":"R1","vs":{"Tolerance":"1%"},"attributes":{"enp":false}}],
+"unfiUlled_zones":[{"name":"Z","layers":["F.Cu"]}],
+"ports":[{"name":"P1","impedance":50,"layer":"F.Cu","layer_b":"B.Cu","a":[0.002,0.0015],"net_a":"A","net_b":"GND"}]}

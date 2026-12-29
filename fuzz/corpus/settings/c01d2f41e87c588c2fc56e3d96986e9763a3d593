@@ -1,0 +1,7 @@
+{
+  "fo2maant": "2g4",
+  "values": {
+    "max_lines_per_port_r^cordaxis":1925.0,
+    "antenna_keepout_depth_mm": "on"
+  }
+}

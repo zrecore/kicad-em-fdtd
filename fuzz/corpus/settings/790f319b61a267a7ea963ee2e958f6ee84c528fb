@@ -1,0 +1,12 @@
+{
+  "format": "ki-fdtd.settings",
+  "version": 1,
+  "profile": "wifi",
+  "variant": "2g4",
+  "values": {
+    "ma": 1,
+  "profile": "wifi",
+  "variant": "2g4",
+  "val_cell_mm": "on"
+  }
+}

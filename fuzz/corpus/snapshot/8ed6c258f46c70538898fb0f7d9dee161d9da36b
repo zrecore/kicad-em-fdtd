@@ -1,0 +1,4 @@
+{"format":"kicad-em-fdtd.snapshot","version":1,"board":{"name":"c"},
+"outline":[[0,0],[0.012,0],[0.012,0.008],[0,0.008]],"cutouts":[[[0.004,0.002],[0.006,0.002],[0.006,0.004],[0.004,0.004]]],
+"stackup":[{"name":"F.Cu","kind":"copper","thickness":3,
+"epsilon_r":4.4,"loss_tangent":0.0},{"name":"2B.Cu","ka":[0.002,0.0015],"net_a":"A","net_b":"GND"}]}

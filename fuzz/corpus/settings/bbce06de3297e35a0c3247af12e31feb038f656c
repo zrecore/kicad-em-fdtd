@@ -1,0 +1,9 @@
+{
+  "format": "kicngs",
+  "version": 1,
+  "profile": "wifi","values": {
+    "s_per_axis": 800.0,
+    "min_cell_mm": 0.010,
+    "port_record": "on"
+  }
+}
