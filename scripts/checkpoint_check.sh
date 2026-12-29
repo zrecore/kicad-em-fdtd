@@ -151,7 +151,7 @@ write_board "$T/sk"
 "$BIN" "$T/sk/snap.json" $FLAGS --set disk_free_margin_mb=1e9 --set disk_space_check=off \
   --checkpoint-dir "$T/sk/ck" --checkpoint-every 0.01 > "$T/sk.out" 2>&1 ||
   fail "the run with the disk check off failed: $(tail -3 "$T/sk.out")"
-grep -q "^checkpoint: skipped at step " "$T/sk.out" || fail "no checkpoint was skipped: $(grep checkpoint "$T/sk.out" | head -3)"
+grep -q "^saved run state: skipped at step " "$T/sk.out" || fail "no checkpoint was skipped: $(grep -i "checkpoint\\|saved run" "$T/sk.out" | head -3)"
 grep -q "^checkpoint: step .* written" "$T/sk.out" && fail "a checkpoint that could not fit was written"
 [ -e "$T/sk/ck/ckpt.a" ] || [ -e "$T/sk/ck/ckpt.b" ] && fail "a checkpoint file was written"
 cmp "$REF" "$(ls -d "$T"/sk/em-fdtd/results/run-*)/s11.s1p" || fail "skipping checkpoints changed the S11"

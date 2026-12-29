@@ -56,7 +56,13 @@ bool seekEnd(std::FILE* f) {
 
 DurableFile::DurableFile(fs::path target, FileMode mode, fs::path temp)
     : target_(std::move(target)), temp_(temp.empty() ? uniqueTemp(target_) : std::move(temp)) {
-  f_ = std::fopen(temp_.string().c_str(), mode == FileMode::Binary ? "wb" : "w");
+#ifdef _WIN32
+  // the wide name: path::string() goes through the ANSI code page on Windows and can throw or mangle a
+  // non-ASCII folder name (the std::ofstream writers this replaced opened the wide name too)
+  f_ = _wfopen(temp_.c_str(), mode == FileMode::Binary ? L"wb" : L"w");
+#else
+  f_ = std::fopen(temp_.c_str(), mode == FileMode::Binary ? "wb" : "w");
+#endif
   if (!f_)
     throw WriteError("could not write " + target_.string() + " (its temporary file " + temp_.string() +
                      "): " + std::error_code(errno, std::generic_category()).message());

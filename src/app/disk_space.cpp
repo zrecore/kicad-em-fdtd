@@ -119,8 +119,11 @@ std::vector<DiskNeed> diskNeeds(const DiskPlan& plan, const FreeBytesFn& free) {
     const std::uint64_t peak = 3 * plan.checkpointStateBytes;
     const std::uint64_t checkpoints =
         peak > plan.existingCheckpointBytes ? peak - plan.existingCheckpointBytes : 0;
+    // Never the word "checkpoint" in these lines: the farm worker reads a resumed job that fails with it in
+    // its last three lines as a refused checkpoint, and the scheduler discards the checkpoint and starts at
+    // step 0 (plugin/src/emfdtd_plugin/farm/worker.py, CHECKPOINT_REFUSED; tests/cpu/disk_space_test.cpp).
     const std::string what =
-        "checkpoints 3 x " + sizeText(plan.checkpointStateBytes) +
+        "saved run state 3 x " + sizeText(plan.checkpointStateBytes) +
         (plan.existingCheckpointBytes ? " less " + sizeText(plan.existingCheckpointBytes) + " already there"
                                       : std::string());
     if (sameVolume(plan.resultsFolder, plan.checkpointFolder)) {
@@ -165,11 +168,12 @@ std::string checkpointSkipLine(const fs::path& dir, std::uint64_t stateBytes, st
   const std::optional<std::uint64_t> have = free(dir);
   if (!have || *have >= stateBytes + marginBytes)
     return {};
-  return "checkpoint: skipped at step " + std::to_string(step) + ": it needs about " + sizeText(stateBytes) +
-         " and " + dir.string() + " has " + sizeText(*have) + " free (disk_free_margin_mb keeps " +
-         sizeText(marginBytes) +
-         " free); the run goes on, and a crash now would lose the steps since the last "
-         "checkpoint";
+  // no "checkpoint" here either (see diskNeeds): a resumed job that fails soon after must not be read as
+  // refused
+  return "saved run state: skipped at step " + std::to_string(step) + ": it needs about " +
+         sizeText(stateBytes) + " and " + dir.string() + " has " + sizeText(*have) +
+         " free (disk_free_margin_mb keeps " + sizeText(marginBytes) +
+         " free); the run goes on, and a crash now would lose the steps since the last save";
 }
 
 void fillDiskFacts(clijson::RunFacts& facts, const DiskPlan& plan, const std::vector<DiskNeed>& needs,

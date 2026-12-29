@@ -180,24 +180,33 @@ std::vector<RunManifest> scanRuns(const fs::path& root) {
   return runs;
 }
 
-std::uint64_t pruneFields(const fs::path& root, std::size_t keep) {
-  std::uint64_t freed = 0;
+PruneResult pruneFields(const fs::path& root, std::size_t keep) {
+  PruneResult result;
   const auto runs = scanRuns(root);
   for (std::size_t i = keep; i < runs.size(); ++i) {
     const fs::path f = runs[i].dir / "fields";
     std::error_code ec;
     if (!fs::exists(f, ec))
       continue;
-    freed += folderBytes(f);
+    const std::uint64_t bytes = folderBytes(f);
     fs::remove_all(f, ec);
+    if (ec) {
+      result.failed.push_back(runs[i].id + ": its field data could not be removed: " + ec.message());
+      continue;
+    }
+    result.freedBytes += bytes;
     RunManifest m = runs[i];
     m.fields = false;
-    if (fs::exists(runs[i].dir / "run.json"))
-      writeManifest(runs[i].dir, m);
+    try {
+      if (fs::exists(runs[i].dir / "run.json"))
+        writeManifest(runs[i].dir, m);
+    } catch (const std::exception& e) { // the field data is gone; the next scan sees that from the folder
+      result.failed.push_back(runs[i].id + ": " + e.what());
+    }
   }
-  if (freed)
+  if (result.freedBytes)
     scanRuns(root); // refresh the index
-  return freed;
+  return result;
 }
 
 } // namespace app

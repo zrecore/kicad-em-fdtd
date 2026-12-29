@@ -1579,11 +1579,14 @@ void Ui::drawOpenRun() {
   ImGui::EndDisabled();
   sameLineIfFits("Remove the fields of older runs (keep the newest 3)");
   if (button("Remove the fields of older runs (keep the newest 3)")) {
-    const std::uint64_t freed = app::pruneFields(env_.paths.resultsRoot, 3);
+    // never throws for one run (app::pruneFields): the runs it could not finish are listed below
+    const app::PruneResult pruned = app::pruneFields(env_.paths.resultsRoot, 3);
     runList_ = app::scanRuns(env_.paths.resultsRoot);
     runPick_ = -1;
-    runListMessage_ =
-        strf("Freed %.1f MB. Their S11 and summaries are kept.", static_cast<double>(freed) / 1e6);
+    runListMessage_ = strf("Freed %.1f MB. Their S11 and summaries are kept.",
+                           static_cast<double>(pruned.freedBytes) / 1e6);
+    for (const std::string& f : pruned.failed)
+      runListMessage_ += "\nNot pruned: " + f;
   }
   sameLineIfFits("Close");
   if (button("Close"))

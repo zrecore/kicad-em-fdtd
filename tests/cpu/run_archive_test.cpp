@@ -204,9 +204,10 @@ SCENARIO("A project's saved runs are listed, reopened and pruned") {
       }
     }
     WHEN("all but the newest run are pruned") {
-      const auto freed = app::pruneFields(root, 1);
+      const app::PruneResult pruned = app::pruneFields(root, 1);
       THEN("their field data is gone, the S11 stays, and the newest keeps its fields") {
-        REQUIRE(freed > 0);
+        REQUIRE(pruned.freedBytes > 0);
+        REQUIRE(pruned.failed.empty());
         REQUIRE(!fs::exists(root / "run-20260101-000001" / "fields"));
         REQUIRE(fs::exists(root / "run-20260101-000001" / "s11.s1p"));
         REQUIRE(fs::exists(root / "run-20260103-000001" / "fields"));

@@ -46,7 +46,17 @@ exec docker run --rm -e COLUMNS=80 -e MAX_COPY_BYTES="$MAX_COPY_BYTES" -e LIST="
     exit 0
   fi
   mkdir -p /tmp/repo
-  source_tar | tar -C /tmp/repo -xf -
+  # dash has no pipefail: the creating side writes its own status, so a tar that fails part way (an unreadable
+  # file) stops the check instead of leaving a silently cut copy
+  set +e
+  { source_tar; echo $? > /tmp/tar-create.status; } | tar -C /tmp/repo -xf -
+  extract=$?
+  set -e
+  create=$(cat /tmp/tar-create.status)
+  if [ "$create" != 0 ] || [ "$extract" != 0 ]; then
+    echo "plugin_linux_check: copying the source failed (tar create $create, extract $extract)" >&2
+    exit 2
+  fi
   cd /tmp/repo/plugin
   pip install -q pytest pytest-bdd pytest-cov ruff "kicad-python==0.8.0" "numpy==2.0.2" >/dev/null 2>&1
   ruff check . && ruff format --check .

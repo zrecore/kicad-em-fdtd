@@ -5,6 +5,7 @@
 // result_files_test.cpp.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -105,7 +106,7 @@ SCENARIO("A periodic checkpoint that would not fit is skipped with a line; one t
     WHEN("the disk has 1499 MB free") {
       const std::string line = app::checkpointSkipLine(dir, 500 * kMB, 1000 * kMB, 4096, freeIs(1499 * kMB));
       THEN("the line says it was skipped at that step, with both sizes and the folder") {
-        REQUIRE_THAT(line, ContainsSubstring("checkpoint: skipped at step 4096"));
+        REQUIRE_THAT(line, ContainsSubstring("saved run state: skipped at step 4096"));
         REQUIRE_THAT(line, ContainsSubstring("500 MB"));
         REQUIRE_THAT(line, ContainsSubstring("1.5 GB free"));
         REQUIRE_THAT(line, ContainsSubstring(dir.string()));
@@ -114,6 +115,40 @@ SCENARIO("A periodic checkpoint that would not fit is skipped with a line; one t
     WHEN("the disk has 1500 MB free") {
       THEN("it is written (no line)") {
         REQUIRE(app::checkpointSkipLine(dir, 500 * kMB, 1000 * kMB, 4096, freeIs(1500 * kMB)).empty());
+      }
+    }
+    fs::remove_all(dir);
+  }
+}
+
+SCENARIO("The disk lines and refusals never say \"checkpoint\", which the farm reads as a refused resume") {
+  // The farm worker turns a resumed job that fails with "checkpoint" in its last three lines into "checkpoint
+  // refused" and the scheduler then discards the checkpoint and starts at step 0 (plugin/.../worker.py,
+  // CHECKPOINT_REFUSED; the 2026-12-29 review of this branch). A disk refusal is not that.
+  GIVEN("a run writing 100 MB checkpoints into a folder holding 150 MB of them, on a full disk") {
+    const fs::path dir = scratch("disk_words");
+    app::DiskPlan plan;
+    plan.resultsFolder = dir / "results";
+    plan.checkpointFolder = dir / "ck";
+    plan.checkpointStateBytes = 100 * kMB;
+    plan.existingCheckpointBytes = 150 * kMB;
+    plan.marginBytes = 1000 * kMB;
+    const auto needs = app::diskNeeds(plan, freeIs(1 * kMB));
+    const auto lower = [](std::string s) {
+      for (char& c : s)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      return s;
+    };
+    THEN("the refusal, the disk: line and the skip line name the saved state without the word") {
+      const std::string why = app::diskRefusal(needs), line = app::diskLine(needs.at(0)),
+                        skip =
+                            app::checkpointSkipLine(dir / "ck", 100 * kMB, 1000 * kMB, 64, freeIs(1 * kMB));
+      REQUIRE(!why.empty());
+      REQUIRE(!skip.empty());
+      for (const std::string& text : {why, line, skip}) {
+        INFO(text);
+        REQUIRE(lower(text).find("checkpoint") == std::string::npos);
+        REQUIRE_THAT(text, ContainsSubstring("saved run state"));
       }
     }
     fs::remove_all(dir);

@@ -79,8 +79,9 @@ std::string diskRefusal(const std::vector<DiskNeed>& needs);
 std::string diskLine(const DiskNeed& need);
 
 // Whether a periodic checkpoint of `stateBytes` fits in `dir` with `marginBytes` to spare: empty if it does,
-// else the line to print ("checkpoint: skipped at step N: ..."). The older generation is replaced only after
-// the new file is whole, so the new file needs its full size.
+// else the line to print ("saved run state: skipped at step N: ...", without the word "checkpoint":
+// diskNeeds). The older generation is replaced only after the new file is whole, so the new file needs its
+// full size.
 std::string checkpointSkipLine(const std::filesystem::path& dir, std::uint64_t stateBytes,
                                std::uint64_t marginBytes, std::size_t step,
                                const FreeBytesFn& free = freeBytes);

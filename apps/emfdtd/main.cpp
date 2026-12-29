@@ -824,11 +824,14 @@ int main(int argc, char** argv) {
 
     const app::ProjectPaths paths(projectDir);
     if (pruneKeep >= 0) {
-      const auto freed = app::pruneFields(paths.resultsRoot, static_cast<std::size_t>(pruneKeep));
+      const app::PruneResult pruned =
+          app::pruneFields(paths.resultsRoot, static_cast<std::size_t>(pruneKeep));
       std::printf("removed the field data of all but the newest %d runs: %.1f MB freed (S11 and summaries "
                   "kept)\n",
-                  pruneKeep, static_cast<double>(freed) / 1e6);
-      return 0;
+                  pruneKeep, static_cast<double>(pruned.freedBytes) / 1e6);
+      for (const std::string& f : pruned.failed) // every run that could not be finished, then a failure
+        std::fprintf(stderr, "emfdtd: not pruned: %s\n", f.c_str());
+      return pruned.failed.empty() ? 0 : 1;
     }
     // The person's view and accessibility settings (for every board), then this board's saved settings, then
     // the command line on top. Only the window reads them: an image for a check stays the same on every

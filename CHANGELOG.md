@@ -32,10 +32,15 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   files) plus `disk_free_margin_mb` (a new setting, default 1024 MB); the message names both figures and the folder.
   `--set disk_space_check=off` (new) runs anyway. A periodic checkpoint that would not fit is skipped with a line
   instead of failing the run. The dry run's JSON has a `disk` object ([docs/cli-json.md](docs/cli-json.md)).
-- Result files are written whole or not at all (a temporary name, synced, then renamed), and `s11.s1p` appears last:
-  a run that cannot write a file fails and leaves no `s11.s1p`, which the farm worker took as a finished run. The same
-  for the phasor files, `run.json`, `index.json`, `farfield.json`, `mesh.json`, the board's `settings.json` and the
-  user's `preferences.json`.
+- These files are now written whole or not at all (a temporary name, synced, then renamed): `s11.s1p`,
+  `settings.json`, `board.json`, `summary.txt`, `mesh.json`, the `.f16` phasor files, `farfield.json`, `run.json`,
+  `index.json`, the board's `settings.json`, the user's `preferences.json` and `selection.json`. In a headless run
+  (the farm's) and in `writeResults`, `s11.s1p` appears last, so a run that cannot write one of its files fails and
+  leaves no `s11.s1p` (the farm worker takes one as a finished run); the window still writes its field data,
+  `run.json` and `probes.csv` after that. Still written in place: `port_record.f64` (removed when cut short), the
+  far-field recording, `sweep.json` and `probes.csv`.
+- `--prune-runs` and the window's "Remove the fields of older runs" go on past a run whose `run.json` cannot be
+  rewritten and name it; `--prune-runs` then exits 1.
 - Two runs started in the same second could be given one run folder; each now gets its own.
 - A run holds a lock on its `--checkpoint-dir`; a second run on the same folder is refused instead of deleting the
   first one's checkpoints ([docs/checkpoint.md](docs/checkpoint.md)).
