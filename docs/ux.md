@@ -268,8 +268,8 @@ below. The farm's half of the pressure watch is built (`docs/farm.md`, "Memory p
 ## Host memory before a run (built 2026-12-28, the resource-safety change; out/resource-audit-20261228/REPORT.md, 2.1)
 
 - A run whose host memory peak (the estimate plus 0.5 GiB for the process) is above this computer's total memory is
-  refused: the window holds Run back and its status line says "refused: this run needs about X GiB of host memory at
-  its peak and this computer has Y GiB in all; ...", the same text the command line exits 2 with and a sweep's point
+  refused: the window holds Run back and its status line says "too large for this computer: this run needs about X GiB of host memory at
+  its peak and this computer has Y GiB in all; ...", the same text the command line exits 1 with (a failed run, docs/cli-json.md) and a sweep's point
   records as its error. A run on the farm is not held back (the worker decides against its own memory).
 - A run above what is available now, but within the total, is only warned about (orange text under the estimate in
   the Preview tab, a line on the command line, a note in a sweep point's notes): the available figure moves with

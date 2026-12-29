@@ -2,7 +2,7 @@
 // a board coordinate or a line count from a typo, a shared sidecar or a damaged file is refused before
 // anything grid-sized is allocated. On develop at 7841653 a --refine cell of 1e-9 mm passed 1 GiB within
 // seconds, a cell of 0 crashed, a negative one dropped every refinement silently and a 2 km outline passed
-// 1 GiB (out/rs/ff12/EVIDENCE-1.2-refine.txt in the worktree that made this change).
+// 1 GiB (out/resource-audit-20261228/pr-a/EVIDENCE-1.2-refine.txt).
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 

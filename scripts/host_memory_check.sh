@@ -24,61 +24,59 @@ cat > "$SCRATCH/board.json" <<'EOF'
  "ports":[{"name":"P1","layer":"F.Cu","a":[0.003,0.004],"b":[0.005,0.004],"width":0.0022,"impedance":50}]}
 EOF
 fail() { echo "host_memory_check: $1" >&2; exit 1; }
-# run NAME extra-args...: the command line on the board, small and cut short; output in NAME.log, status in $code
+# run RAM NAME extra-args...: the command line on the board, small and cut short, on a machine said to have RAM
+# ("TOTAL,AVAILABLE" bytes, through env so it reaches the program in any shell); output in NAME.log, status in $code
 run() {
-  name=$1; shift
+  ram=$1; name=$2; shift 2
   set +e
-  "$EMFDTD" "$SCRATCH/board.json" --project-dir "$SCRATCH/project" --profile wifi --cpu \
-    --set boundary_distance_wavelengths=0.05 --set refine_copper_edges_mm=0 --set max_steps=100 "$@" \
+  env EMFDTD_TEST_HOST_RAM="$ram" "$EMFDTD" "$SCRATCH/board.json" --project-dir "$SCRATCH/project" --profile wifi \
+    --cpu --set boundary_distance_wavelengths=0.05 --set refine_copper_edges_mm=0 --set max_steps=100 "$@" \
     >"$SCRATCH/$name.log" 2>&1
   code=$?
   set -e
 }
 MIB=1048576
 GIB=1073741824
+TOO_LARGE="too large for this computer: this run needs about .* GiB of host memory at its peak and this computer has"
 
-# 1 MiB in all: refused before any solver is built, with both figures and the setting that lets it run
-EMFDTD_TEST_HOST_RAM="$MIB,$MIB" run refused
-[ "$code" = 1 ] || fail "a run larger than the machine exited $code, not 1, the error exit of the device memory refusal too (see $SCRATCH/refused.log)"
-grep -q "refused: this run needs about .* GiB of host memory at its peak and this computer has 0.0 GiB in all" \
-  "$SCRATCH/refused.log" || fail "the refusal does not name both figures"
+# 1 MiB in all: not started, before any solver is built, with both figures and the setting that lets it run
+run "$MIB,$MIB" refused
+[ "$code" = 1 ] ||
+  fail "a run larger than the machine exited $code, not 1 (a failed run, docs/cli-json.md; see $SCRATCH/refused.log)"
+grep -q "$TOO_LARGE 0.0 GiB in all" "$SCRATCH/refused.log" || fail "the refusal does not name both figures"
 grep -q "host_memory_check" "$SCRATCH/refused.log" || fail "the refusal does not name the setting"
 ! grep -q "^backend:" "$SCRATCH/refused.log" || fail "the refused run went on to choose a solver"
 
 # a dry run says the same and still exits 0: it builds nothing (a farm submission makes one first)
-EMFDTD_TEST_HOST_RAM="$MIB,$MIB" run dry --dry-run
+run "$MIB,$MIB" dry --dry-run
 [ "$code" = 0 ] || fail "a dry run exited $code"
-grep -q "^refused: " "$SCRATCH/dry.log" || fail "the dry run does not show the refusal"
+grep -q "^$TOO_LARGE" "$SCRATCH/dry.log" || fail "the dry run does not say the run is too large"
 
 # 64 GiB in all, 1 MiB available: a warning, and the run goes on (available memory moves with other programs)
-EMFDTD_TEST_HOST_RAM="$((64 * GIB)),$MIB" run warned
+run "$((64 * GIB)),$MIB" warned
 [ "$code" = 0 ] || fail "a run below the total but above what is available exited $code (see $SCRATCH/warned.log)"
 grep -q "^warning: this run needs about .* GiB is available now" "$SCRATCH/warned.log" ||
   fail "the run above what is available was not warned about"
 
 # the override: host_memory_check = warn starts the run larger than the machine, with a warning
-EMFDTD_TEST_HOST_RAM="$MIB,$MIB" run override --set host_memory_check=warn
+run "$MIB,$MIB" override --set host_memory_check=warn
 [ "$code" = 0 ] || fail "host_memory_check = warn did not let the run start (exit $code; see $SCRATCH/override.log)"
 grep -q "^warning: .* in all; it runs because host_memory_check is warn" "$SCRATCH/override.log" ||
   fail "the overridden run does not say why it runs"
 
-# window FARM_HOME NAME: a screenshot of the Preview tab on the board said to be on a 1 MiB machine, with the farm
-# folder FARM_HOME (an empty one: the farm client is off, so Run solves here); its tree in NAME.txt
-window() {
-  set +e
-  EMFDTD_FARM_HOME="$1" EMFDTD_TEST_HOST_RAM="$MIB,$MIB" "$EMFDTD" "$SCRATCH/board.json" \
-    --project-dir "$SCRATCH/project" --profile wifi --cpu --set boundary_distance_wavelengths=0.05 \
-    --set refine_copper_edges_mm=0 --ui-tab Preview --ui-size 720x520 --ui-screenshot "$SCRATCH/$2.png" \
-    --ui-a11y-dump "$SCRATCH/$2.txt" >"$SCRATCH/$2.log" 2>&1
-  code=$?
-  set -e
-  [ "$code" = 0 ] || fail "the window screenshot exited $code (see $SCRATCH/$2.log)"
-}
-# the Run button is held back with the refusal as its status, read out to a screen reader, and the estimate says it
+# the window, on a 1 MiB machine and an empty farm folder (the farm client is off, so Run solves here): Run is held
+# back with the refusal as its status, read out to a screen reader, and the estimate says it too
 mkdir -p "$SCRATCH/farm"
-window "$SCRATCH/farm" window
-grep -q '^ *status "refused: this run needs about' "$SCRATCH/window.txt" ||
+set +e
+env EMFDTD_FARM_HOME="$SCRATCH/farm" EMFDTD_TEST_HOST_RAM="$MIB,$MIB" "$EMFDTD" "$SCRATCH/board.json" \
+  --project-dir "$SCRATCH/project" --profile wifi --cpu --set boundary_distance_wavelengths=0.05 \
+  --set refine_copper_edges_mm=0 --ui-tab Preview --ui-size 720x520 --ui-screenshot "$SCRATCH/window.png" \
+  --ui-a11y-dump "$SCRATCH/window.txt" >"$SCRATCH/window.log" 2>&1
+code=$?
+set -e
+[ "$code" = 0 ] || fail "the window screenshot exited $code (see $SCRATCH/window.log)"
+grep -q "^ *status \"$TOO_LARGE" "$SCRATCH/window.txt" ||
   fail "the window's run status is not the refusal (see $SCRATCH/window.txt)"
-grep -q '^ *text "refused: this run needs about' "$SCRATCH/window.txt" ||
-  fail "the window's estimate does not say the run is refused (see $SCRATCH/window.txt)"
+grep -q "^ *text \"$TOO_LARGE" "$SCRATCH/window.txt" ||
+  fail "the window's estimate does not say the run is too large (see $SCRATCH/window.txt)"
 echo "host_memory_check: ok"

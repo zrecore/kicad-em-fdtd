@@ -188,7 +188,8 @@ SCENARIO("A run larger than the machine's memory is refused on the CPU path, by 
       const auto pts = app::runSweep(env, base, {"sweep_points", {"11"}});
       THEN("the point is refused for its memory, naming both figures, and no solver was built") {
         REQUIRE(pts.size() == 1);
-        REQUIRE_THAT(pts[0].error, ContainsSubstring("refused") && ContainsSubstring("in all"));
+        REQUIRE_THAT(pts[0].error,
+                     ContainsSubstring("too large for this computer") && ContainsSubstring("in all"));
         REQUIRE(built == 0);
       }
     }

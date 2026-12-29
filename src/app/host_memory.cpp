@@ -94,12 +94,14 @@ HostMemoryVerdict hostMemoryVerdict(double needBytes, const HostRam& ram, bool a
   if (total > 0 && need > total) {
     std::snprintf(
         buf, sizeof buf,
+        // "too large for this computer", not "refused": a dry run prints it and the window shows it while Run
+        // may go to the farm, where nothing here is refused
         "%s: this run needs about %.1f GiB of host memory at its peak and this computer has %.1f GiB "
         "in all; %s A coarser mesh or a smaller region needs less.",
-        allowOverTotal ? "warning" : "refused", need / kGiB, total / kGiB,
+        allowOverTotal ? "warning" : "too large for this computer", need / kGiB, total / kGiB,
         allowOverTotal ? "it runs because host_memory_check is warn, and will swap heavily or fail."
-                       : "it would swap heavily or fail. (The setting host_memory_check = warn "
-                         "starts it anyway.)");
+                       : "it is not started here: it would swap heavily or fail. (The setting "
+                         "host_memory_check = warn starts it anyway.)");
     return {!allowOverTotal, buf};
   }
   if (available > 0 && need > available) {
