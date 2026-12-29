@@ -529,9 +529,11 @@ class _Flood(io.RawIOBase):
         self.left = total
 
     def readable(self):
+        """A stream that can be read."""
         return True
 
     def read(self, n=-1):
+        """Up to `n` zero bytes (all that are left for n < 0), as a real stream's read does."""
         n = self.left if n is None or n < 0 else min(n, self.left)
         self.left -= n
         return b"\0" * n
