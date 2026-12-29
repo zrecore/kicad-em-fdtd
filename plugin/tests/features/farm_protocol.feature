@@ -18,6 +18,7 @@ Feature: Farm frames and messages are validated before anything acts on them
       | a message missing a field   |
       | a number given as true      |
       | a truncated frame body      |
+      | a deeply nested frame body  |
 
   Scenario: A clean end of stream is not an error
     When a peer closes without sending anything

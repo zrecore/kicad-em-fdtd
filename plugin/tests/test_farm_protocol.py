@@ -50,6 +50,9 @@ BAD = {
         }
     ),
     "a truncated frame body": struct.pack(">I", 50) + b"{}",
+    # 100 000 open brackets: well under the 1 MiB cap, and deeper than Python's JSON decoder can recurse; it
+    # raised RecursionError past decode() until 2026-12-28 (found by the property tests, docs/fuzzing.md)
+    "a deeply nested frame body": struct.pack(">I", 100_000) + b"[" * 100_000,
 }
 
 
