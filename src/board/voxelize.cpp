@@ -53,10 +53,26 @@ Span spanOf(const fdtd::Grid& g, fdtd::Axis axis, double origin, double lo, doub
   return {std::min(a > 0 ? a - 1 : 0, count), std::min(c + 1, count)};
 }
 
-// n equal cells covering [lo, hi] with cells no larger than `cell`.
-void appendUniform(std::vector<double>& edges, double lo, double hi, double cell) {
-  const std::size_t n =
-      std::max<std::size_t>(1, static_cast<std::size_t>(std::ceil((hi - lo) / cell - 1e-9)));
+// A MeshLimit for an axis that would pass `maxLines` lines (max_lines_per_axis) over `span` metres.
+MeshLimit tooManyLines(const char* axis, std::size_t maxLines, double span, double cell) {
+  return MeshLimit("the mesh needs more than " + std::to_string(maxLines) + " lines along " + axis + " (" +
+                   std::to_string(span * 1e3) + " mm in cells of " + std::to_string(cell * 1e3) +
+                   " mm; max_lines_per_axis): use larger cells or a smaller region");
+}
+
+// n equal cells covering [lo, hi] with cells no larger than `cell`. With `maxLines` (0: no limit), throws
+// MeshLimit before growing `edges` past that many lines; std::invalid_argument for a cell or span that is not
+// a finite size (a cell of 0 or below once made an endless or wrapped count, out/resource-audit-20261228).
+void appendUniform(std::vector<double>& edges, double lo, double hi, double cell, std::size_t maxLines = 0,
+                   const char* axis = "z") {
+  if (!std::isfinite(lo) || !std::isfinite(hi) || !(hi >= lo) || !std::isfinite(cell) || !(cell > 0))
+    throw std::invalid_argument("the mesh got a cell or span that is not a finite positive size");
+  const double count =
+      std::max(1.0, std::ceil((hi - lo) / cell - 1e-9)); // in doubles: the cast must not wrap
+  if (maxLines > 0 &&
+      static_cast<double>(edges.size()) + count + (edges.empty() ? 1 : 0) > static_cast<double>(maxLines))
+    throw tooManyLines(axis, maxLines, hi - lo, cell);
+  const auto n = static_cast<std::size_t>(count);
   if (edges.empty())
     edges.push_back(lo);
   for (std::size_t i = 1; i <= n; ++i)
@@ -68,15 +84,16 @@ void appendUniform(std::vector<double>& edges, double lo, double hi, double cell
 // the board cell they touch, and then grow by `growth` per cell up to `cell`: neighbouring cells never differ
 // by more than that ratio (the smooth-mesh rule; a jump from a 0.2 mm board cell to a 2.4 mm air cell read a
 // 50 ohm microstrip's impedance 11 percent low, docs/PLAN.md). growth <= 1 or a coarse board cell gives
-// appendUniform's even split.
+// appendUniform's even split. With `maxLines` (0: no limit), throws MeshLimit once the offsets pass that
+// many.
 std::vector<double> airOffsets(double length, double cell, double nearCell, double nearHeight,
-                               double adjacent, double growth) {
+                               double adjacent, double growth, std::size_t maxLines = 0) {
   std::vector<double> o{0.0};
   const bool near = nearCell > 0 && nearCell < cell;
   const double start = near ? nearCell : adjacent;
   growth = growth > 1.0 ? growth : near ? 1.3 : 1.0; // a fine layer always grew by 1.3, even with growth 1
   if (!(growth > 1.0 && start > 0 && start < cell)) {
-    appendUniform(o, 0.0, length, cell);
+    appendUniform(o, 0.0, length, cell, maxLines);
     return o;
   }
   const double fineHeight = std::max(nearHeight, start); // at least one cell of the starting size
@@ -84,6 +101,8 @@ std::vector<double> airOffsets(double length, double cell, double nearCell, doub
   while (o.back() < length - 1e-12) {
     h = o.back() < fineHeight ? start : std::min(cell, h * growth);
     o.push_back(std::min(o.back() + h, length));
+    if (maxLines > 0 && o.size() > maxLines)
+      throw tooManyLines("z", maxLines, length, start);
   }
   if (o.size() >= 3 && o.back() - o[o.size() - 2] < 0.5 * (o[o.size() - 2] - o[o.size() - 3])) {
     o.pop_back(); // drop a sliver: stretch the last real cell to the end
@@ -137,9 +156,10 @@ ZStack buildZ(const Snapshot& s, const GridPlan& plan) {
   const bool topCopper = s.stackup.front().copper, bottomCopper = s.stackup.back().copper;
   const double bottomSlab = bottomCopper ? slab[n - 1] : 0.0, topSlab = topCopper ? slab[0] : 0.0;
   {
-    const auto below = airOffsets(
-        plan.airMargin, plan.airCell, plan.airNearCell, plan.airNearHeight,
-        bottomSlab > 0 ? bottomSlab : cellOf(s.stackup[z.dielectric.front()].thickness), plan.airGrowth);
+    const auto below =
+        airOffsets(plan.airMargin, plan.airCell, plan.airNearCell, plan.airNearHeight,
+                   bottomSlab > 0 ? bottomSlab : cellOf(s.stackup[z.dielectric.front()].thickness),
+                   plan.airGrowth, plan.maxLinesPerAxis);
     for (std::size_t i = below.size(); i-- > 0;)
       z.edges.push_back(-bottomSlab - below[i]);
     if (bottomSlab > 0) { // the slab's cell, from its lower face up to the dielectric interface at 0
@@ -161,18 +181,18 @@ ZStack buildZ(const Snapshot& s, const GridPlan& plan) {
       z.edges.push_back(top + tb);
       z.slabLo[d + 1] = top;
       z.slabHi[d + 1] = top + tb;
-      appendUniform(z.edges, top + tb, top + t, plan.maxDielectricCell);
+      appendUniform(z.edges, top + tb, top + t, plan.maxDielectricCell, plan.maxLinesPerAxis);
     } else {
-      appendUniform(z.edges, top, top + t, plan.maxDielectricCell);
+      appendUniform(z.edges, top, top + t, plan.maxDielectricCell, plan.maxLinesPerAxis);
     }
     z.layerCells.push_back(z.edges.size() - before);
     top += t;
     z.interfaceZ.push_back(top);
   }
   {
-    const auto above =
-        airOffsets(plan.airMargin, plan.airCell, plan.airNearCell, plan.airNearHeight,
-                   topSlab > 0 ? topSlab : cellOf(s.stackup[z.dielectric.back()].thickness), plan.airGrowth);
+    const auto above = airOffsets(plan.airMargin, plan.airCell, plan.airNearCell, plan.airNearHeight,
+                                  topSlab > 0 ? topSlab : cellOf(s.stackup[z.dielectric.back()].thickness),
+                                  plan.airGrowth, plan.maxLinesPerAxis);
     if (topSlab > 0) {
       z.edges.push_back(top + topSlab);
       z.slabLo[0] = top;
@@ -181,6 +201,8 @@ ZStack buildZ(const Snapshot& s, const GridPlan& plan) {
     for (std::size_t i = 1; i < above.size(); ++i)
       z.edges.push_back(top + topSlab + above[i]);
   }
+  if (plan.maxLinesPerAxis > 0 && z.edges.size() > plan.maxLinesPerAxis)
+    throw tooManyLines("z", plan.maxLinesPerAxis, z.edges.back() - z.edges.front(), plan.maxDielectricCell);
   return z;
 }
 
@@ -251,8 +273,10 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   std::array<std::vector<double>, 3> edges;
   std::vector<double> sx, sy; // snap targets (copper, outline, port and body corners), board coordinates
   if (plan.refine.empty() && !plan.snapToGeometry) {
-    appendUniform(edges[0], minX - plan.airMargin, maxX + plan.airMargin, plan.lateralCell);
-    appendUniform(edges[1], minY - plan.airMargin, maxY + plan.airMargin, plan.lateralCell);
+    appendUniform(edges[0], minX - plan.airMargin, maxX + plan.airMargin, plan.lateralCell,
+                  plan.maxLinesPerAxis, "x");
+    appendUniform(edges[1], minY - plan.airMargin, maxY + plan.airMargin, plan.lateralCell,
+                  plan.maxLinesPerAxis, "y");
   } else {
     std::vector<Refinement> rx, ry;
     for (const RefineBox& b : plan.refine) {
@@ -322,15 +346,47 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
         add(p.b.x, p.b.y);
       }
     }
-    edges[0] = gradedEdges(minX - plan.airMargin, maxX + plan.airMargin, plan.lateralCell, rx,
-                           plan.lateralGrowth, sx, plan.hardCellLimit);
-    edges[1] = gradedEdges(minY - plan.airMargin, maxY + plan.airMargin, plan.lateralCell, ry,
-                           plan.lateralGrowth, sy, plan.hardCellLimit);
+    // the axis named in a refusal: gradedEdges does not know which one it lays
+    auto graded = [&](const char* axis, double lo, double hi, const std::vector<Refinement>& fine,
+                      const std::vector<double>& snap) {
+      try {
+        return gradedEdges(lo, hi, plan.lateralCell, fine, plan.lateralGrowth, snap, plan.hardCellLimit,
+                           plan.maxLinesPerAxis);
+      } catch (const MeshLimit& e) {
+        throw MeshLimit(std::string(axis) + " axis: " + e.what());
+      }
+    };
+    edges[0] = graded("x", minX - plan.airMargin, maxX + plan.airMargin, rx, sx);
+    edges[1] = graded("y", minY - plan.airMargin, maxY + plan.airMargin, ry, sy);
   }
   std::vector<std::string> fixedNotes;
   for (const FixedLines& f : plan.fixedLines)
     fixedNotes.push_back(applyFixedLines(f, edges[0], edges[1], sx, sy));
   edges[2] = z.edges;
+  // Before the grid's arrays exist: the fixed lines can add lines, and the cell count (each axis already
+  // capped) sizes the voxelizer's own arrays, checked against the memory the plan may take.
+  for (int a = 0; a < 3; ++a)
+    if (plan.maxLinesPerAxis > 0 && edges[a].size() > plan.maxLinesPerAxis)
+      throw tooManyLines(a == 0   ? "x"
+                         : a == 1 ? "y"
+                                  : "z",
+                         plan.maxLinesPerAxis, edges[a].back() - edges[a].front(), plan.lateralCell);
+  {
+    const double cells = static_cast<double>(edges[0].size() - 1) * static_cast<double>(edges[1].size() - 1) *
+                         static_cast<double>(edges[2].size() - 1);
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    if (plan.memoryBudgetBytes > 0 && kVoxelBytesPerCell * cells > plan.memoryBudgetBytes) {
+      char buf[320];
+      std::snprintf(
+          buf, sizeof buf,
+          "the mesh has %zu x %zu x %zu = %.0f M cells, and making the model needs about %.2f GiB of "
+          "memory; this computer has %.2f GiB in all. Use a coarser mesh or a smaller "
+          "region.",
+          edges[0].size() - 1, edges[1].size() - 1, edges[2].size() - 1, cells * 1e-6,
+          kVoxelBytesPerCell * cells / kGiB, plan.memoryBudgetBytes / kGiB);
+      throw MeshLimit(buf);
+    }
+  }
   const std::vector<double> boardX = edges[0], boardY = edges[1]; // exact, for --grid-lines-out
   const double originX = edges[0].front(), originY = edges[1].front();
   // The solver works in grid coordinates starting at 0; board coordinates are shifted by the origin.

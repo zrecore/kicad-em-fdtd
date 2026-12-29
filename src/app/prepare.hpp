@@ -1,6 +1,7 @@
 // From a snapshot and the settings to a ready-to-run model, plus the estimate shown before the run. Shared by
 // the command line and the preview screen, so both always agree.
 #pragma once
+#include "app/host_memory.hpp"
 #include "app/settings.hpp"
 #include "board/voxelize.hpp"
 #include "sim/simulation.hpp"
@@ -61,6 +62,11 @@ struct Estimate {
 // The host estimate for a backend: the CPU, or a GPU with unified memory or a discrete one; `checkpoints`
 // adds the transient of writing one.
 double hostBytesFor(const Estimate& e, bool gpu, bool unified, bool checkpoints = false);
+// The host memory verdict (app::hostMemoryVerdict) for that estimate under the setting host_memory_check: the
+// one decision the command line, a sweep's points and the window's Run button share, so the CPU path (no
+// device memory to check) is refused above this computer's memory too (out/resource-audit-20261228, 2.1).
+HostMemoryVerdict runMemoryVerdict(const Estimate& e, bool gpu, bool unified, bool checkpoints,
+                                   const HostRam& ram, const Settings& settings);
 // Rough, and labelled so in the UI: the steps are sim/ring_down.hpp's expectedSeconds (the pulse, an
 // antenna's ring-down, the span it is judged over), the speed is the throughput measured on the M1 Pro
 // (docs/PLAN.md, Measured so far). `deviceBytes` is the memory budget.

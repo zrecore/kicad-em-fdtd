@@ -19,7 +19,9 @@ enum Axis { X = 0, Y = 1, Z = 2 };
 
 class Grid {
 public:
-  // edges[a] holds n_a + 1 strictly increasing node positions along axis a.
+  // edges[a] holds n_a + 1 strictly increasing node positions along axis a. Throws std::invalid_argument for
+  // an axis without a cell or edges out of order, std::length_error when the node count would not fit in 64
+  // bits (so cellCount() and nodeCount() never wrap).
   explicit Grid(std::array<std::vector<double>, 3> edges);
   static Grid uniform(std::array<std::size_t, 3> cells, std::array<double, 3> size); // domain starts at 0
 

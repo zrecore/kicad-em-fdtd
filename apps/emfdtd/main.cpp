@@ -78,6 +78,25 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// The machine's RAM for the host memory decision (app::runMemoryVerdict): app::hostRam, unless the test aid
+// EMFDTD_TEST_HOST_RAM="TOTAL,AVAILABLE" (bytes) stands in for it, so scripts/host_memory_check.sh can show
+// the refusal and the warning on any machine without a run that large (the precedent is
+// EMFDTD_OPEN_URL_LOG). It changes only that decision, never the model or a result.
+app::HostRam hostRamForRun() {
+  if (const char* fake = std::getenv("EMFDTD_TEST_HOST_RAM"); fake && *fake) {
+    char* end = nullptr;
+    const unsigned long long total = std::strtoull(fake, &end, 10);
+    if (end != fake && *end == ',') {
+      const char* rest = end + 1;
+      const unsigned long long available = std::strtoull(rest, &end, 10);
+      if (end != rest && *end == '\0')
+        return {total, available, 0};
+    }
+    throw std::runtime_error("EMFDTD_TEST_HOST_RAM must be TOTAL,AVAILABLE in bytes");
+  }
+  return app::hostRam();
+}
+
 std::string slurp(const fs::path& path) {
   std::ifstream f(path);
   if (!f)
@@ -671,7 +690,7 @@ int main(int argc, char** argv) {
         selection.bodies[kv.substr(0, eq)].label = kv.substr(eq + 1);
       } else if (a == "--refine-gaps") {
         refineGaps = std::atof(next());
-        if (refineGaps < 2)
+        if (!(refineGaps >= 2)) // nan too
           throw std::runtime_error("--refine-gaps needs a number of cells across the gap, at least 2");
       } else if (a ==
                  "--fixed-lines") { // an experiment option (docs/PLAN.md item 3): lines verbatim in a box
@@ -680,10 +699,10 @@ int main(int argc, char** argv) {
           throw std::runtime_error("--fixed-lines takes one box; give it once");
         selection.fixedLines.push_back(app::readFixedLines(next()));
       } else if (a == "--refine") {
-        double v[5];
-        for (double& x : v)
-          x = std::atof(next()) * 1e-3;
-        refine.push_back({v[0], v[1], v[2], v[3], v[4]});
+        std::array<std::string, 5> v;
+        for (std::string& x : v)
+          x = next();
+        refine.push_back(app::parseRefineBox(v));
       } else if (a == "--device")
         deviceSel = next();
       else if (a == "--threads")
@@ -922,6 +941,7 @@ int main(int argc, char** argv) {
           b.name = std::string("GPU (") + ctxHolder->properties().deviceName + ")";
           b.details = ctxHolder->floatControls();
           b.deviceBytes = static_cast<double>(ctxHolder->deviceLocalBytes());
+          b.unified = ctxHolder->unifiedMemory();
           auto ctx = ctxHolder;
           b.factory = [ctx](fdtd::Solver<float>& s) { return std::make_unique<fdtd_vk::GpuEngine>(*ctx, s); };
         } else {
@@ -932,6 +952,7 @@ int main(int argc, char** argv) {
       };
       ui::Env env{catalog,   settings,      snap, snapshotPath.string(), snapshotText, paths,
                   selection, chooseBackend, 1.0f};
+      env.hostRam = hostRamForRun;
       if (!shotFile.empty()) { // render one screen to an image, no window
         ui::Ui screen(std::move(env));
         screen.setHeadless(shotW, shotH);
@@ -1315,6 +1336,11 @@ int main(int argc, char** argv) {
                 est.exceedsMemory ? "  ** exceeds the device memory budget **" : "");
     const double hostNeed = app::hostBytesFor(est, gpu, ctx && ctx->unifiedMemory(), !checkpointDir.empty());
     std::printf("host memory: about %.1f GiB at the peak\n", hostNeed / (1024.0 * 1024.0 * 1024.0));
+    // one decision with the sweeps and the window; the CPU path too (no device memory to refuse it on)
+    const app::HostMemoryVerdict hostVerdict = app::runMemoryVerdict(
+        est, gpu, ctx && ctx->unifiedMemory(), !checkpointDir.empty(), hostRamForRun(), settings);
+    if (!hostVerdict.text.empty()) // also on a dry run, which a farm submission makes first
+      std::printf("%s\n", hostVerdict.text.c_str());
     for (const auto& key : settings.modifiedKeys())
       std::printf("changed from default: %s\n", key.c_str());
     for (const auto& n : prepared.model.notes)
@@ -1368,8 +1394,8 @@ int main(int argc, char** argv) {
     if (est.exceedsMemory)
       throw std::runtime_error(
           "the model would not fit in device memory; choose a coarser mesh preset or a smaller region");
-    if (const std::string w = app::hostMemoryWarning(hostNeed, app::hostRam()); !w.empty())
-      std::printf("%s\n", w.c_str());
+    if (hostVerdict.refuse) // before any solver is built (out/resource-audit-20261228/REPORT.md, 2.1)
+      throw std::runtime_error(hostVerdict.text);
 
     sim::EngineFactory factory = sim::makeCpuEngine;
     // The GPU step kernel a wideband run took, for the output and the summary (docs/lessons.md 52: a timing
@@ -1412,6 +1438,8 @@ int main(int argc, char** argv) {
       senv.notes = geomNotes;
       senv.gpu = gpu;
       senv.deviceBytes = deviceBytes;
+      senv.unifiedMemory = ctx && ctx->unifiedMemory();
+      senv.hostRam = hostRamForRun;
       senv.stamp = app::timestamp();
       senv.progress = [&](std::size_t i, std::size_t n, const app::SweepPoint* done) {
         if (!done)

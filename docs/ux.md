@@ -260,9 +260,24 @@ Rules that apply as everywhere: every widget through the helpers in `apps/emfdtd
 
 ## Memory pressure in the window (decided by the user 2026-12-22: "warn when it is becoming an issue, pause at critical", for the window and the farm; the staging below is the advisor's call at the user's request, "ask the advisor"; NOT BUILT)
 
-**Today:** the window does not watch memory yet. Its solver warns once before a run whose peak would not fit (the
-2026-12-13 rule, `app::hostMemoryWarning`), and nothing else. The farm's half is built (`docs/farm.md`, "Memory
-pressure").
+**Today:** the window does not watch memory while a run goes. Before a run it makes the command line's host memory
+decision (`app::runMemoryVerdict`, built 2026-12-28; corrected here: until then this paragraph said the window
+warned, and it did not: only the command line printed `app::hostMemoryWarning`). See "Host memory before a run"
+below. The farm's half of the pressure watch is built (`docs/farm.md`, "Memory pressure").
+
+## Host memory before a run (built 2026-12-28, the resource-safety change; out/resource-audit-20261228/REPORT.md, 2.1)
+
+- A run whose host memory peak (the estimate plus 0.5 GiB for the process) is above this computer's total memory is
+  refused: the window holds Run back and its status line says "refused: this run needs about X GiB of host memory at
+  its peak and this computer has Y GiB in all; ...", the same text the command line exits 2 with and a sweep's point
+  records as its error. A run on the farm is not held back (the worker decides against its own memory).
+- A run above what is available now, but within the total, is only warned about (orange text under the estimate in
+  the Preview tab, a line on the command line, a note in a sweep point's notes): the available figure moves with
+  other programs, so a refusal on it would pass or fail the same command by chance on a shared machine (the
+  coordinator's decision, 2026-12-28).
+- Override: the setting "Runs larger than this computer's memory" (`host_memory_check`, group Run, Expert:
+  refuse or warn; personal and a machine key like CPU threads, so a board's or a shared settings file cannot switch
+  it off). With warn the refusal becomes a warning and the run starts.
 
 **Target.**
 - The level is the operating system's (macOS `kern.memorystatus_vm_pressure_level` and the libdispatch

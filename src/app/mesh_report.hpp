@@ -6,6 +6,7 @@
 // (docs/lessons.md 18, 31) and a bridge confound was visible only because it ranked in the first three of 191
 // (lesson 30; the port-box series of 2026-12-02).
 #pragma once
+#include <array>
 #include <filesystem>
 #include <string>
 
@@ -32,6 +33,12 @@ void writeMeshEdges(const std::filesystem::path& file, const board::Snapshot& sn
 // in metres (board::FixedLines). Throws std::runtime_error if the file cannot be read or a field is missing
 // or malformed.
 board::FixedLines readFixedLines(const std::filesystem::path& file);
+
+// The box of a --refine X0 Y0 X1 Y1 CELL (five numbers in mm, board coordinates), in metres. Throws
+// std::runtime_error for text that is not a whole number (strtod with an end check: atof once took "abc" as
+// 0), a value that is not finite or lies beyond board::kMaxBoardCoordinateM, or a cell that is not above 0.
+// The smallest allowed cell (min_cell_mm) is a setting, so app::prepare checks it.
+board::RefineBox parseRefineBox(const std::array<std::string, 5>& mm);
 
 // Writes the model's x and y grid lines (board coordinates, metres, before the shift to grid coordinates) at
 // full double precision as JSON {"x_m": [...], "y_m": [...]} (--grid-lines-out): the exact lines a

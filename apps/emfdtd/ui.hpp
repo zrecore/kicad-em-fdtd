@@ -60,6 +60,7 @@ struct Backend {
   std::string details; // for the run summary: the device's float controls (fp32 denormals, NaN handling)
   bool gpu = false;
   double deviceBytes = 0;
+  bool unified = false; // the GPU's buffers are host memory (app::hostBytesFor)
   sim::EngineFactory factory;
 };
 
@@ -73,6 +74,9 @@ struct Env {
   board::Selection selection;
   std::function<Backend(const std::string& requested)> chooseBackend; // "auto", "gpu" or "cpu"
   float pixelScale = 1;                                               // framebuffer pixels per UI point
+  // The machine's RAM for the host memory decision (app::runMemoryVerdict); empty: app::hostRam. The command
+  // line passes its own, which a check can replace (EMFDTD_TEST_HOST_RAM, apps/emfdtd/main.cpp).
+  std::function<app::HostRam()> hostRam;
 };
 
 enum class Screen { Preview, Running, Done };
@@ -360,6 +364,7 @@ private:
   // model and estimate (rebuilt a moment after the last settings change)
   std::unique_ptr<app::Prepared> prepared_;
   app::Estimate estimate_;
+  app::HostMemoryVerdict hostVerdict_; // the run's host memory decision, made with the estimate
   std::string prepareError_;
   Backend backend_;
 

@@ -896,6 +896,10 @@ std::string Ui::blockedReason() const {
     return "A sweep is running: wait for it to end.";
   if (estimate_.exceedsMemory)
     return "The model would not fit in memory: choose a coarser mesh quality or reduce the free space.";
+  // Larger than this computer's memory (app::runMemoryVerdict): refused here as on the command line, unless
+  // the run goes to the farm, whose worker makes its own decision against its own memory.
+  if (hostVerdict_.refuse && !(clientOn_ && (runOn_ == "farm" || runOn_ == "farm-cpu")))
+    return hostVerdict_.text;
   // A wideband dielectric model runs everywhere since 2026-12-26 (the CPU, Vulkan, TinyGPU), so the farm's
   // GPUs no longer block it: a worker whose pinned solver predates the GPU path fails the job with its own
   // refusal (exit 2, not retried; docs/ux.md).
@@ -918,6 +922,8 @@ void Ui::refreshPrepared(double now) {
     prepareError_.clear();
     backend_ = env_.chooseBackend(prepared_->plan.backend);
     estimate_ = app::estimate(*prepared_, backend_.gpu, backend_.deviceBytes);
+    hostVerdict_ = app::runMemoryVerdict(estimate_, backend_.gpu, backend_.unified, false,
+                                         env_.hostRam ? env_.hostRam() : app::hostRam(), env_.settings);
     addGateNotes();
   } catch (const std::exception& e) {
     prepared_.reset();
@@ -2533,6 +2539,9 @@ void Ui::drawPreviewTab(float w, float h) {
                   fmtBytes(estimate_.memoryBytes).c_str(), estimate_.steps,
                   fmtTime(estimate_.seconds).c_str(), backend_.name.c_str()));
     coloured(ImColor(pal.dim), "(a rough guide: the run stops by itself when the signal has decayed)");
+    // the host memory decision in words, refusal or warning, both figures named (docs/ux.md, "Host memory")
+    if (!hostVerdict_.text.empty())
+      coloured(ImColor(hostVerdict_.refuse ? pal.bad : pal.warn), hostVerdict_.text);
     if (env_.settings.text("mesh_preset") == "coarse")
       coloured(ImColor(pal.warn), "Coarse mesh: resonances can shift by several percent. Use it for a "
                                   "quick look, then re-run at Medium or Fine.");
@@ -3404,6 +3413,8 @@ void Ui::startSweep() {
                          selection, backend_.factory, backend_.name};
       senv.gpu = backend_.gpu;
       senv.deviceBytes = backend_.deviceBytes;
+      senv.unifiedMemory = backend_.unified;
+      senv.hostRam = env_.hostRam;
       senv.notes = notes;
       senv.stamp = stamp;
       senv.shouldStop = [&] { return stop_.load(); };

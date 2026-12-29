@@ -78,21 +78,39 @@ std::string hostMemoryLine(const HostMemory& m) {
   return buf;
 }
 
-std::string hostMemoryWarning(double needBytes, const HostRam& ram) {
-  constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+double hostAvailableBytes(const HostRam& ram) {
   auto available = static_cast<double>(ram.availableBytes);
   if (ram.commitAvailableBytes)
     available = std::min(available, static_cast<double>(ram.commitAvailableBytes));
+  return available;
+}
+
+HostMemoryVerdict hostMemoryVerdict(double needBytes, const HostRam& ram, bool allowOverTotal) {
+  constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
   const double need = needBytes + 0.5 * kGiB; // the process's own base: about 0.4 GB measured on the Mac
-  if (available <= 0 || need <= available)
-    return {};
-  char buf[320];
-  std::snprintf(buf, sizeof buf,
-                "warning: this run needs about %.1f GiB of host memory at its peak and about %.1f GiB is "
-                "available now; it may fail or make the computer swap. A coarser mesh or a smaller region "
-                "needs less.",
-                need / kGiB, available / kGiB);
-  return buf;
+  const auto total = static_cast<double>(ram.totalBytes);
+  const double available = hostAvailableBytes(ram);
+  char buf[480];
+  if (total > 0 && need > total) {
+    std::snprintf(
+        buf, sizeof buf,
+        "%s: this run needs about %.1f GiB of host memory at its peak and this computer has %.1f GiB "
+        "in all; %s A coarser mesh or a smaller region needs less.",
+        allowOverTotal ? "warning" : "refused", need / kGiB, total / kGiB,
+        allowOverTotal ? "it runs because host_memory_check is warn, and will swap heavily or fail."
+                       : "it would swap heavily or fail. (The setting host_memory_check = warn "
+                         "starts it anyway.)");
+    return {!allowOverTotal, buf};
+  }
+  if (available > 0 && need > available) {
+    std::snprintf(buf, sizeof buf,
+                  "warning: this run needs about %.1f GiB of host memory at its peak and about %.1f GiB is "
+                  "available now; it may fail or make the computer swap. A coarser mesh or a smaller region "
+                  "needs less.",
+                  need / kGiB, available / kGiB);
+    return {false, buf};
+  }
+  return {};
 }
 
 // One branch per system: Windows GlobalMemoryStatusEx, macOS sysctl and host_statistics64, Linux

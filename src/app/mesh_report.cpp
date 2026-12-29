@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 
@@ -187,6 +188,23 @@ board::FixedLines readFixedLines(const std::filesystem::path& file) {
     throw std::runtime_error("--fixed-lines " + file.string() + ": " + e.what());
   }
   return f;
+}
+
+board::RefineBox parseRefineBox(const std::array<std::string, 5>& mm) {
+  std::array<double, 5> v{};
+  const char* names[5] = {"X0", "Y0", "X1", "Y1", "CELL"};
+  for (std::size_t i = 0; i < 5; ++i) {
+    char* end = nullptr;
+    const double x = std::strtod(mm[i].c_str(), &end);
+    if (end == mm[i].c_str() || *end != '\0' || !std::isfinite(x) ||
+        std::abs(x * 1e-3) > board::kMaxBoardCoordinateM)
+      throw std::runtime_error("--refine " + std::string(names[i]) + ": '" + mm[i] +
+                               "' is not a number of millimetres on a board");
+    v[i] = x * 1e-3;
+  }
+  if (!(v[4] > 0))
+    throw std::runtime_error("--refine CELL must be above 0 mm, got '" + mm[4] + "'");
+  return {v[0], v[1], v[2], v[3], v[4]};
 }
 
 } // namespace app

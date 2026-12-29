@@ -45,6 +45,10 @@ struct SweepEnv {
   std::string backendName;
   bool gpu = false;
   double deviceBytes = 0;
+  bool unifiedMemory = false; // the GPU's buffers are host memory (app::hostBytesFor)
+  // The machine's RAM for each point's host memory decision (app::runMemoryVerdict); empty: app::hostRam. A
+  // test gives a fixed one, since the check must not depend on the machine the suite runs on.
+  std::function<HostRam()> hostRam;
   // called before a point starts (point == nullptr) and after it ends (its result)
   std::function<void(std::size_t index, std::size_t count, const SweepPoint* done)> progress;
   std::function<bool()> shouldStop;

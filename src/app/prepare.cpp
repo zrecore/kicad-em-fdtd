@@ -1,6 +1,8 @@
 #include "app/prepare.hpp"
 
+#include "app/host_memory.hpp"
 #include "board/dielectric.hpp"
+#include "board/mesh.hpp"
 #include "board/refine_suggest.hpp"
 #include "board/tolerance.hpp"
 
@@ -8,12 +10,50 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <tuple>
 
 #include "core/units.hpp"
 #include "fdtd/grid.hpp"
 #include "sim/ring_down.hpp"
 
 namespace app {
+
+namespace {
+
+// Refuses (board::MeshLimit) any cell the mesh is asked for below min_cell_mm, before the mesh is made: the
+// refinement boxes of every origin (ports, copper ends, --refine, the window's and the sidecar's narrow-gap
+// boxes), the fine air cell and the spacing of fixed lines. A cell of 1e-12 m, 0 or below once made a
+// terabyte size field, a division by zero or an endless loop (out/resource-audit-20261228/REPORT.md, 1.2).
+void checkSmallestCells(const RunPlan& plan, const std::vector<RefineRegion>& refine,
+                        const std::vector<board::FixedLines>& fixedLines, double minCell) {
+  auto mm = [](double m) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.6g", m * 1e3);
+    return std::string(b);
+  };
+  auto check = [&](double cell, const std::string& what) {
+    if (!std::isfinite(cell) || !(cell >= minCell))
+      throw board::MeshLimit(what + " asks for a cell of " + mm(cell) + " mm, below the smallest allowed (" +
+                             mm(minCell) + " mm, min_cell_mm)");
+  };
+  for (const RefineRegion& r : refine)
+    check(r.box.cell, "a refinement box (" + r.origin + ") at x " + mm(r.box.x0) + " to " + mm(r.box.x1) +
+                          " mm, y " + mm(r.box.y0) + " to " + mm(r.box.y1) + " mm");
+  if (plan.airNearCell > 0)
+    check(plan.airNearCell, "the fine air cell (air_near_cell_mm)");
+  for (const board::FixedLines& f : fixedLines)
+    for (const auto& [lines, lo, hi] : {std::tuple{&f.xs, f.x0, f.x1}, std::tuple{&f.ys, f.y0, f.y1}}) {
+      std::vector<double> inside; // only the lines the box takes (board/voxelize.cpp, applyFixedLines)
+      for (double v : *lines)
+        if (v >= lo && v <= hi)
+          inside.push_back(v);
+      std::sort(inside.begin(), inside.end());
+      for (std::size_t i = 1; i < inside.size(); ++i)
+        check(inside[i] - inside[i - 1], "a fixed-lines box (--fixed-lines)");
+    }
+}
+
+} // namespace
 
 BoardFacts boardFacts(const board::Snapshot& s) {
   BoardFacts f;
@@ -182,6 +222,7 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
                                    : n < automatic                      ? "copper_edge"
                                    : n < automatic + extraRefine.size() ? "extra"
                                                                         : "user"});
+  checkSmallestCells(plan, p.refine, selection.fixedLines, settings.number("min_cell_mm") * 1e-3);
   // The absorbing layer sits outside the free space, so the margin is not eaten by it.
   const double shortest =
       fdtd::units::kSpeedOfLight / plan.bandHz[1]; // the wavelength in air at the top of the band
@@ -202,7 +243,11 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
                  .floatExtent = settings.number("check_float_wavelengths") * shortest,
                  .floatReach = settings.number("check_float_reach_wavelengths") * shortest,
                  .shown = static_cast<std::size_t>(settings.number("check_lines_per_kind"))},
-      .fixedLines = selection.fixedLines};
+      .fixedLines = selection.fixedLines,
+      .maxLinesPerAxis = static_cast<std::size_t>(settings.number("max_lines_per_axis")),
+      // host_memory_check = warn lets a model larger than this computer through as well (it swaps)
+      .memoryBudgetBytes =
+          settings.text("host_memory_check") == "warn" ? 0.0 : static_cast<double>(hostRam().totalBytes)};
   board::Selection withBodies = selection;
   if (withBodies.defaultBody.kind == board::BodyKind::Ignore) { // the settings give the default treatment
     const std::string mode = settings.text("component_bodies");
@@ -259,6 +304,12 @@ Prepared prepare(const board::Snapshot& original, const Settings& settings, cons
 double hostBytesFor(const Estimate& e, bool gpu, bool unified, bool checkpoints) {
   const double run = !gpu ? e.hostCpuBytes : unified ? e.hostGpuUnifiedBytes : e.hostGpuDiscreteBytes;
   return run + (checkpoints ? (gpu ? e.hostCheckpointGpuBytes : e.hostCheckpointCpuBytes) : 0.0);
+}
+
+HostMemoryVerdict runMemoryVerdict(const Estimate& e, bool gpu, bool unified, bool checkpoints,
+                                   const HostRam& ram, const Settings& settings) {
+  return hostMemoryVerdict(hostBytesFor(e, gpu, unified, checkpoints), ram,
+                           settings.text("host_memory_check") == "warn");
 }
 
 Estimate estimate(const Prepared& p, bool gpu, double deviceBytes) {

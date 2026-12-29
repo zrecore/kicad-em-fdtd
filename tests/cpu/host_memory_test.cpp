@@ -53,24 +53,44 @@ SCENARIO("The machine reports its RAM and how much of it is available", "[host_m
   }
 }
 
-SCENARIO("A run that needs more host memory than is available gets a warning", "[host_memory]") {
+SCENARIO(
+    "A run larger than the machine's memory is refused; one larger than what is available is warned about",
+    "[host_memory][resource]") {
   constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-  GIVEN("a machine with 8 GiB available (and, on Windows, 6 GiB of commit)") {
+  GIVEN("a machine with 16 GiB in all and 8 GiB available (and, on Windows, 6 GiB of commit)") {
     const app::HostRam mac{16ull << 30, 8ull << 30, 0};
     const app::HostRam windows{32ull << 30, 8ull << 30, 6ull << 30};
-    THEN("a 4 GiB run gets none, and the empty answer holds for a machine that did not say") {
-      REQUIRE(app::hostMemoryWarning(4 * kGiB, mac).empty());
-      REQUIRE(app::hostMemoryWarning(40 * kGiB, app::HostRam{}).empty());
+    THEN("a 4 GiB run gets nothing, and so does any run on a machine that did not say") {
+      REQUIRE(app::hostMemoryVerdict(4 * kGiB, mac, false).text.empty());
+      REQUIRE(app::hostMemoryVerdict(40 * kGiB, app::HostRam{}, false).text.empty());
     }
-    THEN("a 9 GiB run is warned about, with both figures (the need includes 0.5 GiB for the process)") {
-      const std::string w = app::hostMemoryWarning(9 * kGiB, mac);
-      REQUIRE(w.find("9.5 GiB") != std::string::npos);
-      REQUIRE(w.find("8.0 GiB") != std::string::npos);
+    THEN("a 9 GiB run, between available and total, is warned about with both figures and not refused (the "
+         "need includes 0.5 GiB for the process)") {
+      const auto v = app::hostMemoryVerdict(9 * kGiB, mac, false);
+      REQUIRE_FALSE(v.refuse);
+      REQUIRE(v.text.rfind("warning:", 0) == 0);
+      REQUIRE(v.text.find("9.5 GiB") != std::string::npos);
+      REQUIRE(v.text.find("8.0 GiB") != std::string::npos);
     }
-    THEN("on Windows the smaller commit figure decides: a 6 GiB run is warned about there and not on the "
-         "Mac") {
-      REQUIRE(app::hostMemoryWarning(6 * kGiB, mac).empty());
-      REQUIRE(app::hostMemoryWarning(6 * kGiB, windows).find("6.0 GiB is available") != std::string::npos);
+    THEN(
+        "on Windows the smaller commit figure decides the warning: a 6 GiB run is warned about there and not "
+        "on the Mac") {
+      REQUIRE(app::hostMemoryVerdict(6 * kGiB, mac, false).text.empty());
+      REQUIRE(app::hostMemoryVerdict(6 * kGiB, windows, false).text.find("6.0 GiB is available") !=
+              std::string::npos);
+    }
+    THEN("a 32 GiB run, twice the total, is refused, naming both figures and the setting that lets it run") {
+      const auto v = app::hostMemoryVerdict(32 * kGiB, mac, false);
+      REQUIRE(v.refuse);
+      REQUIRE(v.text.find("32.5 GiB") != std::string::npos);
+      REQUIRE(v.text.find("16.0 GiB in all") != std::string::npos);
+      REQUIRE(v.text.find("host_memory_check") != std::string::npos);
+    }
+    THEN("with host_memory_check = warn the same run gets a warning instead") {
+      const auto v = app::hostMemoryVerdict(32 * kGiB, mac, true);
+      REQUIRE_FALSE(v.refuse);
+      REQUIRE(v.text.rfind("warning:", 0) == 0);
+      REQUIRE(v.text.find("16.0 GiB in all") != std::string::npos);
     }
   }
 }
