@@ -58,8 +58,8 @@ DurableFile::DurableFile(fs::path target, FileMode mode, fs::path temp)
     : target_(std::move(target)), temp_(temp.empty() ? uniqueTemp(target_) : std::move(temp)) {
   f_ = std::fopen(temp_.string().c_str(), mode == FileMode::Binary ? "wb" : "w");
   if (!f_)
-    throw WriteError("cannot write " + temp_.string() + ": " +
-                     std::error_code(errno, std::generic_category()).message());
+    throw WriteError("could not write " + target_.string() + " (its temporary file " + temp_.string() +
+                     "): " + std::error_code(errno, std::generic_category()).message());
 }
 
 DurableFile::~DurableFile() {
@@ -111,13 +111,14 @@ void DurableFile::publish() {
   std::error_code ec;
   fs::rename(temp_, target_, ec);
   if (ec)
-    throw WriteError("could not replace " + target_.string() + ": " + ec.message());
+    throw WriteError("could not write " + target_.string() + ": the rename from " + temp_.string() +
+                     " failed: " + ec.message());
   published_ = true;
 }
 
 void DurableFile::fail(const char* what) const {
-  throw WriteError("the disk " + std::string(what) + " for " + temp_.string() + " (full?), so " +
-                   target_.string() + " was not written");
+  throw WriteError("could not write " + target_.string() + ": the disk " + std::string(what) + " for " +
+                   temp_.string() + " (is it full?)");
 }
 
 void writeFileAtomic(const fs::path& file, std::string_view bytes, FileMode mode) {
