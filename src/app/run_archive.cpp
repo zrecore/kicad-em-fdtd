@@ -4,10 +4,15 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
+
+#include "core/checked.hpp"
 
 namespace app {
 namespace {
@@ -110,6 +115,15 @@ void savePhasors(const std::filesystem::path& file, const viz::PhasorAccumulator
 }
 
 std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path& file) {
+  return loadPhasors(file, hostRam());
+}
+
+// The header's sizes are checked against the file and the machine before the arrays exist.
+std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path& file, const HostRam& ram) {
+  std::error_code ec;
+  const std::uint64_t fileBytes = std::filesystem::file_size(file, ec);
+  if (ec)
+    throw std::runtime_error("cannot read " + file.string());
   std::ifstream in(file, std::ios::binary);
   if (!in)
     throw std::runtime_error("cannot read " + file.string());
@@ -126,6 +140,32 @@ std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path&
   get(in, nv, "the voxel count");
   if (nf == 0 || nf > 4096 || nv == 0 || nv > (1ull << 31))
     throw std::runtime_error("phasor file: implausible sizes in " + file.string());
+  // The header must describe the file exactly (savePhasors writes 24 + 8 nf + nf (4 + 4 nv) bytes: the
+  // header, the frequencies, then per frequency a scale and the re and im halves), and the floats it unpacks
+  // into must fit in memory: both checked before anything is allocated, so a short file that claims 2^31
+  // voxels is refused at once instead of after 16 GiB were zero-filled
+  // (out/resource-audit-20261228/REPORT.md, 1.1).
+  const auto halves = core::checkedMul(4, nv);
+  const auto perFrequency = halves ? core::checkedAdd(4, *halves) : std::nullopt;
+  const auto data = perFrequency ? core::checkedMul(nf, *perFrequency) : std::nullopt;
+  const auto expected = data ? core::checkedAdd(24 + 8 * nf, *data) : std::nullopt;
+  if (!expected || *expected != fileBytes)
+    throw std::runtime_error("phasor file: the header claims " +
+                             (expected ? std::to_string(*expected) : std::string("more than 2^64")) +
+                             " bytes and the file has " + std::to_string(fileBytes) + ": " + file.string());
+  // At the peak the reader holds re and im (4 B each per value) and the accumulator's own two arrays.
+  // Compared with the machine's total memory, which is fixed (the available figure moves with other programs:
+  // app::hostAvailableBytes).
+  const double needBytes = 16.0 * static_cast<double>(nf) * static_cast<double>(nv);
+  if (const auto total = static_cast<double>(ram.totalBytes); total > 0 && needBytes > total) {
+    char buf[200];
+    std::snprintf(
+        buf, sizeof buf,
+        "phasor file: reading it needs %.0f bytes of memory and this computer has %.0f bytes in all "
+        "(this run's fields are larger than it can hold): ",
+        needBytes, total);
+    throw std::runtime_error(buf + file.string());
+  }
   std::vector<double> freqs(nf);
   for (double& f : freqs)
     get(in, f, "the frequencies");

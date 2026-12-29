@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 
+#include "app/host_memory.hpp"
 #include "viz/phasor.hpp"
 
 namespace app {
@@ -19,7 +20,12 @@ float fromHalf(std::uint16_t h); // exact: every half float is a float
 
 void savePhasors(const std::filesystem::path& file, const viz::PhasorAccumulator& acc);
 
-// Throws std::runtime_error for a missing, foreign, truncated or too-new file.
+// Throws std::runtime_error for a missing, foreign, truncated or too-new file, for a file whose size is not
+// exactly what its header claims, and when the values would need more memory than `ram` has in all (16 bytes
+// per value at the reader's peak, against HostRam::totalBytes). Both are checked before anything is
+// allocated. The first form reads the machine's RAM (app::hostRam).
 std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path& file);
+// The same against a given machine's RAM (a test gives a fixed one).
+std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path& file, const HostRam& ram);
 
 } // namespace app
