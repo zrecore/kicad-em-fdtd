@@ -161,7 +161,10 @@ code=$?
 set -e
 [ "$code" = 1 ] || fail "a resume with no disk room exited $code, not 1: $(tail -3 "$T/dk2.out")"
 grep -q "not enough free disk space" "$T/dk2.out" || fail "the resume was not refused for disk space: $(tail -3 "$T/dk2.out")"
-tail -3 "$T/dk2.out" | grep -q checkpoint && fail "the refused resume's last lines say checkpoint: $(tail -3 "$T/dk2.out")"
+# the message's own words, not the folder names in it: ctest's scratch folder is test-tmp/checkpoint_e2e (each
+# word holding a / or \ is a path and is dropped; the worker side of a path with the word is the farm's to fix)
+tail -3 "$T/dk2.out" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /[\/\\]/) $i = ""; print }' | grep -q checkpoint &&
+  fail "the refused resume's last lines say checkpoint: $(tail -3 "$T/dk2.out")"
 [ -e "$T/dk/ck/ckpt.a" ] || [ -e "$T/dk/ck/ckpt.b" ] || fail "the refused resume removed the checkpoint"
 
 # Free space (the 2026-12-28 audit, 3.2): with a margin no disk has and the check turned off, the run goes on;
