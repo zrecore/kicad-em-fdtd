@@ -18,6 +18,11 @@ import zlib
 import numpy as np
 
 MM_PER_INCH = 25.4
+# Size caps on what a vendor's file can make us allocate (out/resource-audit-20261228/REPORT.md, 1.8): a
+# raster of at most 2^30 pixels (1 GiB of booleans; a 300 mm board is 0.9 x 10^9 at 0.01 mm and 36 x 10^6 at
+# the recipe's 0.05 mm), and an arc of at most 10^6 points (a whole circle of 8 m radius at the 0.05 mm step).
+MAX_CANVAS_PIXELS = 1 << 30
+MAX_ARC_POINTS = 1_000_000
 
 
 class GerberError(Exception):
@@ -203,15 +208,25 @@ def _arc(start, end, i, j, ccw, multi, unit):
         if best is None or score < best[0]:
             best = (score, cx, cy, r0, a0, a1)
     _, cx, cy, r, a0, a1 = best
-    n = max(4, int(abs(a1 - a0) * r * unit / 0.05))
+    points = abs(a1 - a0) * r * unit / 0.05  # a float first: the cap is checked before the list exists
+    if not math.isfinite(points) or points > MAX_ARC_POINTS:
+        raise GerberError(
+            "an arc of radius %.6g mm would need more than %d points" % (r * unit, MAX_ARC_POINTS))
+    n = max(4, int(points))
     return [(cx + r * math.cos(a0 + (a1 - a0) * k / n), cy + r * math.sin(a0 + (a1 - a0) * k / n)) for k in range(n + 1)]
 
 
 class Canvas:
     def __init__(self, x0, y0, x1, y1, res):
         self.x0, self.y0, self.res = x0, y0, res
-        self.w = int(math.ceil((x1 - x0) / res))
-        self.h = int(math.ceil((y1 - y0) / res))
+        w, h = (x1 - x0) / res, (y1 - y0) / res  # floats first: the cap is checked before the raster exists
+        if not (math.isfinite(w) and math.isfinite(h)) or math.ceil(w) * math.ceil(h) > MAX_CANVAS_PIXELS:
+            raise GerberError(
+                "a raster of %.6g x %.6g mm at %.6g mm would have more than %d pixels: use a coarser "
+                "res_mm or "
+                "check the files' extent" % (x1 - x0, y1 - y0, res, MAX_CANVAS_PIXELS))
+        self.w = int(math.ceil(w))
+        self.h = int(math.ceil(h))
         self.img = np.zeros((self.h, self.w), bool)
 
     def _set(self, ix0, ix1, iy0, iy1, value):
