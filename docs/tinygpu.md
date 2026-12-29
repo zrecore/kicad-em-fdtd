@@ -253,6 +253,29 @@ bridge, deacix field notes) paired it with a config-space restore around the res
 did not write them back), done by its own driver. That restore is **not built** (outside what was approved): if a
 reopen after a resident exit fails with BAR reads of all ones, stop and take it to the user.
 
+**Measured on an RTX 5070 Ti (GB203, 10de:2c05) on this M1 Pro, 2026-12-29 (one session, one card, the signed
+TinyGPU dext; logs in git-ignored out/):**
+- The first open boots on tinygrad 0.14.0's own GSP firmware, **570.144**, with every switch off: `gsp_fw_570_190`
+  is not needed for a GB203 (so whether 570.190 also boots it was not tried).
+- **The next open fails without the resident rule:** "Must be table pt=0x0" (the reopen failure reported for other
+  GB20x cards). With `gsp_resident_at_exit=on` and one power cycle of the enclosure, everything that followed passed:
+  the helper's bit-identical card scenarios (3 of 3), four short runs with byte-identical S11 (one after 12 minutes
+  idle), and `ctest -L tg_card` (13 cases, 1660 assertions, 36 opens and closes in a row with no reopen failure).
+  The reset after a resident exit gave back a usable card each time, with no config-space restore.
+- **This Mac's IOMMU ignores the resident GSP's reads:** the kernel logs DART "PTE invalid exception on read of DVA
+  0x80041000 ... Ignored". Seen: one burst of about six about 2.7 minutes after the last close with no helper
+  running, one in 13 minutes idle, and a few around opens and closes. No panic, no effect on results. Until this is
+  better understood, switch the enclosure off between sessions rather than leaving the card idle with its GSP
+  running.
+- **Speed:** a 10.2 M-cell run (patch_2g45 at `mesh_preset=fine`, 20 000 steps) ran at 6007 Mcells/s. One run on a
+  busy Mac, not compared with the RTX 4060 Ti on the same Mac (the farm's 2529 Mcells/s for that card was measured on
+  another Mac), so only roughly "about 2.4 times".
+- **Not run yet:** `tg_card_watchdog` (it kills and hangs helpers on the card; on a Blackwell card under the resident
+  rule a reset of a card left in a bad state was reported to hang it for over an hour), and the `fail:BOOT` quiesce
+  run. Both wait for a session with a person at the box.
+- **First connection:** newer macOS asks "Allow accessory to connect?" for a new Thunderbolt enclosure. The card
+  is not reachable until a person presses Allow.
+
 **Checked against our stop rules (measured on Ada only):**
 - A normal end (QUIT), a SIGTERM (the helper turns it into an ordinary exit) and emfdtd's own stop all leave through
   tinygrad's exit handlers, so the switch applies; the exit is shorter (no unload request), and emfdtd's 60 s wait for
