@@ -119,4 +119,41 @@ wait
 "$BIN" "$T/wpr/snap.json" $WFLAGS --checkpoint-dir "$T/wpr/ck" --resume > "$T/wresume.out" 2>&1 || fail "the wideband resume failed: $(tail -3 "$T/wresume.out")"
 WGOT=$(ls -d "$T"/wpr/em-fdtd/results/run-*)/s11.s1p
 cmp "$WREF" "$WGOT" || fail "the resumed wideband S11 differs from the uninterrupted run's"
-echo "checkpoint_check: ok (paused at step $STEP, resumed, identical S11; the wideband dielectric case too)"
+
+# Results are whole or absent (the 2026-12-28 audit, 3.5): a resumed run whose settings.json cannot be written
+# (a folder of that name is in the way) fails, and leaves no s11.s1p (the farm worker counts one as success) and
+# no temporary file.
+mkdir -p "$T/blk/ck"
+write_board "$T/blk"
+( sleep 1; touch "$T/blk/ck/stop" ) &
+set +e
+"$BIN" "$T/blk/snap.json" $FLAGS --checkpoint-dir "$T/blk/ck" --checkpoint-every 0.05 > "$T/blk.out" 2>&1
+code=$?
+set -e
+wait
+[ "$code" = 75 ] || fail "the run to block exited $code, not 75: $(tail -3 "$T/blk.out")"
+BLK=$(ls -d "$T"/blk/em-fdtd/results/run-*)
+mkdir "$BLK/settings.json"
+set +e
+"$BIN" "$T/blk/snap.json" $FLAGS --checkpoint-dir "$T/blk/ck" --resume > "$T/blk2.out" 2>&1
+code=$?
+set -e
+[ "$code" = 1 ] || fail "a run whose settings.json could not be written exited $code, not 1: $(tail -3 "$T/blk2.out")"
+grep -q "settings.json" "$T/blk2.out" || fail "the failure does not name the file: $(tail -3 "$T/blk2.out")"
+[ -e "$BLK/s11.s1p" ] && fail "a run that could not write its results left an s11.s1p"
+[ -z "$(ls "$BLK" | grep '\.tmp')" ] || fail "temporary files were left: $(ls "$BLK")"
+
+# Free space (the 2026-12-28 audit, 3.2): with a margin no disk has and the check turned off, the run goes on;
+# every periodic checkpoint that would not fit is skipped with a line instead of failing the run, and the S11
+# is the uninterrupted run's.
+mkdir -p "$T/sk/ck"
+write_board "$T/sk"
+"$BIN" "$T/sk/snap.json" $FLAGS --set disk_free_margin_mb=1e9 --set disk_space_check=off \
+  --checkpoint-dir "$T/sk/ck" --checkpoint-every 0.01 > "$T/sk.out" 2>&1 ||
+  fail "the run with the disk check off failed: $(tail -3 "$T/sk.out")"
+grep -q "^checkpoint: skipped at step " "$T/sk.out" || fail "no checkpoint was skipped: $(grep checkpoint "$T/sk.out" | head -3)"
+grep -q "^checkpoint: step .* written" "$T/sk.out" && fail "a checkpoint that could not fit was written"
+[ -e "$T/sk/ck/ckpt.a" ] || [ -e "$T/sk/ck/ckpt.b" ] && fail "a checkpoint file was written"
+cmp "$REF" "$(ls -d "$T"/sk/em-fdtd/results/run-*)/s11.s1p" || fail "skipping checkpoints changed the S11"
+echo "checkpoint_check: ok (paused at step $STEP, resumed, identical S11; the wideband dielectric case too;"
+echo "  a result that cannot be written leaves no s11.s1p; a checkpoint that does not fit is skipped)"

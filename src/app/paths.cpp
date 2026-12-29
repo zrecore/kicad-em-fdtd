@@ -43,11 +43,13 @@ ProjectPaths::ProjectPaths(const fs::path& projectDir) {
 
 fs::path ProjectPaths::newRunDir(const std::string& stamp) const {
   fs::create_directories(resultsRoot);
-  fs::path dir = resultsRoot / ("run-" + stamp);
-  for (int n = 2; fs::exists(dir); ++n)
-    dir = resultsRoot / ("run-" + stamp + "-" + std::to_string(n));
-  fs::create_directory(dir);
-  return dir;
+  // create_directory says whether this call made the folder: a name another run took between a check and the
+  // creation is never handed out twice (the 2026-12-28 audit, 6.1: exists() then create_directory() did)
+  for (int n = 1;; ++n) {
+    const fs::path dir = resultsRoot / ("run-" + stamp + (n == 1 ? std::string() : "-" + std::to_string(n)));
+    if (fs::create_directory(dir))
+      return dir;
+  }
 }
 
 std::string timestamp() {

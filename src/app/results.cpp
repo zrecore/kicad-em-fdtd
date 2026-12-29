@@ -1,6 +1,7 @@
 #include "app/results.hpp"
 
 #include "app/build_info.hpp"
+#include "app/durable_file.hpp"
 #include "app/host_memory.hpp"
 #include "app/mesh_report.hpp"
 #include "app/port_record.hpp"
@@ -10,34 +11,37 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
 namespace app {
 
 void writeText(const fs::path& file, const std::string& text) {
-  std::ofstream out(file, std::ios::binary);
-  out << text;
-  out.flush();
-  if (!out)
-    throw std::runtime_error("could not write " + file.string() + " (is the disk full?)");
+  writeFileAtomic(file, text);
+}
+
+std::string touchstoneText(const fdtd::SParam1& s, const std::string& boardName, const std::string& profile) {
+  std::ostringstream out;
+  fdtd::writeTouchstone(out, s, "kicad-em-fdtd S11, board " + boardName + ", profile " + profile);
+  return out.str();
 }
 
 void writeResults(const fs::path& runDir, const std::string& boardText, const board::Snapshot& snapshot,
                   const Settings& settings, const Prepared& prepared, const Estimate& estimate,
                   const sim::RunResult& result, const std::string& backendName) {
   const Variant& variant = settings.currentVariant();
-  {
-    std::ofstream out(runDir / "s11.s1p");
-    fdtd::writeTouchstone(out, result.s,
-                          "kicad-em-fdtd S11, board " + snapshot.boardName + ", profile " +
-                              settings.text("profile"));
-  }
-  std::ofstream(runDir / "settings.json") << settings.toJson(app::Scope::Board);
+  // s11.s1p is staged first and appears last, when every other file is whole: the farm worker and a saved
+  // run's reader take a present s11.s1p as a finished run (the 2026-12-28 audit, 3.5). Text mode, as the
+  // std::ofstream these were written with (a Windows run's bytes stay the same).
+  DurableFile s11(runDir / "s11.s1p", FileMode::Text);
+  s11.write(touchstoneText(result.s, snapshot.boardName, settings.text("profile")));
+  s11.finish();
+  writeFileAtomic(runDir / "settings.json", settings.toJson(app::Scope::Board), FileMode::Text);
   writeText(runDir / "board.json", boardText);
   writeMeshReport(runDir, prepared);
 
-  std::ofstream sum(runDir / "summary.txt");
+  std::ostringstream sum;
   const fdtd::Grid& g = prepared.model.grid;
   sum << "kicad-em-fdtd run summary\n"
       << "board: " << snapshot.boardName << "\n"
@@ -66,6 +70,8 @@ void writeResults(const fs::path& runDir, const std::string& boardText, const bo
   if (const std::string line = savePortRecordIfAsked(runDir, settings, prepared, result).summaryLine();
       !line.empty())
     sum << line << "\n";
+  writeFileAtomic(runDir / "summary.txt", sum.str(), FileMode::Text);
+  s11.publish();
 }
 
 std::string resonanceCheck(const fdtd::SParam1& s) {

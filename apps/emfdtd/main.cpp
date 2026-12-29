@@ -33,6 +33,9 @@
 #include "app/build_info.hpp"
 #include "app/checkpoint.hpp"
 #include "app/cli_json.hpp"
+#include "app/dir_lock.hpp"
+#include "app/disk_space.hpp"
+#include "app/durable_file.hpp"
 #include "app/far_field.hpp"
 #include "app/far_record.hpp"
 #include "app/field_recorder.hpp"
@@ -1387,10 +1390,24 @@ int main(int argc, char** argv) {
     }
     if (keepFields)
       std::printf("field data: about %.0f MB on disk with --keep-fields\n", facts.fieldBytes * 1e-6);
+    // Free disk space (the 2026-12-28 audit, 3.2): reported here and by a dry run, refused below before the
+    // solver is built. Fields and checkpoints never come together (a checkpointed run keeps no fields).
+    const app::DiskPlan diskPlan =
+        app::diskPlanFor(settings, prepared, est, gpu, paths.resultsRoot, checkpointDir,
+                         keepFields && checkpointDir.empty() ? facts.fieldBytes : 0);
+    const std::vector<app::DiskNeed> diskNeeds = app::diskNeeds(diskPlan);
+    app::fillDiskFacts(facts, diskPlan, diskNeeds, settings.text("disk_space_check"));
+    for (const app::DiskNeed& n : diskNeeds)
+      std::printf("%s\n", app::diskLine(n).c_str());
     if (dryRun) {
       if (jsonMode)
         emitJson(app::clijson::dryRun(FDTD_VERSION, facts));
       return 0;
+    }
+    if (const std::string why = app::diskRefusal(diskNeeds); !why.empty()) {
+      if (settings.text("disk_space_check") == "on")
+        throw std::runtime_error(why);
+      std::printf("note: %s (disk_space_check is off: the run goes on)\n", why.c_str());
     }
     if (est.exceedsMemory)
       throw std::runtime_error(
@@ -1460,11 +1477,14 @@ int main(int argc, char** argv) {
 
     // Checkpoints (docs/checkpoint.md): the identity a checkpoint must match, the store, and the one to
     // resume.
+    std::optional<app::DirLock> ckptLock; // one run per checkpoint folder, held until the run ends
     std::optional<app::checkpoint::Store> store;
     std::optional<app::checkpoint::Loaded> loaded;
     app::checkpoint::Identity ckptId;
     fs::path runDir;
     if (!checkpointDir.empty()) {
+      // before load() and clear(): throws app::LockBusy if another run has it
+      ckptLock.emplace(checkpointDir);
       store.emplace(checkpointDir);
       ckptId.runHash = app::checkpoint::hashRun(model, opt);
       ckptId.backend = tinygpu ? "tinygpu" : (gpu ? "gpu" : "cpu");
@@ -1612,14 +1632,25 @@ int main(int argc, char** argv) {
       // The interval counts from the first advance, not from before the model and the GPU are set up: a
       // resume sets them up again anyway, so a checkpoint right after a long setup saved a few steps for a
       // full write (the PC's largest job: step 16 after 331 s of setup, 6 GB in 30 s; out/host-mem-20261213).
-      opt.checkpointDue = [&](std::size_t) {
+      std::uint64_t ckptBytes = diskPlan.checkpointStateBytes; // the estimate, then the last file's size
+      opt.checkpointDue = [&](std::size_t steps) {
         if (!stepping) {
           stepping = true;
           lastCheckpoint = std::chrono::steady_clock::now();
           return false;
         }
-        return std::chrono::steady_clock::now() - lastCheckpoint >=
-               std::chrono::duration<double>(checkpointEvery);
+        if (std::chrono::steady_clock::now() - lastCheckpoint <
+            std::chrono::duration<double>(checkpointEvery))
+          return false;
+        // Only a periodic checkpoint is skipped (a pause does not ask here, and fails loudly if the disk
+        // refuses), and the interval starts again so the line comes once per interval (the 2026-12-28 audit).
+        const std::string skip =
+            app::checkpointSkipLine(store->dir(), ckptBytes, diskPlan.marginBytes, steps);
+        if (skip.empty())
+          return true;
+        std::printf("%s\n", skip.c_str());
+        lastCheckpoint = std::chrono::steady_clock::now();
+        return false;
       };
       opt.pauseRequested = [&] {
         std::error_code ec;
@@ -1630,6 +1661,7 @@ int main(int argc, char** argv) {
         app::checkpoint::Identity id = ckptId;
         id.runDir = runDir.string();
         const std::uint64_t bytes = store->save(id, cp);
+        ckptBytes = bytes;
         lastCheckpoint = std::chrono::steady_clock::now();
         std::printf("checkpoint: step %zu written (%.0f MB, %.1f s)\n", cp.steps,
                     static_cast<double>(bytes) * 1e-6,
@@ -1706,13 +1738,15 @@ int main(int argc, char** argv) {
                   est.memoryBytes * 1e-6);
     const app::HostMemory hostPeak = app::hostMemoryPeak();
     std::printf("%s\n", app::hostMemoryLine(hostPeak).c_str());
-    std::ofstream out(runDir / "s11.s1p");
-    fdtd::writeTouchstone(
-        out, r.s, "kicad-em-fdtd S11, board " + snap.boardName + ", profile " + settings.text("profile"));
-    std::ofstream(runDir / "settings.json") << settings.toJson(app::Scope::Board);
+    // Every file whole or absent, and s11.s1p last (published below, after the summary, the port record and
+    // the fields): the farm worker takes a present s11.s1p as a finished run (the 2026-12-28 audit, 3.5).
+    app::DurableFile s11File(runDir / "s11.s1p", app::FileMode::Text);
+    s11File.write(app::touchstoneText(r.s, snap.boardName, settings.text("profile")));
+    s11File.finish();
+    app::writeFileAtomic(runDir / "settings.json", settings.toJson(app::Scope::Board), app::FileMode::Text);
     app::writeText(runDir / "board.json", snapshotText);
+    std::ostringstream sum; // summary.txt, written once it is complete
     {
-      std::ofstream sum(runDir / "summary.txt");
       sum << "kicad-em-fdtd run summary\nboard: " << snap.boardName
           << "\nprofile: " << settings.text("profile") << " / " << variant.name << " [" << variant.status
           << "]\nsource of the band: " << variant.source << "\ngrid: " << g.cells(fdtd::X) << " x "
@@ -1758,7 +1792,7 @@ int main(int argc, char** argv) {
     // history after a resume too (the checkpoint carries it: sim::saveHost).
     const app::PortRecordOutcome portRecord = app::savePortRecordIfAsked(runDir, settings, prepared, r);
     if (const std::string line = portRecord.summaryLine(); !line.empty()) {
-      std::ofstream(runDir / "summary.txt", std::ios::app) << line << "\n";
+      sum << line << "\n";
       std::printf("%s\n", line.c_str());
     }
     std::size_t best = 0;
@@ -1804,7 +1838,6 @@ int main(int argc, char** argv) {
       }
       man.fields = fieldsKept;
       app::writeManifest(runDir, man);
-      std::ofstream sum(runDir / "summary.txt", std::ios::app);
       if (fieldsKept)
         sum << "fields: kept, " << fieldsBytes << " bytes\n"
             << farWarning << (farWarning.empty() ? "" : "\n");
@@ -1814,6 +1847,8 @@ int main(int argc, char** argv) {
                               ? ("fields: kept, " + std::to_string(fieldsBytes / 1000000) + " MB").c_str()
                               : fieldsNote.c_str());
     }
+    app::writeFileAtomic(runDir / "summary.txt", sum.str(), app::FileMode::Text);
+    s11File.publish(); // last: the folder is a finished run only now
     std::printf("best match %.4g dB at %.4f GHz (band %.4g to %.4g GHz)\n",
                 20 * std::log10(std::abs(r.s.s11[best])), r.s.frequenciesHz[best] * 1e-9,
                 plan.bandHz[0] * 1e-9, plan.bandHz[1] * 1e-9);

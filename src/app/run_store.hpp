@@ -36,7 +36,8 @@ struct RunManifest {
 
 using NamedPhasors = std::pair<std::string, const viz::PhasorAccumulator*>; // a null pointer is skipped
 
-// Writes fields/<name>.f16 for each, and fields/farfield.json when `far` is not empty.
+// Writes fields/<name>.f16 for each, and fields/farfield.json when `far` is not empty, each whole or not at
+// all; throws app::WriteError when the disk refuses.
 void saveFields(const std::filesystem::path& runDir, const std::vector<NamedPhasors>& phasors,
                 const std::vector<FarResult>& far);
 // Null when the run kept no such quantity; throws std::runtime_error for a damaged file.
@@ -44,6 +45,7 @@ std::unique_ptr<viz::PhasorAccumulator> loadField(const std::filesystem::path& r
                                                   const std::string& name);
 std::vector<FarResult> loadFar(const std::filesystem::path& runDir);
 
+// Writes runDir/run.json (what makes a folder a saved run), whole or not at all; throws app::WriteError.
 void writeManifest(const std::filesystem::path& runDir, const RunManifest& m);
 // The runs in `resultsRoot` newest first (run-* folders; one without run.json is listed with what its S11
 // file says). Also rewrites index.json. Never throws for a damaged folder: it is listed as it can be read.

@@ -18,6 +18,8 @@ namespace app {
 std::uint16_t toHalf(float f);
 float fromHalf(std::uint16_t h); // exact: every half float is a float
 
+// Writes `acc` to `file` as half-float phasors, whole or not at all (app::DurableFile: a temporary name, then
+// a rename); throws app::WriteError naming the file when the disk refuses.
 void savePhasors(const std::filesystem::path& file, const viz::PhasorAccumulator& acc);
 
 // Throws std::runtime_error for a missing, foreign, truncated or too-new file, for a file whose size is not

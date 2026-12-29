@@ -17,7 +17,8 @@ namespace app {
 // The report as a JSON object (schema in docs/cli-json.md, "mesh"); lengths in mm, board coordinates.
 std::string meshReport(const Prepared& prepared);
 
-// Writes meshReport into `runDir/mesh.json`.
+// Writes meshReport into `runDir/mesh.json`, whole or not at all (app::writeFileAtomic); throws
+// app::WriteError.
 void writeMeshReport(const std::filesystem::path& runDir, const Prepared& prepared);
 
 // Writes the model's conductor edges as text for scripts/crosscheck_copper.py, a check of the copper checks

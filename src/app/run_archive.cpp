@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/checked.hpp"
+#include "app/durable_file.hpp"
 
 namespace app {
 namespace {
@@ -22,8 +23,9 @@ static_assert(std::endian::native == std::endian::little, "the phasor file is li
 constexpr char kMagic[4] = {'E', 'M', 'F', 'P'};
 constexpr std::uint32_t kVersion = 1;
 
-template <class T> void put(std::ofstream& out, const T& v) {
-  out.write(reinterpret_cast<const char*>(&v), sizeof v);
+// Appends the bytes of `v` (little-endian: the static_assert above).
+template <class T> void put(DurableFile& out, const T& v) {
+  out.write(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(&v), sizeof v));
 }
 template <class T> void get(std::ifstream& in, T& v, const char* what) {
   in.read(reinterpret_cast<char*>(&v), sizeof v);
@@ -85,10 +87,9 @@ float fromHalf(std::uint16_t h) {
 }
 
 void savePhasors(const std::filesystem::path& file, const viz::PhasorAccumulator& acc) {
-  std::ofstream out(file, std::ios::binary);
-  if (!out)
-    throw std::runtime_error("cannot write " + file.string());
-  out.write(kMagic, 4);
+  DurableFile out(
+      file); // whole or absent: a cut file must not load as a run's field (the 2026-12-28 audit, 3.5)
+  out.write(std::string_view(kMagic, 4));
   put(out, kVersion);
   put(out, static_cast<std::uint64_t>(acc.frequencies()));
   put(out, static_cast<std::uint64_t>(acc.voxels()));
@@ -106,12 +107,11 @@ void savePhasors(const std::filesystem::path& file, const viz::PhasorAccumulator
       const auto src = part == 0 ? acc.re(k) : acc.im(k);
       for (std::size_t v = 0; v < src.size(); ++v)
         buf[v] = peak > 0 ? toHalf(src[v] / peak) : std::uint16_t{0};
-      out.write(reinterpret_cast<const char*>(buf.data()),
-                static_cast<std::streamsize>(buf.size() * sizeof(std::uint16_t)));
+      out.write(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(buf.data()),
+                                              buf.size() * sizeof(std::uint16_t)));
     }
   }
-  if (!out)
-    throw std::runtime_error("write failed: " + file.string());
+  out.commit();
 }
 
 std::unique_ptr<viz::PhasorAccumulator> loadPhasors(const std::filesystem::path& file) {

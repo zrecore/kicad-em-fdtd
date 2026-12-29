@@ -8,6 +8,7 @@
 #include <system_error>
 
 #include "app/paths.hpp"
+#include "app/durable_file.hpp"
 #include "app/run_archive.hpp"
 #include "fdtd/sparam.hpp"
 
@@ -87,7 +88,7 @@ void saveFields(const fs::path& runDir, const std::vector<NamedPhasors>& phasors
     Json arr = Json::array();
     for (const FarResult& r : far)
       arr.push_back(farJson(r));
-    std::ofstream(dir / "farfield.json") << arr.dump();
+    writeFileAtomic(dir / "farfield.json", arr.dump(), FileMode::Text);
   }
 }
 
@@ -113,7 +114,7 @@ void writeManifest(const fs::path& runDir, const RunManifest& m) {
          {"board", m.board},    {"profile", m.profile}, {"backend", m.backend},
          {"best_db", m.bestDb}, {"best_hz", m.bestHz},  {"wall_seconds", m.wallSeconds},
          {"steps", m.steps},    {"fields", m.fields}};
-  std::ofstream(runDir / "run.json") << j.dump(2) << "\n";
+  writeFileAtomic(runDir / "run.json", j.dump(2) + "\n", FileMode::Text);
 }
 
 static RunManifest readManifest(const fs::path& dir) {
@@ -169,8 +170,13 @@ std::vector<RunManifest> scanRuns(const fs::path& root) {
                    {"best_hz", m.bestHz},
                    {"bytes", m.bytes},
                    {"fields", m.fields}});
-  if (!runs.empty())
-    std::ofstream(root / "index.json") << arr.dump(2) << "\n";
+  if (!runs.empty()) {
+    try {
+      writeFileAtomic(root / "index.json", arr.dump(2) + "\n", FileMode::Text);
+    } catch (const WriteError&) { // a summary of the folders, made again at the next scan: the list stands
+      return runs;
+    }
+  }
   return runs;
 }
 
