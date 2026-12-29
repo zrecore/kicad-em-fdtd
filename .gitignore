@@ -18,3 +18,6 @@ imgui.ini
 .Trashes
 boards/ifa-coupon/
 .coverage
+
+# Bambu Studio command line (out/coupon-case-*/print/slice.sh) writes result.json into the folder it runs in
+/result.json
