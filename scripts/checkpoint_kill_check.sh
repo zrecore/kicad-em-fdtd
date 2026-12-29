@@ -12,23 +12,46 @@
 # ctest test-tmp/checkpoint_kill_gpu_e2e). gpu is the Vulkan backend only, and only under the shared GPU lock (the
 # ctest label gpu: check.sh --gpu takes the lock; this script does not). POSIX only: on Windows the check is
 # SKIPPED (Git's sh has no SIGKILL of a native process with a 137 status to prove the kill by).
+# The gate for gpu: the reference run, in the foreground (nothing to kill), must say "backend: GPU (", or the check
+# fails before any solver is started in the background; each background run is checked again before it is
+# stopped or killed. A gpu solver the check has to abandon (a failure, a time limit) gets SIGTERM, never SIGKILL:
+# SIGTERM pauses a Vulkan run and makes a TinyGPU run close its card first (docs/tinygpu.md).
 set -eu
 BIN=$1
 T=$2
 BACKEND=$3
-PID=""    # the solver this script started and has not reaped yet (killed if the check fails)
+PID=""    # the solver this script started and has not reaped yet (ended by end_solver if the check fails)
 STATUS="" # the status of the last solver reaped by reap
-# Prints the reason, kills a solver still running and exits 1.
-fail() {
-  if [ -n "$PID" ]; then
+# Ends a solver still running when the check gives up: SIGKILL on the CPU; on the GPU SIGTERM and up to 120 s for it
+# to exit, after which it is left running and named (never SIGKILLed: it could hold a card).
+end_solver() {
+  [ -n "$PID" ] || return 0
+  if [ "$BACKEND" = gpu ]; then
+    kill -TERM "$PID" 2>/dev/null || true
+    n=0
+    while kill -0 "$PID" 2>/dev/null && [ "$n" -lt 1200 ]; do
+      sleep 0.1
+      n=$((n + 1))
+    done
+    if kill -0 "$PID" 2>/dev/null; then
+      echo "checkpoint_kill_check: solver pid $PID left running: it did not exit within 120 s of SIGTERM" >&2
+      PID=""
+      return 0
+    fi
+  else
     kill -KILL "$PID" 2>/dev/null || true
-    wait "$PID" 2>/dev/null || true
   fi
+  wait "$PID" 2>/dev/null || true
+  PID=""
+}
+# Prints the reason, ends a solver still running (end_solver) and exits 1.
+fail() {
+  end_solver
   echo "checkpoint_kill_check: $*" >&2
   exit 1
 }
 # no solver outlives the check, however it ends
-trap 'if [ -n "$PID" ]; then kill -KILL "$PID" 2>/dev/null || true; fi' EXIT
+trap 'end_solver' EXIT
 trap 'exit 1' INT TERM
 
 case "$(uname -s)" in
@@ -111,7 +134,7 @@ wait_until() {
 require_backend() {
   case "$BACKEND" in
   cpu) grep -q "^backend: CPU reference" "$1" || fail "not on the CPU: $(grep '^backend' "$1" || tail -3 "$1")" ;;
-  gpu) grep -q "^backend: GPU (" "$1" || fail "not on the Vulkan GPU, nothing killed: $(grep '^backend' "$1" || tail -3 "$1")" ;;
+  gpu) grep -q "^backend: GPU (" "$1" || fail "not on the Vulkan GPU (not killed: SIGTERM): $(grep '^backend' "$1" || tail -3 "$1")" ;;
   esac
 }
 
@@ -127,6 +150,7 @@ REF=$(ls -d "$T"/ref/em-fdtd/results/run-*)/s11.s1p
 start "$T/p1.out" "$T/k/snap.json" $FLAGS --checkpoint-dir "$CK" --checkpoint-every 0.05
 wait_until "the first checkpoint" 'grep -q "^checkpoint: step" "$T/p1.out"' ||
   fail "the run ended before its first checkpoint: $(tail -3 "$T/p1.out")"
+require_backend "$T/p1.out"
 touch "$CK/stop"
 reap
 [ "$STATUS" = 75 ] || fail "the paused run exited $STATUS, not 75: $(tail -3 "$T/p1.out")"

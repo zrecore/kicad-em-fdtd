@@ -2,7 +2,9 @@
 # End to end, on the CPU backend: a run that is paused by DIR/stop, then resumed, writes exactly the S11 an
 # uninterrupted run writes; and the refusals say why; and (scripts/checkpoint_kill_check.sh, at the end) a resume
 # SIGKILLed twice still leaves a checkpoint the next resume finishes from. Usage: checkpoint_check.sh EMFDTD SCRATCH_DIR
-# (ctest runs it; the scratch folder is recreated). The board is the small two-pad load of the unit tests.
+# (ctest runs it; the scratch folder is recreated, and must be .../test-tmp/checkpoint... as ctest passes it, since
+# the last block deletes its kill/ subfolder only under such a path). The board is the small two-pad load of the
+# unit tests.
 # PYTHON names the Python to use (default python3; ctest sets it on Windows, where python3 is a Store stub).
 set -eu
 BIN=$1

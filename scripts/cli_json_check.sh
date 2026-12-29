@@ -3,6 +3,7 @@
 # run folder made in the scratch folder, and the error documents. No GPU, no window. Usage:
 #   scripts/cli_json_check.sh PATH/TO/emfdtd SCRATCH_DIR
 # PYTHON names the Python to use (default python3; ctest sets it on Windows, where python3 is a Store stub).
+# Needs the repository's plugin/src (the farm's own --build-info reader, farm/solver_rev.py; standard library only).
 set -eu
 EMFDTD=${1:?path to emfdtd}
 SCRATCH=${2:?scratch folder}
