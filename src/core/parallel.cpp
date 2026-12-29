@@ -109,7 +109,7 @@ int autoThreads(const CpuCores& cores, int granted) {
 }
 
 ThreadChoice resolveThreads(const std::string& flag, const std::string& env, const std::string& setting,
-                            int autoValue, int maxThreads) {
+                            int autoValue, int maxThreads, int granted) {
   const std::pair<const std::string*, const char*> sources[] = {
       {&flag, "flag"}, {&env, "EMFDTD_THREADS"}, {&setting, "setting"}};
   for (const auto& [value, source] : sources) {
@@ -127,9 +127,35 @@ ThreadChoice resolveThreads(const std::string& flag, const std::string& env, con
       throw std::invalid_argument(where + " is '" + *value + "': it takes auto or a whole number from 1 to " +
                                   std::to_string(maxThreads) + " (this computer's logical processors)");
     }
+    if (granted > 0 && n > granted) // the queue gave out fewer cores than asked for: the grant wins
+      return {granted, source, false, n, granted};
     return {n, source, false};
   }
   return {autoValue, "auto", true};
+}
+
+namespace {
+// How a line names where an explicit count came from (the ThreadChoice source; the window writes "setting
+// cpu_threads").
+std::string requestSource(const std::string& source) {
+  return source == "flag"             ? "--threads"
+         : source == "EMFDTD_THREADS" ? "EMFDTD_THREADS"
+                                      : "the setting cpu_threads";
+}
+} // namespace
+
+std::string threadGrantNote(const ThreadChoice& c) {
+  if (c.asked <= 0 || c.granted <= 0)
+    return {};
+  return "CPU threads: " + requestSource(c.source) + " asked for " + std::to_string(c.asked) +
+         ", but the CPU queue granted " + std::to_string(c.granted) +
+         " cores (EMFDTD_CPU_CORES_GRANTED), so this run uses " + std::to_string(c.threads);
+}
+
+int grantedCores() {
+  const char* granted = std::getenv("EMFDTD_CPU_CORES_GRANTED");
+  const long g = granted ? std::strtol(granted, nullptr, 10) : 0; // not a number reads as 0: no grant
+  return g > 0 && g < 100000 ? static_cast<int>(g) : 0;
 }
 
 namespace {
@@ -143,9 +169,7 @@ std::string gEnv FDTD_GUARDED_BY(gChoiceMutex);  // the kept EMFDTD_THREADS valu
 
 // The automatic count on this machine, capped by the CPU lock's grant (scripts/with_cpu_lock.sh -c).
 int autoHere() {
-  const char* granted = std::getenv("EMFDTD_CPU_CORES_GRANTED");
-  const long g = granted ? std::strtol(granted, nullptr, 10) : 0; // not a number reads as 0: no grant
-  return autoThreads(cpuCores(), g > 0 && g < 100000 ? static_cast<int>(g) : 0);
+  return autoThreads(cpuCores(), grantedCores());
 }
 
 // The choice before main sets one: auto.
@@ -180,7 +204,7 @@ ThreadChoice applyThreadSetting(const std::string& setting) {
     flag = gFlag;
     env = gEnv;
   }
-  const ThreadChoice c = resolveThreads(flag, env, setting, autoHere(), cpuCores().logical);
+  const ThreadChoice c = resolveThreads(flag, env, setting, autoHere(), cpuCores().logical, grantedCores());
   setThreadChoice(c);
   return c;
 }
@@ -207,10 +231,14 @@ int currentLimit() {
 
 std::string threadBudgetText() {
   const ThreadChoice c = threadChoice();
-  const std::string from = c.automatic                    ? "auto"
-                           : c.source == "flag"           ? "--threads"
-                           : c.source == "EMFDTD_THREADS" ? "EMFDTD_THREADS"
-                                                          : "setting cpu_threads";
+  const std::string named = c.source == "flag"             ? "--threads"
+                            : c.source == "EMFDTD_THREADS" ? "EMFDTD_THREADS"
+                                                           : "setting cpu_threads";
+  const std::string from = c.automatic ? "auto"
+                           : c.asked > 0 && c.granted > 0 // the grant lowered the request: both numbers
+                               ? named + " asked for " + std::to_string(c.asked) +
+                                     "; the CPU queue granted " + std::to_string(c.granted)
+                               : named;
   const std::string logical = std::to_string(cpuCores().logical);
   const int added = tLive ? gDrawingAdded.load() : 0; // on the solve's thread only (it follows a reserve)
   const std::string addedText = added > 0 ? " added up to " + std::to_string(added) + " more" : std::string();
@@ -391,9 +419,7 @@ bool grantAllowsAdding(long granted, int performanceCores) {
 }
 
 bool drawingMayAdd() {
-  const char* granted = std::getenv("EMFDTD_CPU_CORES_GRANTED");
-  const long g = granted ? std::strtol(granted, nullptr, 10) : 0; // not a number reads as 0: no grant
-  return threadChoice().automatic && grantAllowsAdding(g > 0 && g < 100000 ? g : 0, cpuCores().performance);
+  return threadChoice().automatic && grantAllowsAdding(grantedCores(), cpuCores().performance);
 }
 
 int drawingReserve(DrawMode mode, int share, int addRoom) {

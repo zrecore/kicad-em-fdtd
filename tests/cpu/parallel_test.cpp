@@ -329,6 +329,105 @@ SCENARIO("The thread count comes from the flag, then EMFDTD_THREADS, then the se
   }
 }
 
+SCENARIO("A CPU-lock grant caps an explicit thread count from every source and the run says so",
+         "[threads]") {
+  // The user's decision (2026-12-29, option A): with a grant (EMFDTD_CPU_CORES_GRANTED,
+  // scripts/with_cpu_lock.sh) the run uses min(asked, grant) whatever the source, and one line names both
+  // numbers and the source. The grant is passed in, never read from the environment: check.sh runs the tests
+  // inside a grant of its own.
+  struct Source {
+    const char* flag;
+    const char* env;
+    const char* setting;
+    const char* name; // how the line names it
+  };
+  const Source sources[] = {
+      {"8", "", "", "--threads"}, {"", "8", "", "EMFDTD_THREADS"}, {"", "", "8", "the setting cpu_threads"}};
+  GIVEN("a grant of 2 cores and a machine of 8 logical processors") {
+    WHEN("8 threads are asked for by --threads, EMFDTD_THREADS or the setting cpu_threads") {
+      THEN("each gives 2 threads and a line with 8, 2 and the source") {
+        for (const Source& s : sources) {
+          INFO("source " << s.name);
+          const core::ThreadChoice c = core::resolveThreads(s.flag, s.env, s.setting, 2, 8, 2);
+          REQUIRE(c.threads == 2);
+          REQUIRE_FALSE(c.automatic);
+          REQUIRE(c.asked == 8);
+          REQUIRE(c.granted == 2);
+          const std::string note = core::threadGrantNote(c);
+          REQUIRE(note == std::string("CPU threads: ") + s.name +
+                              " asked for 8, but the CPU queue granted 2 cores (EMFDTD_CPU_CORES_GRANTED), "
+                              "so this run uses 2");
+        }
+      }
+    }
+    WHEN("1 thread is asked for by each source") {
+      THEN("each gives 1 thread and no line") {
+        for (const Source& s : sources) {
+          INFO("source " << s.name);
+          const std::string one = "1";
+          const core::ThreadChoice c =
+              core::resolveThreads(*s.flag ? one : "", *s.env ? one : "", *s.setting ? one : "", 2, 8, 2);
+          REQUIRE(c.threads == 1);
+          REQUIRE(c.asked == 0);
+          REQUIRE(core::threadGrantNote(c).empty());
+        }
+      }
+    }
+    WHEN("auto is asked for") {
+      THEN("it is the automatic count (already capped by the grant) and no line") {
+        const core::ThreadChoice c = core::resolveThreads("auto", "", "", 2, 8, 2);
+        REQUIRE(c.threads == 2);
+        REQUIRE(c.automatic);
+        REQUIRE(core::threadGrantNote(c).empty());
+      }
+    }
+    WHEN("a count above the logical processors is asked for") {
+      THEN("it is still refused, not quietly lowered to the grant") {
+        REQUIRE_THROWS_WITH(core::resolveThreads("9", "", "", 2, 8, 2),
+                            Catch::Matchers::ContainsSubstring("--threads"));
+      }
+    }
+  }
+  GIVEN("no grant") {
+    WHEN("8 threads are asked for by each source") {
+      THEN("each gives 8 threads and no line") {
+        for (const Source& s : sources) {
+          INFO("source " << s.name);
+          const core::ThreadChoice c = core::resolveThreads(s.flag, s.env, s.setting, 6, 8, 0);
+          REQUIRE(c.threads == 8);
+          REQUIRE(c.asked == 0);
+          REQUIRE(core::threadGrantNote(c).empty());
+        }
+      }
+    }
+  }
+  GIVEN("a grant of 8 and a request of 8") {
+    THEN("the request stands and no line is printed") {
+      const core::ThreadChoice c = core::resolveThreads("8", "", "", 6, 8, 8);
+      REQUIRE(c.threads == 8);
+      REQUIRE(core::threadGrantNote(c).empty());
+    }
+  }
+  GIVEN("a choice the grant lowered") {
+    THEN("the run summary names the request and the grant") {
+      KeepChoice keep;
+      core::setThreadChoice(core::resolveThreads("", "8", "", 2, 8, 2));
+      REQUIRE(core::threadBudgetText() == "2 of " + std::to_string(core::cpuCores().logical) +
+                                              " (EMFDTD_THREADS asked for 8; the CPU queue granted 2)");
+    }
+  }
+  GIVEN("a count set directly, as the thread-count scenarios here and in dispersion_solver_test.cpp do") {
+    THEN("it is not capped by any grant: only the resolution of a request is, so those scenarios still "
+         "compare "
+         "the counts they name inside check.sh's grant") {
+      KeepChoice keep;
+      const int many = std::max(9, core::cpuCores().logical + 1);
+      core::setThreadChoice({many, "flag", false});
+      REQUIRE(core::threadBudget() == many);
+    }
+  }
+}
+
 SCENARIO("The CPU drawing takes the fewest threads that reach its target picture, within a cap",
          "[threads]") {
   // Pixel figures are what the view renders in its 16 ms frame at the current share, as fractions of the

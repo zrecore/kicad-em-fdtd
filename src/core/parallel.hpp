@@ -47,13 +47,28 @@ struct ThreadChoice {
   int threads = 1;
   std::string source; // "flag", "EMFDTD_THREADS", "setting" or "auto"
   bool automatic = true;
+  int asked = 0;   // the explicit count asked for, when the CPU lock's grant lowered it (0 = not lowered)
+  int granted = 0; // the grant that lowered it (EMFDTD_CPU_CORES_GRANTED; 0 = not lowered)
 };
 
 // The thread count, from the first of these that is set: the --threads flag, the EMFDTD_THREADS environment
 // variable, the cpu_threads setting. Each is "auto", "" (not set) or a whole number from 1 to `maxThreads`.
-// Throws std::invalid_argument naming the source when a value is neither.
+// Throws std::invalid_argument naming the source when a value is neither (a value above `maxThreads` is
+// refused even under a grant, never lowered). With a CPU-lock grant (`granted` > 0, EMFDTD_CPU_CORES_GRANTED)
+// an explicit number above it becomes the grant, and the choice keeps the request in `asked` and `granted`;
+// the user's decision (2026-12-29, option A): the queue's grant caps every source, not only auto (`autoValue`
+// is the caller's, already capped by autoThreads). Only this resolution is capped: setThreadChoice and an
+// explicit parallelFor count are not, so the thread-count scenarios still compare the counts they name inside
+// a grant.
 ThreadChoice resolveThreads(const std::string& flag, const std::string& env, const std::string& setting,
-                            int autoValue, int maxThreads);
+                            int autoValue, int maxThreads, int granted = 0);
+// The one line a run prints (on stderr) when the grant lowered an explicit request, naming the source, the
+// request and the grant: "CPU threads: --threads asked for 8, but the CPU queue granted 2 cores
+// (EMFDTD_CPU_CORES_GRANTED), so this run uses 2"; "" when nothing was lowered.
+std::string threadGrantNote(const ThreadChoice& choice);
+// The CPU lock's grant in this process's environment (EMFDTD_CPU_CORES_GRANTED; scripts/with_cpu_lock.sh sets
+// it, to the whole budget without -c), or 0 when there is none or it is not a number from 1 to 99999.
+int grantedCores();
 
 // The process's thread count, chosen once at startup (main) before any parallel work; threadBudget() reads
 // it. Before any call to setThreadChoice the budget is autoThreads(cpuCores(), EMFDTD_CPU_CORES_GRANTED).
@@ -65,8 +80,10 @@ int threadBudget();
 // The --threads flag's and EMFDTD_THREADS's values ("" = not given), kept so that a changed setting (the
 // window's Settings, between runs) can be resolved again with them; main sets them once at startup.
 void setThreadSources(const std::string& flag, const std::string& env);
-// Resolves the kept flag and environment, then `setting`, then auto (capped by EMFDTD_CPU_CORES_GRANTED),
-// makes the result the process's choice and returns it. Throws std::invalid_argument as resolveThreads does.
+// Resolves the kept flag and environment, then `setting`, then auto, every source capped by
+// EMFDTD_CPU_CORES_GRANTED (resolveThreads), makes the result the process's choice and returns it. Throws
+// std::invalid_argument as resolveThreads does. Prints nothing: the window calls it on every Settings change,
+// so main prints threadGrantNote once at startup.
 ThreadChoice applyThreadSetting(const std::string& setting);
 // "6 of 8 (auto)": the budget, the logical processors, and where the count came from; on a thread under a
 // ScopedThreadLimit, that thread's share: "4 of 8 (auto; the CPU drawing has 2)", or, when the limit followed

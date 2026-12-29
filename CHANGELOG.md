@@ -5,6 +5,17 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (the CPU queue's grant caps every thread request, 2026-12-29)
+- With a CPU-queue grant (`EMFDTD_CPU_CORES_GRANTED`, set by `scripts/with_cpu_lock.sh`; the whole budget
+  without `-c`) the solver now uses min(asked, grant) threads whatever the source: `--threads`,
+  `EMFDTD_THREADS`, the setting `cpu_threads` or auto. Before, only the automatic count was capped, so an
+  explicit request inside a shared queue ran more threads than the queue gave out. A lowered request prints
+  one line on stderr (`CPU threads: --threads asked for 8, but the CPU queue granted 2 cores
+  (EMFDTD_CPU_CORES_GRANTED), so this run uses 2`) and the run summary names both numbers. Without a grant
+  nothing changes; a value above the logical processors is still refused. Results do not depend on the thread
+  count (bit-identical). The user's decision (option A). The farm's CPU-queue launcher still lowers
+  `--threads` to the grant, for workers pinned to an older solver.
+
 ### Fixed (farm certificates: SHA-256 with macOS's own openssl, 2026-12-29)
 - The farm's certificate authority names its signature digest (`-sha256`) when it makes the CA, a request and a
   device certificate. With macOS's `/usr/bin/openssl` (LibreSSL 3.3.6) first on the coordinator's PATH, device

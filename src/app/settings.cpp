@@ -718,7 +718,9 @@ void Settings::build() {
       "(fewer than half of this number). With auto it measures whether the solve is faster with those "
       "threads taken from it or added on top of this number, and keeps the faster. The drawing lowers its "
       "resolution to keep up. More cores make a CPU task faster until the computer's memory speed limits it. "
-      "The number never changes a result. Saved for you on this computer, not with the board.",
+      "The number never changes a result. A run started through a CPU queue that grants fewer cores "
+      "(EMFDTD_CPU_CORES_GRANTED) uses only those, whatever is set here. Saved for you on this computer, not "
+      "with the board.",
       "Run", Tier::Advanced, {"cores", "threads", "processor", "parallel", "speed", "multithreading"});
   // Personal, so a board's or a shared settings file cannot switch the refusal off (out/resource-audit-
   // 20261228/REPORT.md, 2.1)
