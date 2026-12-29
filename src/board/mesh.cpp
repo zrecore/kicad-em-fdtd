@@ -95,16 +95,35 @@ std::vector<double> limitCells(const std::vector<double>& edges, const std::vect
 } // namespace
 
 std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::vector<Refinement>& fine,
-                                double ratio, const std::vector<double>& snap, bool hardLimit) {
-  if (!(hi > lo) || !(hMax > 0) || !(ratio > 1))
-    throw std::invalid_argument("gradedEdges: need hi > lo, hMax > 0, ratio > 1");
+                                double ratio, const std::vector<double>& snap, bool hardLimit,
+                                std::size_t maxLines) {
+  if (!std::isfinite(lo) || !std::isfinite(hi) || !(hi > lo) || !std::isfinite(hMax) || !(hMax > 0) ||
+      !(ratio > 1))
+    throw std::invalid_argument("gradedEdges: need finite lo < hi, hMax > 0, ratio > 1");
   double hMin = hMax;
-  for (const Refinement& r : fine)
+  for (const Refinement& r : fine) {
+    // a cell of 0 divided by zero below and a negative one never advanced (out/resource-audit-20261228, 1.2)
+    if (!std::isfinite(r.cell) || !(r.cell > 0) || !std::isfinite(r.lo) || !std::isfinite(r.hi))
+      throw std::invalid_argument("gradedEdges: a refinement needs a finite span and a cell above 0");
     hMin = std::min(hMin, r.cell);
+  }
   // Size field on a sampling finer than the finest cell: the requested size, then limited so that it can grow
   // by at most (ratio - 1) per unit length from any finer place (two sweeps of a distance transform).
   const double ds = hMin / 4;
-  const std::size_t n = static_cast<std::size_t>(std::ceil((hi - lo) / ds)) + 1;
+  const double samples = std::ceil((hi - lo) / ds) + 1; // in doubles: the size_t cast below must not wrap
+  auto mm = [](double v) { return std::to_string(v * 1e3); };
+  // No cell is larger than hMax but the last (a sliver merged into it reaches 1.5 hMax), so a mesh has at
+  // least (hi - lo) / hMax + 0.5 lines: one of more than maxLines coarse cells can never fit, and one that
+  // ends with exactly maxLines lines after the merge is not refused here (the post-checks below count the
+  // real lines).
+  if (maxLines > 0 && (hi - lo) / hMax > static_cast<double>(maxLines))
+    throw MeshLimit("the mesh needs more than " + std::to_string(maxLines) + " lines over " + mm(hi - lo) +
+                    " mm even at its coarse cell of " + mm(hMax) + " mm (max_lines_per_axis)");
+  if (maxLines > 0 && samples > static_cast<double>(kSizeSamplesPerLine * maxLines))
+    throw MeshLimit("a cell of " + mm(hMin) + " mm is too fine for a mesh " + mm(hi - lo) +
+                    " mm long: it would need more than " + std::to_string(maxLines) +
+                    " lines (max_lines_per_axis); use a larger cell or a smaller region");
+  const auto n = static_cast<std::size_t>(samples);
   std::vector<double> size(n, hMax);
   for (const Refinement& r : fine)
     for (std::size_t i = 0; i < n; ++i) {
@@ -123,11 +142,18 @@ std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::ve
     return size[std::min(n - 1, static_cast<std::size_t>(std::max(0.0, (x - lo) / ds)))];
   };
   std::vector<double> edges{lo};
+  auto tooMany = [&](std::size_t lines) {
+    return MeshLimit("the mesh needs more than " + std::to_string(maxLines) + " lines over " + mm(hi - lo) +
+                     " mm (" + std::to_string(lines) + " laid; cells down to " + mm(hMin) +
+                     " mm; max_lines_per_axis): use larger cells or smaller refinement boxes");
+  };
   while (edges.back() < hi) {
     const double x = edges.back();
     double h = sizeAt(x);
     h = std::min(h, sizeAt(x + h)); // look ahead so a step never jumps over a refinement
     edges.push_back(x + h);
+    if (maxLines > 0 && edges.size() > maxLines + 1) // + 1: the sliver dropped below may bring it back
+      throw tooMany(edges.size());
   }
   // Land exactly on hi: drop a sliver, then stretch the final cells.
   if (edges.size() >= 3 && hi - edges[edges.size() - 2] < 0.5 * (edges.back() - edges[edges.size() - 2]))
@@ -184,6 +210,8 @@ std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::ve
     edges = std::move(trial);
     fixed[i] = true;
   }
+  if (maxLines > 0 && edges.size() > maxLines)
+    throw tooMany(edges.size());
   if (!hardLimit)
     return edges;
   // The lines that stay: those on a target. `fixed` does not do: a line that lay on one was never moved.
@@ -192,7 +220,10 @@ std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::ve
     for (double target : targets)
       if (std::abs(edges[e] - target) < 1e-12)
         keep[e] = true;
-  return limitCells(edges, keep, SizeField(lo, ds, size), hMax, fine);
+  std::vector<double> limited = limitCells(edges, keep, SizeField(lo, ds, size), hMax, fine);
+  if (maxLines > 0 && limited.size() > maxLines)
+    throw tooMany(limited.size());
+  return limited;
 }
 
 std::vector<double> spliceFixedLines(const std::vector<double>& edges, const std::vector<double>& lines) {

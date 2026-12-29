@@ -3,12 +3,16 @@
 #include <bit>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
+#include <string>
 
 #include <nlohmann/json.hpp>
 
+#include "app/paths.hpp"
 #include "app/prepare.hpp"
 #include "app/settings.hpp"
+#include "core/checked.hpp"
 #include "sim/ring_down.hpp"
 
 namespace fs = std::filesystem;
@@ -91,7 +95,14 @@ PortRecordFacts portRecordFacts(const Prepared& prepared) {
 }
 
 std::uint64_t portRecordDataBytes(std::size_t steps, std::size_t strips) {
-  return 8ull * static_cast<std::uint64_t>(steps) * (2ull + strips);
+  // checked: a header's counts whose product wrapped to the file's size once passed the size check and sized
+  // the columns (out/resource-audit-20261228/REPORT.md, 1.5)
+  const auto columns = core::checkedAdd(2, strips);
+  const auto bytes = columns ? core::checkedProduct({8, steps, *columns}) : std::nullopt;
+  if (!bytes)
+    throw std::runtime_error("a port record of " + std::to_string(steps) + " steps and " +
+                             std::to_string(strips) + " strips is larger than 2^64 bytes");
+  return *bytes;
 }
 
 std::uint64_t writePortRecord(const fs::path& file, const sim::RunResult& r, const PortRecordFacts& facts) {
@@ -149,8 +160,8 @@ std::uint64_t writePortRecord(const fs::path& file, const sim::RunResult& r, con
 }
 
 PortRecord readPortRecord(const fs::path& file) {
-  std::ifstream in(file, std::ios::binary);
-  const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  // the whole file, size-capped before it is read (app::readBinaryFile; the review of PR #20)
+  const std::string bytes = readBinaryFile(file);
   const auto* p = reinterpret_cast<const unsigned char*>(bytes.data());
   if (bytes.size() < 16 || std::memcmp(p, kMagic, sizeof kMagic) != 0)
     throw std::runtime_error(file.string() + " is not a port record");
@@ -165,6 +176,12 @@ PortRecord readPortRecord(const fs::path& file) {
   rec.steps = h.at("steps").get<std::size_t>();
   rec.strips = h.at("strips").get<std::size_t>();
   rec.dt = h.at("dt_s").get<double>();
+  // 0 steps make the data 0 bytes whatever the strip count, so the size check below cannot bound the strips:
+  // a header of 0 steps and 2^60 strips once grew the strip list one empty column at a time (the review of
+  // PR #20). A run always takes at least one step, so such a record is not ours.
+  if (rec.steps == 0 && rec.strips > 0)
+    throw std::runtime_error(file.string() + " claims " + std::to_string(rec.strips) +
+                             " strips and no steps");
   if (bytes.size() != 16 + hlen + portRecordDataBytes(rec.steps, rec.strips))
     throw std::runtime_error(file.string() + " holds another number of values than its header says");
   const unsigned char* d = p + 16 + hlen;

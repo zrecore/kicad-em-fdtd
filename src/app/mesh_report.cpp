@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 
 #include <nlohmann/json.hpp>
 
+#include "app/paths.hpp"
+#include "app/settings.hpp"
 #include "board/continuity.hpp"
 
 namespace app {
@@ -158,12 +161,17 @@ void writeGridLines(const std::filesystem::path& file, const board::Model& model
 }
 
 board::FixedLines readFixedLines(const std::filesystem::path& file) {
-  std::ifstream in(file);
-  if (!in)
+  if (!std::filesystem::exists(file))
     throw std::runtime_error("--fixed-lines: cannot read " + file.string());
   board::FixedLines f{};
   try {
-    const nlohmann::json j = nlohmann::json::parse(in);
+    const nlohmann::json j = nlohmann::json::parse(readTextFile(file)); // size-capped before reading
+    // no more lines per axis than a mesh may have (the farm refuses the same: plugin farm/jobs.py)
+    for (const char* key : {"x_m", "x_mm", "y_m", "y_mm"})
+      if (j.contains(key) && j.at(key).is_array() && static_cast<double>(j.at(key).size()) > kMaxLinesPerAxis)
+        throw std::runtime_error(std::string(key) + " holds " + std::to_string(j.at(key).size()) +
+                                 " lines, more than " + std::to_string(static_cast<long>(kMaxLinesPerAxis)) +
+                                 " (max_lines_per_axis)");
     const auto box = j.at("box_mm").get<std::vector<double>>();
     if (box.size() != 4 || !(box[2] > box[0]) || !(box[3] > box[1]))
       throw std::runtime_error("box_mm must be [x0, y0, x1, y1] with x1 > x0 and y1 > y0");
@@ -187,6 +195,23 @@ board::FixedLines readFixedLines(const std::filesystem::path& file) {
     throw std::runtime_error("--fixed-lines " + file.string() + ": " + e.what());
   }
   return f;
+}
+
+board::RefineBox parseRefineBox(const std::array<std::string, 5>& mm) {
+  std::array<double, 5> v{};
+  const char* names[5] = {"X0", "Y0", "X1", "Y1", "CELL"};
+  for (std::size_t i = 0; i < 5; ++i) {
+    char* end = nullptr;
+    const double x = std::strtod(mm[i].c_str(), &end);
+    if (end == mm[i].c_str() || *end != '\0' || !std::isfinite(x) ||
+        std::abs(x * 1e-3) > board::kMaxBoardCoordinateM)
+      throw std::runtime_error("--refine " + std::string(names[i]) + ": '" + mm[i] +
+                               "' is not a number of millimetres on a board");
+    v[i] = x * 1e-3;
+  }
+  if (!(v[4] > 0))
+    throw std::runtime_error("--refine CELL must be above 0 mm, got '" + mm[4] + "'");
+  return {v[0], v[1], v[2], v[3], v[4]};
 }
 
 } // namespace app

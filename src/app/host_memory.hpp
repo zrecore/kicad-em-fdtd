@@ -32,11 +32,23 @@ struct HostRam {
 // Reads the machine's RAM now (zeros where the system does not say).
 HostRam hostRam();
 
-// A warning when a run that needs `needBytes` of host memory at its peak (app::hostBytesFor), plus about 0.5
-// GiB for the process itself, is more than the machine has available now (on Windows the smaller of the
-// available RAM and the available commit); empty when it fits or the machine did not say. A warning and not a
-// refusal: the free figure moves with other programs, and the need is an estimate (docs/PLAN.md, the
-// 2026-12-13 gate).
-std::string hostMemoryWarning(double needBytes, const HostRam& ram);
+// The available figure, in bytes: the available RAM, on Windows the smaller of it and the available commit; 0
+// when the machine did not say. It moves with what other programs run, so it only ever warns: a refusal on it
+// would pass or refuse the same command by chance on a shared machine (the coordinator's decision for the
+// resource-safety change, 2026-12-28). Refusals compare with the total (HostRam::totalBytes), which is fixed.
+double hostAvailableBytes(const HostRam& ram);
+
+// What to do about a run that needs `needBytes` of host memory at its peak (app::hostBytesFor), plus about
+// 0.5 GiB for the process itself (the CLI, a sweep's point and the window ask the same question).
+struct HostMemoryVerdict {
+  bool refuse = false; // do not start the run: `text` is the refusal
+  std::string text;    // the refusal or the warning; empty when the run fits or the machine did not say
+};
+// Refused when the need is above the machine's total memory: fixed for a machine, so a command is refused on
+// every attempt or on none (the estimate is within 0.12 GiB of measured peaks, out/host-mem-20261213). With
+// `allowOverTotal` (host_memory_check = warn, a personal setting) that becomes a warning. A need above what
+// is available now (hostAvailableBytes) is only a warning, naming both figures: that figure moves with other
+// programs (docs/PLAN.md, the 2026-12-13 gate; the resource-safety change of 2026-12-28 added the refusal).
+HostMemoryVerdict hostMemoryVerdict(double needBytes, const HostRam& ram, bool allowOverTotal);
 
 } // namespace app

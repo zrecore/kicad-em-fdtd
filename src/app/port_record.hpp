@@ -50,7 +50,7 @@ struct PortRecord {
 PortRecordFacts portRecordFacts(const Prepared& prepared);
 
 // Bytes of the data a record of `steps` steps with `strips` strips holds, without its header (under 1 kB):
-// 8 (2 + strips) per step.
+// 8 (2 + strips) per step. Throws std::runtime_error when that does not fit in 64 bits.
 std::uint64_t portRecordDataBytes(std::size_t steps, std::size_t strips);
 
 // Writes the record of `result` to `file`; returns its size in bytes. Throws std::runtime_error if it cannot

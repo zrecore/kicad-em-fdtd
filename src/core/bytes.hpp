@@ -89,6 +89,8 @@ public:
     pos_ += out.size_bytes();
   }
   bool atEnd() const { return pos_ == bytes_.size(); }
+  // Bytes not read yet: a count read from the stream is checked against it before it sizes anything.
+  std::size_t remaining() const { return bytes_.size() - pos_; }
   static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 
 private:

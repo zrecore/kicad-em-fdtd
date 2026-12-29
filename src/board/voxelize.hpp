@@ -87,7 +87,18 @@ struct GridPlan {                     // metres
   bool hardCellLimit = false; // a lateral cell never exceeds its box's or the coarse size (gradedEdges)
   ContinuityPlan checks = {}; // sanity checks of the copper, as notes; they never change the model
   std::vector<FixedLines> fixedLines = {}; // lines taken verbatim inside a box (empty: the mesh as always)
+  // Size limits, checked before anything grid-sized is allocated (MeshLimit); 0 turns each off, so a model
+  // made by a test or a tool is the same as before they existed. The app sets them from max_lines_per_axis
+  // and the machine's total memory (app::prepare; never the available figure, which moves with other
+  // programs).
+  std::size_t maxLinesPerAxis = 0; // lines (nodes) along any one axis
+  double memoryBudgetBytes = 0;    // the voxelizer's own cell arrays must fit (the machine's total memory)
 };
+
+// What the voxelizer itself holds per cell at most, for GridPlan::memoryBudgetBytes: the material id (1 B), a
+// component body's owner id (2 B, when a body is modelled) and a continuity piece id (4 B, in a check window
+// that can cover the grid). The run's own arrays come later and are checked against the run's estimate.
+inline constexpr double kVoxelBytesPerCell = 7.0;
 
 // A refinement box around every port, `pad` larger on each side, with cells of size `cell`.
 std::vector<RefineBox> refineAroundPorts(const Snapshot& s, double cell, double pad);
@@ -158,7 +169,9 @@ struct Model {
   std::map<std::string, std::pair<std::size_t, std::size_t>> portStrips;
 };
 
-// centreFrequencyHz sets the conductivity that represents dielectric loss tangent.
+// centreFrequencyHz sets the conductivity that represents dielectric loss tangent. Throws MeshLimit
+// (board/mesh.hpp) before the grid's arrays are allocated when an axis would have more lines than
+// plan.maxLinesPerAxis or the cell arrays would take more than plan.memoryBudgetBytes.
 Model voxelize(const Snapshot& s, const Selection& selection, const GridPlan& plan, double centreFrequencyHz);
 
 // The run note that says the model's dielectric loss is exact only at f0 (docs/lessons.md 37): `text` for the

@@ -15,12 +15,22 @@ const Json& require(const Json& j, const char* key) {
   return j.at(key);
 }
 
+// `v` (a coordinate or a size, metres) when it is a finite number within kMaxBoardCoordinateM; throws
+// SnapshotError naming `what` otherwise.
+double bounded(double v, const std::string& what) {
+  if (!std::isfinite(v) || std::abs(v) > kMaxBoardCoordinateM)
+    throw SnapshotError(what + ": " + std::to_string(v) + " m is not a number within " +
+                        std::to_string(kMaxBoardCoordinateM) +
+                        " m (the largest distance a KiCad board can hold)");
+  return v;
+}
+
 Ring ring(const Json& j, const char* what) {
   Ring r;
   for (const Json& p : j) {
     if (!p.is_array() || p.size() != 2)
       throw SnapshotError(std::string(what) + ": each point must be [x, y]");
-    r.push_back({p[0].get<double>(), p[1].get<double>()});
+    r.push_back({bounded(p[0].get<double>(), what), bounded(p[1].get<double>(), what)});
   }
   if (r.size() < 3)
     throw SnapshotError(std::string(what) + ": a polygon needs at least 3 points");
@@ -68,11 +78,13 @@ Snapshot parseSnapshot(std::string_view textIn) {
       layer.name = require(l, "name").get<std::string>();
       layer.copper = require(l, "kind").get<std::string>() == "copper";
       if (layer.copper) {
-        layer.thickness = l.value("thickness", 0.0); // 0: unknown
+        layer.thickness =
+            bounded(l.value("thickness", 0.0), "stackup layer '" + layer.name + "'"); // 0: unknown
         if (!(layer.thickness >= 0))
           throw SnapshotError("stackup layer '" + layer.name + "': copper thickness must not be negative");
       } else {
-        layer.thickness = require(l, "thickness").get<double>();
+        layer.thickness =
+            bounded(require(l, "thickness").get<double>(), "stackup layer '" + layer.name + "'");
         layer.epsilonR = require(l, "epsilon_r").get<double>();
         layer.lossTangent = l.value("loss_tangent", 0.0);
         if (!(layer.thickness > 0) || !(layer.epsilonR >= 1))
@@ -92,16 +104,22 @@ Snapshot parseSnapshot(std::string_view textIn) {
       s.copper.push_back(std::move(shape));
     }
     for (const Json& v : require(j, "vias"))
-      s.vias.push_back({require(v, "x").get<double>(), require(v, "y").get<double>(),
-                        require(v, "diameter").get<double>(), v.value("drill", 0.0), text(v, "net"),
-                        text(v, "owner"), text(v, "from"), text(v, "to")});
+      s.vias.push_back({bounded(require(v, "x").get<double>(), "via"),
+                        bounded(require(v, "y").get<double>(), "via"),
+                        bounded(require(v, "diameter").get<double>(), "via diameter"),
+                        bounded(v.value("drill", 0.0), "via drill"), text(v, "net"), text(v, "owner"),
+                        text(v, "from"), text(v, "to")});
     for (const Json& c : require(j, "components")) {
-      Component comp{require(c, "ref").get<std::string>(), text(c, "value"), text(c, "layer"),
-                     c.value("x", 0.0), c.value("y", 0.0)};
+      const std::string ref = require(c, "ref").get<std::string>();
+      Component comp{ref, text(c, "value"), text(c, "layer"),
+                     bounded(c.value("x", 0.0), "component '" + ref + "'"),
+                     bounded(c.value("y", 0.0), "component '" + ref + "'")};
       if (c.contains("body")) {
         comp.body = ring(require(c.at("body"), "polygon"), "component body");
-        comp.bodyHeight = c.at("body").value("height", 0.0); // 0: the run's default height applies
-        comp.bodyOffset = c.at("body").value("offset", 0.0);
+        comp.bodyHeight =
+            bounded(c.at("body").value("height", 0.0),
+                    "component '" + ref + "' body height"); // 0: the run's default height applies
+        comp.bodyOffset = bounded(c.at("body").value("offset", 0.0), "component '" + ref + "' body offset");
         // A negative offset puts the near face below the surface: a connector block hanging through an edge
         // notch. The voxelizer fills only air there (cutouts, beyond the board edge), never the board.
         if (!std::isfinite(comp.bodyOffset))
@@ -116,8 +134,9 @@ Snapshot parseSnapshot(std::string_view textIn) {
       if (c.contains("pads"))
         for (const Json& p : c.at("pads"))
           if (!text(p, "number").empty() || !text(p, "net").empty())
-            comp.pads.push_back({text(p, "number"), text(p, "net"), require(p, "x").get<double>(),
-                                 require(p, "y").get<double>()});
+            comp.pads.push_back({text(p, "number"), text(p, "net"),
+                                 bounded(require(p, "x").get<double>(), "pad of '" + ref + "'"),
+                                 bounded(require(p, "y").get<double>(), "pad of '" + ref + "'")});
       if (c.contains("fields")) { // optional: the footprint's fields as text ("Tolerance": "1%")
         if (!c.at("fields").is_object())
           throw SnapshotError("component '" + comp.ref + "': fields must be an object of text");
@@ -141,12 +160,14 @@ Snapshot parseSnapshot(std::string_view textIn) {
         port.name = require(p, "name").get<std::string>();
         port.layer = require(p, "layer").get<std::string>();
         port.layerB = text(p, "layer_b");
-        port.a = {require(p, "a")[0].get<double>(), require(p, "a")[1].get<double>()};
-        port.b = port.layerB.empty()
-                     ? Point{require(p, "b")[0].get<double>(), require(p, "b")[1].get<double>()}
-                     : port.a;
+        const std::string where = "port '" + port.name + "'";
+        port.a = {bounded(require(p, "a")[0].get<double>(), where),
+                  bounded(require(p, "a")[1].get<double>(), where)};
+        port.b = port.layerB.empty() ? Point{bounded(require(p, "b")[0].get<double>(), where),
+                                             bounded(require(p, "b")[1].get<double>(), where)}
+                                     : port.a;
         port.netA = text(p, "net_a"), port.netB = text(p, "net_b");
-        port.width = p.value("width", 0.0);
+        port.width = bounded(p.value("width", 0.0), where + " width");
         port.impedance = p.value("impedance", 50.0);
         if (!(port.impedance > 0))
           throw SnapshotError("port '" + port.name + "': impedance must be positive");

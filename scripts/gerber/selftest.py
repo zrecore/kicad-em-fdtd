@@ -186,5 +186,22 @@ t4 = snapshot_to_kicad.board_text(four, "selftest")
 order = [t4.index('"%s" signal' % n) for n in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")]
 check("a four-layer board lists its copper layers F.Cu, In1, In2, B.Cu (KiCad counts the layers from that order)",
       order == sorted(order), "positions %s" % order)
+
+
+def refused(make):
+    """Whether make() raises GerberError (a size cap), without allocating what was asked for."""
+    try:
+        make()
+    except gerber.GerberError:
+        return True
+    return False
+
+
+# size caps (out/resource-audit-20261228/REPORT.md, 1.8): a vendor file cannot size an allocation
+check("a raster of 10 km at 0.01 mm is refused before it is allocated",
+      refused(lambda: gerber.Canvas(0, 0, 1e7, 1e7, 0.01)))
+check("a 300 mm board at 0.05 mm still rasterises", gerber.Canvas(0, 0, 300, 300, 0.05).w == 6000)
+check("an arc of 1 km radius is refused before its points are listed",
+      refused(lambda: gerber._arc((1e6, 0), (-1e6, 0), -1e6, 0, True, True, 1.0)))
 shutil.rmtree(OUT, ignore_errors=True)
 print("gerber tools: ok")

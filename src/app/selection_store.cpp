@@ -1,5 +1,7 @@
 #include "app/selection_store.hpp"
+#include "app/paths.hpp"
 
+#include <cmath>
 #include <fstream>
 #include <nlohmann/json.hpp>
 
@@ -105,10 +107,16 @@ StoredSelection loadSelection(const std::filesystem::path& file) {
   StoredSelection s;
   if (!std::filesystem::exists(file))
     return s;
-  std::ifstream in(file);
   Json j;
   try {
-    in >> j;
+    // an untrusted file (a shared sidecar): size-capped before it is read (app::readTextFile)
+    try {
+      j = Json::parse(readTextFile(file));
+    } catch (const Json::exception&) {
+      throw;
+    } catch (const std::runtime_error& e) {
+      throw SettingsError("selection file " + file.string() + ": " + e.what());
+    }
     if (j.value("format", "") != "kicad-em-fdtd.selection")
       throw SettingsError("not a selection file: " + file.string());
     s.antennaRef = j.value("antenna_ref", "");
@@ -131,8 +139,15 @@ StoredSelection loadSelection(const std::filesystem::path& file) {
     }
     const Json refinement = j.value("refinement", Json::object()); // named: items() of a temporary dangles
     for (const auto& [id, c] : refinement.items())
-      if (c.value("chosen", false)) // before 2026-12-11 the window wrote "off" for every gap it showed
-        s.refinement[id] = {c.value("enabled", true), c.value("cell_mm", 0.0)};
+      if (c.value("chosen", false)) { // before 2026-12-11 the window wrote "off" for every gap it showed
+        const double cellMm = c.value("cell_mm", 0.0);
+        // 0 keeps the suggestion's cell; one above 0 but below min_cell_mm is refused by app::prepare, which
+        // knows the setting (out/resource-audit-20261228/REPORT.md, 1.2)
+        if (!std::isfinite(cellMm) || cellMm < 0)
+          throw SettingsError("selection file " + file.string() + ": refinement '" + id +
+                              "': cell_mm must be a number of 0 or more");
+        s.refinement[id] = {c.value("enabled", true), cellMm};
+      }
     const Json bodies = j.value("bodies", Json::object());
     for (const auto& [ref, b] : bodies.items())
       s.bodies[ref] = {bodyFrom(b.value("kind", "ignore")), b.value("epsilon_r", 4.0),

@@ -405,6 +405,21 @@ void Settings::build() {
       "percent "
       "more cells and a time step up to 3 percent shorter, and it changes the result.",
       "Mesh", Tier::Expert, {"snap", "snapping", "cell", "size", "box", "refine", "lateral"});
+  // The two mesh limits (out/resource-audit-20261228/REPORT.md, 1.2): a cell or a line count from a typo, a
+  // shared sidecar or a setting at its edge once made terabyte grids and an endless loop. Each registry bound
+  // is the hard limit: no file or --set gets past it.
+  num("min_cell_mm", "Smallest cell allowed",
+      "The smallest cell a refinement may ask for, in mm: a --refine box, the window's and the sidecar's "
+      "narrow-gap boxes, the fine cells near ports and at open copper ends, the fine air cell and the "
+      "spacing of fixed lines. A smaller one is refused before the mesh is made (it would make millions of "
+      "lines and a time step too short to finish). The finest asked for in this project's runs was 0.02 mm "
+      "(the narrow-gap boxes' floor); the window takes 0.01 mm.",
+      "Mesh", "mm", Tier::Expert, 0.001, 0.01, {"cell", "smallest", "minimum", "limit", "refine", "fine"});
+  num("max_lines_per_axis", "Most grid lines along one axis",
+      "A mesh with more lines than this along x, y or z is refused before it is made. The largest real grids "
+      "had under 1000 (956 x 519 x 164 on an 81 M-cell coupon); the farm refuses more than 20000 too.",
+      "Mesh", "lines", Tier::Expert, 100, kMaxLinesPerAxis,
+      {"lines", "grid", "limit", "cells", "size", "memory"});
   num("mesh_growth_ratio", "Mesh growth next to the board",
       "How fast the air cells above and below the board grow from the board's own cell size up to the coarse "
       "size: each cell is at most this much larger than the one before. 1.3 keeps neighbouring cells smooth "
@@ -689,6 +704,15 @@ void Settings::build() {
       "resolution to keep up. More cores make a CPU task faster until the computer's memory speed limits it. "
       "The number never changes a result. Saved for you on this computer, not with the board.",
       "Run", Tier::Advanced, {"cores", "threads", "processor", "parallel", "speed", "multithreading"});
+  // Personal, so a board's or a shared settings file cannot switch the refusal off (out/resource-audit-
+  // 20261228/REPORT.md, 2.1)
+  choice("host_memory_check", "Runs larger than this computer's memory",
+         "refuse (default): a run whose host memory peak is above this computer's memory is not started "
+         "(nor a sweep's point, nor the window's Run), and the refusal says both figures; it would swap "
+         "heavily or fail. warn: it starts anyway, with a warning. A run above what is available now (other "
+         "programs hold the rest) is only warned about either way. Saved for you on this computer, not with "
+         "the board.",
+         "Run", Tier::Expert, {"memory", "ram", "swap", "refuse", "limit", "large"});
 }
 
 const SettingDef& Settings::def(const std::string& key) const {
@@ -777,6 +801,12 @@ Value Settings::defaultValue(const std::string& key) const {
     return std::string("constant");
   if (key == "hard_cell_limit")
     return std::string("off");
+  if (key == "min_cell_mm")
+    return 0.001; // 1 um: 20 x below the narrow-gap boxes' 0.02 mm floor, 10 x below the window's 0.01 mm
+  if (key == "max_lines_per_axis")
+    return kMaxLinesPerAxis; // the farm's own cap (settings.hpp)
+  if (key == "host_memory_check")
+    return std::string("refuse");
   if (key == "animation_frequencies")
     return 13.0;
   if (key == "volume_resolution")
@@ -938,6 +968,8 @@ std::vector<std::string> Settings::choices(const std::string& key) const {
     return {"constant", "wideband"};
   if (key == "hard_cell_limit")
     return {"off", "on"};
+  if (key == "host_memory_check")
+    return {"refuse", "warn"};
   if (key == "far_field_mode")
     return {"channels", "list", "even", "resonance", "record"};
   return {};
@@ -999,9 +1031,10 @@ void Settings::reset(const std::string& key) {
   }
 }
 
-// The thread count is the only machine key: it sets how a run uses this computer, never its numbers.
+// The machine keys set how a run uses this computer, never its numbers: the thread count, and whether a run
+// larger than its memory is refused.
 bool isMachine(const std::string& key) {
-  return key == "cpu_threads";
+  return key == "cpu_threads" || key == "host_memory_check";
 }
 
 bool isPersonal(const std::string& key) {
@@ -1009,7 +1042,8 @@ bool isPersonal(const std::string& key) {
       "ui_theme",          "reduce_motion",   "high_contrast", "reduce_transparency",
       "text_scale",        "ui_font",         "slice_panel",   "volume_panel",
       "volume_colour_map", "spoken_progress", "focus_ring",    "differentiate_without_color",
-      "cpu_threads"}; // a machine's cores belong to the person's computer, not to a board
+      "cpu_threads",        // a machine's cores belong to the person's computer, not to a board
+      "host_memory_check"}; // likewise its memory; and a shared board file must not switch the refusal off
   return keys.count(key) || key.starts_with("colour_");
 }
 
@@ -1108,11 +1142,11 @@ void Settings::fromJson(const std::string& textIn, std::vector<std::string>& pro
   if (!skipped.empty() && scope != Scope::Machine) // a headless run takes only the machine keys, on purpose
     problems.push_back(
         scope == Scope::Board
-            ? "not applied from this board's file, because view, accessibility and CPU thread settings are "
-              "saved for you, not per board: " +
+            ? "not applied from this board's file, because view, accessibility, CPU thread and memory check "
+              "settings are saved for you, not per board: " +
                   skipped
-            : "not applied from the preferences file, which holds only view, accessibility and CPU thread "
-              "settings: " +
+            : "not applied from the preferences file, which holds only view, accessibility, CPU thread and "
+              "memory check settings: " +
                   skipped);
 }
 

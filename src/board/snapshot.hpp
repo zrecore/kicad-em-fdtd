@@ -98,6 +98,15 @@ struct SnapshotError : std::runtime_error {
 // Returns false (and changes nothing) when the snapshot carries no board proper.
 bool restrictToBoardProper(Snapshot& s);
 
-Snapshot parseSnapshot(std::string_view json); // throws SnapshotError naming the offending field
+// The largest coordinate or thickness a snapshot may hold, metres: INT_MAX nanometres. KiCad's PCB editor
+// counts in 1 nm units held in a 32-bit int, and the largest distance it supports is INT_MAX of them (2.147
+// m; per axis it keeps 1.5 m: include/base_units.h in KiCad's source, read 2026-12-28). So no KiCad board,
+// nor a Gerber board, comes near it, and a 2 km outline from a damaged or hostile file is refused while it is
+// read instead of sizing a grid of kilometres (out/resource-audit-20261228/REPORT.md, 1.2).
+inline constexpr double kMaxBoardCoordinateM = 2147483647e-9;
+
+// Throws SnapshotError naming the offending field, also for a coordinate, size or thickness that is not a
+// finite number within kMaxBoardCoordinateM.
+Snapshot parseSnapshot(std::string_view json);
 
 } // namespace board

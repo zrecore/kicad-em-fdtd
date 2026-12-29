@@ -132,3 +132,103 @@ SCENARIO("A sweep runs one point per value, keeps each S11 and each results fold
     }
   }
 }
+
+SCENARIO(
+    "A fresh run with a checkpoint folder is charged what writing checkpoints costs, a resume what reading "
+    "one back costs",
+    "[host_memory][resource]") {
+  // develop at 2ea79ae charged every run with --checkpoint-dir the resume figure (the review of PR #20)
+  constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+  GIVEN("a CPU run of 1 GiB whose resume would add 2 GiB, a GPU run of 1 GiB whose resume adds 2 GiB and "
+        "whose write stages 0.25 GiB, on a machine of 2 GiB in all") {
+    app::Estimate e;
+    e.hostCpuBytes = e.hostGpuUnifiedBytes = 1.0 * kGiB;
+    e.hostCheckpointCpuBytes = e.hostCheckpointGpuBytes = 2.0 * kGiB;
+    e.hostCheckpointWriteGpuBytes = 0.25 * kGiB;
+    const app::HostRam ram{2ull << 30, 2ull << 30, 0};
+    const app::Settings s(catalog());
+    THEN("a fresh run that writes checkpoints is not refused, on the CPU (1.5 GiB with the process) or the "
+         "GPU "
+         "(1.75 GiB)") {
+      REQUIRE_FALSE(app::runMemoryVerdict(e, false, false, app::CheckpointUse::Write, ram, s).refuse);
+      REQUIRE_FALSE(app::runMemoryVerdict(e, true, true, app::CheckpointUse::Write, ram, s).refuse);
+      REQUIRE(app::hostBytesFor(e, false, false, app::CheckpointUse::Write) == e.hostCpuBytes);
+      REQUIRE(app::hostBytesFor(e, true, true, app::CheckpointUse::Write) == 1.25 * kGiB);
+    }
+    THEN("the same run resumed (3.5 GiB with the process) is refused on both") {
+      REQUIRE(app::runMemoryVerdict(e, false, false, app::CheckpointUse::Resume, ram, s).refuse);
+      REQUIRE(app::runMemoryVerdict(e, true, true, app::CheckpointUse::Resume, ram, s).refuse);
+    }
+  }
+}
+
+SCENARIO("A run larger than the machine's memory is refused on the CPU path, by the command line's decision "
+         "and by a sweep, before any solver is built",
+         "[sweep][host_memory][resource]") {
+  constexpr std::uint64_t kTotal = 1ull << 30; // a 1 GiB machine
+  GIVEN("an estimate whose CPU run needs twice the machine's memory, with no device memory to refuse it on") {
+    app::Estimate e;
+    e.hostCpuBytes = 2.0 * static_cast<double>(kTotal);
+    const app::HostRam ram{kTotal, kTotal, 0};
+    app::Settings s(catalog());
+    THEN("the decision the command line and the window make refuses it, naming both figures") {
+      const auto v = app::runMemoryVerdict(e, false, false, app::CheckpointUse::None, ram, s);
+      REQUIRE(v.refuse);
+      REQUIRE_THAT(v.text, ContainsSubstring("2.5 GiB") && ContainsSubstring("1.0 GiB in all"));
+    }
+    THEN("with host_memory_check = warn it is a warning") {
+      s.set("host_memory_check", std::string("warn"));
+      const auto v = app::runMemoryVerdict(e, false, false, app::CheckpointUse::None, ram, s);
+      REQUIRE_FALSE(v.refuse);
+      REQUIRE_THAT(v.text, ContainsSubstring("warning"));
+    }
+  }
+  GIVEN(
+      "a one-point sweep of a small board on a machine said to have 1 MiB in all, and a solver factory that "
+      "counts its calls") {
+    const auto snap = board::parseSnapshot(R"({"format":"kicad-em-fdtd.snapshot","version":1,
+      "board":{"name":"load"},
+      "outline":[[0,0],[0.01,0],[0.01,0.01],[0,0.01]],
+      "stackup":[{"name":"F.Cu","kind":"copper"},
+                 {"name":"core","kind":"dielectric","thickness":0.0008,"epsilon_r":4.4,"loss_tangent":0.0}],
+      "copper":[{"layer":"F.Cu","owner":"","net":"A","polygon":[[0.0012,0.0012],[0.0029,0.0012],[0.0029,0.0088],[0.0012,0.0088]]},
+                {"layer":"F.Cu","owner":"","net":"B","polygon":[[0.0051,0.0012],[0.0088,0.0012],[0.0088,0.0088],[0.0051,0.0088]]}],
+      "vias":[],"components":[],
+      "ports":[{"name":"P1","layer":"F.Cu","a":[0.003,0.004],"b":[0.005,0.004],"width":0.0022,"impedance":50}]})");
+    const auto dir = std::filesystem::path(FDTD_TEST_TMP) / "sweep-memory-test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "board");
+    std::ofstream(dir / "board" / "board.json") << "{}";
+    const app::ProjectPaths paths(dir / "board");
+    board::Selection selection;
+    app::Settings base(catalog());
+    base.set("boundary_distance_wavelengths", 0.05);
+    base.set("refine_copper_edges_mm", 0.0);
+    int built = 0;
+    // counts, then stops the point: whether a solver would be built is all this scenario asks
+    const sim::EngineFactory counting = [&](fdtd::Solver<float>&) -> std::unique_ptr<sim::Engine> {
+      ++built;
+      throw std::runtime_error("factory reached");
+    };
+    app::SweepEnv env{snap, "board", catalog(), paths, selection, counting, "CPU reference"};
+    env.hostRam = [] { return app::HostRam{1ull << 20, 1ull << 20, 0}; };
+    env.stamp = "memory";
+    WHEN("it runs") {
+      const auto pts = app::runSweep(env, base, {"sweep_points", {"11"}});
+      THEN("the point is refused for its memory, naming both figures, and no solver was built") {
+        REQUIRE(pts.size() == 1);
+        REQUIRE_THAT(pts[0].error,
+                     ContainsSubstring("too large for this computer") && ContainsSubstring("in all"));
+        REQUIRE(built == 0);
+      }
+    }
+    WHEN("it runs with host_memory_check = warn") {
+      base.set("host_memory_check", std::string("warn"));
+      const auto pts = app::runSweep(env, base, {"sweep_points", {"11"}});
+      THEN("the point goes on to build its solver") {
+        REQUIRE(built == 1);
+        REQUIRE_THAT(pts[0].error, ContainsSubstring("factory reached"));
+      }
+    }
+  }
+}

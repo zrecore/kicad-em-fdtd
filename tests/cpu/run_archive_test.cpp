@@ -6,6 +6,7 @@
 #include <fstream>
 #include <random>
 
+#include "app/host_memory.hpp"
 #include "app/run_archive.hpp"
 #include "app/run_store.hpp"
 #include "app/selection_store.hpp"
@@ -19,6 +20,19 @@ fs::path scratch(const std::string& name) {
   const fs::path dir = (base ? fs::path(base) : fs::temp_directory_path()) / "run_archive";
   fs::create_directories(dir);
   return dir / name;
+}
+
+// Writes a phasor file's 24-byte header (magic, version 1, nf frequencies, nv voxels) followed by `extra`
+// zero bytes: a file that holds less than its header claims, or exactly as much, for the size checks.
+void writeHeader(const fs::path& file, std::uint64_t nf, std::uint64_t nv, std::size_t extra) {
+  std::ofstream out(file, std::ios::binary);
+  const std::uint32_t version = 1;
+  out.write("EMFP", 4);
+  out.write(reinterpret_cast<const char*>(&version), sizeof version);
+  out.write(reinterpret_cast<const char*>(&nf), sizeof nf);
+  out.write(reinterpret_cast<const char*>(&nv), sizeof nv);
+  const std::vector<char> zeros(extra, 0);
+  out.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
 }
 } // namespace
 
@@ -76,6 +90,60 @@ SCENARIO("A damaged phasor file is refused, not half-read") {
       REQUIRE_THROWS(app::loadPhasors(file));
       REQUIRE_THROWS(app::loadPhasors(other));
       REQUIRE_THROWS(app::loadPhasors(scratch("missing.f16")));
+    }
+  }
+}
+
+SCENARIO("A phasor file whose header claims more than the file holds is refused before anything is allocated",
+         "[run_archive][resource]") {
+  // 2^31 voxels at one frequency: the reader's own cap, and 16 GiB of floats (re and im) that develop at
+  // 7841653 zero-filled before it noticed the file was short (out/resource-audit-20261228/REPORT.md, 1.1).
+  constexpr std::uint64_t kVoxels = 1ull << 31;
+  GIVEN("a 32-byte file whose header claims one frequency over 2^31 voxels") {
+    const auto file = scratch("claims_16gib.f16");
+    writeHeader(file, 1, kVoxels, 8);
+    REQUIRE(fs::file_size(file) == 32);
+    WHEN("it is loaded") {
+      const std::uint64_t before = app::hostMemoryPeak().peakBytes;
+      std::string error;
+      try {
+        (void)app::loadPhasors(file);
+      } catch (const std::exception& e) {
+        error = e.what();
+      }
+      const std::uint64_t after = app::hostMemoryPeak().peakBytes;
+      THEN("it is refused for its size, and the process's memory peak grows by less than 16 MiB") {
+        REQUIRE(error.find("bytes") != std::string::npos);
+        REQUIRE(after - before < (16ull << 20));
+      }
+    }
+  }
+  GIVEN("a file of exactly the size its header claims, one frequency over 1000 voxels (16 kB in memory)") {
+    const auto file = scratch("exact_1000.f16");
+    writeHeader(file, 1, 1000, 8 + 4 + 4 * 1000);
+    WHEN("the machine has 1 MiB in all and only 1 kB available now") {
+      THEN("it loads: the available figure moves with other programs and never refuses") {
+        REQUIRE(app::loadPhasors(file, app::HostRam{1ull << 20, 1000, 0})->voxels() == 1000);
+      }
+    }
+    WHEN("the machine has 10 kB of memory in all, less than the 16 kB the reader holds at its peak") {
+      std::string error;
+      try {
+        (void)app::loadPhasors(file, app::HostRam{10000, 10000, 0});
+      } catch (const std::exception& e) {
+        error = e.what();
+      }
+      THEN("it is refused, naming what it needs and what the machine has") {
+        REQUIRE(error.find("memory") != std::string::npos);
+        REQUIRE(error.find("16000") != std::string::npos);
+        REQUIRE(error.find("10000") != std::string::npos);
+      }
+    }
+    WHEN("the file has one byte more than its header claims") {
+      std::ofstream(file, std::ios::binary | std::ios::app).put('x');
+      THEN("it is refused too: a file that does not match its header is not ours") {
+        REQUIRE_THROWS(app::loadPhasors(file));
+      }
     }
   }
 }

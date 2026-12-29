@@ -5,6 +5,20 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (resource safety: sizes capped, host memory checked, 2026-12-28)
+- A run whose host memory peak is above this computer's total memory is now refused (it was only warned
+  about): by the command line (exit 1), by each point of a sweep and by the window's Run (not when Run goes to
+  the farm), the CPU path included, before any solver is built; the message names both figures. Above what is
+  available now it is still only a warning. The new personal setting `host_memory_check` (Run, Expert) set to
+  `warn` starts such a run anyway.
+- New mesh limits, checked before anything grid-sized is allocated: `min_cell_mm` (default 0.001 mm) for every
+  refinement cell and `max_lines_per_axis` (default 20000) per axis; snapshot coordinates and thicknesses must be
+  finite and within 2.147 m (KiCad's range); `--refine` refuses text that is not a number (it read "abc" as 0 and
+  crashed) and a cell of 0 or below (a negative one dropped every refinement silently).
+- Saved field files must be exactly the size their header claims (a short file once made the reader zero-fill up
+  to 16 GiB first); port and far-field records, `--fixed-lines` files, text files read whole (1 GiB) and the
+  Gerber rasteriser are capped likewise. Results are bit-identical to before on the comparison set.
+
 ### Changed (TinyGPU: card_power_page on an Intel Mac, 2026-12-28)
 - `card_power_page` on an Intel Mac no longer needs `EMFDTD_TINYGPU_TESTING=1`: the Intel session's series with the
   page on passed (30 of 30 warm runs, a 60,000-step run at no measurable cost, a helper killed mid-run with bus

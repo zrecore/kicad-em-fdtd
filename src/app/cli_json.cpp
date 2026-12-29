@@ -1,4 +1,5 @@
 #include "app/cli_json.hpp"
+#include "app/paths.hpp"
 
 #include "app/mesh_report.hpp"
 #include "app/port_record.hpp"
@@ -75,11 +76,13 @@ Json facts(const RunFacts& f) {
   return j;
 }
 
+// A saved run's text file (summary.txt, settings.json): empty when it is missing, as before; refused above
+// app::kMaxTextFileBytes before it is read, and when it is not a regular file (the review of PR #20).
 std::string slurp(const fs::path& p) {
-  std::ifstream f(p);
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return ss.str();
+  std::error_code ec;
+  if (!fs::exists(p, ec))
+    return {};
+  return readTextFile(p);
 }
 
 // "a b c" -> after the prefix, or empty if the line does not start with it.

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "core/checked.hpp"
 #include "core/units.hpp"
 
 namespace fdtd {
@@ -16,6 +17,10 @@ Grid::Grid(std::array<std::vector<double>, 3> edges) : edges_(std::move(edges)) 
       if (!(e[i] > e[i - 1]))
         throw std::invalid_argument("grid edges must be strictly increasing");
   }
+  // The node count bounds every array index (cellCount() is smaller): checked once here, so a product that
+  // would wrap at 2^64 and size a small array for a huge grid is refused (out/resource-audit-20261228, 1.2).
+  if (!core::checkedProduct({edges_[X].size(), edges_[Y].size(), edges_[Z].size()}))
+    throw std::length_error("the grid has more nodes than a 64-bit count holds");
 }
 
 Grid Grid::uniform(std::array<std::size_t, 3> cells, std::array<double, 3> size) {
