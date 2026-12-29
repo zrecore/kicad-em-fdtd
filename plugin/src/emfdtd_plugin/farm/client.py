@@ -83,6 +83,15 @@ async def status(bundle, host, port):
     }  # fmt: skip
 
 
+def _drain(stream):
+    """Read `stream` (stdin) to its end in pieces of 64 KiB and keep none of it: `lock --hold` keeps the turn
+    until stdin closes, and what arrives on it means nothing. Before 2026-12-29 it was read whole with one
+    read(), so whatever was piped in was held in memory until the end (the 2026-12-28 resource audit, 4.3)."""
+    read = getattr(stream, "read1", None) or stream.read
+    while read(1 << 16):
+        pass
+
+
 async def lock(bundle, host, port, name, label, max_minutes, cmd, say=print):
     """Wait for the farm's lock `name` (cpu:MACHINE or gpu:MACHINE[:GPU]), run `cmd` inside the turn (None:
     just keep the turn until stdin closes, after printing HOLDING) and give the turn back. The turn is the
@@ -111,7 +120,7 @@ async def lock(bundle, host, port, name, label, max_minutes, cmd, say=print):
         else:
             say("HOLDING")
             loop = asyncio.get_running_loop()
-            work = asyncio.ensure_future(loop.run_in_executor(None, sys.stdin.buffer.read))
+            work = asyncio.ensure_future(loop.run_in_executor(None, _drain, sys.stdin.buffer))
         await asyncio.wait({work, lost}, return_when=asyncio.FIRST_COMPLETED)
         if work.done():
             lost.cancel()

@@ -66,6 +66,25 @@ def _two(farm, who):
     submit(farm, who, TWO_RUNS)
 
 
+# what PR B's solver prints when the disk has no room for a run (it names checkpoints, and is not a refusal)
+DISK_REFUSAL = (
+    "emfdtd: not enough free disk space: /w has 1.0 GB free and the run needs about 3.4 GB there "
+    "(checkpoints 3 x 1.1 GB, margin 0.1 GB)"
+)
+
+
+@when(parsers.parse('"{who}" submits a job that needs two runs and fails on resume with a disk refusal'))
+def _two_disk(farm, who):
+    """TWO_RUNS whose resumed run reads its checkpoint and then fails for want of disk space."""
+    submit(farm, who, {**TWO_RUNS, "fail_on_resume": DISK_REFUSAL})
+
+
+@when(parsers.parse('"{who}" submits a job that needs two runs on an older solver'))
+def _two_old(farm, who):
+    """TWO_RUNS on a solver from before 2026-12-29: a refused checkpoint is exit 1 and bare text."""
+    submit(farm, who, {**TWO_RUNS, "old_refusal": True})
+
+
 @given(parsers.parse('the worker "{name}" has a measured speed of {s:d} Mcells/s'))
 def _speed(farm, name, s):
     """The worker's measured GPU speed, as it reports it in its heartbeats (a stub run measures none)."""

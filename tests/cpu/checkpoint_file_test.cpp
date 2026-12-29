@@ -245,6 +245,10 @@ SCENARIO("A checkpoint that does not belong to this run is refused with the reas
     THEN("the load says there is nothing to resume") {
       REQUIRE_THROWS_WITH(store.load(identity()), ContainsSubstring("is missing"));
     }
+    THEN("the refusal is an Unresumable (main's exit status 65), still a checkpoint Error") {
+      REQUIRE_THROWS_AS(store.load(identity()), app::checkpoint::Unresumable);
+      REQUIRE_THROWS_AS(store.load(identity()), app::checkpoint::Error);
+    }
   }
   GIVEN("a folder with a file that is not a checkpoint") {
     const fs::path dir = scratch("junk");

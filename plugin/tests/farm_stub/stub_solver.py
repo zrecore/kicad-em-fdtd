@@ -250,6 +250,17 @@ def write_checkpoint(step):
         json.dump({"hash": ident, "step": step}, f)
 
 
+def refuse_resume(why):
+    """The real solver's refusal of a checkpoint (docs/checkpoint.md): exit 65 with "emfdtd: checkpoint refused:
+    ..." since 2026-12-29; with "old_refusal" in the stub key, an older solver's exit 1 and bare text."""
+    text = f"no checkpoint can be resumed in {ckdir}: {why}"
+    if stub.get("old_refusal"):
+        print(f"emfdtd: {text}", file=sys.stderr, flush=True)
+        sys.exit(1)
+    print(f"emfdtd: checkpoint refused: {text}", file=sys.stderr, flush=True)
+    sys.exit(65)
+
+
 if ckdir and "--resume" in opts:
     found = []
     for n in ("ckpt.a", "ckpt.b"):
@@ -259,23 +270,19 @@ if ckdir and "--resume" in opts:
         except (OSError, ValueError):
             continue
     if not found:
-        print(f"emfdtd: the checkpoint in {ckdir} is missing", file=sys.stderr, flush=True)
-        sys.exit(1)
+        refuse_resume("ckpt.a is damaged: the file is cut short; ckpt.b is missing")
     best, name = max(found, key=lambda x: x[0]["step"])
     if best["hash"] != ident:
-        print(
-            f"emfdtd: checkpoint {name} was written for other inputs (the board, the settings or the "
-            "options differ)",
-            file=sys.stderr,
-            flush=True,
-        )
-        sys.exit(1)
+        refuse_resume(f"{name} was written for other inputs (the board, the settings or the options differ)")
     start = resumed_at = best["step"]
     try:
         os.remove(os.path.join(ckdir, "stop"))
     except OSError:
         pass
     print(f"resuming from the checkpoint at step {start}", flush=True)
+    if stub.get("fail_on_resume"):  # a failure after the checkpoint was read: not a refusal of it
+        print(stub["fail_on_resume"], file=sys.stderr, flush=True)
+        sys.exit(1)
 elif ckdir:
     for n in os.listdir(ckdir):
         os.remove(os.path.join(ckdir, n))  # a fresh run clears the files of an earlier run

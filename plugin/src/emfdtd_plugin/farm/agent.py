@@ -23,15 +23,15 @@ import sys
 import time
 from pathlib import Path
 
-from . import autostart, config, enroll, jobs, netdiag, pki, procs, solver_rev
+from . import autostart, config, diskspace, enroll, jobs, netdiag, pki, procs, solver_rev
 
 TOOL = Path(__file__).resolve().parents[3] / "tools" / "emfdtd_farm.py"
 STATUS_FRESH_S = 45.0  # a worker that has not touched its status file for this long is hung or gone
-LOG_ROTATE_BYTES = 10 * 1024 * 1024
-MIN_FREE_BYTES = 2 * (1 << 30)
+LOG_ROTATE_BYTES = diskspace.LOG_ROTATE_BYTES
+MIN_FREE_BYTES = diskspace.MIN_FREE_BYTES
 # A job may leave a checkpoint: two generations of about 28 bytes per cell (0.5 GB for the 20 M cell board).
 # The size of the biggest job is not known, so the check allows 2 x 1 GiB for it.
-CHECKPOINT_RESERVE_BYTES = 2 * (1 << 30)
+CHECKPOINT_RESERVE_BYTES = diskspace.CHECKPOINT_RESERVE_BYTES
 CONFIG_KEYS = (
     "solver",
     "devices",
@@ -73,6 +73,7 @@ CHECK_TITLES = {
     "settings": "The solver lists its settings",
     "devices": "The GPUs to offer are recorded",
     "workdir": "The work folder is writable and has room",
+    "farmdisk": "The farm folder's disk has room",
     "config": "The agent is configured",
     "tinygpu": "The eGPU's TinyGPU helper is ready",
 }
@@ -711,6 +712,19 @@ def start(wait_s=10.0, wait_for_coordinator=False, notes=None):
     return status()
 
 
+def _solver_is_ours(pid, starts, work):
+    """True when listed solver `pid` is still the process the worker started: its start time is the one the
+    worker recorded (`solver_starts` in the status file, procs.start_time), or, in a status file from a worker
+    before 2026-12-29 that recorded none, its command line names the work folder (every solver and task
+    command the worker starts has a path in it). A pid the system gave to another process since is never
+    signalled (the 2026-12-28 resource audit, 4.1: only liveness was checked)."""
+    recorded = (starts or {}).get(str(pid))
+    if recorded:
+        return procs.start_time(pid) == recorded
+    line = cmdline(pid)
+    return bool(line and work and str(work) in line)
+
+
 def _kill_pids(pids, force):
     for pid in pids:
         if not pid_alive(pid):
@@ -754,7 +768,11 @@ def stop(timeout=90.0):
         _kill_pids([launched], force=True)
         _kill_pids([worker], force=True)
         time.sleep(0.3)
-    _kill_pids(solver_pids, force=True)  # a solver left behind by a killed worker
+    # a solver left behind by a killed worker, if it is still that process
+    starts = (state or {}).get("solver_starts")
+    work = work_dir()
+    solver_pids = [p for p in solver_pids if pid_alive(p) and _solver_is_ours(p, starts, work)]
+    _kill_pids(solver_pids, force=True)
     for p in solver_pids:
         for _ in range(20):
             if not pid_alive(p):
@@ -765,7 +783,9 @@ def stop(timeout=90.0):
     with contextlib.suppress(OSError):
         stop_file().unlink()
     if state:
-        _write_json(status_file(), {**state, "connected": False, "job": None, "solver_pids": []})
+        _write_json(
+            status_file(), {**state, "connected": False, "job": None, "solver_pids": [], "solver_starts": {}}
+        )
     return {"was_running": True, "stopped": not any(pid_alive(p) for p in procs), "forced": forced}
 
 
@@ -1027,6 +1047,7 @@ def _doctor():
     if cfg is None:
         for cid in ("solver", "build", "settings", "devices", "workdir"):
             checks.append(_check(cid, False, f"not checked: {cfg_error}", fix_cfg))
+        checks.append(_farmdisk_check(config.home()))  # needs no configuration
         checks.append(_check("config", False, cfg_error, fix_cfg))
         checks.append(_check("tinygpu", False, f"not checked: {cfg_error}", fix_cfg))
         return {"ok": False, "checks": checks}, reach
@@ -1093,6 +1114,7 @@ def _doctor():
             check["blocks_start"] = False
         checks.append(check)
     checks.append(_workdir_check(work))
+    checks.append(_farmdisk_check(config.home()))
     checks.append(
         _check("config", True, f"turn: {cfg['turn']['mode']}, devices: {', '.join(cfg['devices'])}")
     )
@@ -1183,6 +1205,28 @@ def _workdir_check(work):
         f"{work}: {gib:.1f} GiB free ({need:g} needed: room to work plus a job's checkpoint)",
         "free some disk space or choose another folder with `agent configure --work`",
     )
+
+
+def _farmdisk_check(folder):
+    """Whether the disk of the farm folder (keys, agent.log; on a coordinator the job store; on the boot disk
+    by default) has twice MIN_FREE_BYTES free. A warning only: it never blocks a start (`blocks_start`
+    False), since nothing a worker runs is written there unless the work folder is inside it, which
+    `workdir` checks (the 2026-12-28 resource audit, 3.3)."""
+    free = diskspace.free_bytes(folder)
+    want = 2 * MIN_FREE_BYTES
+    if free is None:
+        return _check("farmdisk", True, f"{folder}: free space unknown")
+    check = _check(
+        "farmdisk",
+        free >= want,
+        f"{folder}: {diskspace.gib(free)} free ({diskspace.gib(want)} wanted; files are refused below "
+        f"{diskspace.gib(MIN_FREE_BYTES)})",
+        "free some space on that disk, or move the farm folder (EMFDTD_FARM_HOME) and the work folder "
+        "(`agent configure --work`) to a larger one",
+    )
+    if not check["ok"]:
+        check["blocks_start"] = False
+    return check
 
 
 # ---- the command line --------------------------------------------------------------------------------------

@@ -57,13 +57,13 @@ grep -q "^resumed at step $STEP" "$(dirname "$GOT")/summary.txt" || fail "summar
 # Refusals, each with the reason.
 set +e
 "$BIN" "$T/pr/snap.json" $FLAGS --set max_steps=801 --checkpoint-dir "$T/pr/ck" --resume > "$T/other.out" 2>&1
-[ $? = 1 ] && grep -q "other inputs" "$T/other.out" || { set -e; fail "a changed setting was not refused: $(tail -2 "$T/other.out")"; }
+[ $? = 65 ] && grep -q "^emfdtd: checkpoint refused: .*other inputs" "$T/other.out" || { set -e; fail "a changed setting was not refused: $(tail -2 "$T/other.out")"; }
 "$BIN" "$T/pr/snap.json" $FLAGS --resume > "$T/nodir.out" 2>&1
 [ $? = 2 ] || { set -e; fail "--resume without --checkpoint-dir was not exit 2"; }
 "$BIN" "$T/pr/snap.json" $FLAGS --view --checkpoint-dir "$T/pr/ck" > "$T/view.out" 2>&1
 [ $? = 2 ] || { set -e; fail "--checkpoint-dir with --view was not exit 2"; }
 "$BIN" "$T/pr/snap.json" $FLAGS --checkpoint-dir "$T/empty" --resume > "$T/none.out" 2>&1
-[ $? = 1 ] && grep -q "no checkpoint can be resumed" "$T/none.out" || { set -e; fail "resuming from an empty folder was not refused"; }
+[ $? = 65 ] && grep -q "^emfdtd: checkpoint refused: no checkpoint can be resumed" "$T/none.out" || { set -e; fail "resuming from an empty folder was not refused"; }
 set -e
 
 # JSON mode: a paused run is one document with "paused": true and the exit status 75 ...

@@ -215,14 +215,21 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
   const std::size_t windowChunks = ringDownChunks(span, static_cast<double>(kChunk) * r.dt, 200 / kChunk);
   const HostState host{&r, &peak, &chunkMax};
   if (opt.resume) { // continue where a checkpoint left off: the same model and options, by the caller's check
-    core::ByteReader hr(opt.resume->host), er(opt.resume->engine);
-    restoreHost(hr, host, kChunk);
-    engine->restoreState(er);
-    if (!hr.atEnd() || !er.atEnd() || r.steps != opt.resume->steps)
-      throw std::runtime_error("the checkpoint is inconsistent");
-    for (std::size_t i = 0; i < port.edges.size(); ++i)
-      if (engine->edgeVoltage(i).size() != r.steps)
-        throw std::runtime_error("the checkpoint's port histories do not match its step count");
+    // Whatever stops the state from going back in is a refusal of the checkpoint (ResumeRefused), so a farm
+    // worker restarts the job instead of failing it; before 2026-12-29 it guessed from the word "checkpoint"
+    // in the last lines, which a disk refusal also has (the 2026-12-28 resource audit).
+    try {
+      core::ByteReader hr(opt.resume->host), er(opt.resume->engine);
+      restoreHost(hr, host, kChunk);
+      engine->restoreState(er);
+      if (!hr.atEnd() || !er.atEnd() || r.steps != opt.resume->steps)
+        throw std::runtime_error("the checkpoint is inconsistent");
+      for (std::size_t i = 0; i < port.edges.size(); ++i)
+        if (engine->edgeVoltage(i).size() != r.steps)
+          throw std::runtime_error("the checkpoint's port histories do not match its step count");
+    } catch (const std::exception& e) {
+      throw ResumeRefused(e.what());
+    }
     r.resumedFromStep = r.steps;
     if (opt.onResumed)
       opt.onResumed();

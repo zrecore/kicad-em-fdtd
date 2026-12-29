@@ -10,7 +10,7 @@ Every document starts with:
 
 **Stability.** Changes within a schema number are additive only: new keys may appear, existing keys keep their meaning and type. A breaking change bumps `schema`. Read the keys you need and ignore the rest. Units are SI (Hz, s, m, bytes) except where a key name says otherwise.
 
-**stdout is exactly one document.** In `--json` mode everything else the program prints (progress lines, notes, the human summary) goes to stderr. On failure the document is `{"error": "..."}` (with the header) and the exit code is the same as without `--json` (1 for a failed run or bad input, 2 for a bad command line).
+**stdout is exactly one document.** In `--json` mode everything else the program prints (progress lines, notes, the human summary) goes to stderr. On failure the document is `{"error": "..."}` (with the header) and the exit code is the same as without `--json` (1 for a failed run or bad input, 2 for a bad command line, 65 for a `--resume` whose checkpoint cannot be used: docs/checkpoint.md).
 
 `--json` covers the five commands below. It is refused (exit 2) together with `--ui`, `--ui-screenshot`, `--view`, `--sweep` and `--prune-runs`.
 

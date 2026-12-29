@@ -13,10 +13,20 @@ import re
 import ssl
 import time
 
-from . import audit, config, gpulock, jobs, pki, policy, procs, protocol, solver_rev, store
+from . import audit, config, diskspace, gpulock, jobs, pki, policy, procs, protocol, solver_rev, store
 from .scheduler import Scheduler, SchedulerError
 
 READ_TIMEOUT = 30.0
+# What one enrolled device may hold open at once (the 2026-12-28 resource audit, 4.4: nothing bounded them).
+# Generous: a worker holds its control connection, a few transfers and the lock turns of every tool on its
+# machine that queues through `emfdtd-farm lock` (several agents share this Mac's client identity). A device's
+# "limits" in policy.json can set its own ("max_connections", "max_lock_requests").
+MAX_CONNECTIONS = 64
+MAX_LOCK_REQUESTS = 32
+# The job store's cap (inputs and results under jobs/ in the farm folder, which is on the boot disk by
+# default): a submission whose input would take the store past it is refused. 20 GiB: about fifty times what
+# it held on 2026-12-28 (366 MiB), so only a runaway fills it; `serve --max-store-gib` changes it.
+MAX_STORE_BYTES = 20 << 30
 LOCK_NAME = re.compile(r"^(cpu|gpu):[A-Za-z0-9._-]{1,64}(:[A-Za-z0-9._-]{1,64})?$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 GROUP = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
@@ -61,8 +71,16 @@ class Coordinator:
         quick_minutes=None,
         long_wait_minutes=None,
         max_slowdown=None,
+        max_store_bytes=MAX_STORE_BYTES,
+        max_connections=MAX_CONNECTIONS,
+        max_lock_requests=MAX_LOCK_REQUESTS,
+        assume_host_gib=None,
     ):
         self.bundle = bundle
+        self.max_store_bytes = max_store_bytes  # see MAX_STORE_BYTES (0 or None: no cap)
+        self.max_connections, self.max_lock_requests = max_connections, max_lock_requests  # per device
+        self._open = {}  # (role, name) -> connections open now
+        self._lock_requests = {}  # (role, name) -> lock turns held or waited for now
         self.host, self.requested_port = host, port
         self.sched = scheduler or Scheduler()
         if hold_s is not None:
@@ -73,6 +91,8 @@ class Coordinator:
             self.sched.long_wait_s = float(long_wait_minutes) * 60
         if max_slowdown is not None:  # a job without an estimate waits rather than take a far slower device
             self.sched.max_slowdown = float(max_slowdown)
+        if assume_host_gib is not None:  # the host memory a solve without an estimate is counted at
+            self.sched.assume_host_bytes = float(assume_host_gib) * (1 << 30)
         self.checkpoint_every_s = float(checkpoint_every_s)
         self.clock = clock
         # the farm package as loaded now; each status reply says whether the files on disk still match
@@ -166,12 +186,31 @@ class Coordinator:
 
     # --- connections --------------------------------------------------------------------------
 
+    def _cap(self, ident, key, default):
+        """A per-device cap: the device's own in policy.json "limits" (a positive whole number), else the
+        coordinator's."""
+        own = policy.limits_for(ident).get(key)
+        if isinstance(own, int) and not isinstance(own, bool) and own > 0:
+            return own
+        return default
+
     async def _handle(self, reader, writer):
+        ident = None
         try:
             ssl_obj = writer.get_extra_info("ssl_object")
             ident = pki.peer_identity(ssl_obj)
             if ident is None:
                 audit.record(None, "connect", False, reason="no valid identity")
+                return
+            self._open[ident] = self._open.get(ident, 0) + 1
+            cap = self._cap(ident, "max_connections", self.max_connections)
+            if cap and self._open[ident] > cap:
+                why = (
+                    f"{ident[0]}:{ident[1]} has {self._open[ident] - 1} connections open, the most this "
+                    f"coordinator allows a device (max_connections {cap}); close some and try again"
+                )
+                audit.record(ident, "connect", False, reason=why)
+                await self._send(writer, {"type": "refused", "reason": why})
                 return
             der = ssl_obj.getpeercert(binary_form=True)
             first = await asyncio.wait_for(protocol.read_message(reader), READ_TIMEOUT)
@@ -188,6 +227,12 @@ class Coordinator:
         except (protocol.ProtocolError, asyncio.TimeoutError, ConnectionError, ssl.SSLError):
             pass
         finally:
+            if ident is not None:
+                left = self._open.get(ident, 1) - 1
+                if left > 0:
+                    self._open[ident] = left
+                else:
+                    self._open.pop(ident, None)
             with contextlib.suppress(Exception):
                 writer.close()
 
@@ -215,9 +260,31 @@ class Coordinator:
         name, label = msg["lock"], str(msg["label"])[:80] or f"{ident[0]}:{ident[1]}"
         if ok and not LOCK_NAME.match(name):
             ok, why = False, "lock names look like cpu:MACHINE or gpu:MACHINE[:GPU]"
+        cap = self._cap(ident, "max_lock_requests", self.max_lock_requests)
+        if ok and cap and self._lock_requests.get(ident, 0) >= cap:
+            ok, why = (
+                False,
+                (
+                    f"{ident[0]}:{ident[1]} already holds or waits for {cap} lock requests, the most this "
+                    "coordinator allows a device (max_lock_requests)"
+                ),
+            )
+            audit.record(ident, "lock", False, None, why)
         if not ok:
             await self._send(writer, {"type": "refused", "reason": why})
             return
+        self._lock_requests[ident] = self._lock_requests.get(ident, 0) + 1
+        try:
+            await self._lock_turn(ident, name, label, msg, reader, writer)
+        finally:
+            left = self._lock_requests.get(ident, 1) - 1
+            if left > 0:
+                self._lock_requests[ident] = left
+            else:
+                self._lock_requests.pop(ident, None)
+
+    async def _lock_turn(self, ident, name, label, msg, reader, writer):
+        """One lock request that was allowed: wait for the turn, hold it, give it back (see _lock_session)."""
         minutes = min(max(float(msg["max_minutes"]), 0.1), 24 * 60)
         gone = asyncio.ensure_future(protocol.read_message(reader))  # a message or the hang-up
         acq = asyncio.ensure_future(self.locks.acquire(name, label, minutes * 60))
@@ -269,7 +336,7 @@ class Coordinator:
                 if not 0 < msg["input_bytes"] <= limits["max_input_bytes"]:
                     return {"type": "refused", "reason": "input size is outside the allowed range"}
                 spec = jobs.validate(msg["spec"], None, limits)
-                why = self._fields_too_big(spec, limits)
+                why = self._fields_too_big(spec, limits) or self._store_full(msg["input_bytes"])
                 if why:
                     return {"type": "refused", "reason": why}
                 if jobs.is_task(spec):  # commands, not the solver: a grant of its own, in no role's defaults
@@ -328,6 +395,24 @@ class Coordinator:
             return {"type": "result_info", "job": job.id, "files": job.files}
         except (jobs.JobError, SchedulerError) as e:
             return {"type": "refused", "reason": str(e)}
+
+    def _store_full(self, input_bytes):
+        """Why a submission is refused for the job store, or "": the files under jobs/ plus the inputs
+        announced and not yet arrived plus this one would pass max_store_bytes. Results are not reserved (most
+        are a few kB; a keep-fields job's are capped by its result limit): what a result may take of the disk
+        is held by the free-space floor of every received file (protocol.recv_blob)."""
+        if not self.max_store_bytes:
+            return ""
+        coming = sum(j.input_bytes for j in self.sched.jobs.values() if j.state == "receiving")
+        held = diskspace.tree_bytes(store.root()) + coming
+        if held + input_bytes <= self.max_store_bytes:
+            return ""
+        return (
+            f"the coordinator's job store holds {diskspace.gib(held)} of its "
+            f"{diskspace.gib(self.max_store_bytes)} (serve --max-store-gib), so this input "
+            f"({diskspace.gib(input_bytes)}) does not fit; finished jobs "
+            "are removed after 7 days, or the coordinator's owner can raise the cap"
+        )
 
     @staticmethod
     def _fields_too_big(spec, limits):

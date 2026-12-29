@@ -131,3 +131,38 @@ SCENARIO("A checkpoint that does not fit the run is refused with a reason", "[ch
     }
   }
 }
+
+// A farm worker must tell a checkpoint the run cannot use (start the job again from step 0) from any other
+// failure (a full disk, a lost device): the refusal is its own type, which main turns into exit status 65 and
+// an "emfdtd: checkpoint refused:" line (docs/checkpoint.md; the 2026-12-28 resource audit).
+SCENARIO("A checkpoint the run cannot use is refused as a refusal, not as a plain failure", "[checkpoint]") {
+  GIVEN("a checkpoint of a run with CPML") {
+    const auto model = loadModel();
+    sim::RunOptions opt = options();
+    opt.maxSteps = 64;
+    sim::Checkpoint saved;
+    opt.checkpointDue = [](std::size_t steps) { return steps == 32; };
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
+    sim::runOnePort(model, opt, sim::makeCpuEngine);
+    REQUIRE(saved.steps == 32);
+    WHEN("a run with other options resumes from it") {
+      sim::RunOptions other = options();
+      other.cpmlCells = 0;
+      other.resume = &saved;
+      THEN("it throws sim::ResumeRefused, which still names what differs") {
+        REQUIRE_THROWS_AS(sim::runOnePort(model, other, sim::makeCpuEngine), sim::ResumeRefused);
+        REQUIRE_THROWS_WITH(sim::runOnePort(model, other, sim::makeCpuEngine),
+                            Catch::Matchers::ContainsSubstring("CPML"));
+      }
+    }
+    WHEN("its bytes are cut short") {
+      sim::Checkpoint cut = saved;
+      cut.engine.resize(cut.engine.size() / 2);
+      sim::RunOptions other = options();
+      other.resume = &cut;
+      THEN("it throws sim::ResumeRefused") {
+        REQUIRE_THROWS_AS(sim::runOnePort(model, other, sim::makeCpuEngine), sim::ResumeRefused);
+      }
+    }
+  }
+}

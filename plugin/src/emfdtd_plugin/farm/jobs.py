@@ -9,7 +9,12 @@ from pathlib import Path
 from . import preflight
 
 TIERS = ("essential", "common", "advanced", "expert")
-DENIED_SETTINGS = {"backend"}  # the worker sets the backend itself (--gpu, or --cpu on a CPU slot)
+# Settings a submitted job may not set, whatever their tier: the worker's machine decides them, not the job.
+DENIED_SETTINGS = {
+    "backend",  # the worker sets the backend itself (--gpu, or --cpu on a CPU slot)
+    "host_memory_check",  # a run above this machine's RAM is refused: not for a job to undo (audit 2.1)
+    "cpu_threads",  # the worker's owner sets it (agent configure --cpu-threads), within its CPU queue's grant
+}
 SAFE_WORD = re.compile(r"^[A-Za-z0-9_.+:-]{1,64}$")
 # A text setting that is a list of numbers (far_field_ghz): digits, points and commas, nothing else.
 # It has a pattern of its own because SAFE_WORD has no comma, and adding one there would let a comma

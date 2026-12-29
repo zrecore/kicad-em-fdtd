@@ -107,6 +107,22 @@ def _load_gates():
         raise SystemExit(str(e)) from None
 
 
+def _low_disk_note(folder):
+    """A warning line when the disk that holds the farm folder (on the boot disk by default; the job store
+    lives in it) has less than twice diskspace.MIN_FREE_BYTES free, else "": received files are refused below
+    the floor, so the owner should hear of it before then (the 2026-12-28 resource audit, 3.3)."""
+    from . import diskspace
+
+    free = diskspace.free_bytes(folder)
+    if free is None or free >= 2 * diskspace.MIN_FREE_BYTES:
+        return ""
+    return (
+        f"warning: the disk of the farm folder {folder} has {diskspace.gib(free)} free; files are refused "
+        f"below {diskspace.gib(diskspace.MIN_FREE_BYTES)}: free some space or move the farm folder "
+        "(EMFDTD_FARM_HOME)"
+    )
+
+
 def _need(role):
     try:
         config.require_enabled(role)
@@ -168,6 +184,16 @@ def _parser():
         "--max-slowdown", type=float, default=4.0,
         help="a job without an estimate waits for a busy device rather than take an idle one more than this "
         "many times slower (default 4; 0: the fastest idle device, the old rule)",
+    )  # fmt: skip
+    s.add_argument(
+        "--assume-host-gib", type=float, default=2.0,
+        help="the host memory a solve sent without an estimate is counted as needing when it is placed "
+        "(default 2; 0: not counted, the rule before 2026-12-29)",
+    )  # fmt: skip
+    s.add_argument(
+        "--max-store-gib", type=float, default=20.0,
+        help="the most the job store (inputs and results in the farm folder) may hold: a submission whose "
+        "input would pass it is refused (default 20; 0: no cap)",
     )  # fmt: skip
     sub.add_parser("members", help="coordinator: list enrolled devices").add_argument(
         "--json", action="store_true"
@@ -964,10 +990,14 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
                 bundle, args.listen, args.port, gates=_load_gates(), gates_loader=read_gates,
                 checkpoint_every_s=args.checkpoint_every, hold_s=args.hold_minutes * 60,
                 quick_minutes=args.quick_minutes, long_wait_minutes=args.long_wait_minutes,
-                max_slowdown=args.max_slowdown,
+                max_slowdown=args.max_slowdown, assume_host_gib=args.assume_host_gib,
+                max_store_bytes=int(args.max_store_gib * (1 << 30)),
             )  # fmt: skip
             await c.start()
             say(f"farm coordinator listening on {args.listen}:{c.port} (Ctrl-C or SIGTERM to stop)")
+            low = _low_disk_note(config.home())
+            if low:
+                say(low)
             stop = asyncio.Event()
             loop = asyncio.get_running_loop()
             for sig in (signal.SIGINT, signal.SIGTERM):
@@ -1073,6 +1103,8 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
             )  # fmt: skip
         except ValueError as e:
             raise SystemExit(f"error: {e}") from None
+        if args.from_agent:  # its stdout is agent.log (agent start): rotated by size while it runs
+            w.log_file = agent.log_path()
         try:
             w.recorded_devices()  # fail now, with the way to fix it, not as a traceback after connecting
         except RuntimeError as e:

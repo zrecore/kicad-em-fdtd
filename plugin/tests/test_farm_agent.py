@@ -234,6 +234,7 @@ def _ids(ctx):
         "settings",
         "devices",
         "workdir",
+        "farmdisk",
         "config",
         "tinygpu",
     ]

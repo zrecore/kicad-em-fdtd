@@ -60,6 +60,24 @@ Feature: A job that reaches its time ceiling pauses at a checkpoint and can be r
     Then the job finishes
     And the summary does not say the run was resumed
 
+  # The solver refuses a checkpoint with exit status 65 and an "emfdtd: checkpoint refused:" line (2026-12-29);
+  # before, the worker read the word "checkpoint" in the last lines, which a disk refusal also has.
+  Scenario: A failure after a resume that is not a refusal of the checkpoint fails the job with its reason
+    When "alice" submits a job that needs two runs and fails on resume with a disk refusal
+    And the job is paused with a checkpoint step
+    And the worker "w1" has no time limit
+    And "alice" resumes it
+    Then the job fails saying "not enough free disk space"
+
+  Scenario: An older solver's refusal of a checkpoint still makes the job start again from step 0
+    When "alice" submits a job that needs two runs on an older solver
+    And the job is paused with a checkpoint step
+    And the worker "w1" has no time limit
+    And the checkpoint files on the worker are damaged
+    And "alice" resumes it
+    Then the job finishes
+    And the summary does not say the run was resumed
+
   Scenario: The worker lists the checkpoints it holds and forgets them after the retention time
     When "alice" submits a long job that writes checkpoints
     And the job is paused with a checkpoint step
