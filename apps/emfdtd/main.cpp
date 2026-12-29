@@ -167,7 +167,7 @@ void usage() {
       "setting\n"
       "                           'cpu_threads' (default auto: 75 to 80 percent of the processor threads); "
       "never\n"
-      "                           changes a result\n"
+      "                           changes a result; a CPU-queue grant (EMFDTD_CPU_CORES_GRANTED) caps it\n"
       "  --view                   open a window and animate the field while the solve runs\n"
       "  --frames N               write N animation frames into the run folder\n"
       "  --dry-run                prepare and print the plan and estimate, do not solve\n"
@@ -887,7 +887,12 @@ int main(int argc, char** argv) {
     try {
       const char* env = std::getenv("EMFDTD_THREADS");
       core::setThreadSources(threadsFlag, env ? env : "");
-      core::applyThreadSetting(settings.text("cpu_threads"));
+      // A CPU-queue grant below an explicit request lowers it (src/core/parallel.hpp): said once, on stderr,
+      // because stdout may be the --json document.
+      const std::string grantNote =
+          core::threadGrantNote(core::applyThreadSetting(settings.text("cpu_threads")));
+      if (!grantNote.empty())
+        std::fprintf(stderr, "%s\n", grantNote.c_str());
     } catch (const std::invalid_argument& e) {
       return fail(2, e.what());
     }

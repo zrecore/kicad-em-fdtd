@@ -6,8 +6,11 @@
 set -eu
 EMFDTD=${1:?path to emfdtd}
 SCRATCH=${2:?scratch folder}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
 rm -rf "$SCRATCH"
-mkdir -p "$SCRATCH/run"
+mkdir -p "$SCRATCH/run" "$SCRATCH/grant"
+# a small synthetic board for the dry runs below (tests/data/bit_identical: public, in every clone)
+cp "$ROOT/tests/data/bit_identical/patch_2g45.json" "$SCRATCH/grant/board.json"
 cat > "$SCRATCH/run/summary.txt" <<'EOF'
 kicad-em-fdtd run summary
 board: fixture
@@ -62,5 +65,32 @@ assert re.fullmatch(r"rev=([0-9a-f]{12}|unknown) dirty=[01]\n", line), repr(line
 
 assert "error" in run("--run-info", os.path.join(scratch, "nope"), "--json", code=1)
 assert "error" in run(os.path.join(scratch, "no-such-snapshot.json"), "--json", code=1)
+
+# A CPU-queue grant (EMFDTD_CPU_CORES_GRANTED) below an explicit --threads lowers it and says so in one stderr
+# line, while stdout stays one JSON document (the user's decision, 2026-12-29, option A; src/core/parallel.hpp).
+# The request is at most this machine's logical processors (a larger one is refused), so a small CI runner works.
+n = min(8, os.cpu_count() or 1)
+if n >= 2:
+    g = min(2, n - 1)
+    board = os.path.join(scratch, "grant", "board.json")
+
+    def dry_run(grant):
+        """The stderr of a CPU dry run with --threads n under `grant` (None: no grant); stdout must be JSON."""
+        env = {k: v for k, v in os.environ.items() if k not in ("EMFDTD_CPU_CORES_GRANTED", "EMFDTD_THREADS")}
+        if grant is not None:
+            env["EMFDTD_CPU_CORES_GRANTED"] = str(grant)
+        p = subprocess.run([exe, board, "--cpu", "--dry-run", "--json", "--threads", str(n)],
+                           capture_output=True, text=True, env=env)
+        assert p.returncode == 0, (grant, p.returncode, p.stderr)
+        doc = json.loads(p.stdout)  # one document, nothing else on stdout
+        assert doc["schema"] == 1 and doc["tool"] == "emfdtd", doc
+        return p.stderr
+
+    line = (f"CPU threads: --threads asked for {n}, but the CPU queue granted {g} cores "
+            f"(EMFDTD_CPU_CORES_GRANTED), so this run uses {g}")
+    err = dry_run(g)
+    assert line in err.splitlines(), err
+    err = dry_run(None)
+    assert "CPU threads:" not in err, err
 print("cli_json_check: ok")
 EOF

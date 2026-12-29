@@ -6,11 +6,13 @@
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <numeric>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -31,6 +33,41 @@ struct KeepChoice {
   core::ThreadChoice saved = core::threadChoice();
   // Puts the saved choice back.
   ~KeepChoice() { core::setThreadChoice(saved); }
+};
+
+// Sets an environment variable for this process (MSVC has no setenv: _putenv_s).
+void setEnvVar(const char* name, const char* value) {
+#if defined(_WIN32)
+  _putenv_s(name, value);
+#else
+  setenv(name, value, 1);
+#endif
+}
+
+// Removes an environment variable (_putenv_s with an empty value removes it on Windows).
+void unsetEnvVar(const char* name) {
+#if defined(_WIN32)
+  _putenv_s(name, "");
+#else
+  unsetenv(name);
+#endif
+}
+
+// Puts EMFDTD_CPU_CORES_GRANTED back as it was when the scenario started (check.sh runs the tests inside a
+// grant of its own) and clears the kept --threads and EMFDTD_THREADS values (the test binary never sets
+// them).
+struct KeepGrantEnv {
+  static constexpr const char* kName = "EMFDTD_CPU_CORES_GRANTED";
+  bool had = std::getenv(kName) != nullptr;
+  std::string value = had ? std::getenv(kName) : "";
+  // Restores the variable and the empty thread sources.
+  ~KeepGrantEnv() {
+    if (had)
+      setEnvVar(kName, value.c_str());
+    else
+      unsetEnvVar(kName);
+    core::setThreadSources("", "");
+  }
 };
 } // namespace
 
@@ -326,6 +363,152 @@ SCENARIO("The thread count comes from the flag, then EMFDTD_THREADS, then the se
     REQUIRE(core::threadBudgetText() == "2 of " + std::to_string(core::cpuCores().logical) + " (--threads)");
     core::setThreadChoice({3, "auto", true});
     REQUIRE(core::threadBudgetText() == "3 of " + std::to_string(core::cpuCores().logical) + " (auto)");
+  }
+}
+
+SCENARIO("A CPU-lock grant caps an explicit thread count from every source and the run says so",
+         "[threads]") {
+  // The user's decision (2026-12-29, option A): with a grant (EMFDTD_CPU_CORES_GRANTED,
+  // scripts/with_cpu_lock.sh) the run uses min(asked, grant) whatever the source, and one line names both
+  // numbers and the source. The grant is passed in, never read from the environment: check.sh runs the tests
+  // inside a grant of its own.
+  struct Source {
+    const char* flag;
+    const char* env;
+    const char* setting;
+    const char* name; // how the line names it
+  };
+  const Source sources[] = {
+      {"8", "", "", "--threads"}, {"", "8", "", "EMFDTD_THREADS"}, {"", "", "8", "the setting cpu_threads"}};
+  GIVEN("a grant of 2 cores and a machine of 8 logical processors") {
+    WHEN("8 threads are asked for by --threads, EMFDTD_THREADS or the setting cpu_threads") {
+      THEN("each gives 2 threads and a line with 8, 2 and the source") {
+        for (const Source& s : sources) {
+          INFO("source " << s.name);
+          const core::ThreadChoice c = core::resolveThreads(s.flag, s.env, s.setting, 2, 8, 2);
+          REQUIRE(c.threads == 2);
+          REQUIRE_FALSE(c.automatic);
+          REQUIRE(c.asked == 8);
+          REQUIRE(c.granted == 2);
+          const std::string note = core::threadGrantNote(c);
+          REQUIRE(note == std::string("CPU threads: ") + s.name +
+                              " asked for 8, but the CPU queue granted 2 cores (EMFDTD_CPU_CORES_GRANTED), "
+                              "so this run uses 2");
+        }
+      }
+    }
+    WHEN("1 thread is asked for by each source") {
+      THEN("each gives 1 thread and no line") {
+        for (const Source& s : sources) {
+          INFO("source " << s.name);
+          const std::string one = "1";
+          const core::ThreadChoice c =
+              core::resolveThreads(*s.flag ? one : "", *s.env ? one : "", *s.setting ? one : "", 2, 8, 2);
+          REQUIRE(c.threads == 1);
+          REQUIRE(c.asked == 0);
+          REQUIRE(core::threadGrantNote(c).empty());
+        }
+      }
+    }
+    WHEN("auto is asked for") {
+      THEN("it is the automatic count (already capped by the grant) and no line") {
+        const core::ThreadChoice c = core::resolveThreads("auto", "", "", 2, 8, 2);
+        REQUIRE(c.threads == 2);
+        REQUIRE(c.automatic);
+        REQUIRE(core::threadGrantNote(c).empty());
+      }
+    }
+    WHEN("a count above the logical processors is asked for") {
+      THEN("it is still refused, not quietly lowered to the grant") {
+        REQUIRE_THROWS_WITH(core::resolveThreads("9", "", "", 2, 8, 2),
+                            Catch::Matchers::ContainsSubstring("--threads"));
+      }
+    }
+  }
+  GIVEN("no grant") {
+    WHEN("8 threads are asked for by each source") {
+      THEN("each gives 8 threads and no line") {
+        for (const Source& s : sources) {
+          INFO("source " << s.name);
+          const core::ThreadChoice c = core::resolveThreads(s.flag, s.env, s.setting, 6, 8, 0);
+          REQUIRE(c.threads == 8);
+          REQUIRE(c.asked == 0);
+          REQUIRE(core::threadGrantNote(c).empty());
+        }
+      }
+    }
+  }
+  GIVEN("a grant of 8 and a request of 8") {
+    THEN("the request stands and no line is printed") {
+      const core::ThreadChoice c = core::resolveThreads("8", "", "", 6, 8, 8);
+      REQUIRE(c.threads == 8);
+      REQUIRE(core::threadGrantNote(c).empty());
+    }
+  }
+  GIVEN("a choice the grant lowered") {
+    THEN("the run summary names the request and the grant") {
+      KeepChoice keep;
+      core::setThreadChoice(core::resolveThreads("", "8", "", 2, 8, 2));
+      REQUIRE(core::threadBudgetText() == "2 of " + std::to_string(core::cpuCores().logical) +
+                                              " (EMFDTD_THREADS asked for 8; the CPU queue granted 2)");
+    }
+  }
+  GIVEN("a count set directly, as the thread-count scenarios here and in dispersion_solver_test.cpp do") {
+    THEN("it is not capped by any grant: only the resolution of a request is, so those scenarios still "
+         "compare "
+         "the counts they name inside check.sh's grant") {
+      KeepChoice keep;
+      const int many = std::max(9, core::cpuCores().logical + 1);
+      core::setThreadChoice({many, "flag", false});
+      REQUIRE(core::threadBudget() == many);
+    }
+  }
+}
+
+SCENARIO("The process's thread choice reads the CPU lock's grant from the environment", "[env]") {
+  // The wiring the scenario above cannot see: applyThreadSetting must pass EMFDTD_CPU_CORES_GRANTED to
+  // resolveThreads. The request is this machine's logical processors (the largest value allowed, so the
+  // scenario runs on a CI runner with fewer than 8) and the grant 1. Not tagged [threads]: it changes the
+  // environment, which the ThreadSanitizer job need not see.
+  const int logical = core::cpuCores().logical;
+  if (logical < 2)
+    SKIP("one logical processor: no request can be above a grant of 1");
+  KeepChoice keep;
+  KeepGrantEnv env;
+  const std::string all = std::to_string(logical);
+  GIVEN("EMFDTD_CPU_CORES_GRANTED=1 and --threads at the logical processors") {
+    setEnvVar(KeepGrantEnv::kName, "1");
+    core::setThreadSources(all, "");
+    WHEN("the setting is applied") {
+      const core::ThreadChoice c = core::applyThreadSetting("auto");
+      THEN("the process runs 1 thread, keeps the request, and the line names --threads") {
+        REQUIRE(c.threads == 1);
+        REQUIRE(core::threadBudget() == 1);
+        REQUIRE(c.asked == logical);
+        REQUIRE(c.granted == 1);
+        REQUIRE_THAT(core::threadGrantNote(c),
+                     Catch::Matchers::ContainsSubstring("--threads asked for " + all));
+      }
+    }
+  }
+  GIVEN("EMFDTD_CPU_CORES_GRANTED=1 and the setting cpu_threads at the logical processors") {
+    setEnvVar(KeepGrantEnv::kName, "1");
+    core::setThreadSources("", "");
+    THEN("the setting is lowered to 1 as well") {
+      const core::ThreadChoice c = core::applyThreadSetting(all);
+      REQUIRE(c.threads == 1);
+      REQUIRE(c.asked == logical);
+    }
+  }
+  GIVEN("no EMFDTD_CPU_CORES_GRANTED and --threads at the logical processors") {
+    unsetEnvVar(KeepGrantEnv::kName);
+    core::setThreadSources(all, "");
+    THEN("the request stands and there is no line") {
+      const core::ThreadChoice c = core::applyThreadSetting("auto");
+      REQUIRE(c.threads == logical);
+      REQUIRE(c.asked == 0);
+      REQUIRE(core::threadGrantNote(c).empty());
+    }
   }
 }
 
