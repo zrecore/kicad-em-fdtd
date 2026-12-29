@@ -85,7 +85,7 @@ std::string readWholeFile(const std::filesystem::path& file, std::uintmax_t maxB
     throw std::runtime_error("cannot open " + file.string());
   std::string out;
   out.reserve(static_cast<std::size_t>(bytes));
-  std::string piece(std::size_t{1} << 20, '\0');
+  std::string piece(std::size_t{1024} * 1024, '\0'); // 1 MiB
   while (in.read(piece.data(), static_cast<std::streamsize>(piece.size())) || in.gcount() > 0) {
     out.append(piece.data(), static_cast<std::size_t>(in.gcount()));
     if (out.size() > maxBytes)

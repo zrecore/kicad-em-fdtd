@@ -1,6 +1,8 @@
 // From a snapshot and the settings to a ready-to-run model, plus the estimate shown before the run. Shared by
 // the command line and the preview screen, so both always agree.
 #pragma once
+#include <cstdint>
+
 #include "app/host_memory.hpp"
 #include "app/settings.hpp"
 #include "board/voxelize.hpp"
@@ -64,7 +66,7 @@ struct Estimate {
 };
 // What checkpoints add to a run's host peak: none, writing them (a fresh run with --checkpoint-dir), or a
 // resume (--resume, which reads the state back first; the larger).
-enum class CheckpointUse { None, Write, Resume };
+enum class CheckpointUse : std::uint8_t { None, Write, Resume };
 // The host estimate for a backend: the CPU, or a GPU with unified memory or a discrete one, plus what
 // `checkpoints` adds.
 double hostBytesFor(const Estimate& e, bool gpu, bool unified,
