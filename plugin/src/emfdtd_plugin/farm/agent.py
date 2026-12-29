@@ -29,8 +29,6 @@ TOOL = Path(__file__).resolve().parents[3] / "tools" / "emfdtd_farm.py"
 STATUS_FRESH_S = 45.0  # a worker that has not touched its status file for this long is hung or gone
 LOG_ROTATE_BYTES = diskspace.LOG_ROTATE_BYTES
 MIN_FREE_BYTES = diskspace.MIN_FREE_BYTES
-# A job may leave a checkpoint: two generations of about 28 bytes per cell (0.5 GB for the 20 M cell board).
-# The size of the biggest job is not known, so the check allows 2 x 1 GiB for it.
 CONFIG_KEYS = (
     "solver",
     "devices",
@@ -718,7 +716,7 @@ def _solver_is_ours(pid, starts, work):
     solver and task command the worker starts has a path in it); "other" when it is proven another process
     (another start time, or a readable command line without the work folder); "unknown" when the check could
     not run (the start time or the command line could not be read). Only "ours" is signalled (the 2026-12-28
-    resource audit, 4.1: only liveness was checked); the others are named, and only "unknown" stays listed."""
+    resource audit, 4.1: only liveness was checked); the others are named to the person."""
     recorded = (starts or {}).get(str(pid))
     if recorded:
         now = procs.start_time(pid)
@@ -750,23 +748,21 @@ def _kill_pids(pids, force):
 
 
 def _stop_listed_solvers(state):
-    """Stop the solvers the status file lists that are still the worker's (_solver_is_ours); returns the ones
-    left alone, [{"pid", "why"}]. Those whose check could not run stay listed in the status file with their
-    recorded start times (until the worker next starts, which writes a fresh list); those proven another
-    process, and those stopped, are cleared from it (the reviews of 1148fb6 and 2c48975)."""
+    """Stop the solvers our own worker's status file (`state`, None when the file is not its: stop()) lists
+    that are still that worker's (_solver_is_ours); returns the ones left alone, [{"pid", "why"}], which
+    `agent stop` names to the person. The list in the status file is cleared, as before 2026-12-29 (the worker
+    writes a fresh one when it starts)."""
     starts = (state or {}).get("solver_starts")
     work = work_dir()
-    left, ours, uncertain = [], [], []
+    left, ours = [], []
     for p in list((state or {}).get("solver_pids") or []):
         if not pid_alive(p):
             continue
         verdict, why = _solver_is_ours(p, starts, work)
         if verdict == "ours":
             ours.append(p)
-            continue
-        left.append({"pid": p, "why": why})
-        if verdict == "unknown":
-            uncertain.append(p)
+        else:
+            left.append({"pid": p, "why": why})
     _kill_pids(ours, force=True)
     for p in ours:
         for _ in range(20):
@@ -774,11 +770,9 @@ def _stop_listed_solvers(state):
                 break
             time.sleep(0.1)
     if state:
-        kept = uncertain
-        recorded = {k: t for k, t in (starts or {}).items() if k in {str(p) for p in kept}}
         _write_json(
             status_file(),
-            {**state, "connected": False, "job": None, "solver_pids": kept, "solver_starts": recorded},
+            {**state, "connected": False, "job": None, "solver_pids": [], "solver_starts": {}},
         )
     return left
 
@@ -828,7 +822,10 @@ def stop(timeout=90.0):
         _kill_pids([launched], force=True)
         _kill_pids([worker], force=True)
         time.sleep(0.3)
-    left = _stop_listed_solvers(state)  # a solver left behind by a killed worker, if it is still that process
+    # a solver left behind by a killed worker, if it is still that process; only from the status file of the
+    # worker this agent started (its token): a worker started by hand writes the same file, and the agent can
+    # be found alive by its command line while the hand-run one wrote last (the review of 8a9ea75)
+    left = _stop_listed_solvers(state if _matches(info, state) else None)
     with contextlib.suppress(OSError):
         pid_file().unlink()
     with contextlib.suppress(OSError):

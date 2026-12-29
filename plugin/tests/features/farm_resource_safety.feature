@@ -127,11 +127,20 @@ Feature: The farm bounds what peers and jobs can make it hold: members, memory, 
     And the stop names the other pid as not stopped, with why
     And the status file no longer lists the other pid, which is proven another process
 
-  Scenario: A listed solver whose start time cannot be read is named and stays listed, and the stop succeeds
+  Scenario: A listed solver whose start time cannot be read is named, and the stop succeeds
     Given an agent whose status lists a solver whose start time cannot be read
     When "agent stop" is run
     Then it exits 0 and prints "was not stopped: its start time could not be read" for that pid
-    And the status file still lists that pid with its recorded start time
+
+  Scenario: agent stop leaves a hand-run worker's solver alone while its own agent runs
+    Given an agent of our own running, and a status file last written by a worker started by hand with its live solver
+    When the agent is stopped
+    Then the hand-run worker's solver is still running and the status file is unchanged
+
+  Scenario: A discard that comes while a job's run is ending still removes its kept folder
+    Given a worker with a CPU slot whose job's solve writes a checkpoint and is told to discard it as it pauses
+    When the job's run ends
+    Then the job's folder is gone
 
   Scenario: agent stop with no agent leaves a worker started by hand and its solver alone
     Given a worker started by hand whose status lists its live solver with its real start time

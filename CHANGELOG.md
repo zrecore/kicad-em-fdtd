@@ -32,7 +32,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - A refused checkpoint is now its own exit status: `--resume` exits 65 with `emfdtd: checkpoint refused: ...` when
   no checkpoint can be used or its state does not fit the run (it was exit 1, as any failure); a device or helper
   fault while the state goes back in stays exit 1 (an eGPU that would not open is requeued with its checkpoint
-  kept; any other such failure fails the farm job and drops its checkpoint, as before). The farm worker
+  kept while the job has an attempt left; any other such failure fails the farm job and drops its checkpoint, as
+  before). The farm worker
   starts a job again from step 0 only for that; any other failure of a resumed run (a full disk, a lost device)
   fails the job with its reason (it read the word "checkpoint" in the last lines, which the solver's own
   `resuming from the checkpoint` line and a disk refusal both have). Results are bit-identical to before.
@@ -48,8 +49,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   may hold 64 connections and, besides them, 256 lock requests (a lock request counts as a connection until its
   first message, at most 30 s); `lock --hold` no longer keeps what arrives on stdin; the
   worker's file work runs on two threads of its own; `agent stop` signals a listed solver only if its start time is
-  the one the worker recorded, names any it left alone (the window too), and with no agent of its own touches
-  nothing.
+  the one the worker recorded, names any it left alone (the window too), and touches only the status file of the
+  worker its own agent started.
 - Farm: behind a CPU queue that grants cores, a CPU job's `--threads` is lowered to the grant; a job may no longer
   set `host_memory_check`, `disk_space_check`, `disk_free_margin_mb` or `cpu_threads`.
 

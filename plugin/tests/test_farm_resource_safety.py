@@ -584,11 +584,109 @@ def _printed(ctx, text):
     assert f"solver pid {ctx['solver']} {text}" in ctx["printed"], ctx["printed"]
 
 
-@then("the status file still lists that pid with its recorded start time")
-def _still_listed(ctx, started):
-    state = agent._read_json(agent.status_file())
-    assert state["solver_pids"] == [ctx["solver"]], state
-    assert state["solver_starts"] == {str(ctx["solver"]): started[ctx["solver"]]}, state
+def _orphan_agent():
+    """A process whose command line reads as a farm agent's worker (`emfdtd_farm.py worker --from-agent`), in
+    a session of its own and already orphaned (see _orphan_sleep). Returns its pid."""
+    code = (
+        "import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)',"
+        " 'emfdtd_farm.py', 'worker', '--from-agent'], start_new_session=True, stdin=subprocess.DEVNULL,"
+        " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print(p.pid)"
+    )
+    return int(
+        subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+    )
+
+
+@given(
+    "an agent of our own running, and a status file last written by a worker started by hand with its live "
+    "solver"
+)
+def _agent_and_hand(ctx, started):
+    """agent.pid names a live agent (found by its command line: the status file is not its own), while the
+    status file is a hand-run worker's (token None) listing that worker's live solver."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX processes and signals")
+    config.ensure_home()
+    agent_pid, hand_pid, solver = _orphan_agent(), _orphan_sleep(), _orphan_sleep()
+    for pid in (agent_pid, hand_pid, solver):
+        started[pid] = _ps_start(pid)
+    agent._write_json(agent.pid_file(), {"pid": agent_pid, "token": "a" * 32, "started": time.time()})
+    state = {
+        "pid": hand_pid, "token": None, "updated": time.time(), "connected": True,
+        "solver_pids": [solver], "solver_starts": {str(solver): started[solver]},
+    }  # fmt: skip
+    agent._write_json(agent.status_file(), state)
+    ctx["solver"], ctx["before"] = solver, agent.status_file().read_text()
+
+
+@then("the hand-run worker's solver is still running and the status file is unchanged")
+def _hand_alive(ctx):
+    assert _alive(ctx["solver"]), "agent stop killed the solver of a worker it did not start"
+    assert agent.status_file().read_text() == ctx["before"]
+
+
+@given(
+    "a worker with a CPU slot whose job's solve writes a checkpoint and is told to discard it as it pauses"
+)
+def _discard_race(ctx, monkeypatch):
+    """A worker that never connects runs one offer, its slow parts stood in: the solve writes checkpoint.json,
+    then the coordinator's discard of the job arrives (as after a cancel) while the run is still the worker's,
+    and the solve ends paused, which would keep the folder."""
+    w = worker.Worker(None, "127.0.0.1", 1, "solver", ctx["tmp"] / "work", ["x"], no_lock=True, cpu_slot=True)
+    job = "c" * 32
+    ctx["w"], ctx["job"] = w, job
+    ctx["folder"] = ctx["tmp"] / "work" / "jobs" / job
+
+    async def fetch(*_a, **_k):
+        """No input transfer."""
+
+    async def tiers():
+        """No solver to ask for its settings."""
+        return {}
+
+    async def solve(job_, lease, argv, work, *_a, **_k):
+        """The solve: a checkpoint, then the discard while the run is still this job's, then a pause."""
+        (work / "checkpoint.json").write_text("{}")
+        w._discard(job_)
+        return "paused"
+
+    monkeypatch.setattr(w, "_fetch_input", fetch)
+    monkeypatch.setattr(w, "tiers", tiers)
+    monkeypatch.setattr(w, "_solve", solve)
+    monkeypatch.setattr(jobs, "validate", lambda spec, tiers, limits: dict(spec))
+    monkeypatch.setattr(jobs, "build_argv", lambda *a, **k: ["solver"])
+
+
+class _Writer:
+    """A control connection that takes what the worker sends and keeps nothing."""
+
+    def write(self, _data):
+        """Drops the frame."""
+
+    async def drain(self):
+        """Nothing to wait for."""
+
+
+@when("the job's run ends")
+def _run_ends(ctx):
+    w, job = ctx["w"], ctx["job"]
+    offer = {
+        "job": job, "lease": "l" * 32, "device": "cpu", "spec": {"cpu": True}, "limits": {},
+        "checkpoint": {"every": 300, "resume": False}, "input_sha256": "0" * 64, "input_bytes": 1,
+    }  # fmt: skip
+
+    async def go():
+        w._heard = asyncio.get_running_loop().time()
+        task = asyncio.ensure_future(w._run_offer(offer, _Writer()))
+        w.tasks[job] = task
+        await task
+
+    asyncio.run(go())
+
+
+@then("the job's folder is gone")
+def _folder_gone(ctx):
+    assert not ctx["folder"].exists(), sorted(p.name for p in ctx["folder"].iterdir())
 
 
 @given("a worker started by hand whose status lists its live solver with its real start time")

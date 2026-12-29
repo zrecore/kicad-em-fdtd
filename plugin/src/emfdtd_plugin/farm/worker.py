@@ -602,6 +602,9 @@ class Worker:
         self._build_locks = {}  # build name -> asyncio.Lock: one job at a time in a build's tree
         self._pool = None  # the file work's own threads (FILE_THREADS), made at first use
         self._starts = {}  # solver pid -> its start time (procs.start_time), for `agent stop` (solver_starts)
+        # jobs whose discard came while their run still had the folder: its cleanup removes the folder even
+        # when the run would keep it (a checkpoint the coordinator no longer wants)
+        self._discarded = set()
         # The agent's log (agent.log), when this worker writes it through stdout (`worker --from-agent`):
         # rotated by size at each heartbeat (rotate_log)
         self.log_file = None
@@ -1157,9 +1160,13 @@ class Worker:
                 await self._in_thread(shutil.rmtree, str(folder), True)
 
     def _discard(self, job):
-        """The coordinator does not need this job's checkpoint any more (cancelled, restarted, abandoned)."""
+        """The coordinator does not need this job's checkpoint any more (cancelled, restarted, abandoned).
+        While a run of the job still has the folder, the run's own cleanup removes it, kept or not
+        (_run_offer); before 2026-12-29 a discard in that window was lost when the run kept its folder (the
+        review of 8a9ea75)."""
         if job in self.tasks or job in self.running:
-            return  # a run is using the folder: its own cleanup removes it
+            self._discarded.add(job)
+            return
         if isinstance(job, str) and re.match(r"^[0-9a-f]{32}$", job):
             shutil.rmtree(str(self._job_folder(job)), ignore_errors=True)
 
@@ -1571,6 +1578,9 @@ class Worker:
             self._ckpt_dirs.pop(job, None)
             self.tasks.pop(job, None)
             self._job_done(job)
+            if job in self._discarded:  # the coordinator discarded its checkpoint meanwhile
+                self._discarded.discard(job)
+                keep = False
             if not keep:
                 shutil.rmtree(str(work), ignore_errors=True)
 
@@ -1685,7 +1695,9 @@ class Worker:
         return False
 
     async def _solve(self, job, lease, argv, work, device, limits, ctl, ckpt=None, check=None):  # noqa: C901
-        """Run the solver and report. Returns "paused" when it left a checkpoint (the folder is kept). `check`
+        """Run the solver and report. Returns "paused" when it left a checkpoint (the folder is kept),
+        "wedged" when an eGPU would not open (_wedge_check: the job goes back to the queue if it has an
+        attempt left, and the folder is kept when it holds a checkpoint), else None. `check`
         (preflight.ModelCheck) compares the run's grid with the submitter's as the solver prints it, and stops
         a run whose model differs before it solves."""
         self._check_cancelled(job)
@@ -1826,7 +1838,8 @@ class Worker:
             self._wedged.pop(device, None)
             reason = (
                 f"the eGPU would not open again; this worker STANDS IT DOWN (no more attempts): "
-                f"{STAND_DOWN_HOW.format(uuid=device)}; the job goes back to the queue"
+                f"{STAND_DOWN_HOW.format(uuid=device)}; the job goes back to the queue if it has an attempt "
+                "left (after two, it fails and its checkpoint is dropped)"
             )
         else:
             self._wedged[device] = asyncio.get_running_loop().time() + self.wedge_retry_s
@@ -1834,7 +1847,8 @@ class Worker:
             reason = (
                 f"the eGPU would not open (TinyGPU: {said}); this worker offers it again in "
                 f"{minutes:g} min (docs/tinygpu.md, recovering a card), stands it down if that fails too, "
-                "and the job goes back to the queue"
+                "and the job goes back to the queue if it has an attempt left (after two, it fails and its "
+                "checkpoint is dropped)"
             )
         self._save_stand_downs()
         with contextlib.suppress(Exception):

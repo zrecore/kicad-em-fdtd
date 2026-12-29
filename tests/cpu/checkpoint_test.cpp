@@ -213,7 +213,8 @@ private:
 
 // Only a checkpoint that does not fit is refused: a device fault during the restore fails the run as it is
 // (emfdtd exit 1, not 65), so a farm worker does not start the job again from step 0 and, for an eGPU that
-// would not open, reaches its wedge check, which keeps the checkpoint (the 2026-12-29 review: catching every
+// would not open, reaches its wedge check, which keeps the checkpoint while the job has an attempt left (the
+// 2026-12-29 review: catching every
 // runtime_error there made a lost RTX a restart).
 SCENARIO("A device fault while a checkpoint goes back in is a failure, not a refused checkpoint",
          "[checkpoint]") {
