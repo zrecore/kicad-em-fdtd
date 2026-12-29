@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 #include <system_error>
 
 #include "app/port_record.hpp"
@@ -55,7 +56,8 @@ void addPart(std::string& parts, const std::string& name, std::uint64_t bytes) {
 std::optional<std::uint64_t> freeBytes(const fs::path& path) {
   std::error_code ec;
   const fs::space_info s = fs::space(nearestExisting(path), ec);
-  if (ec || s.available == static_cast<std::uintmax_t>(-1))
+  if (ec ||
+      s.available == std::numeric_limits<std::uintmax_t>::max()) // what space() reports when it cannot tell
     return std::nullopt;
   return static_cast<std::uint64_t>(s.available);
 }
@@ -142,7 +144,7 @@ std::vector<DiskNeed> diskNeeds(const DiskPlan& plan, const FreeBytesFn& free) {
 std::string diskRefusal(const std::vector<DiskNeed>& needs) {
   std::string text;
   for (const DiskNeed& n : needs)
-    if (!n.fits())
+    if (n.freeBytes && *n.freeBytes < n.needBytes) // as DiskNeed::fits, spelled out for the optional
       text += (text.empty() ? "" : "; ") + n.folder.string() + " has " + sizeText(*n.freeBytes) +
               " free and the run needs about " + sizeText(n.needBytes) + " there (" + n.parts + ")";
   if (text.empty())
