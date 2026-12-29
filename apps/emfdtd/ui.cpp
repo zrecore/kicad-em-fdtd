@@ -1458,13 +1458,10 @@ bool Ui::openRun(const fs::path& dir) {
   if (screen_ == Screen::Running || sweepRunning_)
     return fail(sweepRunning_ ? "a sweep is running; wait for it to end" : "a run is going; stop it first");
   try {
-    auto slurp = [](const fs::path& f) {
-      std::ifstream in(f);
-      if (!in)
+    auto slurp = [](const fs::path& f) { // refused above app::kMaxTextFileBytes before it is read
+      if (!fs::exists(f))
         throw std::runtime_error("missing " + f.filename().string());
-      std::stringstream ss;
-      ss << in.rdbuf();
-      return ss.str();
+      return app::readTextFile(f);
     };
     std::string text = slurp(dir / "board.json");
     board::Snapshot snap = board::parseSnapshot(text);

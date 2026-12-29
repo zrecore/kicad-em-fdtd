@@ -7,12 +7,15 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <array>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
 
 #include "app/host_memory.hpp"
 #include "app/mesh_report.hpp"
+#include "app/paths.hpp"
 #include "app/prepare.hpp"
 #include "app/selection_store.hpp"
 #include "app/settings.hpp"
@@ -180,6 +183,32 @@ SCENARIO("A grid whose node count would not fit in 64 bits is refused when it is
     }
     THEN("the grid refuses them instead of a wrapped cell count") {
       REQUIRE_THROWS_AS(fdtd::Grid{edges}, std::length_error);
+    }
+  }
+}
+
+SCENARIO("Input files are size-capped before they are read whole (audit 1.7)", "[mesh][resource]") {
+  const std::filesystem::path dir = std::filesystem::path(FDTD_TEST_TMP) / "mesh_limits";
+  std::filesystem::create_directories(dir);
+  GIVEN("a 100-byte text file") {
+    const auto file = dir / "hundred.txt";
+    std::ofstream(file) << std::string(100, 'x');
+    THEN("it is read under a 100-byte cap and refused under a 99-byte one, naming the file") {
+      REQUIRE(app::readTextFile(file, 100).size() == 100);
+      REQUIRE_THROWS_WITH(app::readTextFile(file, 99), ContainsSubstring("hundred.txt"));
+    }
+  }
+  GIVEN("a --fixed-lines file with 20001 x lines, one more than max_lines_per_axis allows") {
+    const auto file = dir / "too_many_lines.json";
+    {
+      std::ofstream out(file);
+      out << R"({"box_mm": [0, 0, 30, 30], "x_mm": [)";
+      for (int i = 0; i < 20001; ++i)
+        out << (i ? "," : "") << 0.001 * i;
+      out << R"(], "y_mm": [1, 2]})";
+    }
+    THEN("reading it is refused, naming the setting") {
+      REQUIRE_THROWS_WITH(app::readFixedLines(file), ContainsSubstring("max_lines_per_axis"));
     }
   }
 }

@@ -418,7 +418,8 @@ void Settings::build() {
   num("max_lines_per_axis", "Most grid lines along one axis",
       "A mesh with more lines than this along x, y or z is refused before it is made. The largest real grids "
       "had under 1000 (956 x 519 x 164 on an 81 M-cell coupon); the farm refuses more than 20000 too.",
-      "Mesh", "lines", Tier::Expert, 100, 20000, {"lines", "grid", "limit", "cells", "size", "memory"});
+      "Mesh", "lines", Tier::Expert, 100, kMaxLinesPerAxis,
+      {"lines", "grid", "limit", "cells", "size", "memory"});
   num("mesh_growth_ratio", "Mesh growth next to the board",
       "How fast the air cells above and below the board grow from the board's own cell size up to the coarse "
       "size: each cell is at most this much larger than the one before. 1.3 keeps neighbouring cells smooth "
@@ -803,7 +804,7 @@ Value Settings::defaultValue(const std::string& key) const {
   if (key == "min_cell_mm")
     return 0.001; // 1 um: 20 x below the narrow-gap boxes' 0.02 mm floor, 10 x below the window's 0.01 mm
   if (key == "max_lines_per_axis")
-    return 20000.0; // the farm's own cap (plugin farm/jobs.py MAX_FIXED_LINES, farm/preflight.py MAX_LINES)
+    return kMaxLinesPerAxis; // the farm's own cap (settings.hpp)
   if (key == "host_memory_check")
     return std::string("refuse");
   if (key == "animation_frequencies")

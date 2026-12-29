@@ -53,11 +53,11 @@ Span spanOf(const fdtd::Grid& g, fdtd::Axis axis, double origin, double lo, doub
   return {std::min(a > 0 ? a - 1 : 0, count), std::min(c + 1, count)};
 }
 
-// A MeshLimit for an axis that would pass `maxLines` lines (max_lines_per_axis) over `span` metres.
-MeshLimit tooManyLines(const char* axis, std::size_t maxLines, double span, double cell) {
-  return MeshLimit("the mesh needs more than " + std::to_string(maxLines) + " lines along " + axis + " (" +
-                   std::to_string(span * 1e3) + " mm in cells of " + std::to_string(cell * 1e3) +
-                   " mm; max_lines_per_axis): use larger cells or a smaller region");
+// Throws the MeshLimit for an axis that would pass `maxLines` lines (max_lines_per_axis) over `span` metres.
+[[noreturn]] void throwTooManyLines(const char* axis, std::size_t maxLines, double span, double cell) {
+  throw MeshLimit("the mesh needs more than " + std::to_string(maxLines) + " lines along " + axis + " (" +
+                  std::to_string(span * 1e3) + " mm in cells of " + std::to_string(cell * 1e3) +
+                  " mm; max_lines_per_axis): use larger cells or a smaller region");
 }
 
 // n equal cells covering [lo, hi] with cells no larger than `cell`. With `maxLines` (0: no limit), throws
@@ -71,7 +71,7 @@ void appendUniform(std::vector<double>& edges, double lo, double hi, double cell
       std::max(1.0, std::ceil((hi - lo) / cell - 1e-9)); // in doubles: the cast must not wrap
   if (maxLines > 0 &&
       static_cast<double>(edges.size()) + count + (edges.empty() ? 1 : 0) > static_cast<double>(maxLines))
-    throw tooManyLines(axis, maxLines, hi - lo, cell);
+    throwTooManyLines(axis, maxLines, hi - lo, cell);
   const auto n = static_cast<std::size_t>(count);
   if (edges.empty())
     edges.push_back(lo);
@@ -102,7 +102,7 @@ std::vector<double> airOffsets(double length, double cell, double nearCell, doub
     h = o.back() < fineHeight ? start : std::min(cell, h * growth);
     o.push_back(std::min(o.back() + h, length));
     if (maxLines > 0 && o.size() > maxLines)
-      throw tooManyLines("z", maxLines, length, start);
+      throwTooManyLines("z", maxLines, length, start);
   }
   if (o.size() >= 3 && o.back() - o[o.size() - 2] < 0.5 * (o[o.size() - 2] - o[o.size() - 3])) {
     o.pop_back(); // drop a sliver: stretch the last real cell to the end
@@ -202,7 +202,7 @@ ZStack buildZ(const Snapshot& s, const GridPlan& plan) {
       z.edges.push_back(top + topSlab + above[i]);
   }
   if (plan.maxLinesPerAxis > 0 && z.edges.size() > plan.maxLinesPerAxis)
-    throw tooManyLines("z", plan.maxLinesPerAxis, z.edges.back() - z.edges.front(), plan.maxDielectricCell);
+    throwTooManyLines("z", plan.maxLinesPerAxis, z.edges.back() - z.edges.front(), plan.maxDielectricCell);
   return z;
 }
 
@@ -367,10 +367,10 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   // capped) sizes the voxelizer's own arrays, checked against the memory the plan may take.
   for (int a = 0; a < 3; ++a)
     if (plan.maxLinesPerAxis > 0 && edges[a].size() > plan.maxLinesPerAxis)
-      throw tooManyLines(a == 0   ? "x"
-                         : a == 1 ? "y"
-                                  : "z",
-                         plan.maxLinesPerAxis, edges[a].back() - edges[a].front(), plan.lateralCell);
+      throwTooManyLines(a == 0   ? "x"
+                        : a == 1 ? "y"
+                                 : "z",
+                        plan.maxLinesPerAxis, edges[a].back() - edges[a].front(), plan.lateralCell);
   {
     const double cells = static_cast<double>(edges[0].size() - 1) * static_cast<double>(edges[1].size() - 1) *
                          static_cast<double>(edges[2].size() - 1);

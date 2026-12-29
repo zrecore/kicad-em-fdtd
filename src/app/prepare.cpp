@@ -47,7 +47,7 @@ void checkSmallestCells(const RunPlan& plan, const std::vector<RefineRegion>& re
       for (double v : *lines)
         if (v >= lo && v <= hi)
           inside.push_back(v);
-      std::sort(inside.begin(), inside.end());
+      std::ranges::sort(inside);
       for (std::size_t i = 1; i < inside.size(); ++i)
         check(inside[i] - inside[i - 1], "a fixed-lines box (--fixed-lines)");
     }

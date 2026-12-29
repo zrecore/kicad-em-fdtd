@@ -7,6 +7,7 @@
 #include <sstream>
 #include <system_error>
 
+#include "app/paths.hpp"
 #include "app/run_archive.hpp"
 #include "fdtd/sparam.hpp"
 
@@ -58,10 +59,11 @@ FarResult farFrom(const Json& j) {
 }
 
 std::string slurp(const fs::path& p) {
-  std::ifstream in(p);
-  std::stringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
+  // a missing file reads as empty, as before; one above app::kMaxTextFileBytes is refused before it is read
+  std::error_code ec;
+  if (!fs::exists(p, ec))
+    return {};
+  return readTextFile(p);
 }
 } // namespace
 

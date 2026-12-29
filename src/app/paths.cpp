@@ -3,6 +3,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
 
 #include "app/settings.hpp"
 
@@ -52,6 +55,21 @@ std::string timestamp() {
   char buf[32];
   std::strftime(buf, sizeof buf, "%Y%m%d-%H%M%S", std::localtime(&t));
   return buf;
+}
+
+std::string readTextFile(const std::filesystem::path& file, std::uintmax_t maxBytes) {
+  std::error_code ec;
+  const std::uintmax_t bytes = std::filesystem::file_size(file, ec);
+  if (!ec && bytes > maxBytes)
+    throw std::runtime_error(file.string() + " is " + std::to_string(bytes) +
+                             " bytes, more than the largest text file read whole (" +
+                             std::to_string(maxBytes) + ")");
+  std::ifstream in(file);
+  if (!in)
+    throw std::runtime_error("cannot open " + file.string());
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
 }
 
 } // namespace app

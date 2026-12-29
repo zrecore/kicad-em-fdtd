@@ -19,6 +19,11 @@
 
 namespace app {
 
+// The ceiling (and default) of the setting max_lines_per_axis, and the most lines a --fixed-lines box may
+// hold per axis: the farm's own cap (plugin farm/jobs.py MAX_FIXED_LINES, farm/preflight.py MAX_LINES), 20 x
+// the largest real grid (956 lines on an axis of the 81.4 M-cell coupon D60_R2).
+inline constexpr double kMaxLinesPerAxis = 20000;
+
 struct SettingsError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };

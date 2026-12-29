@@ -97,13 +97,10 @@ app::HostRam hostRamForRun() {
   return app::hostRam();
 }
 
+// A whole text file (snapshot, settings, preferences), refused above app::kMaxTextFileBytes before it is
+// read.
 std::string slurp(const fs::path& path) {
-  std::ifstream f(path);
-  if (!f)
-    throw std::runtime_error("cannot open " + path.string());
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return ss.str();
+  return app::readTextFile(path);
 }
 
 // Set by SIGTERM when --checkpoint-dir is given: the run writes a checkpoint and ends (exit status 75).

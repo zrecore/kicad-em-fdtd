@@ -9,6 +9,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "app/paths.hpp"
+#include "app/settings.hpp"
 #include "board/continuity.hpp"
 
 namespace app {
@@ -159,12 +161,17 @@ void writeGridLines(const std::filesystem::path& file, const board::Model& model
 }
 
 board::FixedLines readFixedLines(const std::filesystem::path& file) {
-  std::ifstream in(file);
-  if (!in)
+  if (!std::filesystem::exists(file))
     throw std::runtime_error("--fixed-lines: cannot read " + file.string());
   board::FixedLines f{};
   try {
-    const nlohmann::json j = nlohmann::json::parse(in);
+    const nlohmann::json j = nlohmann::json::parse(readTextFile(file)); // size-capped before reading
+    // no more lines per axis than a mesh may have (the farm refuses the same: plugin farm/jobs.py)
+    for (const char* key : {"x_m", "x_mm", "y_m", "y_mm"})
+      if (j.contains(key) && j.at(key).is_array() && static_cast<double>(j.at(key).size()) > kMaxLinesPerAxis)
+        throw std::runtime_error(std::string(key) + " holds " + std::to_string(j.at(key).size()) +
+                                 " lines, more than " + std::to_string(static_cast<long>(kMaxLinesPerAxis)) +
+                                 " (max_lines_per_axis)");
     const auto box = j.at("box_mm").get<std::vector<double>>();
     if (box.size() != 4 || !(box[2] > box[0]) || !(box[3] > box[1]))
       throw std::runtime_error("box_mm must be [x0, y0, x1, y1] with x1 > x0 and y1 > y0");
