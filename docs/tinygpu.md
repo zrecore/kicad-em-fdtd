@@ -380,8 +380,22 @@ silicon does not turn bus mastering off when its connection ends, so the firmwar
 freed, and only the IOMMU's unmapping would stop it (inferred, not shown); the Intel Mac's self-built driver (build 4)
 does turn it off then (the Intel session's busmaster test). For this reason the switch is off by default, refused with
 `gsp_resident_at_exit` (a GSP left running at exit would go on writing) and, on an Intel Mac, refused unless
-`guard_card_access` and `sysmem_flush_page` are on and `EMFDTD_TINYGPU_TESTING=1` is set: a test series only, until
-one with the page on has passed there.
+`guard_card_access` and `sysmem_flush_page` are on and the enabled TinyGPU driver is build 4 or later
+(`/usr/bin/systemextensionsctl list` shows `org.tinygrad.tinygpu.driver2 (1.0.0/4)` `[activated enabled]` with team ID
+`-`, the ad hoc signed self-built driver; with two such lines the lower build counts; the helper reads it before the
+card is opened). Limit: the build number cannot tell our patched source from a later tinygrad source built here
+without the patch at build 4 or more; the real fix is our own bundle id at the next driver change. The test-only gate (`EMFDTD_TINYGPU_TESTING=1`) it needed before is lifted after the Intel
+session's series (session 14, 2026-12-28, RTX 4060 Ti on mbp-intel, build 7841653660f2, one card, one box, one Mac):
+- with the page off (the farm record), 1 cold and 5 warm runs, 6 of 6, each with the summary's card sensors line;
+- with it on, 30 of 30 warm runs, each with the page seen written and then still, no failed stop control, and bus
+  mastering off; peaks 99.1 to 101.6 W, 46.1 to 47.7 °C;
+- a 60,000-step run each way: 180.94 s with the page off and 180.85 s with it on, no measurable cost; with it on the
+  peak was 103.3 W and 51.9 °C at P0, with no clocks cut;
+- a helper SIGKILLed about 3 s into a run with the page on: the driver logged "bus master off" in the same second, and
+  the Mac did not freeze.
+
+S11 was identical in all 38 runs, PCI Status 0x0010 at every point, and no VT-d fault was recorded. A kill during the
+open or the close was not tested.
 
 **Where the readings go:** the helper's log (a line a minute, the run's peaks) and trace, and, with either switch on,
 one line in the run's `summary.txt`, which the farm returns with every job: `card sensors: P-state P0 at the open;

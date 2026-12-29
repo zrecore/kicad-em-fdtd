@@ -5,6 +5,14 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (TinyGPU: card_power_page on an Intel Mac, 2026-12-28)
+- `card_power_page` on an Intel Mac no longer needs `EMFDTD_TINYGPU_TESTING=1`: the Intel session's series with the
+  page on passed (30 of 30 warm runs, a 60,000-step run at no measurable cost, a helper killed mid-run with bus
+  mastering turned off by the driver; S11 identical in all 38 runs). It still needs `guard_card_access` and
+  `sysmem_flush_page`, and now also the self-built TinyGPU driver at build 4 or later, enabled (read from
+  `systemextensionsctl list` before the card is opened; build 4 turns bus mastering off when a client goes away).
+
+
 ### Added (TinyGPU card sensors, follow-up, 2026-12-28)
 - With either card sensor switch on, the run's `summary.txt` (which the farm returns with every job) has one line:
   `card sensors: P-state P0 at the open; peak 104.7 W average power, ... degC (the card firmware's own figures)`.
