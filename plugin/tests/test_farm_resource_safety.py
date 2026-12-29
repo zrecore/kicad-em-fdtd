@@ -323,6 +323,53 @@ def _kept(ctx, mib):
     assert not Path(str(ctx["log"]) + ".1").exists()
 
 
+@given(parsers.parse("an agent configured with an input limit of {mb:d} MB"))
+def _agent_input(mb):
+    config.ensure_home()
+    agent._write_json(agent.config_file(), {"max_input_mb": mb})
+
+
+@when("the work folder is checked")
+def _work_check(ctx):
+    ctx["check"] = agent._workdir_check(config.home() / "work")
+
+
+@then(parsers.parse("the work folder check fails and names {figure} needed"))
+def _work_fails(ctx, figure):
+    c = ctx["check"]
+    assert c["id"] == "workdir" and not c["ok"] and f"{figure} needed" in c["detail"], c
+
+
+@given("the job store holds 1 MiB of results and a 1 MiB input still arriving")
+def _store_files(farm, monkeypatch, ctx):
+    done = config.home() / "jobs" / ("a" * 32) / "result"
+    done.mkdir(parents=True)
+    (done / "s11.s1p").write_bytes(b"\0" * MIB)
+    coming = config.home() / "jobs" / ("b" * 32) / "input"
+    coming.mkdir(parents=True)
+    (coming / "input.json.part").write_bytes(b"\0" * MIB)
+    from emfdtd_plugin.farm import diskspace
+
+    real = diskspace.tree_bytes
+    ctx["walks"] = []
+
+    def walk(root, skip_suffix=None):
+        """diskspace.tree_bytes, noting the thread it ran on and its answer."""
+        n = real(root, skip_suffix)
+        ctx["walks"].append((threading.current_thread(), n))
+        return n
+
+    monkeypatch.setattr(diskspace, "tree_bytes", walk)
+
+
+@then(parsers.parse("the store was measured off the event loop as {mib:d} MiB"))
+def _measured(farm, ctx, mib):
+    assert ctx["walks"], "the store was not measured"
+    for thread, n in ctx["walks"]:
+        assert thread is not farm.thread, "the job store was walked on the coordinator's event loop"
+        assert n == mib * MIB, n
+
+
 @given(parsers.parse("the farm folder's disk has {gib:d} GiB free"))
 def _farm_disk(monkeypatch, gib):
     _fake_free(monkeypatch, gib * GIB)
@@ -529,6 +576,14 @@ def _stop(ctx):
     ctx["stopped"] = agent.stop(timeout=5.0)
 
 
+@then("the stop names the other pid as not stopped, with why")
+def _stop_names(ctx):
+    left = ctx["stopped"].get("solvers_left") or []
+    assert [s["pid"] for s in left] == [ctx["other"]], ctx["stopped"]
+    text = agent._stop_text(ctx["stopped"])
+    assert f"solver pid {ctx['other']} was not stopped: " in text and "check it by hand" in text, text
+
+
 @then("the solver with the real start time is gone and the other process is still running")
 def _stop_result(ctx):
     end = time.time() + 5
@@ -653,6 +708,12 @@ def _holds(farm, ctx, who, name):
     ctx["lock"] = name
 
 
+@then("that refusal names its cap and the policy.json setting that raises it")
+def _lock_text(ctx):
+    text = str(ctx["lock_refusal"])
+    assert "cap 1" in text and "max_lock_requests" in text and "policy.json" in text, text
+
+
 @then(parsers.parse('another lock request from "{who}" is refused with "{text}"'))
 def _second_lock(farm, ctx, who, text):
     try:
@@ -662,6 +723,7 @@ def _second_lock(farm, ctx, who, text):
     except client.ClientError as e:
         out = e
     assert isinstance(out, client.ClientError) and text in str(out), out
+    ctx["lock_refusal"] = out
 
 
 # ---- 5.1 the CPU queue's launcher --------------------------------------------------------------------------
@@ -732,6 +794,19 @@ def _file_work(ctx, n):
 @then(parsers.parse("at most {n:d} of them ran at the same time"))
 def _most(ctx, n):
     assert 1 <= ctx["most"] <= n, ctx["most"]
+
+
+# ---- a resume's ending ------------------------------------------------------------------------------------
+
+
+@when(parsers.parse('a resumed run ends with status {code:d} and the last line "{line}"'))
+def _resume_end(ctx, code, line):
+    ctx["refusal"] = worker.resume_refusal(code, ["resuming from the checkpoint at step 40", line])
+
+
+@then(parsers.parse("the worker reads it as {verdict}"))
+def _resume_verdict(ctx, verdict):
+    assert (ctx["refusal"] is not None) == (verdict == "a refused checkpoint"), ctx["refusal"]
 
 
 # ---- settings a job may not set ----------------------------------------------------------------------------

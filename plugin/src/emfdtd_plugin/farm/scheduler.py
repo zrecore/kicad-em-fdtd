@@ -1168,7 +1168,7 @@ class Scheduler:
             job.reason = ""  # where and why it was placed is no news once it is done
         return True
 
-    def fail(self, job_id, lease, reason, now, retry=False, memory=False):
+    def fail(self, job_id, lease, reason, now, retry=False, memory=False, disk=False):
         """The worker reports a failed run. `retry` queues the job again (until MAX_ATTEMPTS); `memory` says
         the worker stopped it at critical memory pressure (docs/farm.md "Memory pressure"): the machine, not
         the job, failed, so the attempt is given back (two such episodes could otherwise fail it for good)."""
@@ -1178,6 +1178,10 @@ class Scheduler:
         if memory and retry:
             if self._memory_limit(job, now):
                 return True
+            job.attempts = max(0, job.attempts - 1)
+        elif disk and retry:
+            # the worker handed it back before anything ran, short of disk (its devices are out until space
+            # returns): no attempt is spent, so a held job keeps its checkpoint across reconnects (2026-12-29)
             job.attempts = max(0, job.attempts - 1)
         if job.resume and reason.startswith(CHECKPOINT_REFUSED):
             # the worker could not continue from the checkpoint (damaged, or the setup changed): start again

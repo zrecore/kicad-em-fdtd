@@ -257,6 +257,9 @@ def rotate_log(path, stream, limit=None):
         if (disk.st_dev, disk.st_ino) != (st.st_dev, st.st_ino):
             return False  # stdout is not that file (a worker started by hand)
         stream.flush()
+        # A line written between the copy and the truncation is lost: only this worker writes the log, from
+        # its event loop, which runs nothing else meanwhile; a thread's print in that window (rare: file work
+        # does not print) would be the one loss. There is no log lock to take.
         shutil.copyfile(str(path), str(path) + ".1")
         os.ftruncate(fd, 0)
         os.lseek(fd, 0, os.SEEK_SET)
@@ -929,7 +932,10 @@ class Worker:
 
     def _wire_devices(self, devs):
         """The devices as the hello sends them. The CPU slot also says how long a job may wait in this
-        machine's CPU queue (`queue_wait_s`), so the coordinator holds the farm's cpu lock that long too."""
+        machine's CPU queue (`queue_wait_s`), so the coordinator holds the farm's cpu lock that long too.
+        While the work folder's disk is short every device says `ok: false` (a coordinator from 2026-12-29 on
+        takes it from the hello; Worker._disk_short)."""
+        short = self._disk_short()
         out = []
         for d in devs:
             wire = {
@@ -947,6 +953,8 @@ class Worker:
             }
             if jobs.is_cpu_device(d["uuid"]):
                 wire["queue_wait_s"] = self.cpu_wait_s if self.cpu_lock_command else 0.0
+            if short:
+                wire["ok"] = False
             out.append(wire)
         return out
 
@@ -1178,6 +1186,10 @@ class Worker:
             self.sweep_jobs()  # before the hello lists what is held: nothing past its retention is reported
             self._offered = [d["uuid"] for d in devs]
             await self._send(writer, self.hello(devs, data_hash, solver_version))
+            if self._was_short or self._disk_short():
+                # the devices out at once (an older coordinator takes no "ok" from a hello): a short worker
+                # must not look healthy until its first heartbeat, or each reconnect costs a held job an offer
+                await self._send(writer, self._heartbeat_message())
             # after the hello: a large tree's removal must not hold it past the coordinator's 30 s wait
             asyncio.ensure_future(self.sweep_builds()).add_done_callback(_report_sweep)
             self._heard = asyncio.get_running_loop().time()
@@ -1494,7 +1506,7 @@ class Worker:
             if not cpu and not own_turn and self.mode == "coordinator" and offer.get("turn") is not True:
                 raise jobs.JobError("this worker only runs jobs while the coordinator holds the GPU turn")
             await self._send(ctl, {"type": "accept", "job": job, "lease": lease})
-            self._check_disk(offer, ckpt)
+            ckpt = self._check_disk(offer, ckpt, work)
             if jobs.is_task(offer.get("spec")):  # commands, not the solver: before anything asks the solver
                 await self._run_task(job, lease, offer, work, ctl)
                 return
@@ -1557,7 +1569,9 @@ class Worker:
             keep = (work / "checkpoint.json").exists()
             with contextlib.suppress(Exception):  # the devices out first, so the job is not offered back here
                 await self._send(ctl, self._heartbeat_message())
-            await self._send(ctl, {**fail, "reason": str(e)[:300], "retry": True})
+            # "disk": the machine, not the job, failed: the coordinator gives the attempt back (an older one
+            # ignores the field)
+            await self._send(ctl, {**fail, "reason": str(e)[:300], "retry": True, "disk": True})
             self._status(last_error=str(e)[:300])
         except (protocol.ProtocolError, OSError, asyncio.TimeoutError, ssl.SSLError, RuntimeError) as e:
             keep = (work / "checkpoint.json").exists()
@@ -1594,36 +1608,48 @@ class Worker:
         every device is then reported not ok in the heartbeats (the coordinator offers it nothing), and they
         are offered again at the first heartbeat after space comes back."""
         free = diskspace.free_bytes(self.work_root)
-        floor = diskspace.worker_floor(
-            self.caps["max_result_bytes"], self.checkpoint, self.caps["max_input_bytes"]
-        )  # with the largest input it accepts: no device is offered that a job would be handed back from
+        # with the largest input it accepts (no device is offered that a job would be handed back from),
+        # and without a checkpoint's reserve: a worker below the reserve because of its own paused checkpoints
+        # must still resume them, and a new job that finds no room for one runs without checkpoints
+        floor = diskspace.worker_floor(self.caps["max_result_bytes"], False, self.caps["max_input_bytes"])
         return free is not None and free < floor
 
-    def _check_disk(self, offer, ckpt):
-        """DiskShort when the work folder's disk lacks room for the offered job: its input, its results at
-        this worker's limit, a checkpoint's reserve when it writes checkpoints, and diskspace.MIN_FREE_BYTES
-        kept free (diskspace.worker_floor plus the input). The coordinator keeps the estimate to itself, so
-        this is a floor, not the job's real need (the solver checks that itself, docs/checkpoint.md). As for
-        an eGPU that would not open (_wedge_check), the devices are reported not ok first and the job goes
-        back to the queue, so it is not offered straight back here and this worker takes jobs again once space
-        returns (the 2026-12-28 resource audit, 3.4)."""
+    def _check_disk(self, offer, ckpt, work):
+        """The checkpoint plan the job runs with, after a look at the work folder's disk. DiskShort when it
+        lacks room for the job at all: its input, its results at this worker's limit and
+        diskspace.MIN_FREE_BYTES kept free (diskspace.worker_floor). As for an eGPU that would not open
+        (_wedge_check) the devices are then reported not ok first and the job goes back to the queue, with its
+        attempt given back. A new job that writes checkpoints also wants CHECKPOINT_RESERVE_BYTES; with room
+        for the job but not for that, it runs without checkpoints (None: it cannot pause at the ceiling)
+        rather than wait; a resume of a checkpoint that is already in the work folder wants no reserve (its
+        files are on the disk already). The coordinator keeps the estimate to itself, so this is a floor, not
+        the job's real need (the solver checks that itself, docs/checkpoint.md; the 2026-12-28 resource
+        audit, 3.4, and its review)."""
         free = diskspace.free_bytes(self.work_root)
         if free is None:
-            return
+            return ckpt
         limits = clamp_limits(offer.get("limits") or {}, self.caps)
         need = diskspace.worker_floor(
-            limits["max_result_bytes"], bool(ckpt), max(0, int(offer.get("input_bytes") or 0))
+            limits["max_result_bytes"], False, max(0, int(offer.get("input_bytes") or 0))
         )
-        what = "its input, room for its results"
-        if ckpt:
-            what += ", a checkpoint"
         if free < need:
             raise DiskShort(
                 f"not enough free disk space on this worker: its work folder {self.work_root} has "
-                f"{diskspace.gib(free)} free and a job needs about {diskspace.gib(need)} there ({what} and "
-                f"{diskspace.gib(diskspace.MIN_FREE_BYTES)} kept free); free some space or move the work "
-                "folder (emfdtd-farm agent configure --work); the job goes back to the queue"
+                f"{diskspace.gib(free)} free and a job needs about {diskspace.gib(need)} there (its input, "
+                f"room for its results and {diskspace.gib(diskspace.MIN_FREE_BYTES)} kept free); free some "
+                "space or move the work folder (emfdtd-farm agent configure --work); the job goes back to "
+                "the queue"
             )
+        resuming = bool(ckpt and ckpt.get("resume") and (work / "ckpt").is_dir())
+        want = need + diskspace.CHECKPOINT_RESERVE_BYTES
+        if ckpt and not resuming and free < want:
+            print(
+                f"job {offer.get('job', '')[:12]}: runs without checkpoints: the work folder has "
+                f"{diskspace.gib(free)} free, not the {diskspace.gib(want)} a job with checkpoints wants",
+                flush=True,
+            )
+            return None
+        return ckpt
 
     def _checkpoint_plan(self, offer, work):
         """{"every", "resume"} when the coordinator offered checkpointing (only to a worker that said

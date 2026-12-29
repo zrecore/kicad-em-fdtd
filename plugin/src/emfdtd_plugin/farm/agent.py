@@ -713,16 +713,29 @@ def start(wait_s=10.0, wait_for_coordinator=False, notes=None):
 
 
 def _solver_is_ours(pid, starts, work):
-    """True when listed solver `pid` is still the process the worker started: its start time is the one the
-    worker recorded (`solver_starts` in the status file, procs.start_time), or, in a status file from a worker
-    before 2026-12-29 that recorded none, its command line names the work folder (every solver and task
-    command the worker starts has a path in it). A pid the system gave to another process since is never
-    signalled (the 2026-12-28 resource audit, 4.1: only liveness was checked)."""
+    """(True, "") when listed solver `pid` is still the process the worker started: its start time is the one
+    the worker recorded (`solver_starts` in the status file, procs.start_time), or, in a status file from a
+    worker before 2026-12-29 that recorded none, its command line names the work folder (every solver and task
+    command the worker starts has a path in it). Else (False, why): a pid the system gave to another process
+    since is never signalled (the 2026-12-28 resource audit, 4.1: only liveness was checked), and a check that
+    could not run says so, for `agent stop` to tell the person (the review: it reported "stopped")."""
     recorded = (starts or {}).get(str(pid))
     if recorded:
-        return procs.start_time(pid) == recorded
+        now = procs.start_time(pid)
+        if now is None:
+            return False, "its start time could not be read (ps or PowerShell failed)"
+        if now != recorded:
+            return False, f"it started at {now}, not at {recorded} as the worker recorded: another process"
+        return True, ""
     line = cmdline(pid)
-    return bool(line and work and str(work) in line)
+    if not line:
+        return False, "the worker recorded no start time and its command line could not be read"
+    if not (work and str(work) in line):
+        return (
+            False,
+            f"the worker recorded no start time and its command line does not name the work folder {work}",
+        )
+    return True, ""
 
 
 def _kill_pids(pids, force):
@@ -737,7 +750,8 @@ def _kill_pids(pids, force):
 
 
 def stop(timeout=90.0):
-    """End the agent and its solver. Returns {"was_running", "stopped", "forced"}. The worker first asks a
+    """End the agent and its solver. Returns {"was_running", "stopped", "forced", "solvers_left": [{"pid",
+    "why"}] (listed solvers it did not signal: _solver_is_ours)}. The worker first asks a
     running solver to write a checkpoint and leave (up to about 75 s); an idle agent leaves at once."""
     info = _read_json(pid_file()) or {}
     state = _read_json(status_file())
@@ -771,7 +785,14 @@ def stop(timeout=90.0):
     # a solver left behind by a killed worker, if it is still that process
     starts = (state or {}).get("solver_starts")
     work = work_dir()
-    solver_pids = [p for p in solver_pids if pid_alive(p) and _solver_is_ours(p, starts, work)]
+    left = []  # listed solvers not stopped, each with why: the person checks them by hand
+    ours = []
+    for p in solver_pids:
+        if not pid_alive(p):
+            continue
+        mine, why = _solver_is_ours(p, starts, work)
+        (ours if mine else left).append(p if mine else {"pid": p, "why": why})
+    solver_pids = ours
     _kill_pids(solver_pids, force=True)
     for p in solver_pids:
         for _ in range(20):
@@ -786,7 +807,10 @@ def stop(timeout=90.0):
         _write_json(
             status_file(), {**state, "connected": False, "job": None, "solver_pids": [], "solver_starts": {}}
         )
-    return {"was_running": True, "stopped": not any(pid_alive(p) for p in procs), "forced": forced}
+    return {
+        "was_running": True, "stopped": not any(pid_alive(p) for p in procs), "forced": forced,
+        "solvers_left": left,
+    }  # fmt: skip
 
 
 def _tail(path, n):
@@ -1200,7 +1224,9 @@ def _workdir_check(work):
     gib = free / (1 << 30)
     # the figure the worker's own check asks of a job (Worker._disk_short), with the default result limit
     lim = policy.DEFAULT_LIMITS
-    floor = diskspace.worker_floor(lim["max_result_bytes"], True, lim["max_input_bytes"])
+    mb = (load() or {}).get("max_input_mb")  # the worker's own input limit, as it uses it (cli: caps)
+    largest = int(mb * policy.MIB) if isinstance(mb, (int, float)) and mb > 0 else lim["max_input_bytes"]
+    floor = diskspace.worker_floor(lim["max_result_bytes"], True, largest)
     return _check(
         "workdir",
         free >= floor,
@@ -1434,6 +1460,19 @@ def _configure_document(args):
         ) from None
 
 
+def _stop_text(r):
+    """What `agent stop` prints for stop()'s result, with a line for each listed solver it left alone (the
+    person checks those by hand: the start-time check could not run, or the pid is another process now)."""
+    text = (
+        "the agent was not running"
+        if not r["was_running"]
+        else "the agent stopped" + (" (it had to be killed)" if r["forced"] else "")
+    )
+    for s in r.get("solvers_left", []):
+        text += f"\nsolver pid {s['pid']} was not stopped: {s['why']}; check it by hand"
+    return text
+
+
 def _agent(args, out, stdin):
     cmd = args.agent_cmd
     if cmd == "configure":
@@ -1480,11 +1519,7 @@ def _agent(args, out, stdin):
         return 0
     if cmd == "stop":
         r = stop(args.timeout)
-        text = (
-            "the agent was not running"
-            if not r["was_running"]
-            else "the agent stopped" + (" (it had to be killed)" if r["forced"] else "")
-        )
+        text = _stop_text(r)
         if r["was_running"] and not r["stopped"]:
             raise AgentError(
                 "the agent is still running after being killed: check pid " + str(status()["pid"])

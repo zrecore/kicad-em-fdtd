@@ -885,19 +885,19 @@ template <class T> void Solver<T>::restoreState(core::ByteReader& r) {
   ensurePsi();
   ensureDispersionState();
   if (r.get<std::uint32_t>() != kStateTag)
-    throw std::runtime_error("the checkpoint's solver state has another format");
+    throw core::StateMismatch("the checkpoint's solver state has another format");
   if (const auto version = r.get<std::uint32_t>(); version != kStateVersion)
-    throw std::runtime_error("the checkpoint's solver state has format version " + std::to_string(version) +
-                             " and this build reads version " + std::to_string(kStateVersion) +
-                             " (a checkpoint is resumed only by the build that wrote it)");
+    throw core::StateMismatch("the checkpoint's solver state has format version " + std::to_string(version) +
+                              " and this build reads version " + std::to_string(kStateVersion) +
+                              " (a checkpoint is resumed only by the build that wrote it)");
   if (r.get<std::uint32_t>() != sizeof(T))
-    throw std::runtime_error("the checkpoint was written with another field precision");
+    throw core::StateMismatch("the checkpoint was written with another field precision");
   if (r.get<std::uint64_t>() != grid_.nodeCount())
-    throw std::runtime_error("the checkpoint was written for a grid of another size");
+    throw core::StateMismatch("the checkpoint was written for a grid of another size");
   if (r.get<std::uint64_t>() != ports_.size())
-    throw std::runtime_error("the checkpoint was written for another number of ports");
+    throw core::StateMismatch("the checkpoint was written for another number of ports");
   if (r.get<std::uint64_t>() != (cpml_ ? cpmlCells_ : 0))
-    throw std::runtime_error("the checkpoint was written with another number of CPML layers");
+    throw core::StateMismatch("the checkpoint was written with another number of CPML layers");
   const auto poles = r.get<std::uint64_t>();
   NodeBox box;
   for (std::size_t& v : box.lo)
@@ -906,9 +906,9 @@ template <class T> void Solver<T>::restoreState(core::ByteReader& r) {
     v = static_cast<std::size_t>(r.get<std::uint64_t>());
   const std::uint64_t ours = dispersive_ ? poles_.size() : 0;
   if (poles != ours || box != box_)
-    throw std::runtime_error("the checkpoint was written with another dielectric model (" +
-                             describeDispersion(poles, box) + ") than this run (" +
-                             describeDispersion(ours, box_) + ")");
+    throw core::StateMismatch("the checkpoint was written with another dielectric model (" +
+                              describeDispersion(poles, box) + ") than this run (" +
+                              describeDispersion(ours, box_) + ")");
   time_ = r.get<double>();
   for (auto& a : e_)
     r.getArray(a, a.size());

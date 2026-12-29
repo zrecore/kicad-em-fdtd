@@ -22,7 +22,10 @@ READ_TIMEOUT = 30.0
 # machine that queues through `emfdtd-farm lock` (several agents share this Mac's client identity). A device's
 # "limits" in policy.json can set its own ("max_connections", "max_lock_requests").
 MAX_CONNECTIONS = 64
-MAX_LOCK_REQUESTS = 32
+# Lock requests bound memory, not concurrency: every tool on a machine that queues through `emfdtd-farm lock`
+# shares its client identity, and a refused request fails at once instead of waiting (client.lock), so the cap
+# sits far above any fan-out (the repository's own scripts take none; the openEMS guard takes one per run).
+MAX_LOCK_REQUESTS = 256
 # The job store's cap (inputs and results under jobs/ in the farm folder, which is on the boot disk by
 # default): a submission whose input would take the store past it is refused. 20 GiB: about fifty times what
 # it held on 2026-12-28 (366 MiB), so only a runaway fills it; `serve --max-store-gib` changes it.
@@ -81,6 +84,7 @@ class Coordinator:
         self.max_connections, self.max_lock_requests = max_connections, max_lock_requests  # per device
         self._open = {}  # (role, name) -> connections open now
         self._lock_requests = {}  # (role, name) -> lock turns held or waited for now
+        self._store_measured = None  # (monotonic time, bytes under jobs/ without .part files), _measure_store
         self.host, self.requested_port = host, port
         self.sched = scheduler or Scheduler()
         if hold_s is not None:
@@ -207,7 +211,8 @@ class Coordinator:
             if cap and self._open[ident] > cap:
                 why = (
                     f"{ident[0]}:{ident[1]} has {self._open[ident] - 1} connections open, the most this "
-                    f"coordinator allows a device (max_connections {cap}); close some and try again"
+                    f'coordinator allows a device (cap {cap}; "max_connections" in its "limits" in '
+                    "policy.json raises it); close some and try again"
                 )
                 audit.record(ident, "connect", False, reason=why)
                 await self._send(writer, {"type": "refused", "reason": why})
@@ -266,7 +271,8 @@ class Coordinator:
                 False,
                 (
                     f"{ident[0]}:{ident[1]} already holds or waits for {cap} lock requests, the most this "
-                    "coordinator allows a device (max_lock_requests)"
+                    f"coordinator allows a device (cap {cap}; the coordinator's owner can raise it for this "
+                    'device with "max_lock_requests" in its "limits" in policy.json)'
                 ),
             )
             audit.record(ident, "lock", False, None, why)
@@ -313,6 +319,8 @@ class Coordinator:
 
     async def _client_session(self, ident, der, msg, reader, writer):
         while msg is not None:
+            if msg["type"] == "submit":
+                await self._measure_store()
             reply = self._client_msg(ident, der, msg)
             await self._send(writer, reply)
             msg = await asyncio.wait_for(protocol.read_message(reader), 300)
@@ -398,6 +406,21 @@ class Coordinator:
         except (jobs.JobError, SchedulerError) as e:
             return {"type": "refused", "reason": str(e)}
 
+    STORE_MEASURE_S = 10.0  # how long a measure of the job store's size stands (see _measure_store)
+
+    async def _measure_store(self):
+        """Measure the files under jobs/ in a thread, at most once every STORE_MEASURE_S (a walk of the store
+        must not hold the event loop that pings the workers; a burst of submissions shares one measure). The
+        `.part` files of inputs still arriving are left out: _store_full counts those jobs by what they
+        announced."""
+        now = time.monotonic()
+        if self._store_measured is not None and now - self._store_measured[0] < self.STORE_MEASURE_S:
+            return
+        size = await asyncio.get_running_loop().run_in_executor(
+            None, diskspace.tree_bytes, store.root(), ".part"
+        )
+        self._store_measured = (time.monotonic(), size)
+
     def _store_full(self, input_bytes, result_bytes):
         """Why a submission is refused for the job store, or "": the store's disk would keep less than
         diskspace.MIN_FREE_BYTES once this input and its results at the device's limit arrived, or the files
@@ -416,7 +439,8 @@ class Coordinator:
         if not self.max_store_bytes:
             return ""
         coming = sum(j.input_bytes for j in self.sched.jobs.values() if j.state == "receiving")
-        held = diskspace.tree_bytes(store.root()) + coming
+        measured = self._store_measured[1] if self._store_measured is not None else 0
+        held = measured + coming
         if held + input_bytes <= self.max_store_bytes:
             return ""
         return (
@@ -562,7 +586,8 @@ class Coordinator:
                     "solver_dirty": dirty,
                     "agent_rev": agent[0],
                     "agent_dirty": agent[1],
-                    "ok": True,
+                    # a worker short of disk offers its devices out from the hello on (Worker._disk_short)
+                    "ok": d.get("ok") is not False,
                 }
             )
             if isinstance(
@@ -633,6 +658,7 @@ class Coordinator:
                 now,
                 bool(msg.get("retry")),
                 memory=bool(msg.get("memory")),
+                disk=bool(msg.get("disk")),
             ):
                 audit.record(ident, "job_failed", True, msg["job"], str(msg["reason"])[:200])
             self._dispatch()

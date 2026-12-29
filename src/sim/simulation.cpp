@@ -61,7 +61,7 @@ public:
       throw std::runtime_error("checkpoints do not cover phasor lists (animation views)");
     s_.restoreState(r);
     if (r.get<std::uint64_t>() != series_.size())
-      throw std::runtime_error("the checkpoint was written for another number of port edges");
+      throw core::StateMismatch("the checkpoint was written for another number of port edges");
     for (auto& v : series_)
       r.getArray(v);
   }
@@ -109,7 +109,7 @@ void saveHost(core::ByteWriter& w, const HostState& h) {
 
 void restoreHost(core::ByteReader& rd, const HostState& h, std::size_t chunk) {
   if (rd.get<std::uint32_t>() != kHostTag || rd.get<std::uint32_t>() != kHostVersion)
-    throw std::runtime_error("the checkpoint's run state has another format");
+    throw core::StateMismatch("the checkpoint's run state has another format");
   const std::size_t steps = static_cast<std::size_t>(rd.get<std::uint64_t>());
   h.r->progress = rd.get<double>();
   *h.peak = rd.get<double>();
@@ -117,11 +117,11 @@ void restoreHost(core::ByteReader& rd, const HostState& h, std::size_t chunk) {
   rd.getArray(h.r->portVoltage, steps);
   rd.getArray(h.r->portSource, steps);
   if (rd.get<std::uint64_t>() != h.r->stripVoltage.size())
-    throw std::runtime_error("the checkpoint was written for another number of port strips");
+    throw core::StateMismatch("the checkpoint was written for another number of port strips");
   for (auto& v : h.r->stripVoltage)
     rd.getArray(v, steps);
   if (steps % chunk != 0 || h.chunkMax->size() != steps / chunk)
-    throw std::runtime_error("the checkpoint was written with another sample interval");
+    throw core::StateMismatch("the checkpoint was written with another sample interval");
   h.r->steps = steps;
 }
 
@@ -215,19 +215,20 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
   const std::size_t windowChunks = ringDownChunks(span, static_cast<double>(kChunk) * r.dt, 200 / kChunk);
   const HostState host{&r, &peak, &chunkMax};
   if (opt.resume) { // continue where a checkpoint left off: the same model and options, by the caller's check
-    // Whatever stops the state from going back in is a refusal of the checkpoint (ResumeRefused), so a farm
-    // worker restarts the job instead of failing it; before 2026-12-29 it guessed from the word "checkpoint"
-    // in the last lines, which a disk refusal also has (the 2026-12-28 resource audit).
+    // A checkpoint whose bytes do not fit the run (core::StateMismatch, thrown by the format and shape
+    // checks) is refused (ResumeRefused), so a farm worker restarts the job; a device or helper failure while
+    // the state goes back in passes unchanged, a failure like any other (the 2026-12-28 resource audit and
+    // its review: catching every runtime_error here turned a lost device into a dropped checkpoint).
     try {
       core::ByteReader hr(opt.resume->host), er(opt.resume->engine);
       restoreHost(hr, host, kChunk);
       engine->restoreState(er);
       if (!hr.atEnd() || !er.atEnd() || r.steps != opt.resume->steps)
-        throw std::runtime_error("the checkpoint is inconsistent");
+        throw core::StateMismatch("the checkpoint is inconsistent");
       for (std::size_t i = 0; i < port.edges.size(); ++i)
         if (engine->edgeVoltage(i).size() != r.steps)
-          throw std::runtime_error("the checkpoint's port histories do not match its step count");
-    } catch (const std::runtime_error& e) { // the restore's refusals; not bad_alloc, which is no refusal
+          throw core::StateMismatch("the checkpoint's port histories do not match its step count");
+    } catch (const core::StateMismatch& e) { // bytes that do not fit the run; a device fault passes as it is
       throw ResumeRefused(e.what());
     }
     r.resumedFromStep = r.steps;

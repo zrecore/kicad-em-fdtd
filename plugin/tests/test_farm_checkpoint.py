@@ -1,4 +1,5 @@
 import time
+from collections import namedtuple
 from pathlib import Path
 
 from pytest_bdd import given, parsers, scenarios, then, when
@@ -104,6 +105,43 @@ def _renamed(farm, old, new, m):
 def _two_folder(farm, who):
     """TWO_RUNS whose resumed run fails with a disk refusal that names the run's folder (the work folder)."""
     submit(farm, who, {**TWO_RUNS, "fail_on_resume": FOLDER_REFUSAL})
+
+
+GIB = 1 << 30
+Usage = namedtuple("Usage", "total used free")
+
+
+@when(parsers.parse('the work folder of "{name}" has {gib:d} GiB free'))
+def _work_disk(farm, monkeypatch, name, gib):
+    """The disk of worker `name`'s work folder has `gib` GiB free (every other disk 1 TiB); then waits until
+    the coordinator has heard the worker's devices' state for it (a heartbeat comes every 0.3 s here)."""
+    work = str(farm.tmp / f"work-{name}")
+
+    def usage(path):
+        """shutil.disk_usage as the scenario wants it."""
+        free = gib * GIB if str(path).startswith(work) else 1 << 40
+        return Usage(1 << 41, (1 << 41) - free, free)
+
+    monkeypatch.setattr("shutil.disk_usage", usage)
+    time.sleep(1.0)
+
+
+@when(parsers.parse('the worker "{name}" reconnects twice'))
+def _reconnects(farm, name):
+    """The worker's connection ends and a new one is made, twice (the same work folder and its checkpoint)."""
+    for _ in range(2):
+        farm.kill_worker(name)
+        time.sleep(0.5)
+        farm.add_worker(name, "stub gpu a", limits={"max_minutes": 0.04})
+        time.sleep(1.0)  # its hello, and the coordinator's dispatch after it
+
+
+@then("the job still waits with its checkpoint and no attempt spent")
+def _still_held(farm):
+    info = farm.job_info(farm.who, farm.jobs[0])
+    assert info["state"] == "queued", info
+    assert info["checkpoint_step"] == farm.paused["checkpoint_step"], info
+    assert info["attempts"] <= farm.paused["attempts"], (info, farm.paused)
 
 
 @when(parsers.parse('"{who}" submits a job that needs two runs on an older solver'))

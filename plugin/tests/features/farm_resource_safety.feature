@@ -79,6 +79,19 @@ Feature: The farm bounds what peers and jobs can make it hold: members, memory, 
     When the worker checks its log
     Then the log still holds its 1 MiB
 
+  Scenario: The doctor's work folder figure counts the input limit the worker was given
+    Given an agent configured with an input limit of 1024 MB
+    And the farm folder's disk has 5 GiB free
+    When the work folder is checked
+    Then the work folder check fails and names 5.25 needed
+
+  Scenario: The coordinator measures its job store off its event loop, leaving files still arriving out
+    Given a farm with a coordinator
+    And a client "alice"
+    And the job store holds 1 MiB of results and a 1 MiB input still arriving
+    When "alice" submits a job
+    Then the store was measured off the event loop as 1 MiB
+
   Scenario: The doctor warns when the farm folder's disk is low, without blocking a start
     Given the farm folder's disk has 1 GiB free
     When the farm folder's disk is checked
@@ -121,6 +134,7 @@ Feature: The farm bounds what peers and jobs can make it hold: members, memory, 
     Given an agent whose status lists a solver with its real start time and one with another start time
     When the agent is stopped
     Then the solver with the real start time is gone and the other process is still running
+    And the stop names the other pid as not stopped, with why
 
   # 4.3: lock --hold keeps the turn until stdin closes, without keeping what stdin sends
   Scenario: A held lock drains stdin in pieces
@@ -142,6 +156,7 @@ Feature: The farm bounds what peers and jobs can make it hold: members, memory, 
     And a client "alice"
     When "alice" holds the lock "cpu:box"
     Then another lock request from "alice" is refused with "lock requests"
+    And that refusal names its cap and the policy.json setting that raises it
 
   # 5.1: a CPU job behind a CPU queue never asks for more threads than the queue granted
   Scenario: The CPU queue's launcher lowers --threads to the cores granted
@@ -156,6 +171,19 @@ Feature: The farm bounds what peers and jobs can make it hold: members, memory, 
   Scenario: The worker's file work never runs on more than two threads at once
     When a worker is given 8 pieces of file work at once
     Then at most 2 of them ran at the same time
+
+  # a device fault on a resume (a lost GPU, a TinyGPU helper that would not open) exits 1 with its own words: the
+  # worker passes it on to its eGPU wedge check, and only exit 65 with the marker line is a refused checkpoint
+  Scenario Outline: The worker reads a resume's ending by its status and marker line
+    When a resumed run ends with status <code> and the last line "<line>"
+    Then the worker reads it as <verdict>
+
+    Examples:
+      | code | line                                                                  | verdict                |
+      | 1    | emfdtd: TinyGPU helper: No interface for NV                           | not a refusal          |
+      | 1    | emfdtd: vkQueueSubmit: VK_ERROR_DEVICE_LOST in /w/checkpoint/run      | not a refusal          |
+      | 65   | emfdtd: checkpoint refused: no checkpoint can be resumed in /w: other | a refused checkpoint   |
+      | 1    | emfdtd: no checkpoint can be resumed in /w: ckpt.a is damaged         | a refused checkpoint   |
 
   # the settings a submitted job may not set: the worker's machine, not the job, decides them
   Scenario: A job may not switch the host memory check off

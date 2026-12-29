@@ -143,9 +143,9 @@ grep -q "settings.json" "$T/blk2.out" || fail "the failure does not name the fil
 [ -e "$BLK/s11.s1p" ] && fail "a run that could not write its results left an s11.s1p"
 [ -z "$(ls "$BLK" | grep '\.tmp')" ] || fail "temporary files were left: $(ls "$BLK")"
 
-# A resume refused for disk space keeps its checkpoint, and its last three lines never say "checkpoint": the farm
-# worker reads a failed resume with that word there as a refused checkpoint (worker.py, CHECKPOINT_REFUSED: a
-# lowercase match on the last three lines), and the scheduler then discards the checkpoint and starts at step 0.
+# A resume refused for disk space keeps its checkpoint, and its last three lines never say "checkpoint": a farm
+# worker from before 2026-12-29 read a failed resume with that word there as a refused checkpoint and restarted the
+# job at step 0; since then it reads exit 65 with "emfdtd: checkpoint refused:" only (worker.py, resume_refusal).
 mkdir -p "$T/dk/ck"
 write_board "$T/dk"
 ( sleep 1; touch "$T/dk/ck/stop" ) &

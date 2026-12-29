@@ -47,8 +47,9 @@ def gib(n):
     return f"{n / GIB:.1f} GiB"
 
 
-def tree_bytes(root):
-    """The bytes of the regular files under `root` (0 when it does not exist), without following links."""
+def tree_bytes(root, skip_suffix=None):
+    """The bytes of the regular files under `root` (0 when it does not exist), without following links, less
+    the files whose names end in `skip_suffix` (e.g. ".part": a transfer still arriving)."""
     total = 0
     stack = [str(root)]
     while stack:
@@ -60,7 +61,7 @@ def tree_bytes(root):
             try:
                 if e.is_dir(follow_symlinks=False):
                     stack.append(e.path)
-                elif e.is_file(follow_symlinks=False):
+                elif e.is_file(follow_symlinks=False) and not (skip_suffix and e.name.endswith(skip_suffix)):
                     total += e.stat(follow_symlinks=False).st_size
             except OSError:
                 continue
