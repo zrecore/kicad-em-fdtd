@@ -292,12 +292,12 @@ std::vector<std::string> TinyGpuEngine::deviceNotes() {
       sim::DeviceAlarm a;
       a.stop = true;
       a.rule = g->value("rule", 4);
-      const int flags = g->value("flags", 0);
+      const auto flags = g->value("flags", 0u);
       if (g->contains("watts_x10") && (*g)["watts_x10"].is_number_integer())
         a.wattsX10 = (*g)["watts_x10"].get<int>();
       if (g->contains("degc_x10") && (*g)["degc_x10"].is_number_integer())
         a.degcX10 = (*g)["degc_x10"].get<int>();
-      a.temperatureOnly = (flags & 4) != 0;
+      a.temperatureOnly = (flags & 4u) != 0;
       alarms_.push_back(a);
     }
   } catch (const std::exception& e) {

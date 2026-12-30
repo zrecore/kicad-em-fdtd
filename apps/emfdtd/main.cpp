@@ -427,7 +427,7 @@ int cardGuardExit(const sim::DeviceAlarm& a, std::size_t steps, const std::strin
 
 // What the catch of a card guard refusal can say of the saved state: "kept" when the checkpoint folder holds
 // a checkpoint (a resume refused at its start leaves it as it was), else "none".
-std::string savedStateIn(const std::string& checkpointDir) {
+std::string_view savedStateIn(const std::string& checkpointDir) {
   std::error_code ec;
   if (!checkpointDir.empty() && (fs::exists(fs::path(checkpointDir) / "ckpt.a", ec) ||
                                  fs::exists(fs::path(checkpointDir) / "ckpt.b", ec)))
@@ -2001,8 +2001,8 @@ int main(int argc, char** argv) {
     return fail(app::kExitDiskRefused, e.what());
   } catch (const sim::DeviceStop& e) { // the card guard refused the run where no quiet point was reached
     std::fprintf(stderr, "emfdtd: %s\n", e.what());
-    return cardGuardExit(e.alarm, 0, "", guardCheckpointDir, savedStateIn(guardCheckpointDir), guardCard,
-                         jsonMode);
+    return cardGuardExit(e.alarm, 0, "", guardCheckpointDir, std::string(savedStateIn(guardCheckpointDir)),
+                         guardCard, jsonMode);
 #ifdef FDTD_HAVE_TINYGPU
   } catch (const fdtd_tg::CardSelectionError& e) { // --device names no single TinyGPU card: a usage error
     return fail(2, e.what());
