@@ -80,7 +80,7 @@ def _mac_worker(farm, name, allow, **kw):
     kw.setdefault("checkpoint_wait_s", 1.0)
 
     async def make():
-        w = Worker(bundle, "127.0.0.1", farm.coord.port, STUB, work, allow, heartbeat=0.3, **kw)
+        w = Worker(bundle, "127.0.0.1", farm.coord.port, STUB, work, allow, **{"heartbeat": 0.3, **kw})
         farm.workers[name] = w
         farm.worker_tasks[name] = asyncio.ensure_future(w.run_forever())
         await asyncio.wait_for(w.connected.wait(), 15)
@@ -489,6 +489,28 @@ def _w_restart_agent(farm):
     farm.kill_worker("mac")
     _mac_worker(farm, "mac", MAC_ALLOW, no_lock=True, device_locks={"7467": []})
     farm.hello_at = time.time()
+
+
+@when('the agent of "mac" is restarted on the same work folder, with its heartbeats 30 seconds apart')
+def _w_restart_agent_slow_beats(farm):
+    """As the restart above, but the new worker's heartbeats are 30 s apart: within the scenario only the
+    worker's own refusal can tell the coordinator the eGPU is not ok."""
+    farm.kill_worker("mac")
+    _mac_worker(farm, "mac", MAC_ALLOW, no_lock=True, device_locks={"7467": []}, heartbeat=30.0)
+    farm.hello_at = time.time()
+
+
+@then("for 2 more seconds the newest job is never failed, its card opened only once in all")
+def _t_waiting_job_kept(farm):
+    """The worker's refusal of the first job told the coordinator the eGPU is not ok before the failure,
+    so the older coordinator does not offer the waiting job to it at once (which would burn both its
+    attempts)."""
+    end = time.time() + 2
+    while time.time() < end:
+        info = farm.job_info("alice", farm.jobs[-1])
+        seen = (info["state"], info.get("attempts") or 0, _opens(farm))
+        assert info["state"] != "failed" and _opens(farm) == 1, seen
+        time.sleep(0.05)
 
 
 def _opens(farm):

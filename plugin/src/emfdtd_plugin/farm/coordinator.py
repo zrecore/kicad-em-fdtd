@@ -598,8 +598,8 @@ class Coordinator:
                     "agent_rev": agent[0],
                     "agent_dirty": agent[1],
                     # a worker sends ok false for a device it keeps out at connect (an eGPU waiting after a
-                    # failed open, worker.WEDGE_FILE; a stood-down eGPU; a device its pre-job check did not
-                    # find); absent (an older worker, any other device) means ok
+                    # failed open, worker.WEDGE_FILE, or stood down); absent (an older worker, any other
+                    # device) means ok
                     "ok": d.get("ok") is not False,
                 }
             )

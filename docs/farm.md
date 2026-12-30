@@ -289,9 +289,9 @@ job to it like any device (`submit --device WORKER:7467`).
   NV:0 is available". The worker then reports the eGPU not ok, offers it again after 15 minutes, and puts the job back in the
   queue (its attempt counts). The 15 minutes are kept in `wedged.json` in the worker's work folder (since 2026-12-29), so a
   reconnect or an agent restart inside them does not offer the card: the hello sends it with `ok: false` and the
-  heartbeats keep saying so until the time is up. A stood-down eGPU, and a device the last pre-job check did not find,
-  are also sent with `ok: false` in the hello (since 2026-12-29; before, they were offered between the hello and the
-  first heartbeat and refused, which cost the job an attempt). A wait that ends further ahead than 15 minutes (a wall
+  heartbeats keep saying so until the time is up. A stood-down eGPU is also sent with `ok: false` in the hello (since
+  2026-12-29; before, it was offered between the hello and the first heartbeat and refused, which cost the job an
+  attempt). When the worker refuses an offer for a waiting card, it says the card is not ok before the failure. A wait that ends further ahead than 15 minutes (a wall
   clock set back) is cut to 15 minutes (a coordinator older than this change takes every device of a hello as ok
   and offers a job at once; the worker then refuses it without opening the card, but that refusal costs the job an
   attempt, and a job that already lost one to the failed open has none left (two in all): it fails and its checkpoint is

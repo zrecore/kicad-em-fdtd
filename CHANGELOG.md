@@ -19,8 +19,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   down, which needs a power cycle. The wait is now kept in `wedged.json` in the work folder, the hello sends the
   device with `ok: false` (the coordinator now honours that; restart it before the workers), and the worker
   refuses an offer for it before opening the card (an older coordinator's offer: the job loses that attempt, and
-  fails if it was its last). A stood-down eGPU and a device the last pre-job check did not find are also sent with
-  `ok: false` in the hello. A damaged record (not JSON, nesting too deep, a time too large) is ignored with a log
+  fails if it was its last). A stood-down eGPU is also sent with `ok: false` in the hello, and a refusal says the card
+  is not ok before the failure. A damaged record (not JSON, nesting too deep, a time too large) is ignored with a log
   line and never stops the worker from starting; a wait longer than 15 minutes (a wall clock set back) is cut to
   15 minutes; `wedged.json` and `stood_down.json` are synced to disk before they replace the old file.
 

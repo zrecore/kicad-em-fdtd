@@ -143,8 +143,10 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose eGPU is offered again 15 seconds after a failed open
     When "alice" submits a job pinned to the eGPU whose card will not open until it is power-cycled
     Then within 5 seconds the coordinator shows the eGPU of "mac" not ok and the job queued again
-    When the agent of "mac" is restarted on the same work folder
+    When "alice" submits another job pinned to the eGPU, which waits for it
+    And the agent of "mac" is restarted on the same work folder, with its heartbeats 30 seconds apart
     Then within 5 seconds the job has been offered again and refused by the worker, the card opened only once
+    And for 2 more seconds the newest job is never failed, its card opened only once in all
 
   Scenario: A wait after a failed open that ended while the agent was stopped does not keep the eGPU out
     Given a farm with a coordinator

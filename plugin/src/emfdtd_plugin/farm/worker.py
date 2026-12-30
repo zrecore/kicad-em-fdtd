@@ -114,11 +114,16 @@ def write_record(path, data):
     a file. Raises OSError."""
     path = Path(path)
     tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    with open(str(tmp), "w") as f:
-        f.write(json.dumps(data, indent=1, sort_keys=True))
-        f.flush()
-        os.fsync(f.fileno())  # the data is on disk before the name points at it (a power cut keeps one)
-    os.replace(str(tmp), str(path))
+    try:
+        with open(str(tmp), "w") as f:
+            f.write(json.dumps(data, indent=1, sort_keys=True))
+            f.flush()
+            _sync(f.fileno())  # the data reaches the disk before the name points at it
+        os.replace(str(tmp), str(path))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()  # a failed write leaves no stray temporary file beside the record
+        raise
     # the rename itself, where a folder can be opened (not on Windows, whose os.open refuses a folder)
     with contextlib.suppress(OSError, AttributeError):
         fd = os.open(str(path.parent), os.O_RDONLY)
@@ -126,6 +131,21 @@ def write_record(path, data):
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+def _sync(fd):
+    """Asks the system to put the open file's data on the disk. On macOS fsync() only hands it to the drive,
+    whose cache can still lose it in a power cut; F_FULLFSYNC asks the drive to write it out (fcntl(2)). Where
+    there is no such call (Linux, Windows) it is fsync()."""
+    try:
+        import fcntl  # not on Windows
+
+        if hasattr(fcntl, "F_FULLFSYNC"):
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            return
+    except (ImportError, OSError):
+        pass  # a file system without F_FULLFSYNC: fsync below
+    os.fsync(fd)
 
 
 def enable_device(work_root, uuid_):
@@ -954,10 +974,11 @@ class Worker:
 
     def _wire_devices(self, devs):
         """The devices as the hello sends them. The CPU slot also says how long a job may wait in this
-        machine's CPU queue (`queue_wait_s`), so the coordinator holds the farm's cpu lock that long too. A
-        device this worker keeps out (an eGPU waiting after a failed open, a stood-down eGPU, one the last
-        pre-job check did not find) is sent with ok false, absent for every other device: the coordinator
-        places jobs right after a hello, before the first heartbeat could say so."""
+        machine's CPU queue (`queue_wait_s`), so the coordinator holds the farm's cpu lock that long too. An
+        eGPU waiting after a failed open, or stood down, is sent with ok false (absent for every other
+        device): the coordinator places jobs right after a hello, before the first heartbeat could say so. A
+        device the last pre-job check did not find is sent as it is recorded: a connect makes no device call,
+        and the next job's live check is how such a device comes back without an agent restart."""
         out = []
         for d in devs:
             wire = {
@@ -976,7 +997,7 @@ class Worker:
             if jobs.is_cpu_device(d["uuid"]):
                 wire["queue_wait_s"] = self.cpu_wait_s if self.cpu_lock_command else 0.0
             u = d["uuid"]
-            if u in self.bad_devices or self._stood_down(u) or self._wedge_left(u) > 0:
+            if self._stood_down(u) or self._wedge_left(u) > 0:
                 wire["ok"] = False
             out.append(wire)
         return out
@@ -1626,6 +1647,11 @@ class Worker:
             if not cpu and self._stood_down(device):  # offered before the coordinator heard: never open it
                 raise DeviceGone("the eGPU is stood down: " + STAND_DOWN_HOW.format(uuid=device))
             if not cpu and self._wedge_left(device) > 0:  # an older coordinator ignores ok false in a hello
+                # the heartbeat goes first, as in _wedge_check: told only of the failure, an older coordinator
+                # would offer the next job waiting for this card at once, and each refusal costs an attempt
+                self.bad_devices.add(device)
+                with contextlib.suppress(Exception):
+                    await self._send(ctl, self._heartbeat_message())
                 raise DeviceGone(
                     f"the eGPU waits {self._wedge_left(device) / 60:.1f} more min after a failed open "
                     "(docs/tinygpu.md, recovering a card); it is offered again then"
