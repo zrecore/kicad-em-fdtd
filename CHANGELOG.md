@@ -11,9 +11,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ### Added (the eGPU card guard, 2026-12-29)
 - An eGPU run now watches the card's power and temperature and stops safely when they go out of bounds (with
-  `--checkpoint-dir` it saves its progress first); every alarm tells you to switch the enclosure off and check the power plug, because a stop does not cut
-  power and no software can see a melting connector. On the RTX 5070 Ti it watches temperature only; on the RTX
-  4060 Ti, power and temperature. A TinyGPU card now needs a sensor setting (or an explicit "no sensors" opt-out)
+  `--checkpoint-dir` it saves its progress first); every alarm tells you to switch the enclosure off and check the
+  power plug, because a stop does not cut power and no software can see a melting connector. On the RTX 5070 Ti
+  it watches temperature only; on the RTX 4060 Ti, power and temperature. A TinyGPU card now needs a sensor setting (or an explicit "no sensors" opt-out)
   before it will run; details in docs/tinygpu.md, "Card guard".
 
 ### Changed (the test builds check standard-library bounds, 2026-12-29)

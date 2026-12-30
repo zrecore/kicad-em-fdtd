@@ -194,3 +194,66 @@ def _t_directions():
     """TEST_DIRECTIONS has one entry per RULE_NAMES value and each direction is a known one."""
     assert set(G.TEST_DIRECTIONS) == set(G.RULE_NAMES), set(G.TEST_DIRECTIONS) ^ set(G.RULE_NAMES)
     assert set(G.TEST_DIRECTIONS.values()) <= {"at most", "at least", "equal", "superset", "inside"}
+
+
+def _shaped(shape):
+    """A copy of the installed data in the wrong JSON shape `shape`."""
+    raw = json.loads(DATA.read_text())
+    if shape == "a top-level list":
+        return [raw]
+    if shape == "a top-level number":
+        return 7
+    if shape == "a card entry that is a string":
+        raw["cards"]["10de:2803"] = "165 W"
+    elif shape == "rules that are a list":
+        raw["rules"] = list(raw["rules"].values())
+    elif shape == "cards that are a list":
+        raw["cards"] = list(raw["cards"].values())
+    elif shape == "a card figure that is a number":
+        raw["cards"]["10de:2803"]["board_power_w"] = 165
+    elif shape == "a rule entry that is a number":
+        raw["rules"]["stale_stop_s"] = 5
+    elif shape == "the status text that is a list":
+        raw["rules"]["status"] = ["provisional"]
+    else:
+        raise AssertionError(shape)
+    return raw
+
+
+@given(parsers.parse("{which} written as {shape}"))
+def _g_shaped(st, which, shape):
+    """The installed file (a copy in tmp) or the TEST copy in the wrong shape; the other stays valid."""
+    st["which"] = which
+    if which == "the installed file":
+        st["installed"] = st["tmp"] / "installed_card_guard.json"
+        st["installed"].write_text(json.dumps(_shaped(shape)))
+        st["no_test"] = True
+    else:
+        st["test"] = _shaped(shape)
+
+
+@when("the guard is armed with the files of the scenario")
+def _w_arm_files(st):
+    """Armed with the installed file, and the TEST copy unless the installed file is the malformed one."""
+    if st.get("no_test"):
+        try:
+            st["armed"] = G.arm(st["flags"], st["pci"], st["installed"], say=st["log"].append)
+            st["refusal"] = None
+        except G.GuardRefusal as e:
+            st["armed"], st["refusal"] = None, e
+        st["test_path"] = None
+    else:
+        _arm(st)
+
+
+@then(parsers.parse("the arming refuses by rule R0 for {which}, with the cause flag that names it"))
+def _t_shaped_refused(st, which):
+    """An R0 refusal (not an exception of another kind) with FLAG_R0_FIX_DATA, and FLAG_R0_TEST_DATA exactly
+    when the TEST copy is the malformed one; the message names that file."""
+    e = st["refusal"]
+    assert e is not None and e.alarm.rule == 0 and e.alarm.before_open, (e, st["armed"])
+    w = G.decode(e.alarm.words())
+    test = which == "the TEST copy"
+    assert w["flags"] & G.FLAG_R0_FIX_DATA and bool(w["flags"] & G.FLAG_R0_TEST_DATA) == test, w
+    named = st["test_path"] if test else st["installed"]
+    assert str(named) in str(e), str(e)

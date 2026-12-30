@@ -11,9 +11,11 @@ where ROOT is $EMFDTD_HELPER_VENV_ROOT (a checkout whose venvs to borrow, e.g. t
 worktree, which has none) or this checkout. With none of them it prints a loud SKIPPED line and exits 0, so a
 skipped suite is never read as a passed one.
 
-Hermetic: a fresh HOME and pytest's temporary folder in build/ (never /tmp), every EMFDTD_TINYGPU_* and
-EMFDTD_CARD_GUARD_* variable removed (no test hook, no card test opt-in, no TEST data file). Exit status:
-pytest's, 0 when skipped, 2 when $EMFDTD_HELPER_PYTHON cannot run the suite.
+Hermetic: a fresh HOME, TMPDIR and pytest temporary folder in build/helper-suite (never the real $TMPDIR,
+where emfdtd's TinyGPU lock lives during a card session), every EMFDTD_TINYGPU_* and EMFDTD_CARD_GUARD_*
+variable removed (no test hook, no card test opt-in, no TEST data file). A skipped run
+writes its line to build/helper-suite-skipped.txt (removed at every start), which check.sh repeats at its
+end. Exit status: pytest's, 0 when skipped, 2 when $EMFDTD_HELPER_PYTHON cannot run the suite.
 """
 
 import os
@@ -96,26 +98,33 @@ def choose(environ):
     )
 
 
-def clean_environment(environ, home):
-    """`environ` without any EMFDTD_TINYGPU_* or EMFDTD_CARD_GUARD_* variable, with HOME set to `home`."""
+def clean_environment(environ, home, tmp):
+    """`environ` without any EMFDTD_TINYGPU_*, EMFDTD_CARD_GUARD_* or PYTHON* variable, with HOME set to
+    `home` and TMPDIR to `tmp`."""
     env = {
         k: v
         for k, v in environ.items()
         if not k.startswith(("EMFDTD_TINYGPU_", "EMFDTD_CARD_GUARD_", "PYTHON"))
     }
-    env["HOME"] = str(home)
+    env["HOME"], env["TMPDIR"] = str(home), str(tmp)
     return env
 
 
 def main():
     """Chooses the interpreter, runs the suite hermetically, returns pytest's status (0 when skipped)."""
+    skipped = HERE / "build" / "helper-suite-skipped.txt"
+    skipped.unlink(missing_ok=True)  # a line from an earlier run must not be repeated for this one
     python, extra_site, how = choose(os.environ)
     if python is None:
-        print(f"check.sh: the TinyGPU helper suite (pytest) is SKIPPED: {how}")
+        line = f"check.sh: the TinyGPU helper suite (pytest) is SKIPPED: {how}"
+        print(line)
+        skipped.parent.mkdir(parents=True, exist_ok=True)
+        skipped.write_text(line + "\n")
         return 0
     work = HERE / "build" / "helper-suite"
     shutil.rmtree(work, ignore_errors=True)  # a fixed folder of this script's own, made fresh each run
     (work / "home").mkdir(parents=True)
+    (work / "tmp").mkdir()
     args = ["-q", "-p", "no:cacheprovider", "--basetemp", str(work / "pytest")]
     if extra_site:  # numpy from the other venv, appended after the interpreter's own packages
         code = (
@@ -126,7 +135,8 @@ def main():
     else:
         cmd = [python, "-m", "pytest", *args]
     print(f"check.sh: the TinyGPU helper suite runs on {how}", flush=True)
-    return subprocess.run(cmd, cwd=SUITE, env=clean_environment(os.environ, work / "home")).returncode
+    env = clean_environment(os.environ, work / "home", work / "tmp")
+    return subprocess.run(cmd, cwd=SUITE, env=env).returncode
 
 
 if __name__ == "__main__":

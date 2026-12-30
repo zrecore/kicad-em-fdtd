@@ -1,7 +1,9 @@
 // The checkpoint file (docs/checkpoint.md): intact files round-trip, damaged ones are recognized, two
 // generations alternate, and a checkpoint that does not belong to this run, device or binary is refused.
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -296,6 +298,66 @@ SCENARIO("A checkpoint resumes only with the same card guard TEST data file, or 
       Identity other = identity();
       other.cardGuardTest = "/runs/low.json (content ffffffffffffffffffffffffffffffff)";
       REQUIRE_THROWS_AS(store.load(other), Unresumable);
+    }
+  }
+}
+
+namespace {
+// The META section of a checkpoint written by the 6e8dd2f build (the solver before the card guard's TEST
+// field), from a short CPU run of tests/data/bit_identical/patch_2g45.json paused through DIR/stop, project
+// folder "p"; made by that build itself (the farm's pinned out/antennas/rel/emfdtd_6e8dd2fa0a33), not by this
+// code.
+std::vector<std::uint8_t> meta6e8dd2f() {
+  const char* hex =
+      "200000000000000061643033313134656564326265633064626465356636373331333135616164310300000000000000"
+      "6370750000000000000000000000000000000000000000000000000500000000000000302e322e302500000000000000"
+      "702f656d2d666474642f726573756c74732f72756e2d32303236313233302d303632353331a801000000000000650100"
+      "00000000002c00000000000000e827b7d953e6503dc000000000000000";
+  std::vector<std::uint8_t> out;
+  for (const char* p = hex; p[0] && p[1]; p += 2)
+    out.push_back(static_cast<std::uint8_t>(std::stoi(std::string(p, 2), nullptr, 16)));
+  return out;
+}
+// A string as the META section stores it (a 64-bit length, then the bytes).
+std::string metaString(core::ByteReader& r) {
+  std::vector<char> v;
+  r.getArray(v);
+  return std::string(v.begin(), v.end());
+}
+} // namespace
+
+SCENARIO("A normal run's checkpoint META is byte for byte what the build before the TEST field wrote",
+         "[checkpoint][card_guard]") {
+  // Identity::cardGuardTest is written only when set (the 2026-12-30 re-review: nothing else pinned it)
+  GIVEN("the identity and step count read from the 6e8dd2f build's META, in its field order") {
+    const auto golden = meta6e8dd2f();
+    core::ByteReader r(golden);
+    Identity id;
+    id.runHash = metaString(r);
+    id.backend = metaString(r);
+    id.deviceUuid = metaString(r);
+    id.deviceName = metaString(r);
+    id.driver = metaString(r);
+    id.binaryVersion = metaString(r);
+    id.runDir = metaString(r);
+    for (auto& n : id.nodes)
+      n = r.get<std::uint64_t>();
+    id.dt = r.get<double>();
+    const auto steps = static_cast<std::size_t>(r.get<std::uint64_t>());
+    REQUIRE(r.atEnd()); // the old build wrote exactly these fields
+    WHEN("this build saves a normal run with that identity") {
+      Store store(scratch("meta_golden"));
+      store.save(id, state(steps));
+      std::ifstream in(store.path('a'), std::ios::binary);
+      const std::vector<std::uint8_t> file{std::istreambuf_iterator<char>(in),
+                                           std::istreambuf_iterator<char>()};
+      THEN("its META section equals the old build's, byte for byte") {
+        REQUIRE(file.size() > 28);
+        std::uint64_t length = 0;
+        std::memcpy(&length, file.data() + 16, sizeof length); // magic, format, tag, then the length
+        REQUIRE(length == golden.size());
+        REQUIRE(std::equal(golden.begin(), golden.end(), file.begin() + 28));
+      }
     }
   }
 }

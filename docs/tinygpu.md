@@ -544,7 +544,10 @@ the window cannot run a TinyGPU card yet. A `--sweep` gets the stop and the exit
 the guard's words are a STOP by R4, and so is any action but a warning (1), on a STEP reply and in the
 SENSORS reply's `guard` field alike. HELLO says `"guard": "armed"` or `"off"`; when the guard watches the card
 and the SENSORS reply at the run's end is lost or cannot be read (a STOP pending there could be in it), the run
-stops by R4 with exit 77 instead of ending as if all were well.
+stops by R4 with exit 77 instead of ending as if all were well. A run that pauses asks the same reply after its
+checkpoint: a STOP raised during the pause's own save ends it with exit 77 and that checkpoint, never 75 (a farm
+stands a card down only on 77). A data file of the wrong JSON shape (a list, a card that is a string, an entry of
+another JSON kind than the installed file's) is an R0 refusal naming the file, never another error.
 
 **A forced STOP for an attended session.** `EMFDTD_CARD_GUARD_TEST_DATA=<file>` names a copy of
 `data/card_guard.json`, for example with the card's `max_gpu_temp_c` lowered to 40 (the lowest the validation accepts),

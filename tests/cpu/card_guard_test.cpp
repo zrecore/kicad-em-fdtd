@@ -158,6 +158,54 @@ SCENARIO(
   }
 }
 
+SCENARIO("A card guard STOP pending when a run pauses ends it as a card guard stop, keeping the pause's "
+         "checkpoint",
+         "[card_guard]") {
+  // the 2026-12-30 re-review: a STOP the helper raised during the pause's own SAVE (or a request after the
+  // last STEP) was only logged and the run exited 75, so a farm would pause the job without standing the card
+  // down
+  GIVEN("a run asked to pause at step 320, on a device whose STOP comes only with its notes") {
+    const auto model = checkpoint_test::loadModel();
+    sim::RunOptions opt = checkpoint_test::options();
+    std::vector<std::size_t> saves;
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saves.push_back(cp.steps); };
+    std::size_t asked = 0;
+    opt.pauseRequested = [&] { return ++asked * 16 >= 320; };
+    const sim::EngineFactory factory = [](fdtd::Solver<float>& s) -> std::unique_ptr<sim::Engine> {
+      auto e = std::make_unique<AlarmingEngine>(sim::makeCpuEngine(s), stopAlarm(2, std::nullopt, 900),
+                                                std::size_t(-1));
+      e->atNotes = true;
+      return e;
+    };
+    WHEN("it runs") {
+      const auto r = sim::runOnePort(model, opt, factory);
+      THEN("it ends with the STOP, not as paused, and the pause's checkpoint is the one written") {
+        REQUIRE(r.deviceStop.has_value());
+        REQUIRE(r.deviceStop->rule == 2);
+        REQUIRE_FALSE(r.paused);
+        REQUIRE(r.deviceStopCheckpointError.empty());
+        REQUIRE(saves.size() == 1);
+        REQUIRE(saves[0] == r.steps);
+        REQUIRE(r.steps < 640);
+        REQUIRE(r.s.s11.empty());
+      }
+    }
+  }
+  GIVEN("a run asked to pause on a device with no alarm") {
+    const auto model = checkpoint_test::loadModel();
+    sim::RunOptions opt = checkpoint_test::options();
+    opt.onCheckpoint = [](const sim::Checkpoint&) {};
+    opt.pauseRequested = [] { return true; };
+    WHEN("it runs") {
+      const auto r = sim::runOnePort(model, opt, alarming(stopAlarm(2, std::nullopt, 900), std::size_t(-1)));
+      THEN("it pauses as before") {
+        REQUIRE(r.paused);
+        REQUIRE_FALSE(r.deviceStop.has_value());
+      }
+    }
+  }
+}
+
 SCENARIO("A card guard STOP the device reports only in its end-of-run notes still stops the run",
          "[card_guard]") {
   GIVEN("a run whose device's STOP comes with its end-of-run notes (found after the last advance)") {

@@ -268,16 +268,39 @@ def decode(data):
     }
 
 
+def _shape_problem(data):
+    """Why the parsed data file `data` is not shaped as data/card_guard.json is, or None: an object whose
+    "rules" and "cards" are objects, every card an object, and every card figure CARD_CHECKS names an object
+    (a list, a string or a number in any of those places would otherwise raise AttributeError or TypeError,
+    the 2026-12-30 re-review)."""
+    if not isinstance(data, dict):
+        return f"is a JSON {type(data).__name__}, not an object"
+    for part in ("rules", "cards"):
+        if not isinstance(data.get(part), dict):
+            return f'has no "{part}" object'
+    for key, card in data["cards"].items():
+        if not isinstance(card, dict):
+            return f"card {key} is not an object"
+        for field in CARD_CHECKS:
+            if not isinstance(card.get(field), dict):
+                return f"card {key} {field} is not an object with a value"
+    return None
+
+
 def load_data(path):
-    """The data file as a dict, checked: every RULE_NAMES value present and of its type and range
-    (RULE_CHECKS), each card's board_power_w and max_gpu_temp_c a number in range (CARD_CHECKS). Raises
-    GuardDataError naming the value (also for a file that cannot be read or parsed)."""
+    """The data file as a dict, checked: shaped as the project's (_shape_problem), every RULE_NAMES value
+    present and of its type and range (RULE_CHECKS), each card's board_power_w and max_gpu_temp_c a number in
+    range (CARD_CHECKS). Raises GuardDataError naming the value (also for a file that cannot be read or
+    parsed, or of the wrong shape), never another error."""
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError) as e:
         raise GuardDataError(f"the card guard data {path} could not be read ({type(e).__name__}: {e})") from e
-    given = data.get("rules") or {}
+    why = _shape_problem(data)
+    if why:
+        raise GuardDataError(f"the card guard data {path} {why}")
+    given = data["rules"]
     missing = [n for n in RULE_NAMES if not isinstance(given.get(n), dict) or "value" not in given[n]]
     if missing:
         raise GuardDataError(f"the card guard data {path} lacks the rule values {', '.join(missing)}")
@@ -292,9 +315,9 @@ def load_data(path):
         raise GuardDataError(
             f"the card guard data {path}: rule collapse_window_samples is below the baseline"
         )
-    for key, card in (data.get("cards") or {}).items():
+    for key, card in data["cards"].items():
         for field, check in CARD_CHECKS.items():
-            value = card.get(field, {}).get("value") if isinstance(card.get(field), dict) else None
+            value = card[field].get("value")
             why = "is missing" if value is None else check(value)
             if why:
                 raise GuardDataError(f"the card guard data {path}: card {key} {field} {why}")
@@ -322,13 +345,29 @@ def _no_looser(direction, test, installed):
     raise ValueError(f"unknown direction {direction!r}")
 
 
+def _kind(value):
+    """The JSON kind of a parsed value: "object", "array", "string", "number", "boolean" or "null"."""
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    kinds = {dict: "object", list: "array", str: "string", type(None): "null"}
+    return kinds.get(type(value), type(value).__name__)
+
+
 def _fields_problem(where, installed, test):
-    """Why the dict `test` does not have exactly the fields of `installed` at `where`, or None."""
+    """Why the dict `test` does not have exactly the fields of `installed` at `where`, each of the same JSON
+    kind, or None (also when it is not an object)."""
+    if not isinstance(test, dict) or not isinstance(installed, dict):
+        return f"{where} is not shaped as in the installed file"
     extra, missing = sorted(set(test) - set(installed)), sorted(set(installed) - set(test))
     if extra:
         return f"{where} has fields the installed file does not ({', '.join(map(str, extra))})"
     if missing:
         return f"{where} lacks fields of the installed file ({', '.join(map(str, missing))})"
+    for key, value in installed.items():
+        if _kind(test[key]) != _kind(value):
+            return f"{where} {key} is a JSON {_kind(test[key])} where the installed file has a {_kind(value)}"
     return None
 
 
@@ -336,8 +375,8 @@ def _structure_problem(installed, test):
     """Why the TEST data dict `test` is not shaped exactly as `installed` (the same fields at every level, the
     same schema, the same cards), or None. A field the installed file lacks is refused, never ignored."""
     why = _fields_problem("the file", installed, test)
-    if why or test["schema"] != installed["schema"]:
-        return why or f"its schema {test['schema']!r} is not the installed {installed['schema']!r}"
+    if why or test.get("schema") != installed.get("schema"):
+        return why or f"its schema {test.get('schema')!r} is not the installed {installed.get('schema')!r}"
     why = _fields_problem("its rules", installed["rules"], test["rules"])
     for name, entry in installed["rules"].items():
         if why is None and isinstance(entry, dict):

@@ -114,3 +114,26 @@ Feature: The card guard's TEST data file may only tighten the installed one
   Scenario: Every rule value has a declared direction for the TEST check, and only the rule values do
     Given the guard module
     Then its TEST directions name exactly the rule values the data file must hold
+
+  Scenario Outline: A data file of the wrong JSON shape is an R0 refusal naming its cause, never an error
+    Given a card record with card_power_page on for the PCI device "10de:2803"
+    And <which> written as <shape>
+    When the guard is armed with the files of the scenario
+    Then the arming refuses by rule R0 for <which>, with the cause flag that names it
+
+    Examples:
+      | which                  | shape                          |
+      | the installed file     | a top-level list               |
+      | the installed file     | a card entry that is a string  |
+      | the installed file     | rules that are a list          |
+      | the installed file     | cards that are a list          |
+      | the installed file     | a card figure that is a number |
+      | the installed file     | a rule entry that is a number  |
+      | the installed file     | a top-level number             |
+      | the TEST copy          | a top-level list               |
+      | the TEST copy          | a card entry that is a string  |
+      | the TEST copy          | rules that are a list          |
+      | the TEST copy          | cards that are a list          |
+      | the TEST copy          | a card figure that is a number |
+      | the TEST copy          | a rule entry that is a number  |
+      | the TEST copy          | the status text that is a list |

@@ -332,6 +332,15 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
       if (pause || (opt.checkpointDue && opt.checkpointDue(r.steps))) {
         handOver();
         if (pause) {
+          // a STOP the device raised during the pause's own save, or a request after the last advance, is
+          // asked for as at the run's end (the TinyGPU helper's SENSORS reply): the run then ends as a card
+          // guard stop with the checkpoint just written, never as a plain pause (the 2026-12-30 re-review: a
+          // farm stands a card down only on the stop's status)
+          r.deviceNotes = engine->deviceNotes();
+          if (const auto late = takeStop()) {
+            r.deviceStop = *late;
+            return r;
+          }
           r.paused = true;
           return r; // no onFinish, no S11: the run is not over
         }

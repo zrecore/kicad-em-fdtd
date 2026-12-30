@@ -101,9 +101,11 @@ fi
 
 find src apps tests fuzz -name '*.cpp' -o -name '*.hpp' | xargs "$FMT" --dry-run --Werror
 
+SKIPPED_LINES=""
 if [ ! -x plugin/.venv/bin/pytest ]; then
   # a worktree has no venv of its own: say so, so a skipped suite is never read as a passed one
-  echo "check.sh: the plugin suite (ruff, pytest) is SKIPPED: no plugin/.venv in this checkout"
+  SKIPPED_LINES="check.sh: the plugin suite (ruff, pytest) is SKIPPED: no plugin/.venv in this checkout"
+  echo "$SKIPPED_LINES"
 fi
 if [ -x plugin/.venv/bin/pytest ]; then
   # pytest runs with an empty HOME and no farm home variable, as on CI: a test that reads the farm state of the
@@ -134,6 +136,12 @@ python3 scripts/gerber/fab_check_selftest.py >/dev/null # the fab files against 
 if [ -x .venv/bin/python ]; then .venv/bin/python scripts/eagle/selftest.py >/dev/null; else python3 scripts/eagle/selftest.py >/dev/null; fi
 python3 scripts/vna/nanovna_selftest.py >/dev/null # the NanoVNA V2 reader against a fake device (POSIX)
 python3 scripts/port_record.py --selftest >/dev/null # the port voltage record reader (scan skipped without numpy)
+# every skipped suite again at the end, so it cannot be missed in the last lines of the output
+if [ -f build/helper-suite-skipped.txt ]; then
+  SKIPPED_LINES="${SKIPPED_LINES:+$SKIPPED_LINES
+}$(cat build/helper-suite-skipped.txt)"
+fi
+if [ -n "$SKIPPED_LINES" ]; then echo "$SKIPPED_LINES"; fi
 if [ "$AGENT_STALE" = 1 ]; then
   echo "check: FAILED: the farm agent's pinned solver is stale (the STALE line above says how to fix it); every other step passed"
   exit 1
