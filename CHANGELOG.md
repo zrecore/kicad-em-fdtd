@@ -51,8 +51,15 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   is logged with its value.
 - A PCI_COMMAND of all ones still gets no write and no register access. A vendor-ID read now says which case it
   is: the card left, or PCI_COMMAND misread while the vendor still answers.
-- Known limit, unchanged: a vendor read that raises still counts as answering (changing it could skip the falcon
-  holds on a card that is present).
+- A vendor read that raises (the server refusing it) also counts as not ready, with the reason named: no ID seen,
+  no register access. When config reads fail the bus-master write probably failed too, so neither safeguard ran,
+  and the log says to switch the enclosure off. The not-ready and gone lines say "no further register access"
+  (one reset write may already have gone out).
+- Evidence on a real Ada card: the Intel session's recorder logs (RTX 4060 Ti, 2026-12-27 to 29) hold 5,136,471
+  two-byte vendor-ID reads at offset 0 through the same tinygrad `read_config` path, all 0x10de except 2 of
+  0xffff at the two known card losses, and no 0x0001. Not covered: the quiesce's own reads after a failed boot,
+  with a falcon held in reset; that end-to-end run waits for an Ada card on an Apple-silicon Mac (the Intel
+  session judged a forced boot failure on its Mac too risky).
 - From the lessons swap with the femto-gpu-driver session.
 
 ### Changed (the CPU queue's grant caps every thread request, 2026-12-29)
