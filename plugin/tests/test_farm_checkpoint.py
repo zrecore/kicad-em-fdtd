@@ -274,9 +274,10 @@ def _new_offer_starts(monkeypatch, ending):
     asyncio.run(start())
 
 
-@then("no discard is pending for the job, so the new run's pause keeps its folder")
+@then("no discard is pending for the job")
 def _no_pending_discard(ending):
-    """The pending discard was the earlier run's; the new run's cleanup will not see it."""
+    """The pending discard was the earlier run's; the new run's cleanup will not see it (that cleanup
+    itself is not run here)."""
     assert ending["job"] not in ending["w"]._discarded
 
 
