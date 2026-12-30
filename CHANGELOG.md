@@ -6,6 +6,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 ## [Unreleased]
 
 ### Fixed (farm holds, 2026-12-29)
+- When the farm gave a checkpoint up (a resume refused with exit 65, a hold that ran out, a reconnecting worker
+  without it, the owner's `restart`), the job was often offered again at once to the same worker and the discard
+  sent after that offer, so it reached the worker during the fresh run, which then deleted the checkpoint of its
+  own pause. Discards now go out before offers, and a worker drops a discard still pending for a job when a new
+  offer of it starts.
 - A coordinator restart could discard a held checkpoint whose hold time had passed while memory pressure kept it:
   the first check ran before the worker reconnected. A restart now gives every timed hold the hold time from the
   restart.

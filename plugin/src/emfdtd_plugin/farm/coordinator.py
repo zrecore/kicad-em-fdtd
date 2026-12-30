@@ -185,6 +185,7 @@ class Coordinator:
                 )
                 self._dispatch()
             self._release_ended()
+            self._send_discards()  # a hold that ran out in this pass: its worker may delete the folder now
             for job_id in self.sched.forget_finished(self.retention_s, self.clock()):
                 store.forget(job_id)  # inputs and results are not kept for ever
             self._persist()
@@ -871,6 +872,8 @@ class Coordinator:
         }
         asyncio.ensure_future(self._watch_hold(job.id))
         audit.record(("coordinator", "main"), "turn_held", True, job.id, worker)
+        # the turn may have taken hours: any discard queued meanwhile goes out before this offer too
+        self._send_discards()
         sess.outbox.put_nowait({**offer, "turn": True})
 
     def _dispatch(self):
@@ -879,12 +882,23 @@ class Coordinator:
                 self.gates = self.gates_loader()
         self._release_ended()
         self._refresh_ceilings()
+        # discards go out before the offers of this pass, and again after them for any the placement made: a
+        # job whose checkpoint was given up (a refused resume, a hold that ran out, a hello without the
+        # checkpoint, the owner's restart) is often offered again at once to the same worker, which applies a
+        # discard that arrives during a run when that run ends, so a discard sent after the offer removed the
+        # folder of the new run's own pause (found 2026-12-29). Every offer goes through here.
+        self._send_discards()
         self._dispatch_offers()
+        self._send_discards()
+        self._persist()
+
+    def _send_discards(self):
+        """Tells each connected worker which checkpoints it may delete (Scheduler.take_discards); an offline
+        worker is told at its next hello."""
         for worker, job_id in self.sched.take_discards():
             sess = self.sessions.get(worker)
-            if sess:  # an offline worker is told at its next hello
+            if sess:
                 sess.outbox.put_nowait({"type": "discard", "job": job_id})
-        self._persist()
 
     def _refresh_ceilings(self):
         """Tell the scheduler the longest job each worker will take: the smallest of what it said itself, what

@@ -1231,7 +1231,7 @@ class Worker:
                 self._heard = asyncio.get_running_loop().time()
                 kind = msg["type"]
                 if kind == "offer":
-                    self.tasks[msg["job"]] = asyncio.ensure_future(self._run_offer(msg, writer))
+                    self._start_offer(msg, writer)
                 elif kind == "cancel":
                     self._cancel(msg["job"])
                 elif kind == "discard":
@@ -1249,6 +1249,13 @@ class Worker:
                 t.cancel()
             with contextlib.suppress(Exception):
                 writer.close()
+
+    def _start_offer(self, msg, writer):
+        """Starts the run of an offer as a task. A discard still pending for the job was meant for an earlier
+        run's folder (it came while that run was ending): the new run starts from what the offer says, and its
+        own pause must keep its folder."""
+        self._discarded.discard(msg["job"])
+        self.tasks[msg["job"]] = asyncio.ensure_future(self._run_offer(msg, writer))
 
     def hello(self, devs, data_hash="", solver_version=""):
         """The hello this worker sends when it connects. A worker with task jobs on also says "task" in its
