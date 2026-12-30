@@ -29,6 +29,8 @@ target_sources(tests_cpu PRIVATE cpu/stdlib_hardening_test.cpp)
 if(FDTD_SANITIZE AND NOT MSVC)
   set_source_files_properties(cpu/stdlib_hardening_test.cpp PROPERTIES COMPILE_DEFINITIONS FDTD_EXPECT_HARDENED_STDLIB=1)
 endif()
+# the card guard's side in the solver: a device's alarm at a quiet point, its exit status and marker line
+target_sources(tests_cpu PRIVATE cpu/card_guard_test.cpp)
 # Test scratch files live in the build tree, not in the system temp folder (which is ephemeral).
 target_link_libraries(tests_cpu PRIVATE vkcore fdtd_solver board sim viz viz_vk viz_ui appcore fdtd_options nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
 # Long numerical scenarios are tagged [slow] and run from the optimised preset (the sanitizer build is ~50x slower).
@@ -159,6 +161,11 @@ if(APPLE)
   fdtd_sh_test(tg_cli_card tg_ref ${CMAKE_SOURCE_DIR}/scripts/tinygpu/cli_card_check.sh $<TARGET_FILE:emfdtd>
                ${CMAKE_BINARY_DIR}/test-tmp/tg_cli_card)
   set_tests_properties(tg_cli_card PROPERTIES TIMEOUT 300)
+  # The card guard's stop through emfdtd itself (docs/tinygpu.md, "Card guard"): a stand-in Python starts the real
+  # helper on its reference device with a scripted page; exit 77, the marker line, the checkpoint and the resume
+  fdtd_sh_test(tg_cli_card_guard tg_ref ${CMAKE_SOURCE_DIR}/scripts/tinygpu/cli_card_guard_check.sh $<TARGET_FILE:emfdtd>
+               ${CMAKE_BINARY_DIR}/test-tmp/tg_cli_card_guard)
+  set_tests_properties(tg_cli_card_guard PROPERTIES TIMEOUT 600)
 endif()
 
 # ThreadSanitizer's canary: a deliberate race the sanitizer must report (tests/tsan_canary.cpp). Built in every

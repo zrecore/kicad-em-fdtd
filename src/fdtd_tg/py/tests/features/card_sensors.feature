@@ -90,8 +90,8 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
     Given a fake Ada card set up with card_power_page on, whose page starts
     When the helper opens it
     Then the page was started after tinygrad's early init and the identity check
-    When the server answers 3 requests within 5 seconds and one more 6 seconds later
-    Then the page was sampled 2 times
+    When the server answers 4 requests 0, 0.5, 1 and 6 seconds after the open
+    Then the page was sampled 3 times
     When the run ends with QUIT and the helper finishes serving
     Then the page was sampled, summed up, then stopped with the wait that confirms it, before tinygrad's unload
 
@@ -101,11 +101,30 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
     And the run ends with end of file and the helper finishes serving
     Then the page was stopped without the confirming wait and not summed up
 
-  Scenario: A page that cannot start is undone and the run goes on without power readings
+  Scenario: A page that cannot start is undone, and the card guard then refuses the run for want of readings (R4)
     Given a fake Ada card set up with card_power_page on, whose page fails to start with "RPC call 76 failed"
     When the helper opens it
     Then the open succeeded and the log says "card_power_page: could not start"
     And the failed page was stopped, and requests do not sample it
+    And INIT is refused with the guard status and rule 4 after the guard waited for readings
+
+  Scenario: A card with no sensor source is refused by the real card guard before tinygrad opens it
+    Given a fake Ada card set up with no overrides, whose GSP answers the P-state control with 0x1
+    And the real card guard arms the open
+    When the helper tries to open it
+    Then the open was refused by the card guard (R4) before the card was opened
+
+  Scenario: Before the close a timed-out temperature control's late reply is drained, before any other control
+    Given a fake Blackwell card set up with card_temp_control and card_sensors on
+    When the helper opens it
+    And its temperature control has a late reply waiting
+    And the run ends with QUIT and the helper finishes serving
+    Then the late reply was drained before the close's P-state reading
+
+  Scenario: A card with card_temp_control on is watched through the temperature control, temperature only
+    Given a fake Blackwell card set up with card_temp_control on
+    When the helper opens it
+    Then its card guard reads the temperature control, temperature only
 
   Scenario: A sensor sample that raises does not end the run
     When a server whose device's sensor sample raises is sent HELLO, then QUIT
@@ -118,12 +137,12 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
   Scenario: SENSORS gives the run summary one line with the P-state at the open and the page's peaks
     Given a fake Ada card set up with card_sensors and card_power_page on
     When the helper opens it
-    Then its sensor lines are "card sensors: P-state P0 at the open; peak 1.0 W average power (the card firmware's own figures)"
+    Then its sensor lines are "card sensors: P-state P0 at the open; peak 1.0 W average power (the card firmware's own figures)" and the card guard's line
 
-  Scenario: With the card sensors off SENSORS gives no line
+  Scenario: With the card sensors off SENSORS gives no sensor line, only that the card runs unwatched
     Given a fake Ada card set up with no overrides, whose GSP answers the P-state control with 0x1
     When the helper opens it
-    Then it has no sensor lines
+    Then its only sensor line says the card guard is off (guard_unwatched)
 
   Scenario Outline: The server answers SENSORS with JSON lines, and with none when the device fails
     When a server whose device's sensor lines <behave> is sent SENSORS

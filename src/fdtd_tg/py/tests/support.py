@@ -270,10 +270,16 @@ class Client:
         return status
 
 
+def port_words(run, payload):
+    """The port words of a STEP reply: its first portWords floats (the card guard's words follow them,
+    tinygpu_helper/guard.py)."""
+    return np.frombuffer(payload[: 4 * run.port_words_n], np.float32).copy()
+
+
 def step(client, run, words, start, steps):
     """One STEP of `steps` steps from step `start`; returns the port words after."""
     out = client.ok(P.STEP, struct.pack("<I", steps), run.waveform(words, start, steps).tobytes())
-    return np.frombuffer(out, np.float32).copy()
+    return port_words(run, out)
 
 
 def fields(client, nodes):

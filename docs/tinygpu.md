@@ -452,6 +452,151 @@ stopped it. So the close relies on polling off and the stillness check, then bus
 NVIDIA's documented de-init, not as a guarantee (whether the firmware rejected it or ignored it cannot be told: the
 controls' status is not visible to the helper). Sources and the verified layout: out/telemetry-20261228 (private).
 
+## Card guard (built 2026-12-29 against fakes; not yet run on a card)
+
+The card guard watches an eGPU's power and temperature during a run and stops the run safely when they look wrong.
+It runs in the helper, next to the data, so it works with or without the farm (a plain `emfdtd --device <uuid>` gets
+the same stop). Design and reasoning: out/card-guard-20261229/DESIGN.md (private).
+
+**What it cannot do.** It cannot see a melting power connector: one 12 V pin can overheat while the board's total
+power and the GPU temperature stay normal, and only a meter or probe at the plug sees that (docs/hazards.md, H6).
+And **a stop does not remove power**: the card may stay powered and clocked after a run stops (with the GSP resident
+it probably does). Only switching the enclosure off removes power, so every alarm says: *switch the enclosure OFF and
+check the power plug.*
+
+**Our two cards, plainly:**
+- **RTX 5070 Ti (GB20x): the guard is temperature only.** It needs `gsp_resident_at_exit` to reopen, which refuses the
+  power page, so it is watched through `card_temp_control`: no power reading, so no R1 (power over the rating), R3
+  (thermal clock cuts) or R5 (power collapse). A melting connector would not show in any case.
+- **RTX 4060 Ti (Ada): the full guard,** power and temperature, through `card_power_page` (allowed on Ada and measured
+  there, on the M1 and on the Intel Mac, where it also needs `guard_card_access`, `sysmem_flush_page` and the
+  self-built driver at build 4).
+- A refusal for want of a sensor switch names the right one: `card_power_page=on` for an Ada record,
+  `card_temp_control=on` for a GB20x record.
+
+**Where the readings come from** (per card, in its record):
+- `card_power_page` (Card sensors, above): average and instant power, temperature, P-state, power limit, clock-cut
+  reasons. The full guard.
+- `card_temp_control` (off by default; `setup.sh --card <uuid> --override card_temp_control=on --skip-compile`): the
+  GPU temperature asked of the GSP once a second with the read-only control `0x20808513`
+  (`THERMAL_SYSTEM_EXECUTE_V2_PHYSICAL`; `0x20800513` only after NOT_SUPPORTED). It shares no memory with the card,
+  so it works with `gsp_resident_at_exit`, which the RTX 5070 Ti needs and which refuses the page. **Temperature
+  only, no power reading**: rules R1, R3 and R5 are written as not available, never as passing. Both failure places
+  are checked (the RPC result and the control's own status word); any failure, a sensor 0 that is not the GPU or no
+  answer within `temp_control_timeout_s` turns it off for the run with one log line, and R4 then stops the run.
+- `guard_unwatched`: the last resort for a card with no sensors at all; it runs without the guard, and its summary
+  and `--json` document say `card guard: OFF (guard_unwatched)`. Refused, at the setup command already, together
+  with either sensor switch. **A card with no sensor switch and no `guard_unwatched` is refused before it is opened**
+  (R4), so every existing record needs one of the three (deployment note: the RTX 5070 Ti's record, with the page
+  refused next to `gsp_resident_at_exit`, needs `card_temp_control`). The refusal leads with what to do, within the
+  farm's last 200 characters: `CARD GUARD REFUSED (R4) before the card was opened: run scripts/tinygpu/setup.sh
+  --card <uuid> --override card_temp_control=on ...`, and says nothing about switching the enclosure off (the card
+  was never opened).
+- A card model with no entry in `data/card_guard.json`, or a data file whose values are of the wrong type or out of
+  range (every rule value and card figure is checked), is refused before it is opened (R0), never run unwatched.
+- With both sensor switches on, the page is used (it has power) and the control is not asked: comparing the page's
+  temperature with the control's (the attended session's plan) takes two runs, one with each switch.
+
+**The rules** (limits in `data/card_guard.json`: per card model the board power and maximum temperature from NVIDIA's
+spec page, each with its source; the page's own live power limit wins over the data file; every multiplier and window
+there is provisional, for the advisor and then the user):
+
+| Rule | Condition | Action |
+|---|---|---|
+| R1 | average power above limit x 1.10 for 3 distinct readings in a row | STOP |
+| R2 | temperature at or above the card's maximum / within 5 °C of it | STOP / WARN once |
+| R3 | firmware cut clocks for thermal slowdown / still cut after 30 s | WARN once / STOP |
+| R4 | a needed reading whose firmware timestamp has not moved for 5 s while the solver steps; no readings within 5 s of the start | STOP / the run does not start |
+| R5 | power under 10 % of the run's median for 3 s while the solver steps | WARN |
+| R6 | temperature rise, °C/s | recorded only |
+| R0 | no data file or no entry for the card model | the run does not start |
+
+R4 is judged on the firmware's own timestamps, on every sample once the run has started (a checkpoint's save as well
+as a step), so a long request is not a stale page; the guard is blind for the length of one request (it samples
+between requests). A reading that cannot be right is not taken as one, and R4 then decides: a temperature outside
+`temperature_plausible_c` (-40..150 °C), a power below 0 or above the rating times `power_plausible_factor` (2), and
+exactly 0 W while the solver steps (an idle open card draws about 25 W). The page's live power limit is used up to
+the rating times `limit_clamp_factor` (1.2), and clamped and logged above it (a limit of 1e6 W would switch R1 off).
+R3 needs the page's clock-cut section: a card that never fills it gets no R3 at all (the samples have no
+`clocks_cut`). R5's median is a bounded window of the latest `collapse_window_samples` (600) stepping samples. The
+guard never fails open: an alarm is queued before it is logged and the log never raises (a closed stderr or a full
+disk), any error in its own sampling during a run is an R4 STOP, and a sample its rules cannot judge leads to R4 once
+none has been judged for 5 s.
+
+**What a stop does.** The helper puts integer words after the port words of every STEP reply (rule, action, watts x
+10, °C x 10, flags; docs/lessons.md 63); a refused request gets the protocol's GUARD status with the same words. emfdtd
+stops at the next quiet point, writes a checkpoint when `--checkpoint-dir` is given (the job is never dropped), prints
+`emfdtd card-guard: rule=R<n> [watts_x10=N] [degc_x10=N] [temp_only=1]` on stderr (a reading not read is left out,
+never 0) and the alarm's text, and **exits 77**. The helper still serves the checkpoint and QUIT and closes the card
+normally; it is never killed for a stop (H1). If emfdtd does not act, the helper refuses further STEPs itself after
+`stop_grace_s`. A warning prints `emfdtd card-guard-warning: ...` and the run goes on. A STOP in the chunk where the
+run would have finished wins (no result; the resumed job finishes it), and so does one found after the last STEP (it
+rides on the SENSORS reply at the end of the run); a STOP at the first readings refuses INIT. If the STOP's checkpoint
+cannot be written (a full disk), the run still ends with the marker, the alarm and exit 77, and says `checkpoint
+failed: <reason>`; a refusal where no quiet point was reached (INIT, or a STEP after the grace) names the checkpoint
+folder's earlier state as kept. The `--json` document's `checkpoint_state` is `written`, `kept`, `failed: ...` or
+`none`. The window shows each alarm in its run pane, read out by a screen reader (a stop at once), with the same text;
+the window cannot run a TinyGPU card yet. A `--sweep` gets the stop and the exit status but writes no
+`card_sensors.jsonl` and prints no warnings (its runs do not pass the run folder to the helper).
+
+**Words that cannot be read stop the run (2026-12-30 review).** Only words of the known version whose action is
+0 mean "all well": words cut short, of another version, or a STEP reply that is not exactly the port words and
+the guard's words are a STOP by R4, and so is any action but a warning (1), on a STEP reply and in the
+SENSORS reply's `guard` field alike. HELLO says `"guard": "armed"` or `"off"`; when the guard watches the card
+and the SENSORS reply at the run's end is lost or cannot be read (a STOP pending there could be in it), the run
+stops by R4 with exit 77 instead of ending as if all were well. A run that pauses asks the same reply after its
+checkpoint: a STOP raised during the pause's own save ends it with exit 77 and that checkpoint, never 75 (a farm
+stands a card down only on 77). A data file of the wrong JSON shape (a list, a card that is a string, an entry of
+another JSON kind than the installed file's) is an R0 refusal naming the file, never another error.
+
+**A forced STOP for an attended session.** `EMFDTD_CARD_GUARD_TEST_DATA=<file>` names a copy of
+`data/card_guard.json`, for example with the card's `max_gpu_temp_c` lowered to 40 (the lowest the validation accepts),
+so R2 stops the run on an ordinary warm-up through the normal close (checkpoint, exit 77, QUIT; the helper is never
+killed). It is honoured only with `EMFDTD_TINYGPU_TESTING=1` exactly as well (in emfdtd and again in the helper's own
+environment); without it the variable is ignored, with a line on stderr saying so.
+
+**A TEST file may only tighten (the 2026-12-30 review).** emfdtd passes the installed file as `--guard-data` and the
+TEST copy beside it as `--guard-test-data`; the helper loads both before the card opens and uses the copy only when
+it is no looser in every value (`guard.TEST_DIRECTIONS`): limits, factors, sample counts, durations, periods and
+the grace at or below the installed ones; `temperature_warn_below_max_c` and `collapse_fraction` at or above;
+`temp_control_drain_s` and `collapse_window_samples` equal (neither way is plainly tighter); `required_sections`
+and `thermal_cut_reasons` a superset; `temperature_plausible_c` inside the installed range; each card's
+`board_power_w` and `max_gpu_temp_c` at or below; and exactly the installed fields and cards at every level (an
+unknown field is refused, never ignored). Anything else is refused before the card opens (R0) naming the value and
+the TEST file (`CARD GUARD REFUSED (R0) ...: fix the TEST data file <path>`); before the review a copy could raise
+a card's rating to 2000 W and leave R4 watching the P-state only. Lowering `board_power_w` also lowers the
+plausible power bound (`power_plausible_factor` times it) and the clamp on the live limit: a load reading above
+the lowered bound is then no reading, and the run stops by R4 after `stale_stop_s`, not by R1.
+
+A run made with it says `card guard: TEST data file: <path>` on stderr at the start and before the stop's marker,
+in `summary.txt`, and in the `--json` documents (`card_guard_test_data` in a finished or paused run's,
+`test_data_file` in a stop's), so its result never passes for a normal run. Its checkpoint records the file's path
+and content hash: it resumes only with the same file and content, never as a normal run, and a normal checkpoint
+never resumes with a TEST file (exit 65, `emfdtd: checkpoint refused: ...`). `--sweep` is refused while a TEST
+file is honoured (exit 2): a sweep's outputs do not all name it.
+
+**Where the readings go.** Every sample is one JSON line in the run folder's `card_sensors.jsonl` (appended, so a
+resumed run keeps the first part's), with `t_s`, `unix_s`, `source` (`page` or `control`), `avg_w`, `inst_w`, `degc`,
+`pstate`, `limit_w` and `limit_source` (`page`, `clamped` or `data`), `clocks_cut`, `stepping`, `degc_per_s` and, temperature
+only, `not_available`; a section the firmware has not written is left out, never 0. Alarms are lines there too. With
+`EMFDTD_TINYGPU_TRACE` set each sample is also a synced trace line (`card_sample`, `card_alarm`). The run summary's
+card sensors line is followed by the guard's (`card guard: watched (...), N samples, no alarm`).
+
+**Tested with fakes only** (no card opened): `card_guard.feature` and `card_temp_control.feature` (the helper),
+`tests/cpu/card_guard_test.cpp` (the stop at a quiet point, exit 77, the marker and text), the `[card_guard]`
+scenarios in `tests/tinygpu/` (the reference device with a scripted page through the test hook
+`EMFDTD_TINYGPU_TEST_SENSORS`, accepted only with `EMFDTD_TINYGPU_TESTING=1`), `scripts/tinygpu/cli_card_guard_check.sh`
+(ctest `tg_cli_card_guard`: emfdtd itself with a stand-in Python that runs the real helper on its reference device;
+exit 77, the marker, the checkpoint, the samples file, the `--json` document, the R4 refusal, the resume) and
+`scripts/ui_card_guard_check.sh` (the window, with the test aid `EMFDTD_TEST_CARD_ALARM`). If the guard's own rules
+fail on a sample, it fails closed: R4 stops the run once no sample has been judged for 5 s. After a timed-out
+temperature control its late reply is taken off the GSP's queue once, between requests and before the close
+(`temp_control_drain_s`, 10 s), because tinygrad matches replies by their RPC function only; the control's own reply
+is checked to name its control; and `card_temp_control` turns bus mastering off after a failed GSP unload, as the page
+does. Not shown: whether GB203 firmware fills the page or answers
+the temperature control; the RTX 5070 Ti's real baselines (the planned attended session); the farm's side (it will
+map exit 77 to a paused job and a stood-down card; another change).
+
 ## Tracing a freeze (built 2026-12-27; opt-in; used on the card in the 2026-12-27 sessions)
 
 A freeze of the whole Mac leaves no log: the helper's stderr goes with it. With `EMFDTD_TINYGPU_TRACE=FILE` in

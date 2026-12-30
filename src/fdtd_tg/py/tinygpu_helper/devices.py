@@ -15,12 +15,14 @@ import os
 import time
 
 from . import boot_trace as BT
+from . import guard as G
 from . import iokit
 from . import kernels as K
 from . import overrides as O
 from . import power_page as PP
 from . import quiesce as Q
 from . import sensors as S
+from . import thermal as TH
 from . import trace as T
 
 LOCAL = 256  # threads per block, written into the kernels (blockDim reads 0 under tinygrad's NV runtime)
@@ -54,6 +56,8 @@ class Device:
     name = "?"
     arch = "?"
     vram_bytes = 0
+    guard = None  # the card guard (guard.Guard) when the device is watched; the server asks it (server.py)
+    unwatched = False  # the card's record says guard_unwatched: no guard, and the summary says so
 
     def alloc(self, nbytes, host=False):
         """A zeroed buffer of nbytes; `host` asks for memory the host reads without a copy (if the device has
@@ -77,21 +81,25 @@ class Device:
         before the exit gives the device back; nothing here (TinyGpuDevice reads its sensors and stops its
         page)."""
 
-    def poll_sensors(self):
-        """Called after every request; nothing here (TinyGpuDevice samples its card_power_page)."""
+    def poll_sensors(self, stepping=False):
+        """Called after every request (`stepping`: it was a STEP); nothing here (TinyGpuDevice samples its
+        card_power_page through the card guard)."""
 
     def sensor_lines(self):
         """The run summary's lines from the card sensors (SENSORS); none here."""
         return []
 
     def info(self):
-        """What HELLO reports: backend, name, arch, vram_bytes and the tinygrad version (or None)."""
+        """What HELLO reports: backend, name, arch, vram_bytes, the tinygrad version (or None) and "guard":
+        "armed" when the card guard watches the device, "off" otherwise (emfdtd then knows whether a lost
+        end-of-run SENSORS reply may have carried a STOP)."""
         return {
             "backend": self.backend,
             "name": self.name,
             "arch": self.arch,
             "vram_bytes": self.vram_bytes,
             "tinygrad": None,
+            "guard": "armed" if self.guard is not None else "off",
         }
 
     def close(self):
@@ -106,16 +114,56 @@ class ReferenceDevice(Device):
     name = "reference (CPU, the TinyGPU kernels' C++ build)"
     arch = "reference"
 
-    def __init__(self, cache, card=None):
+    def __init__(self, cache, card=None, say=None, guard_data=None, sensor_log=None, guard_test_data=None):
         """Builds or loads the reference library from `cache`. With `card`, checks it as a card would be
         checked after opening (check_identity) against what setup recorded for that uuid; the reference device
-        says only its arch ("reference") and, under the test hook IDENTITY_HOOK, a GPU UUID."""
+        says only its arch ("reference") and, under the test hook IDENTITY_HOOK, a GPU UUID. Under the test
+        hook guard.TEST_HOOK (with EMFDTD_TINYGPU_TESTING=1) it also has a fake card page, watched by the card
+        guard exactly as a card's (guard.arm with `guard_data` and the TEST copy `guard_test_data`, the stream
+        to `sensor_log`), on a fake clock
+        that moves the hook's tick_s per request; raises guard.GuardRefusal as a card's open would, ValueError
+        for an ungated hook."""
+        hook = G.test_hook_source()
         self.lib = ctypes.CDLL(str(K.reference_library(cache)))
         self.fn = {name: getattr(self.lib, "run_" + name) for name in K.KERNELS}
         for f in self.fn.values():
             f.restype = None
         if card is not None:
             check_identity(card, expected_identity(card, K.card_record(cache, card)), reference_identity())
+        self.fake_now, self.tick_s = 0.0, 1.0
+        if hook is not None:
+            source, pci, flags, self.tick_s = hook
+            armed = G.arm(flags, pci, guard_data, say, test_path=guard_test_data)
+            self.unwatched = armed is None
+            if armed is not None:
+                data, watts, degc, _kind = armed  # the hook's fake page stands for either source
+                self.guard = G.Guard(
+                    source,
+                    data,
+                    pci,
+                    stream=sensor_log,
+                    say=say,
+                    clock=lambda: self.fake_now,
+                    sleep=self._advance,
+                    rated=(watts, degc),
+                )
+
+    def _advance(self, seconds):
+        """The fake clock's sleep: moves it on by `seconds`."""
+        self.fake_now += seconds
+
+    def poll_sensors(self, stepping=False):
+        """Under the sensor hook: the fake clock moves one tick and the guard samples."""
+        if self.guard is not None:
+            self._advance(self.tick_s)
+            self.guard.tick(stepping=stepping)
+
+    def sensor_lines(self):
+        """The guard's summary line under the sensor hook (or that the card runs unwatched); none
+        otherwise."""
+        if self.unwatched:
+            return [G.UNWATCHED_LINE]
+        return self.guard.summary_lines() if self.guard is not None else []
 
     def alloc(self, nbytes, host=False):
         """A zeroed host array standing for a device buffer: 8-byte words, so floats and words are aligned."""
@@ -146,11 +194,16 @@ class TinyGpuDevice(Device):
 
     backend = "tinygpu"
 
-    def __init__(self, cache, card=None, say=None, lister=None):
+    def __init__(
+        self, cache, card=None, say=None, lister=None, guard_data=None, sensor_log=None, guard_test_data=None
+    ):
         """Reads the cubins setup compiled for `card` (a uuid; None: the only attached card), refusing at
         once, before the card is touched, when there are none (a run never compiles) or when the card is not
         the one attached alone (preflight; `lister` replaces the IOKit listing). Then applies the card's
-        opt-in overrides (overrides.py), opens the card (boots its GSP; one process at a time), checks that
+        opt-in overrides (overrides.py) and arms the card guard (guard.arm with the data file `guard_data` and
+        its TEST copy `guard_test_data`, used only when no looser;
+        raises guard.GuardRefusal, before the card is opened, for a card it cannot watch; its samples go to
+        `sensor_log`), opens the card (boots its GSP; one process at a time), checks that
         the card that opened is the one asked for (check_identity: CardMismatch) and loads the cubins. Raises
         RuntimeError if the card is not the architecture setup compiled for. A boot that does not complete
         (tinygrad's Device["NV"] raises) quiesces the card first (quiesce.py) and is raised unchanged; every
@@ -159,6 +212,11 @@ class TinyGpuDevice(Device):
         libs = K.load_cubins(cache, arch)
         self.card = card
         self.overrides = O.install(record.get("overrides"), listed["device"], say=say)
+        pci = f"{listed.get('vendor', '10de')}:{listed['device']}"
+        armed = G.arm(
+            record.get("overrides"), pci, guard_data, say, test_path=guard_test_data
+        )  # untouched card
+        self.unwatched = armed is None
         from tinygrad.device import BufferSpec, TinyELF
         from tinygrad.device import Device as TgDevice
         from tinygrad.helpers import Target
@@ -196,21 +254,45 @@ class TinyGpuDevice(Device):
         if self.sensors is not None:
             self.sensors.snapshot("open")
         # card_power_page (opt-in): the GSP's shared data page, polled by the GSP itself; a start that fails
-        # is logged, undone as far as it got (stop) and the run goes on without it
+        # is logged and undone as far as it got (stop), and the card guard then has no readings, so its INIT
+        # refuses the run (R4)
         self.power, self._last_poll = None, None
         if "card_power_page" in self.overrides:
             page = PP.PowerPage(self.dev, say=say, keep=O.KEPT_PAGES.append)
             try:
                 page.start()
                 self.power = page
-            except Exception as e:  # noqa: BLE001 (best effort: the run goes on without power readings)
+            except Exception as e:  # noqa: BLE001 (logged; the card guard decides at INIT, R4)
                 if say:
                     say(f"card_power_page: could not start ({type(e).__name__}: {e}); no power readings")
                 page.stop()
+        # the card guard (guard.py): with the page, its samples once a period; without one (a start that
+        # failed), no readings, so INIT waits for them and refuses (R4)
+        if armed is not None:
+            data, watts, degc, kind = armed
+            if kind == "control":  # card_temp_control: temperature only, asked once a period (thermal.py)
+                r = G.rules(data)
+                control = TH.ThermalControl(
+                    self.dev,
+                    timeout_s=r["temp_control_timeout_s"],
+                    say=say,
+                    drain_s=r["temp_control_drain_s"],
+                )
+                source = TH.TempControlSource(control)
+            elif self.power is not None:
+                source = G.PageSource(self.power)
+            else:
+                source = G.ScriptedSource([], empty=True)
+            self.guard = G.Guard(source, data, pci, stream=sensor_log, say=say, rated=(watts, degc))
 
-    def poll_sensors(self, every=5.0):
-        """With card_power_page on: a sample of the page at most every `every` seconds (a read of host memory,
-        no request to the card), logged once a minute (power_page.PowerPage.poll)."""
+    def poll_sensors(self, stepping=False, every=5.0):
+        """With the card guard: its tick (a sample of the page once a period, judged; guard.Guard.tick;
+        `stepping`: the request was a STEP). Without it (the page with no guard happens only when a test
+        builds one), a sample of the page at most every `every` seconds (a read of host memory, no request to
+        the card), logged once a minute (power_page.PowerPage.poll)."""
+        if self.guard is not None:
+            self.guard.tick(stepping=stepping)
+            return
         if self.power is None:
             return
         now = time.monotonic()
@@ -233,13 +315,19 @@ class TinyGpuDevice(Device):
             peaks = self.power.summary()
             if peaks:
                 parts.append(f"{peaks} (the card firmware's own figures)")
-        return ["card sensors: " + "; ".join(parts)] if parts else []
+        guard = self.guard.summary_lines() if self.guard is not None else []
+        if self.unwatched:
+            guard = [G.UNWATCHED_LINE]
+        return (["card sensors: " + "; ".join(parts)] if parts else []) + guard
 
     def before_close(self, ended="quit"):
         """After a run that ended normally, before tinygrad's unload at exit (best effort, never raises): with
         card_sensors on and `ended` "quit", the card's P-state once more (not after "eof": emfdtd has gone and
         the exit must stay short); with card_power_page on, one last sample, the run's peaks and the page's
         stop (after "eof" without the wait that confirms it, power_page.PowerPage.stop)."""
+        drain = getattr(getattr(self.guard, "source", None), "drain", None)
+        if drain is not None:  # a timed-out temperature control's late reply, before any later control
+            drain()
         if self.sensors is not None and ended == "quit":
             self.sensors.snapshot("close")
         if self.power is not None:
@@ -249,6 +337,8 @@ class TinyGpuDevice(Device):
                 if line and self.power.say:
                     self.power.say(f"card sensors over the run: {line}")
             self.power.stop(order=PP.stop_order(), confirm=ended == "quit")
+        if self.guard is not None:
+            self.guard.close()
 
     def _renderer_without_compiler(self):
         """Gives the device a renderer that has no compiler, before any program is loaded. tinygrad 0.14.0's
@@ -337,13 +427,30 @@ def traced_boot(guard, opener, **fields):
     return dev
 
 
-def open_device(backend, cache, card=None, say=None):
+def open_device(backend, cache, card=None, say=None, guard_data=None, sensor_log=None, guard_test_data=None):
     """The device for `backend` ("tinygpu" or "reference"); `card` is the uuid emfdtd asked for (None: the
-    only card set up), checked after opening (check_identity). `say(text)` reports on stderr."""
+    only card set up), checked after opening (check_identity). `say(text)` reports on stderr; `guard_data` is
+    the card guard's data file (data/card_guard.json, from emfdtd), `sensor_log` the run folder's
+    card_sensors.jsonl (None: no file), `guard_test_data` a TEST copy of the data file (None: none; used
+    only when no looser, guard.load_test_data)."""
     if backend == "reference":
-        return ReferenceDevice(cache, card)
+        return ReferenceDevice(
+            cache,
+            card,
+            say=say,
+            guard_data=guard_data,
+            sensor_log=sensor_log,
+            guard_test_data=guard_test_data,
+        )
     if backend == "tinygpu":
-        return TinyGpuDevice(cache, card, say=say)
+        return TinyGpuDevice(
+            cache,
+            card,
+            say=say,
+            guard_data=guard_data,
+            sensor_log=sensor_log,
+            guard_test_data=guard_test_data,
+        )
     raise ValueError(f"unknown backend {backend!r} (tinygpu or reference)")
 
 

@@ -65,6 +65,7 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" $GUARD --stop-only 
   scripts/ui_drc_check.sh # the dialog on the DRC result: what it stops, waits for and writes down (no apostrophe here: this block is quoted)
   scripts/ui_font_check.sh # the same tabs with the system font at 100 % and 150 % text size
   scripts/ui_support_check.sh # the Support this project link: named, and a press records the URL instead of opening a browser
+  scripts/ui_card_guard_check.sh # the card guard alarm in the window: its text, its advice, read out as a status line
 '
 if [ "$GPU" = 1 ]; then
   $GUARD --wait --label "check.sh: GPU tests" -- true
@@ -100,9 +101,11 @@ fi
 
 find src apps tests fuzz -name '*.cpp' -o -name '*.hpp' | xargs "$FMT" --dry-run --Werror
 
+SKIPPED_LINES=""
 if [ ! -x plugin/.venv/bin/pytest ]; then
   # a worktree has no venv of its own: say so, so a skipped suite is never read as a passed one
-  echo "check.sh: the plugin suite (ruff, pytest) is SKIPPED: no plugin/.venv in this checkout"
+  SKIPPED_LINES="check.sh: the plugin suite (ruff, pytest) is SKIPPED: no plugin/.venv in this checkout"
+  echo "$SKIPPED_LINES"
 fi
 if [ -x plugin/.venv/bin/pytest ]; then
   # pytest runs with an empty HOME and no farm home variable, as on CI: a test that reads the farm state of the
@@ -110,9 +113,13 @@ if [ -x plugin/.venv/bin/pytest ]; then
   CLEAN_HOME="$PWD/out/cleanhome"; mkdir -p "$CLEAN_HOME"
   (cd plugin && .venv/bin/ruff check . && .venv/bin/ruff format --check . && HOME="$CLEAN_HOME" env -u EMFDTD_FARM_HOME .venv/bin/pytest -q --cov=emfdtd_plugin --cov-fail-under=72)
   # the TinyGPU helper lints as the plugin (Python 3.9), from its own folder as CI does (import sorting depends on
-  # the folder ruff runs in); its scenarios need numpy and run on CI (docs/tinygpu.md)
+  # the folder ruff runs in)
   (cd src/fdtd_tg/py && ../../../plugin/.venv/bin/ruff check --config ../../../plugin/pyproject.toml . && ../../../plugin/.venv/bin/ruff format --config ../../../plugin/pyproject.toml --check .)
 fi
+# The TinyGPU helper's scenarios (the card guard's revert checks among them; fakes and the reference device, no
+# card), hermetic, in a slot of the CPU queue: scripts/helper_suite.py says which Python it found, or a loud
+# SKIPPED line (EMFDTD_HELPER_VENV_ROOT borrows another checkout's venvs, e.g. from a worktree)
+scripts/with_cpu_lock.sh -l "check.sh: TinyGPU helper suite" python3 -I scripts/helper_suite.py
 # Every function has a comment (ratchet). After the build: it needs build/ci/compile_commands.json. Parsing every
 # file takes about 75 s of CPU time, so it is in --fast too.
 scripts/with_cpu_lock.sh -l "check.sh: doc_check" python3 scripts/doc_check.py
@@ -129,6 +136,12 @@ python3 scripts/gerber/fab_check_selftest.py >/dev/null # the fab files against 
 if [ -x .venv/bin/python ]; then .venv/bin/python scripts/eagle/selftest.py >/dev/null; else python3 scripts/eagle/selftest.py >/dev/null; fi
 python3 scripts/vna/nanovna_selftest.py >/dev/null # the NanoVNA V2 reader against a fake device (POSIX)
 python3 scripts/port_record.py --selftest >/dev/null # the port voltage record reader (scan skipped without numpy)
+# every skipped suite again at the end, so it cannot be missed in the last lines of the output
+if [ -f build/helper-suite-skipped.txt ]; then
+  SKIPPED_LINES="${SKIPPED_LINES:+$SKIPPED_LINES
+}$(cat build/helper-suite-skipped.txt)"
+fi
+if [ -n "$SKIPPED_LINES" ]; then echo "$SKIPPED_LINES"; fi
 if [ "$AGENT_STALE" = 1 ]; then
   echo "check: FAILED: the farm agent's pinned solver is stale (the STALE line above says how to fix it); every other step passed"
   exit 1

@@ -12,11 +12,13 @@ SCENARIO("A binary names the exit statuses a caller may act on, on a line of its
   // the build identity the farm's per-line regex reads (plugin/src/emfdtd_plugin/farm/solver_rev.py,
   // BUILD_INFO)
   GIVEN("the exit statuses this build raises") {
-    THEN("the line lists 65 (checkpoint refused), 73 (no disk room) and 75 (paused), ascending") {
+    THEN("the line lists 65 (checkpoint refused), 73 (no disk room), 75 (paused) and 77 (card guard stop), "
+         "ascending") {
       REQUIRE(app::kExitResumeRefused == 65);
       REQUIRE(app::kExitDiskRefused == 73);
       REQUIRE(app::kExitPaused == 75);
-      REQUIRE(app::exitsLine() == "exits=65,73,75");
+      REQUIRE(app::kExitCardGuard == 77);
+      REQUIRE(app::exitsLine() == "exits=65,73,75,77");
     }
     AND_THEN("it cannot be mistaken for the build identity line") {
       REQUIRE_FALSE(std::regex_search(app::exitsLine(), std::regex("^rev=")));

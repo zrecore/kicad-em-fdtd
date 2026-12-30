@@ -32,7 +32,11 @@
 #            Intel Mac investigation, tested with fakes only (docs/tinygpu.md, "Boot overrides"); card_sensors:
 #            read-only readings of the open card (its P-state at the open and the close); card_power_page:
 #            the GSP's shared data page (power, temperature, P-state during runs; on an Intel Mac only with
-#            the guard and the flush page, in a test run) (docs/tinygpu.md, "Card sensors")
+#            the guard and the flush page, in a test run) (docs/tinygpu.md, "Card sensors"); card_temp_control:
+#            the GPU temperature asked of the GSP for the card guard (temperature only; works with
+#            gsp_resident_at_exit); guard_unwatched: the last resort for a card with no sensors at all, run
+#            without the card guard (refused here with card_power_page or card_temp_control; a card with none
+#            of the three is refused before it opens: docs/tinygpu.md, "Card guard")
 # Exit status: 0 ready; 3 a manual step is missing (the message says which); 1 a step failed.
 # The card is opened only by the compile step, under emfdtd's own TinyGPU lock (the helper takes it); on a Mac
 # where other work shares the GPU lock (CLAUDE.md), run this script under that lock too.

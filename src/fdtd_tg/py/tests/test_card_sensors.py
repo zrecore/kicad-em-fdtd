@@ -11,10 +11,12 @@ import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 from tinygpu_helper import __main__ as M
 from tinygpu_helper import devices as D
+from tinygpu_helper import guard as G
 from tinygpu_helper import power_page as PP
 from tinygpu_helper import protocol as P
 from tinygpu_helper import sensors as S
 from tinygpu_helper import server as SV
+from tinygpu_helper import thermal as TH
 from tinygpu_helper import trace as T
 
 import test_quiesce as TQ
@@ -320,6 +322,62 @@ class FakePowerPage:
         return True
 
 
+@then(parsers.parse('the helper logged "{text}"'))
+def _t_logged_line(st, text):
+    """A log line, exactly."""
+    assert text in st["log"], st["log"]
+
+
+@then("INIT is refused with the guard status and rule 4 after the guard waited for readings")
+def _t_init_refused(st, monkeypatch):
+    """A real EngineServer on the opened device answers INIT with GUARD (R4): the page never started, so no
+    reading comes; the guard's waits move the scenario's clock instead of sleeping."""
+    monkeypatch.setattr(D.time, "sleep", lambda s: st["now"].__setitem__(0, st["now"][0] + s))
+    status, parts = SV.EngineServer(st["device"]).handle(P.INIT, b"")
+    assert status == P.GUARD and G.decode(parts[0])["rule"] == 4, (status, parts)
+
+
+@given("the real card guard arms the open")
+def _g_real_arm(st):
+    """test_quiesce's opener uses the real guard.arm (no unwatched stand-in)."""
+    st["real_arm"] = True
+
+
+@when("the helper tries to open it")
+def _w_try_open(st, monkeypatch):
+    """The helper's TinyGpuDevice on the fake card; keeps what it raised."""
+    TQ._make_pci(st)
+    try:
+        st["device"] = TQ._open_tinygpu(st, monkeypatch)
+        st["raised"] = None
+    except Exception as e:  # noqa: BLE001 (the scenario looks at it)
+        st["raised"] = e
+
+
+@then("the open was refused by the card guard (R4) before the card was opened")
+def _t_refused_before_boot(st):
+    """guard.GuardRefusal by R4, and no event of tinygrad's open on the fake card."""
+    assert isinstance(st["raised"], G.GuardRefusal) and st["raised"].alarm.rule == 4, st["raised"]
+    assert not [e for e in st["events"] if e[0] in ("tinygrad early init", "falcon reset", "fsp boot")], st[
+        "events"
+    ]
+
+
+@given("a fake Blackwell card set up with card_temp_control on")
+def _g_temp_control(st, monkeypatch):
+    """A GB203 card whose record turns the temperature control on (nothing of tinygrad is replaced for it)."""
+    st["uuid"] = TQ.BLACKWELL_UUID
+    st["overrides"] = {"card_temp_control": True}
+    monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: ["card_temp_control"])
+
+
+@then("its card guard reads the temperature control, temperature only")
+def _t_temp_source(st):
+    """The guard's source is the temperature control's, and the guard judges temperature only."""
+    guard = st["device"].guard
+    assert isinstance(guard.source, TH.TempControlSource) and guard.temp_only, guard
+
+
 @given(
     parsers.re(
         r"a fake Ada card set up with card_power_page on, whose page "
@@ -339,10 +397,11 @@ def _g_power(st, monkeypatch, error):
     monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: ["card_power_page"])
 
 
-@when("the server answers 3 requests within 5 seconds and one more 6 seconds later")
+@when("the server answers 4 requests 0, 0.5, 1 and 6 seconds after the open")
 def _w_requests(st):
-    """poll_sensors after each request, as EngineServer.handle calls it."""
-    for dt in (0.0, 1.0, 1.0, 6.0):
+    """poll_sensors after each request, as EngineServer.handle calls it: the card guard samples the page once
+    a second (data/card_guard.json, sample_period_s), so the request 0.5 s after the first takes no sample."""
+    for dt in (0.0, 0.5, 0.5, 5.0):
         st["now"][0] += dt
         st["device"].poll_sensors()
 
@@ -402,7 +461,7 @@ def _w_poll_raises(st, capfd):
             """A minimal HELLO."""
             return {"backend": "test"}
 
-        def poll_sensors(self):
+        def poll_sensors(self, stepping=False):
             """Fails as a broken page read would."""
             raise ValueError("page gone")
 
@@ -466,10 +525,23 @@ def _g_both(st, monkeypatch):
     monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: ["card_sensors", "card_power_page"])
 
 
+@then(parsers.parse('its sensor lines are "{line}" and the card guard\'s line'))
+def _t_lines_guard(st, line):
+    """sensor_lines() is that line, then the card guard's (guard.py: watched, its limits, no alarm)."""
+    lines = st["device"].sensor_lines()
+    assert len(lines) == 2 and lines[0] == line and lines[1].startswith("card guard: watched"), lines
+
+
 @then(parsers.parse('its sensor lines are "{line}"'))
 def _t_lines(st, line):
     """sensor_lines() is that one line."""
     assert st["device"].sensor_lines() == [line]
+
+
+@then("its only sensor line says the card guard is off (guard_unwatched)")
+def _t_only_unwatched(st):
+    """No card sensor line; the record (guard_unwatched in test_quiesce's opener) is said."""
+    assert st["device"].sensor_lines() == [G.UNWATCHED_LINE], st["device"].sensor_lines()
 
 
 @then("it has no sensor lines")
@@ -492,7 +564,7 @@ def _w_sensors_request(st, behave):
                 raise OSError("page gone")
             return [behave.split('"')[1]]
 
-        def poll_sensors(self):
+        def poll_sensors(self, stepping=False):
             """Nothing."""
 
     req_r, req_w = os.pipe()
@@ -516,3 +588,36 @@ def _t_sensors_reply(st, lines):
 
     status, payload = st["reply"]
     assert status == P.OK and json.loads(payload.decode())["lines"] == json.loads(lines)
+
+
+@given("a fake Blackwell card set up with card_temp_control and card_sensors on")
+def _g_temp_and_sensors(st, monkeypatch):
+    """A GB203 card with the temperature control and the P-state readings on; the P-state read is recorded in
+    the card's events (nothing of tinygrad is replaced for either switch)."""
+    st["uuid"] = TQ.BLACKWELL_UUID
+    st["overrides"] = {"card_temp_control": True, "card_sensors": True}
+    monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: ["card_sensors", "card_temp_control"])
+
+    def fake_read(dev):
+        """Records the reading; answers P0."""
+        st["events"].append(("pstate read",))
+        return "P0"
+
+    monkeypatch.setattr(S, "read_pstate", fake_read)
+
+
+@when("its temperature control has a late reply waiting")
+def _w_late_waiting(st):
+    """A control timed out earlier (its late reply may come); the drain's wait is recorded in the events."""
+    control = st["device"].guard.source.control
+    control.late = True
+    control.wait = lambda timeout_ms: st["events"].append(("late reply drained",))
+
+
+@then("the late reply was drained before the close's P-state reading")
+def _t_drained_first(st):
+    """The drain comes before the last P-state reading (the close's)."""
+    ev = [e[0] for e in st["events"]]
+    assert "late reply drained" in ev, ev
+    last_read = len(ev) - 1 - ev[::-1].index("pstate read")
+    assert ev.index("late reply drained") < last_read, ev

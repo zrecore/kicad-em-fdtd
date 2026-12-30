@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "sim/engine.hpp"
+
 namespace fdtd_tg {
 
 // A failure of the helper: it could not start, refused a request (its message), timed out or died.
@@ -38,7 +40,43 @@ struct HelperConfig {
   // killed helper leaves the card unopenable for a while, so only a really hung one may be killed (the
   // reasons for 30 s: tinygpu_helper/watchdog.py, DEFAULT_GRACE_SECONDS).
   double orphanGraceSeconds = 30;
+  // The card guard (docs/tinygpu.md, "Card guard"): its data file (data/card_guard.json, found through
+  // core::resourceDir by loadHelperConfig; empty: not given, and the helper then refuses a card it should
+  // watch, rule R0) and the run folder's card_sensors.jsonl the helper writes every sample to (empty: no
+  // file).
+  std::filesystem::path guardData;
+  std::filesystem::path sensorLog;
+  // A TEST copy of guardData (app::kGuardTestDataVar with EMFDTD_TINYGPU_TESTING=1; empty: none), passed
+  // beside it as --guard-test-data: the helper uses it only when it is no looser than guardData in every
+  // value (tinygpu_helper/guard.py, load_test_data). Every output of the run names it.
+  std::filesystem::path guardTestPath;
 };
+
+// The card guard's words (protocol::kGuardWordsBytes at `bytes`) as an alarm; nothing only for words of
+// protocol::kGuardWordsVersion whose action is "none" (0). Too few bytes or another version is a STOP by
+// R4 (the readings cannot be trusted), and any action but a warning (1) is a STOP: fail closed (the
+// 2026-12-30 review). The before-open, page-hint and R0-cause flags are read only with `beforeOpenAllowed`
+// (a GUARD reply to HELLO or INIT), never for a mid-run STOP.
+std::optional<sim::DeviceAlarm> decodeGuardWords(std::span<const std::uint8_t> bytes,
+                                                 bool beforeOpenAllowed = false);
+
+// The card guard's alarm in a STEP reply of `portBytes` port words then the guard's words: a reply of any
+// other length is a STOP by R4 (every STEP reply of the helper ends with the words); else decodeGuardWords.
+std::optional<sim::DeviceAlarm> guardFromStepReply(std::span<const std::uint8_t> reply,
+                                                   std::size_t portBytes);
+
+// What the helper's SENSORS reply says: the run summary's lines, the card guard's alarm found after the last
+// STEP ("guard": any action but a warning, 1, is a STOP, as is a field that is not an object), and, when the
+// reply cannot be read, why (`problem`).
+struct SensorsReply {
+  std::vector<std::string> lines;
+  std::optional<sim::DeviceAlarm> alarm;
+  std::string problem;
+};
+// Parses `reply` (JSON {lines, guard}; empty when the request failed). A reply that cannot be read gives no
+// lines and, when the helper's guard watches the card (`guarded`), a STOP by R4: a STOP pending at the run's
+// end may be in it, so the run must not end as if all were well (the 2026-12-30 review).
+SensorsReply parseSensorsReply(std::span<const std::uint8_t> reply, bool guarded);
 
 // The configuration: the Python from $EMFDTD_TINYGPU_PYTHON, else from tinygpu.json in the user configuration
 // folder ({"python": ..., "cache": ...}, written by scripts/tinygpu/setup.sh; the farm worker keeps HOME but
@@ -122,7 +160,9 @@ public:
   // Sends one request (opcode and payload parts) with the helper's deadline for it (seconds, 0: none) and
   // returns the reply's payload; sending and the reply are each bounded by the request timeout. Throws
   // HelperError with the helper's message for a refused request, and kills the helper (it cannot be trusted
-  // after) on a device error, a timeout, a missed deadline (named in the message) or a broken pipe.
+  // after) on a device error, a timeout, a missed deadline (named in the message) or a broken pipe. Throws
+  // sim::DeviceStop for a request the card guard refused (protocol::kGuard), and leaves the helper running so
+  // it closes the card normally (never killed for it: docs/hazards.md, H1).
   std::vector<std::uint8_t> call(std::uint32_t opcode, std::span<const std::span<const std::uint8_t>> parts,
                                  double deadlineSeconds = 0);
   // call() for a request without payload, or with one part.

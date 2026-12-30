@@ -10,6 +10,7 @@ pipes."""
 import contextlib
 import json
 import os
+import pathlib
 import signal
 import struct
 import subprocess
@@ -35,6 +36,7 @@ from tinygpu_helper import watchdog as W
 from support import PKG_ROOT, Run
 
 scenarios("features/quiesce.feature")
+GUARD_DATA = pathlib.Path(__file__).resolve().parents[4] / "data" / "card_guard.json"  # the card guard's
 
 WRITES = ("config write", "register write")
 ADA_UUID = "746710de2803c51d"  # an RTX 4060 Ti (AD106, 10de:2803) in a box whose UID ends c51d
@@ -315,8 +317,24 @@ def _open_tinygpu(st, monkeypatch):
             st["guard"] = self
 
     monkeypatch.setattr(Q, "Guard", SeenGuard)
+    real_arm = D.G.arm
+
+    def arm(flags, pci, data, say=None, test_path=None):
+        """The card guard's arming (guard.arm); a record with no sensor source counts as guard_unwatched:
+        these scenarios are not about the guard (card_guard.feature is)."""
+        flags = dict(flags or {})
+        if not (flags.get("card_power_page") or flags.get("card_temp_control")):
+            flags["guard_unwatched"] = True
+        return real_arm(flags, pci, data, say=lambda text: None, test_path=test_path)
+
+    if not st.get("real_arm"):  # a scenario about the guard's own refusal keeps the real one
+        monkeypatch.setattr(D.G, "arm", arm)
     return D.TinyGpuDevice(
-        cache, st["uuid"], say=st["log"].append, lister=lambda: listing if st["attached"] else []
+        cache,
+        st["uuid"],
+        say=st["log"].append,
+        lister=lambda: listing if st["attached"] else [],
+        guard_data=GUARD_DATA,
     )
 
 

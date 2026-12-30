@@ -1,0 +1,130 @@
+{
+  "about": "The card guard's limits (docs/tinygpu.md, \"Card guard\"; src/fdtd_tg/py/tinygpu_helper/guard.py): the eGPU's power and temperature watched during a run, with a safe stop on an anomaly. One entry per card model, keyed by its PCI vendor:device id (a model, never a unit), each value with its source; and the rules' multipliers and windows. The card's own live power limit (the power_limit section of its GSP shared data page) takes precedence over board_power_w. A stop does not remove power from the card: only switching the enclosure off does. Software cannot see a melting power connector (one 12 V pin overheating while the board's total power stays normal): see docs/hazards.md, H6.",
+  "schema": 1,
+  "rules": {
+    "status": "PROVISIONAL (2026-12-29): every rule value below is a starting point from the design note out/card-guard-20261229/DESIGN.md, for the advisor and then the user to settle; none is measured on an RTX 5070 Ti yet (its baselines are a planned attended session).",
+    "sample_period_s": {
+      "value": 1.0,
+      "source": "the GSP refreshes the shared data page every 1000 ms (power_page.POLL_MS, measured on the RTX 4060 Ti 2026-12-28); one sample per refresh",
+      "provisional": true
+    },
+    "power_over_limit_factor": {
+      "value": 1.10,
+      "source": "design note, rule R1: average power above the limit times this",
+      "provisional": true
+    },
+    "power_over_limit_samples": {
+      "value": 3,
+      "source": "design note, rule R1: that many distinct firmware readings in a row",
+      "provisional": true
+    },
+    "temperature_warn_below_max_c": {
+      "value": 5.0,
+      "source": "design note, rule R2: a warning this many degrees below the card's maximum",
+      "provisional": true
+    },
+    "thermal_cut_stop_s": {
+      "value": 30.0,
+      "source": "design note, rule R3: a thermal clock cut still set after this long stops the run",
+      "provisional": true
+    },
+    "thermal_cut_reasons": {
+      "value": ["software thermal slowdown", "hardware thermal slowdown"],
+      "source": "design note, rule R3: the clock-cut reasons that count (cl00de.h RUSD_CLK_THROTTLE_REASON_*, the names in power_page.THROTTLE_REASONS); a power cap is the firmware doing its job and does not count",
+      "provisional": true
+    },
+    "stale_stop_s": {
+      "value": 5.0,
+      "source": "design note, rule R4: a required section whose firmware timestamp has not moved for this long while the solver steps stops the run",
+      "provisional": true
+    },
+    "first_sample_wait_s": {
+      "value": 5.0,
+      "source": "design note, rule R4: how long the run's set-up waits for the first readings before it refuses (the page refreshes every second)",
+      "provisional": true
+    },
+    "required_sections": {
+      "value": ["avg_power", "temperature_gpu"],
+      "source": "design note, rules R1, R2 and R4: the page sections the guard needs fresh (power_page.SECTIONS); whether GB203 firmware fills them is unmeasured",
+      "provisional": true
+    },
+    "collapse_fraction": {
+      "value": 0.10,
+      "source": "design note, rule R5: power under this fraction of the run's median while the solver steps",
+      "provisional": true
+    },
+    "collapse_s": {
+      "value": 3.0,
+      "source": "design note, rule R5: for this long (a warning, recorded: an enclosure supply sag or a card leaving the bus, docs/hazards.md H5)",
+      "provisional": true
+    },
+    "collapse_baseline_samples": {
+      "value": 10,
+      "source": "added for rule R5 (not in the design note): the median needs this many stepping samples before a collapse is judged",
+      "provisional": true
+    },
+    "temp_control_timeout_s": {
+      "value": 2.0,
+      "source": "added for card_temp_control (not in the design note): the bounded wait for the GSP's answer to the temperature control, once a second between solver chunks (GSP timeouts on unknown controls were seen in bug logs: out/card-guard-20261229/GSP-CONTROLS.md); tinygrad's own default wait is 10 s",
+      "provisional": true
+    },
+    "temp_control_drain_s": {
+      "value": 10.0,
+      "source": "added for card_temp_control after the 2026-12-29 review: after a timed-out temperature control, how long the helper waits once, between requests, for its late reply, so no later control (the close's P-state, the page's stop, the unload) reads it; tinygrad's own default wait is 10 s",
+      "provisional": true
+    },
+    "collapse_window_samples": {
+      "value": 600,
+      "source": "added for rule R5 after the 2026-12-29 review: the run's median power is taken over this many latest stepping samples (10 minutes at one a second), a bounded window",
+      "provisional": true
+    },
+    "power_plausible_factor": {
+      "value": 2.0,
+      "source": "added after the 2026-12-29 review: a power reading above the card's rating times this (or below 0, or exactly 0 W while the solver steps) cannot be right and is not taken as a reading; R1 stops at 1.10 x the limit long before",
+      "provisional": true
+    },
+    "limit_clamp_factor": {
+      "value": 1.2,
+      "source": "added after the 2026-12-29 review: the card's live power limit is used up to the rating times this (factory-overclocked cards ship limits a little above NVIDIA's reference figure); a live limit above it, which would switch R1 off, is clamped and logged",
+      "provisional": true
+    },
+    "temperature_plausible_c": {
+      "value": [-40, 150],
+      "source": "added after the 2026-12-29 review: a GPU temperature outside this range cannot be right and is not taken as a reading (the same bounds as the temperature control's, tinygpu_helper/thermal.py)",
+      "provisional": true
+    },
+    "stop_grace_s": {
+      "value": 10.0,
+      "source": "added for the stop (not in the design note): after a STOP is delivered the helper still runs STEPs this long, so emfdtd can finish the advance it is in and write its checkpoint; after it the helper refuses STEPs itself",
+      "provisional": true
+    }
+  },
+  "cards": {
+    "10de:2c05": {
+      "name": "GeForce RTX 5070 Ti (GB203)",
+      "board_power_w": {
+        "value": 300,
+        "source": "https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5070-family/ (full specs, \"Total Graphics Power (W)\", RTX 5070 Ti column: 300), read 2026-12-29; NVIDIA: the figures are for its Founders Edition or reference design and may vary by add-in-card manufacturer",
+        "verified": "2026-12-29"
+      },
+      "max_gpu_temp_c": {
+        "value": 88,
+        "source": "https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5070-family/ (full specs, \"Maximum GPU Temperature (in C)\", RTX 5070 Ti column: 88), read 2026-12-29; same caveat as above",
+        "verified": "2026-12-29"
+      }
+    },
+    "10de:2803": {
+      "name": "GeForce RTX 4060 Ti (AD106)",
+      "board_power_w": {
+        "value": 165,
+        "source": "https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4060-4060ti/ (full specs, \"Total Graphics Power (W)\", RTX 4060 Ti column: \"165 or 160\", one column for both memory sizes), read 2026-12-29; the larger figure, which the 16 GB card's own power-limit field read on the M1 (165 W, 2026-12-28, docs/tinygpu.md \"Card sensors\"); an 8 GB card's live limit takes precedence anyway; NVIDIA: reference design, may vary by add-in-card manufacturer",
+        "verified": "2026-12-29"
+      },
+      "max_gpu_temp_c": {
+        "value": 90,
+        "source": "https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4060-4060ti/ (full specs, \"Maximum GPU Temperature (in C)\", RTX 4060 Ti column: 90), read 2026-12-29; same caveat",
+        "verified": "2026-12-29"
+      }
+    }
+  }
+}

@@ -327,6 +327,9 @@ private:
   void drawSliceTab(float w, float h);
   void drawVolumeTab(float w, float h);
   void drawStatusBar();
+  // The card guard's alarms of the run shown (docs/tinygpu.md, "Card guard"): each as its text, a stop in the
+  // error colour and read out at once, a warning in the warning colour; nothing when there are none.
+  void drawCardAlarms();
   // The "Support this project" link and its one-line note, last in the Preview tab.
   void drawSupportLink();
   std::string supportMessage_; // what the last press of the support link did ("" before any press)
@@ -403,6 +406,9 @@ private:
   double shareChangedAt_ = -1e9, lastCpuVolumeAt_ = -1e9;
   std::array<double, 15> pixelSamples_{}; // the last frames' pixels (per 16 ms), a ring; their median is used
   std::string runWarning_ FDTD_GUARDED_BY(mu_); // of the run shown: cut short, or a port that saw nothing
+  // the card guard's alarms of the run shown, in order (sim::RunOptions::onDeviceAlarm); kept until the next
+  // run
+  std::vector<sim::DeviceAlarm> cardAlarms_ FDTD_GUARDED_BY(mu_);
   int farmBoards_ = 0; // boards sent to the farm from this window, for their file names
   fdtd::SParam1 liveS11_ FDTD_GUARDED_BY(mu_);
   std::vector<std::uint8_t> mask_;

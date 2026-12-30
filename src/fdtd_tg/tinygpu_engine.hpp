@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "fdtd/device_model.hpp"
@@ -49,8 +50,16 @@ public:
   bool runsDispersion() const override { return true; }
   // The card sensors' line for the run summary (the helper's SENSORS request: P-state at the open, peak power
   // and temperature), when they are on; none when they are off, when the helper does not know the request or
-  // when it fails (logged on stderr). Never throws.
+  // when it fails (logged on stderr). A STOP the guard found after the last STEP is queued for
+  // takeDeviceAlarms; so is a STOP by R4 when the reply cannot be read and the guard watches the card
+  // (parseSensorsReply). Never throws.
   std::vector<std::string> deviceNotes() override;
+  // The card guard's alarms the helper's STEP replies carried since the last call (each once;
+  // docs/tinygpu.md, "Card guard").
+  std::vector<sim::DeviceAlarm> takeDeviceAlarms() override { return std::exchange(alarms_, {}); }
+  // Whether the helper's card guard watches the card (HELLO's "guard": "off" when unwatched or with no guard;
+  // a reply without the field counts as watched, so a failure never passes for an unwatched run).
+  bool guardArmed() const { return guardArmed_; }
   // Whether this run steps with the pole terms (fdtd_e_disp): a solver with dispersive edges.
   bool dispersive() const { return layout_.dispStateFloats > 0; }
   // The device the helper opened.
@@ -88,8 +97,10 @@ private:
   mutable std::array<std::uint64_t, 6> fieldSynced_{~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
   double dt_ = 0;
   std::uint64_t stepsDone_ = 0;
-  HelperConfig config_;           // the deadlines' settings
-  double slowestStepSeconds_ = 0; // the slowest STEP's wall time per step so far (its deadline's base)
+  HelperConfig config_;                  // the deadlines' settings
+  double slowestStepSeconds_ = 0;        // the slowest STEP's wall time per step so far (its deadline's base)
+  std::vector<sim::DeviceAlarm> alarms_; // the card guard's alarms not yet taken
+  bool guardArmed_ = true;               // guardArmed()
 };
 
 } // namespace fdtd_tg

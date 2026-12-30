@@ -236,6 +236,42 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
       opt.onResumed();
   }
   const double expectedSteps = expectedSeconds(8.0 * tau, 0.5 * (exMin + exMax), opt.decay, span) / r.dt;
+  // The run's state at this quiet point, handed to onCheckpoint (a pause, a periodic checkpoint, a device's
+  // STOP); the engine's part is streamed by the store.
+  const auto handOver = [&] {
+    Checkpoint cp;
+    cp.steps = r.steps;
+    core::ByteWriter hw;
+    saveHost(hw, host);
+    cp.host = std::move(hw.bytes());
+    cp.writeEngine = [&](core::ByteWriter& w) { engine->saveState(w); };
+    opt.onCheckpoint(cp);
+  };
+  // The device's alarms since the last look, each passed on (onDeviceAlarm); the first STOP among them.
+  const auto takeStop = [&]() -> std::optional<DeviceAlarm> {
+    std::optional<DeviceAlarm> stop;
+    for (const DeviceAlarm& a : engine->takeDeviceAlarms()) {
+      if (opt.onDeviceAlarm)
+        opt.onDeviceAlarm(a);
+      if (a.stop && !stop)
+        stop = a;
+    }
+    return stop;
+  };
+  // Ends the run at a device's STOP: its state is handed to onCheckpoint when the run writes them (the job is
+  // never dropped: the farm resumes it from here), and a checkpoint that cannot be written is recorded, never
+  // thrown, so the alarm still reaches the person (the 2026-12-29 review: a full disk turned a STOP into exit
+  // 1 with no alarm).
+  const auto stopAt = [&](const DeviceAlarm& a) {
+    if (opt.onCheckpoint) {
+      try {
+        handOver();
+      } catch (const std::exception& e) {
+        r.deviceStopCheckpointError = e.what();
+      }
+    }
+    r.deviceStop = a;
+  };
   bool ended = false;    // by itself
   if (!chunkMax.empty()) // resumed, perhaps at the last step there is
     r.level = peak > 0 ? recentMax(chunkMax, windowChunks) / peak : 0;
@@ -270,6 +306,12 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
     r.progress = std::max(r.progress, std::min(estimate, 0.99));
     if (opt.onProgress)
       opt.onProgress(r);
+    // the device's own alarms (the TinyGPU card guard): each passed on; a STOP ends the run here, before the
+    // end checks, so the safe state wins over a result that would come in the same chunk
+    if (const auto stopped = takeStop()) {
+      stopAt(*stopped);
+      return r; // no onFinish, no S11: the run is not over
+    }
     if (r.steps > pulseSteps && peak == 0 && opt.decay > 0) { // nothing arrived while the pulse was sent
       r.silent = true;
       ended = true;
@@ -288,14 +330,17 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
     if (opt.onCheckpoint) { // the run goes on: a quiet point, the GPU idle between advances
       const bool pause = opt.pauseRequested && opt.pauseRequested();
       if (pause || (opt.checkpointDue && opt.checkpointDue(r.steps))) {
-        Checkpoint cp;
-        cp.steps = r.steps;
-        core::ByteWriter hw;
-        saveHost(hw, host);
-        cp.host = std::move(hw.bytes());
-        cp.writeEngine = [&](core::ByteWriter& w) { engine->saveState(w); }; // streamed by the store
-        opt.onCheckpoint(cp);
+        handOver();
         if (pause) {
+          // a STOP the device raised during the pause's own save, or a request after the last advance, is
+          // asked for as at the run's end (the TinyGPU helper's SENSORS reply): the run then ends as a card
+          // guard stop with the checkpoint just written, never as a plain pause (the 2026-12-30 re-review: a
+          // farm stands a card down only on the stop's status)
+          r.deviceNotes = engine->deviceNotes();
+          if (const auto late = takeStop()) {
+            r.deviceStop = *late;
+            return r;
+          }
           r.paused = true;
           return r; // no onFinish, no S11: the run is not over
         }
@@ -312,6 +357,12 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
     opt.onFinish(*engine);
   // after onFinish (which may still read fields): asking the device cannot end a run that is done
   r.deviceNotes = engine->deviceNotes();
+  // a STOP the device found after the last advance (it comes with its notes: the TinyGPU helper's SENSORS
+  // reply) still stops the run: a checkpoint of the last step, and no S11
+  if (const auto late = takeStop()) {
+    stopAt(*late);
+    return r;
+  }
   r.s = fdtd::s11FromPort(r.portVoltage, r.portSource, r.dt, sweepFrequencies(opt), port.impedance);
   return r;
 }

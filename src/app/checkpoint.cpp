@@ -70,6 +70,8 @@ std::vector<std::uint8_t> metaBytes(const Identity& id, std::size_t steps) {
     w.put(n);
   w.put(id.dt);
   w.put<std::uint64_t>(steps);
+  if (!id.cardGuardTest.empty()) // only then: a normal run's META stays as every earlier build wrote it
+    putString(w, id.cardGuardTest);
   return std::move(w.bytes());
 }
 
@@ -87,6 +89,8 @@ Identity parseMeta(std::span<const std::uint8_t> bytes, std::size_t& steps) {
     n = r.get<std::uint64_t>();
   id.dt = r.get<double>();
   steps = static_cast<std::size_t>(r.get<std::uint64_t>());
+  if (!r.atEnd()) // a run with the card guard's TEST data file (Identity::cardGuardTest)
+    id.cardGuardTest = getString(r);
   return id;
 }
 
@@ -186,6 +190,11 @@ std::string mismatch(const Identity& have, const Identity& want) {
   if (have.nodes != want.nodes || std::memcmp(&have.dt, &want.dt, sizeof(double)) != 0 ||
       have.runHash != want.runHash)
     return "was written for other inputs (the board, the settings or the options differ)";
+  if (have.cardGuardTest != want.cardGuardTest) // a forced-STOP test never resumes as a normal run
+    return "was written with " +
+           (have.cardGuardTest.empty() ? std::string("no card guard TEST data file")
+                                       : "the card guard TEST data file " + have.cardGuardTest) +
+           ", this run uses " + (want.cardGuardTest.empty() ? std::string("none") : want.cardGuardTest);
   return "";
 }
 
@@ -268,6 +277,21 @@ std::string hashRun(const board::Model& m, const sim::RunOptions& o) {
     h.value(d);
   for (std::size_t n : {o.points, o.cpmlCells, o.maxSteps, o.sampleEvery})
     h.value(n);
+  return h.hex();
+}
+// See the header.
+std::string hashFile(const std::filesystem::path& path) {
+  constexpr std::uintmax_t kMaxBytes = std::uintmax_t{16} * 1024 * 1024; // checked before reading
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(path, ec);
+  if (ec || size > kMaxBytes)
+    return "unreadable";
+  std::ifstream in(path, std::ios::binary);
+  std::vector<char> bytes(static_cast<std::size_t>(size));
+  if (!in || !in.read(bytes.data(), static_cast<std::streamsize>(bytes.size())))
+    return "unreadable";
+  Hasher h;
+  h.add(bytes.data(), bytes.size());
   return h.hex();
 }
 

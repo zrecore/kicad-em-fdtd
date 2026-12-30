@@ -46,7 +46,8 @@ never fails the run. And card_power_page (any card; on an Intel Mac only with gu
 sysmem_flush_page on and in a test run; not with gsp_resident_at_exit): the
 GSP's shared data page with power, temperature and P-state (power_page.py); the GSP writes it on its own, so
 the close also turns bus mastering off after the unload (flcn_class's bm_off), even with sysmem_flush_page
-off.
+off. And guard_unwatched (any card; never with card_power_page): the person says this card has no sensors, so
+it runs without the card guard (guard.py); without it a card with no sensor source is refused before it opens.
 
 How (our own code; nothing of tinygrad is copied or patched on disk): subclasses of tinygrad's classes put
 where tinygrad looks them up when it builds a device (NV_GSP, NV_FLCN and NV_FLCN_COT in nvdev.py, NVDev in
@@ -78,6 +79,8 @@ OVERRIDES = {
     "guard_card_access": "send nothing more to a card that has left the bus (vendor ID read per BAR request)",
     "card_sensors": "read the card's P-state at the open and before the close (read-only; sensors.py)",
     "card_power_page": "the GSP's shared data page: power, temperature, P-state during runs (power_page.py)",
+    "card_temp_control": "the GPU temperature asked of the GSP on demand, for the card guard (thermal.py)",
+    "guard_unwatched": "a card with no sensors: run it without the card guard (guard.py; not with the page)",
 }
 # Which cards each switch may touch, by the PCI device id (known before the card is opened).
 BLACKWELL_ONLY = ("gsp_fw_570_190", "gsp_resident_at_exit")
@@ -493,15 +496,16 @@ def pin_link(pci, say):
     )
 
 
-def flcn_class(base, flush, pin, say=None, bm_off=False):
+def flcn_class(base, flush, pin, say=None, bm_off=None):
     """A subclass of tinygrad's NV_FLCN or NV_FLCN_COT `base`: with `flush`, init_sw also takes a 4 KiB host
     page (tinygrad's pci_dev.alloc_sysmem, so the page is in the session's own mappings), zeroes it and keeps
     it for the process's life (KEPT_PAGES), init_hw points the sysmem flush at it before tinygrad's init_hw
     (whose first statement is the first falcon reset, ip.py:189), and fini_hw puts the registers back to 0
     after a clean unload (NVDev.fini unloads the GSP first, nvdev.py:89, so a failed unload never gets here);
-    with `pin`, init_hw first pins the PCIe link (pin_link); with `bm_off` (card_power_page), fini_hw turns
-    bus mastering off after the clean unload even without the flush page, so a GSP that still writes its
-    shared data page cannot reach host memory once the helper exits. `say(text)` logs."""
+    with `pin`, init_hw first pins the PCIe link (pin_link); with `bm_off` (the name of the switch that asks
+    for it: card_power_page; None: none), fini_hw turns bus mastering off after the clean unload even
+    without the flush page, so a GSP that still writes its shared data page cannot reach host memory once the
+    helper exits. `say(text)` logs."""
     say = say or (lambda text: None)
 
     class EmfdtdFlcn(base):
@@ -552,7 +556,7 @@ def flcn_class(base, flush, pin, say=None, bm_off=False):
             super().fini_hw()
             page = flush and self.flush_page_addr is not None
             if page or bm_off:
-                who = "sysmem_flush_page" if page else "card_power_page"
+                who = "sysmem_flush_page" if page else bm_off
                 if bus_master_off_at_close(self.nvdev.pci_dev, say, who=who):
                     if page:
                         clear_flush(self.nvdev, say)
@@ -689,6 +693,19 @@ def refuse_power_page_where_unsafe(names, host=None, driver_build=None):
         )
 
 
+def refuse_unwatched_with_sensors(names):
+    """Raises OverrideError for guard_unwatched with card_power_page: the opt-in says the card has no
+    sensors, and a card whose sensors are on is always watched (the card guard, guard.py; docs/tinygpu.md
+    "Card guard")."""
+    for sensor in ("card_power_page", "card_temp_control"):
+        if "guard_unwatched" in names and sensor in names:
+            raise OverrideError(
+                f"guard_unwatched cannot be used with {sensor}: the card's sensors are on, so the card "
+                "guard watches it; turn guard_unwatched off (setup.sh --card UUID --override "
+                "guard_unwatched=off)"
+            )
+
+
 def install(
     flags,
     pci_device,
@@ -710,6 +727,7 @@ def install(
     """
     names = enabled(flags)
     require_guard_on_intel_mac(names, host)
+    refuse_unwatched_with_sensors(names)
     refuse_power_page_where_unsafe(names, host)
     if not names:
         return []
@@ -729,7 +747,10 @@ def install(
     fw, resident = "gsp_fw_570_190" in names, "gsp_resident_at_exit" in names
     flush, pin, warm = "sysmem_flush_page" in names, "pcie_link_pin" in names, "refuse_warm_open" in names
     power = "card_power_page" in names
-    if ip is None and (fw or resident or flush or pin or power):
+    # card_temp_control's controls must never leave bus mastering on after a failed GSP unload either
+    temp = "card_temp_control" in names
+    bm_name = "card_power_page" if power else None  # the switch whose close turns bus mastering off
+    if ip is None and (fw or resident or flush or pin or power or temp):
         from tinygrad.runtime.support.nv import ip
     if nvdev is None:
         from tinygrad.runtime.support.nv import nvdev
@@ -739,15 +760,15 @@ def install(
         from tinygrad.runtime import ops_nv
     if fw:
         ip.fetch_fw = firmware_fetch(fetch)
-    if fw or resident or flush or power:  # the last two: bus mastering off even after a failed unload
-        failure = "card_power_page" if power else ("sysmem_flush_page" if flush else None)
+    if fw or resident or flush or power or temp:  # bus mastering off even after a failed unload
+        failure = bm_name or ("sysmem_flush_page" if flush else ("card_temp_control" if temp else None))
         nvdev.NV_GSP = gsp_class(
             ip.NV_GSP, ip.nv, heap=fw, resident=resident, say=say, bm_off_on_failure=failure
         )
     if flush or pin or power:  # built from ip's classes, tinygrad's own, so a second install does not stack
-        nvdev.NV_FLCN = flcn_class(ip.NV_FLCN, flush=flush, pin=pin, say=say, bm_off=power)
+        nvdev.NV_FLCN = flcn_class(ip.NV_FLCN, flush=flush, pin=pin, say=say, bm_off=bm_name)
     if pin or power:  # GB20x boots through NV_FLCN_COT: the pin and bus master off only (no flush there)
-        nvdev.NV_FLCN_COT = flcn_class(ip.NV_FLCN_COT, flush=False, pin=pin, say=say, bm_off=power)
+        nvdev.NV_FLCN_COT = flcn_class(ip.NV_FLCN_COT, flush=False, pin=pin, say=say, bm_off=bm_name)
     if "guard_card_access" in names:  # system.py's RemotePCIDevice, which TinyGPU's device inherits
         real = system is None
         if real:

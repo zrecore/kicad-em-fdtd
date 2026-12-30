@@ -1,7 +1,9 @@
 """The TinyGPU helper's command line (docs/tinygpu.md):
 
   python -m tinygpu_helper --serve --fd-in N --fd-out M [--fd-life L [--orphan-grace G]] [--start-deadline S]
-  [--backend tinygpu|reference] [--cache DIR] [--card UUID] python -m tinygpu_helper --setup [--card UUID]
+  [--backend tinygpu|reference] [--cache DIR] [--card UUID] [--guard-data FILE] [--guard-test-data FILE]
+  [--sensor-log FILE]
+  python -m tinygpu_helper --setup [--card UUID]
   [--arch sm_89] [--no-compile] [--cache DIR] # compile the kernels once (Docker), record the card python -m
   tinygpu_helper --adopt --card UUID [--from OLD]  # a pre-2026-12-26 record (or OLD's) to that card python -m
   tinygpu_helper --override NAME=on|off --card UUID   # the per-card overrides (overrides.py) python -m
@@ -12,10 +14,14 @@
 --serve is what emfdtd starts: frames on fds N and M (protocol.py), logs on stderr; with --fd-life the read
 end of emfdtd's lifeline pipe, watched by a watcher process forked first thing (watchdog.py), and a deadline
 of S seconds for opening the device; --card is the uuid emfdtd chose, checked before and after the card is
-opened (devices.py). --probe never opens a card: the farm lists devices before every job (docs/PLAN.md,
-"TinyGPU back end", advisor change 5). Exit status 0, or 2 on bad arguments, 1 on a failed probe, setup,
-adoption, override or prefetch (--check exits 0 and says in its JSON). --setup without --arch opens the card,
-so it first takes emfdtd's TinyGPU lock (checks.card_turn).
+opened (devices.py); --guard-data is the card guard's data file (data/card_guard.json), --guard-test-data
+a TEST copy for an attended forced STOP (used only with EMFDTD_TINYGPU_TESTING=1 and when no looser in any
+value: guard.py, load_test_data) and --sensor-log the run folder's card_sensors.jsonl, all from emfdtd
+(guard.py: a card the guard cannot watch is refused before it is opened, its first request answered with the
+GUARD status). --probe never opens a card: the farm lists
+devices before every job (docs/PLAN.md, "TinyGPU back end", advisor change 5). Exit status 0, or 2 on bad
+arguments, 1 on a failed probe, setup, adoption, override or prefetch (--check exits 0 and says in its JSON).
+--setup without --arch opens the card, so it first takes emfdtd's TinyGPU lock (checks.card_turn).
 """
 
 import sys
@@ -33,6 +39,7 @@ import signal  # noqa: E402
 from . import boot_trace as BT  # noqa: E402
 from . import checks as C  # noqa: E402
 from . import devices as D  # noqa: E402
+from . import guard as G  # noqa: E402
 from . import kernels as K  # noqa: E402
 from . import overrides as O  # noqa: E402
 from . import protocol as P  # noqa: E402
@@ -172,6 +179,7 @@ def set_overrides(cache, card, settings, prefetch=O.prefetch_firmware):
             raise O.OverrideError(f"--override takes NAME=on or NAME=off, not {s!r}")
         O.parse_flags({name: True})
         flags[name] = value == "on"
+    O.refuse_unwatched_with_sensors(O.enabled(flags))  # at setup, not at the next run (the 2026-12-29 review)
     wrong = O.arch_problems(O.enabled(flags), card[8:12])
     if wrong:
         raise O.OverrideError(f"card {card} (PCI device {card[8:12]}): {'; '.join(wrong)}")
@@ -243,6 +251,9 @@ def main(argv):
     ap.add_argument("--fd-life", type=int)  # used by watchdog.start() before this parser runs
     ap.add_argument("--orphan-grace", type=float)  # likewise (watchdog.DEFAULT_GRACE_SECONDS when absent)
     ap.add_argument("--start-deadline", type=float, default=0.0)
+    ap.add_argument("--guard-data")  # --serve: the card guard's data file (data/card_guard.json)
+    ap.add_argument("--guard-test-data")  # --serve: a TEST copy of it (tighter only; guard.load_test_data)
+    ap.add_argument("--sensor-log")  # --serve: the run folder's card_sensors.jsonl
     a = ap.parse_args(argv)
     if a.probe:
         try:
@@ -299,13 +310,21 @@ def main(argv):
         server hangs here)."""
         W.arm(a.start_deadline)
         try:
-            return D.open_device(a.backend, a.cache, a.card, say=_say)
+            return D.open_device(
+                a.backend,
+                a.cache,
+                a.card,
+                say=_say,
+                guard_data=a.guard_data,
+                sensor_log=a.sensor_log,
+                guard_test_data=a.guard_test_data,
+            )
         finally:
             W.disarm()
 
-    device, failure = open_held(opener)
+    device, failure, refusal = open_held(opener)
     if failure is not None:  # no setup, no card, a card that will not boot: say why, then stop
-        refuse_first_request(a.fd_in, a.fd_out, failure)
+        refuse_first_request(a.fd_in, a.fd_out, failure, guard=refusal)
         return 1
     server = EngineServer(device, hook)
     server.serve(a.fd_in, a.fd_out)
@@ -373,30 +392,38 @@ def setup_failed_line(e):
 
 def open_held(opener):
     """Runs opener() (opening the device) with SIGTERM and SIGINT held (quiesce.HeldSignals: no handler runs
-    in the middle of one of tinygrad's requests); returns (device, None), or (None, the error described) when
-    it raised an Exception (a boot that did not complete has been quiesced by then, inside the open). A signal
-    that came meanwhile acts as the open returns, through the restored handler: SIGTERM raises SystemExit(143)
-    from here (the error, if the open failed, is printed first), Ctrl-C KeyboardInterrupt."""
-    device = failure = None
+    in the middle of one of tinygrad's requests); returns (device, None, None), or (None, the error described,
+    the guard.GuardRefusal when the card guard refused the card, else None) when it raised an Exception (a
+    boot that did not complete has been quiesced by then, inside the open). A signal that came meanwhile acts
+    as the open returns, through the restored handler: SIGTERM raises SystemExit(143) from here (the error, if
+    the open failed, is printed first), Ctrl-C KeyboardInterrupt."""
+    device = failure = refusal = None
     with Q.HeldSignals() as held:
         try:
             device = opener()
         except Exception as e:  # noqa: BLE001 (reported to emfdtd by the caller)
             failure = describe_error(e)
+            refusal = e if isinstance(e, G.GuardRefusal) else None
             if held.pending:  # the held signal ends the helper on leaving: the reason goes to stderr first
                 _say(failure)
-    return device, failure
+    return device, failure, refusal
 
 
-def refuse_first_request(fd_in, fd_out, message):
+def refuse_first_request(fd_in, fd_out, message, guard=None):
     """When the device cannot be opened: answers the first request (emfdtd's HELLO) with an ERROR carrying
-    `message`, so the run stops at once with the reason instead of on a closed pipe; also prints it."""
+    `message`, so the run stops at once with the reason instead of on a closed pipe; also prints it. With
+    `guard` (a guard.GuardRefusal: the card guard refused the card before it was opened) the answer is the
+    GUARD status with the refusal's words instead (emfdtd exits with the card guard's status, docs/lessons.md
+    63)."""
     print(f"tinygpu_helper: {message}", file=sys.stderr)
     try:
         P.read_request(fd_in)
     except EOFError:
         return
-    P.write_frame(fd_out, P.ERROR, message.encode())
+    if guard is not None:
+        P.write_frame(fd_out, P.GUARD, guard.alarm.words())
+    else:
+        P.write_frame(fd_out, P.ERROR, message.encode())
 
 
 if __name__ == "__main__":

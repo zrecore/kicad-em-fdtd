@@ -67,7 +67,7 @@ assert s["band_10db"] is None or s["band_10db"]["low_hz"] < 2.4e9 < s["band_10db
 # the exit statuses a caller may act on (65 checkpoint refused, 73 no disk room, 75 paused), and nothing follows.
 import re
 out = subprocess.run([exe, "--build-info"], capture_output=True, text=True, check=True).stdout
-assert re.fullmatch(r"rev=([0-9a-f]{12}|unknown) dirty=[01]\nexits=65,73,75\n", out), repr(out)
+assert re.fullmatch(r"rev=([0-9a-f]{12}|unknown) dirty=[01]\nexits=65,73,75,77\n", out), repr(out)
 # the farm's own reader (worker, doctor, solver_rev_check.py) still finds the identity in the two lines
 sys.path.insert(0, os.path.join(os.environ["ROOT"], "plugin", "src"))
 from emfdtd_plugin.farm.solver_rev import parse_build_info

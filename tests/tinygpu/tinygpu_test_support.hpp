@@ -29,6 +29,7 @@ inline fdtd_tg::HelperConfig testConfig() {
     c.python = found->python;
     c.cache = found->cache;
     c.package = FDTD_TINYGPU_PACKAGE;
+    c.guardData = found->guardData; // the card guard's data file, as emfdtd passes it
     return c;
   }
   const char* py = std::getenv("EMFDTD_TINYGPU_TEST_PYTHON");
@@ -39,6 +40,7 @@ inline fdtd_tg::HelperConfig testConfig() {
   const char* cache = std::getenv("EMFDTD_TINYGPU_CACHE");
   c.cache =
       cache && *cache ? std::filesystem::path(cache) : std::filesystem::path(FDTD_TEST_TMP) / "tinygpu-cache";
+  c.guardData = std::filesystem::path(FDTD_DATA_DIR) / "card_guard.json"; // the card guard's data file
   return c;
 }
 

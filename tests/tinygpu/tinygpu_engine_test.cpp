@@ -14,11 +14,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -26,6 +28,7 @@
 #include "app/port_record.hpp"
 #include "core/bytes.hpp"
 #include "core/units.hpp"
+#include "fdtd_tg/protocol.hpp"
 #include "fdtd_tg/tinygpu_engine.hpp"
 #include "sim/simulation.hpp"
 #include "tinygpu_test_support.hpp"
@@ -613,6 +616,323 @@ SCENARIO("A wideband TinyGPU run that is checkpointed and resumed equals one lef
       core::ByteReader r(constantState.bytes());
       THEN("it is refused, naming the dielectric model") {
         REQUIRE_THROWS_WITH(d.restoreState(r), Catch::Matchers::ContainsSubstring("dielectric model"));
+      }
+    }
+  }
+}
+
+namespace {
+
+// The helper's fake sensor hook for one scenario (tinygpu_helper/guard.py, EMFDTD_TINYGPU_TEST_SENSORS,
+// accepted only with EMFDTD_TINYGPU_TESTING=1): writes `hook` (JSON) to a file in the build tree and sets
+// both variables, which the helper inherits (helper_process.cpp, helperEnvironment); unsets them when the
+// scenario ends.
+struct SensorHook {
+  // Writes the hook file `name`.json holding `hook` and sets the variables.
+  SensorHook(const std::string& name, const std::string& hook) {
+    const std::filesystem::path dir = std::filesystem::path(FDTD_TEST_TMP) / "tinygpu_card_guard";
+    std::filesystem::create_directories(dir);
+    file = dir / (name + ".json");
+    std::ofstream(file) << hook;
+    log = dir / (name + "-card_sensors.jsonl");
+    std::filesystem::remove(log);
+    setenv("EMFDTD_TINYGPU_TESTING", "1", 1);
+    setenv("EMFDTD_TINYGPU_TEST_SENSORS", file.c_str(), 1);
+  }
+  // Unsets both variables.
+  ~SensorHook() {
+    unsetenv("EMFDTD_TINYGPU_TEST_SENSORS");
+    unsetenv("EMFDTD_TINYGPU_TESTING");
+  }
+  SensorHook(const SensorHook&) = delete;
+  SensorHook& operator=(const SensorHook&) = delete;
+  std::filesystem::path file, log;
+};
+
+// `n` normal readings of the fake page, as JSON array items separated by commas.
+std::string normalSamples(int n) {
+  std::string out;
+  for (int i = 0; i < n; ++i)
+    out += std::string(i ? "," : "") +
+           R"({"power_w": 100.0, "temperature_c": 50.0, "pstate": "P0", "clocks_cut": []})";
+  return out;
+}
+
+} // namespace
+
+SCENARIO("A card guard STOP from the helper ends a TinyGPU run at a quiet point with its checkpoint",
+         "[tinygpu][card_guard]") {
+  auto cfg = testConfig();
+  if (cfg.backend != "reference")
+    SKIP("the fake sensor hook runs on the reference device only");
+  GIVEN("the reference device with a fake RTX 5070 Ti page that reads 90.0 degC at its fifth sample") {
+    // one sample per request: HELLO, INIT, then each STEP (one STEP per 16-step advance here): the fifth is
+    // the third STEP, after step 48
+    const SensorHook hook("stop", R"({"pci_device": "10de:2c05", "overrides": {"card_power_page": true},
+      "tick_s": 1.0, "samples": [)" + normalSamples(4) +
+                                      R"(, {"power_w": 100.0, "temperature_c": 90.0, "pstate": "P0",
+      "clocks_cut": []}]})");
+    cfg.sensorLog = hook.log;
+    const auto model = checkpoint_test::loadModel();
+    sim::RunOptions opt = checkpoint_test::options();
+    sim::Checkpoint saved;
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
+    const sim::EngineFactory factory = [&](fdtd::Solver<float>& s) {
+      return std::make_unique<fdtd_tg::TinyGpuEngine>(cfg, s);
+    };
+    WHEN("the run goes") {
+      const auto r = sim::runOnePort(model, opt, factory);
+      THEN("it stopped by R2 at 90.0 degC after step 48, with a checkpoint of step 48 the helper still "
+           "saved") {
+        REQUIRE(r.deviceStop.has_value());
+        REQUIRE(r.deviceStop->rule == 2);
+        REQUIRE(r.deviceStop->stop);
+        REQUIRE(r.deviceStop->degcX10 == 900);
+        REQUIRE(r.steps == 48);
+        REQUIRE(saved.steps == 48);
+        REQUIRE(r.s.s11.empty());
+      }
+      AND_THEN("the samples went to the run's card_sensors.jsonl, the stop among them") {
+        const std::string text = fileBytes(hook.log);
+        REQUIRE_THAT(text, Catch::Matchers::ContainsSubstring("\"degc\": 90.0"));
+        REQUIRE_THAT(text, Catch::Matchers::ContainsSubstring("\"action\": \"stop\""));
+      }
+    }
+  }
+}
+
+SCENARIO("The TinyGPU engine learns from HELLO whether the helper's card guard watches the card",
+         "[tinygpu][card_guard]") {
+  auto cfg = testConfig();
+  if (cfg.backend != "reference")
+    SKIP("the fake sensor hook runs on the reference device only");
+  fdtd::Solver<float> s(fdtd::Grid(gradedEdges(10, 1.0)), 0.95);
+  GIVEN("the reference device with no sensor hook (no guard)") {
+    fdtd_tg::TinyGpuEngine eng(cfg, s);
+    THEN("the guard is not armed") {
+      REQUIRE_FALSE(eng.guardArmed());
+    }
+  }
+  GIVEN("the reference device with a fake RTX 5070 Ti page (a guarded card)") {
+    const SensorHook hook("armed", R"({"pci_device": "10de:2c05", "overrides": {"card_power_page": true},
+      "tick_s": 1.0, "samples": [)" + normalSamples(4) +
+                                       "]}");
+    cfg.sensorLog = hook.log;
+    fdtd_tg::TinyGpuEngine eng(cfg, s);
+    THEN("the guard is armed") {
+      REQUIRE(eng.guardArmed());
+    }
+  }
+}
+
+SCENARIO("A TinyGPU helper that refuses the run for the card guard raises sim::DeviceStop, not a failure",
+         "[tinygpu][card_guard]") {
+  auto cfg = testConfig();
+  if (cfg.backend != "reference")
+    SKIP("the fake sensor hook runs on the reference device only");
+  GIVEN("the reference device with a fake page that never fills") {
+    const SensorHook hook("never", R"({"pci_device": "10de:2c05", "overrides": {"card_power_page": true},
+      "tick_s": 1.0, "samples": [], "empty": true})");
+    fdtd::Solver<float> s(fdtd::Grid(gradedEdges(8, 1.0)), 0.95);
+    THEN("building the engine (its INIT) raises sim::DeviceStop by R4") {
+      std::optional<int> rule;
+      try {
+        fdtd_tg::TinyGpuEngine eng(cfg, s);
+      } catch (const sim::DeviceStop& e) {
+        rule = e.alarm.rule;
+      }
+      REQUIRE(rule == 4);
+    }
+  }
+  GIVEN("the reference device standing for a card whose record has no sensor source and no opt-in") {
+    const SensorHook hook("nosource", R"({"pci_device": "10de:2c05", "overrides": {},
+      "tick_s": 1.0, "samples": [)" + normalSamples(2) +
+                                          "]}");
+    fdtd::Solver<float> s(fdtd::Grid(gradedEdges(8, 1.0)), 0.95);
+    THEN("building the engine (its HELLO) raises sim::DeviceStop by R4") {
+      std::optional<int> rule;
+      try {
+        fdtd_tg::TinyGpuEngine eng(cfg, s);
+      } catch (const sim::DeviceStop& e) {
+        rule = e.alarm.rule;
+      }
+      REQUIRE(rule == 4);
+    }
+  }
+}
+
+SCENARIO("The card guard's words decode to an alarm, with absent readings and the temperature-only flag",
+         "[tinygpu][card_guard]") {
+  // the words the helper appends to a STEP reply (tinygpu_helper/guard.py, WORDS): version, action, rule,
+  // flags (1 watts, 2 degC, 4 temperature only), watts x 10, degC x 10
+  const auto words = [](std::uint32_t action, std::uint32_t rule, std::uint32_t flags, std::int32_t w,
+                        std::int32_t d) {
+    std::vector<std::uint8_t> out(fdtd_tg::protocol::kGuardWordsBytes);
+    const std::uint32_t head[4] = {1, action, rule, flags};
+    std::memcpy(out.data(), head, sizeof head);
+    std::memcpy(out.data() + 16, &w, 4);
+    std::memcpy(out.data() + 20, &d, 4);
+    return out;
+  };
+  GIVEN("a temperature-only STOP by R2 at 88.0 degC with no power reading") {
+    const auto a = fdtd_tg::decodeGuardWords(words(2, 2, 2 | 4, 0, 880));
+    THEN("it is a STOP by R2, 880 tenths of a degree, no watts, temperature only") {
+      REQUIRE(a.has_value());
+      REQUIRE(a->stop);
+      REQUIRE(a->rule == 2);
+      REQUIRE(a->degcX10 == 880);
+      REQUIRE_FALSE(a->wattsX10.has_value());
+      REQUIRE(a->temperatureOnly);
+    }
+  }
+  GIVEN("a mid-run STOP whose words carry the before-open and cause flags") {
+    const auto a = fdtd_tg::decodeGuardWords(words(2, 4, 8 | 16 | 32, 0, 0), false);
+    THEN("a mid-run reply never counts as a refusal before the open: the flags are ignored") {
+      REQUIRE(a.has_value());
+      REQUIRE(a->stop);
+      REQUIRE_FALSE(a->beforeOpen);
+      REQUIRE_FALSE(a->pageHint);
+      REQUIRE_FALSE(a->fixData);
+    }
+  }
+  GIVEN("words with an action the solver does not know (3)") {
+    const auto a = fdtd_tg::decodeGuardWords(words(3, 2, 2, 0, 900), false);
+    THEN("it counts as a STOP, never as a warning") {
+      REQUIRE(a.has_value());
+      REQUIRE(a->stop);
+    }
+  }
+  GIVEN("words that say all is well") {
+    THEN("they are not an alarm: a known version with action 0 is the only 'all well'") {
+      REQUIRE_FALSE(fdtd_tg::decodeGuardWords(words(0, 0, 0, 0, 0)).has_value());
+    }
+  }
+  GIVEN("a set-up refusal whose words say the TEST data file is the one to fix (flag 0x80)") {
+    const auto a = fdtd_tg::decodeGuardWords(words(2, 0, 8 | 32 | 128, 0, 0), true);
+    THEN("the alarm says so") {
+      REQUIRE(a.has_value());
+      REQUIRE(a->fixData);
+      REQUIRE(a->testDataFile);
+    }
+  }
+}
+
+namespace {
+// The card guard's words as a STEP reply would carry them.
+std::vector<std::uint8_t> guardWords(std::uint32_t version, std::uint32_t action, std::uint32_t rule) {
+  std::vector<std::uint8_t> out(fdtd_tg::protocol::kGuardWordsBytes);
+  const std::uint32_t head[4] = {version, action, rule, 0};
+  std::memcpy(out.data(), head, sizeof head);
+  return out;
+}
+// The SENSORS reply's JSON as bytes.
+std::vector<std::uint8_t> bytesOfText(const std::string& s) {
+  return std::vector<std::uint8_t>(s.begin(), s.end());
+}
+} // namespace
+
+SCENARIO("Card guard words that are cut short or of an unknown version stop the run (R4), never pass as all "
+         "well",
+         "[tinygpu][card_guard]") {
+  GIVEN("words of an unknown version, words cut to 23 bytes, and no words at all") {
+    auto cut = guardWords(1, 0, 0);
+    cut.pop_back();
+    // the loop is inside the THEN: Catch2 enters a section of one name only on a loop's first pass
+    THEN("each is a STOP by R4 (the readings cannot be trusted)") {
+      int n = 0;
+      for (const auto& bytes : {guardWords(9, 0, 0), cut, std::vector<std::uint8_t>{}}) {
+        INFO("case " << n++ << ", " << bytes.size() << " bytes");
+        const auto a = fdtd_tg::decodeGuardWords(bytes);
+        REQUIRE(a.has_value());
+        REQUIRE(a->stop);
+        REQUIRE(a->rule == 4);
+      }
+    }
+  }
+}
+
+SCENARIO("A STEP reply that is not exactly the port words and the guard's words stops the run (R4)",
+         "[tinygpu][card_guard]") {
+  const std::size_t portBytes = 4 * 6;
+  const auto reply = [&](std::size_t extra, const std::vector<std::uint8_t>& words) {
+    std::vector<std::uint8_t> r(portBytes + extra, 0);
+    r.insert(r.end(), words.begin(), words.end());
+    return r;
+  };
+  GIVEN("a reply with the port words and all-well guard words") {
+    THEN("no alarm") {
+      REQUIRE_FALSE(fdtd_tg::guardFromStepReply(reply(0, guardWords(1, 0, 0)), portBytes).has_value());
+    }
+  }
+  GIVEN("a reply with the port words and a STOP by R2") {
+    const auto a = fdtd_tg::guardFromStepReply(reply(0, guardWords(1, 2, 2)), portBytes);
+    THEN("the STOP by R2") {
+      REQUIRE(a.has_value());
+      REQUIRE(a->stop);
+      REQUIRE(a->rule == 2);
+    }
+  }
+  GIVEN("a reply with the port words only, and one with 6 bytes after all-well words") {
+    auto longer =
+        reply(0, guardWords(1, 0, 0)); // the words themselves say all well: only the length is wrong
+    longer.insert(longer.end(), 6, 0);
+    THEN("each is a STOP by R4") {
+      for (const auto& r : {reply(0, {}), longer}) {
+        INFO(r.size() << " bytes");
+        const auto a = fdtd_tg::guardFromStepReply(r, portBytes);
+        REQUIRE(a.has_value());
+        REQUIRE(a->stop);
+        REQUIRE(a->rule == 4);
+      }
+    }
+  }
+}
+
+SCENARIO("The SENSORS reply's guard field stops the run for any action but a warning, and an unreadable "
+         "reply stops a guarded run (R4)",
+         "[tinygpu][card_guard]") {
+  GIVEN("guard fields with the actions 2, 3 and 0, one with no action and one that is not an object") {
+    std::vector<const char*> docs;
+    for (const char* doc :
+         {R"({"lines": ["a"], "guard": {"action": 2, "rule": 2, "flags": 2, "degc_x10": 900}})",
+          R"({"lines": [], "guard": {"action": 3, "rule": 1}})", R"({"lines": [], "guard": {"action": 0}})",
+          R"({"lines": [], "guard": {}})", R"({"lines": [], "guard": 7})"})
+      docs.push_back(doc);
+    THEN("each is a STOP") {
+      for (const char* doc : docs) {
+        INFO(doc);
+        const auto s = fdtd_tg::parseSensorsReply(bytesOfText(doc), true);
+        REQUIRE(s.alarm.has_value());
+        REQUIRE(s.alarm->stop);
+      }
+    }
+  }
+  GIVEN("a guard field with a warning (1)") {
+    const auto s =
+        fdtd_tg::parseSensorsReply(bytesOfText(R"({"lines": [], "guard": {"action": 1, "rule": 2}})"), true);
+    THEN("a warning, not a STOP") {
+      REQUIRE(s.alarm.has_value());
+      REQUIRE_FALSE(s.alarm->stop);
+    }
+  }
+  GIVEN("a reply with lines and no guard field") {
+    const auto s = fdtd_tg::parseSensorsReply(bytesOfText(R"({"lines": ["card sensors: P0"]})"), true);
+    THEN("the lines, and no alarm") {
+      REQUIRE(s.lines == std::vector<std::string>{"card sensors: P0"});
+      REQUIRE_FALSE(s.alarm.has_value());
+    }
+  }
+  GIVEN("a reply that is not JSON, and an empty one (the SENSORS request failed)") {
+    THEN("a guarded run stops by R4 with no lines and says why; an unguarded one has no alarm") {
+      for (const auto& bytes : {bytesOfText("not json"), std::vector<std::uint8_t>{}}) {
+        INFO(bytes.size() << " bytes");
+        const auto guarded = fdtd_tg::parseSensorsReply(bytes, true);
+        REQUIRE(guarded.alarm.has_value());
+        REQUIRE(guarded.alarm->stop);
+        REQUIRE(guarded.alarm->rule == 4);
+        REQUIRE(guarded.lines.empty());
+        REQUIRE_FALSE(guarded.problem.empty());
+        REQUIRE_FALSE(fdtd_tg::parseSensorsReply(bytes, false).alarm.has_value());
       }
     }
   }
