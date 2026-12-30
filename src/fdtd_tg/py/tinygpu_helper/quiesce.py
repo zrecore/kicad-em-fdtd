@@ -104,6 +104,10 @@ PCI_VENDOR_ID = 0x00  # tinygrad 0.14.0, tinygrad/runtime/autogen/pci.py:11
 # IOPCIFamily, not measured on our cards); no BAR access is made to it, or to a card naming another vendor.
 NVIDIA_VENDOR_ID = 0x10DE
 CRS_VENDOR_ID = 0x0001
+# What a person should do when neither safeguard ran (bus master not confirmed off, no falcon held). On an
+# Intel Mac a register access to a missing card stopped the machine hard (hazards.md H5), so the Mac goes
+# down first.
+SWITCH_OFF = "switch the enclosure off (on an Intel Mac, shut the Mac down first)"
 # A BAR0 read of 0xbadfxxxx is an answering card refusing the read (a PRI error code), not a missing card:
 # only an all-ones config read says the card has left the bus.
 PRI_ERROR_PREFIX = 0xBADF
@@ -156,6 +160,7 @@ class Guard:
         self.gone = None  # what showed the card has left the bus (a config read of all ones), once it has
         # what showed the card is not ready for a BAR access (a vendor ID neither all ones nor NVIDIA's)
         self.not_ready = None
+        self.bm_off = False  # bus master written off and read back clear (step 1 confirmed)
 
     def bind(self, pci, impl=None):
         """Records the card's PCI device object (read_config, write_config_flush) and its NVDev (wreg, rreg),
@@ -290,7 +295,7 @@ class Guard:
                     self.not_ready = "PCI_COMMAND reads 0xffff while its vendor ID reads 0x10de (a misread)"
                     self._say(
                         "quiesce: bus master not changed: PCI_COMMAND reads 0xffff while its vendor ID reads "
-                        "0x10de; no write and no register access"
+                        f"0x10de; no write and no register access: neither safeguard ran, {SWITCH_OFF}"
                     )
                 else:
                     seen = "unreadable" if vendor is None else f"{vendor:#06x}"
@@ -311,6 +316,7 @@ class Guard:
                     f"quiesce: bus master still on after the write (PCI_COMMAND reads back {back:#06x})"
                 )
             else:
+                self.bm_off = True
                 self._say(
                     f"quiesce: bus master off (PCI_COMMAND {cmd:#06x} -> {new:#06x}, reads back {back:#06x})"
                 )
@@ -331,10 +337,12 @@ class Guard:
             self.gone = str(e)
             return False
         except Exception as e:  # noqa: BLE001 (no ID seen: no BAR access; logged)
-            self.not_ready = (
-                f"the vendor-ID read before {before} failed ({_words(e)}); when config reads fail the bus "
-                "master write probably did too, so switch the enclosure off"
+            done = (
+                "bus master is off, the falcons are not held"
+                if self.bm_off
+                else f"bus master is not confirmed off either, so neither safeguard ran: {SWITCH_OFF}"
             )
+            self.not_ready = f"the vendor-ID read before {before} failed ({_words(e)}); {done}"
             return False
         vendor &= 0xFFFF
         self._say(f"quiesce: vendor ID {vendor:#06x} before {before}")

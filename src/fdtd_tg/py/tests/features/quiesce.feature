@@ -100,7 +100,16 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     When the helper opens it as a run does
     Then the card saw PCI_COMMAND written as 0x0402, then its close
     And no register was written or read
-    And the helper logged that the card is not ready because its vendor-ID read failed, and to switch the enclosure off
+    And the helper logged that the card is not ready because its vendor-ID read failed, with bus master off
+
+  Scenario: A vendor-ID read that fails after the bus-master write also failed says to switch the enclosure off
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its config writes fail
+    And its 2-byte vendor-ID read fails with "RPC failed: config read refused"
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then no register was written or read
+    And the helper logged that neither safeguard ran and to switch the enclosure off, shutting an Intel Mac down first
 
   Scenario: A card that stops answering between the two falcon resets is said to have had one register write
     Given a fake Ada card whose PCI_COMMAND reads 0x0406
@@ -117,6 +126,7 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     Then the card saw its close only, with no write
     And no register was written or read
     And the helper logged that PCI_COMMAND read all ones while the vendor ID read 0x10de
+    And the helper logged that neither safeguard ran and to switch the enclosure off, shutting an Intel Mac down first
 
   Scenario: Every vendor-ID read before a register access is logged with its value
     Given a fake Ada card whose PCI_COMMAND reads 0x0406

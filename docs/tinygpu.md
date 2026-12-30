@@ -284,8 +284,8 @@ TinyGPU dext; logs in git-ignored out/):**
     back `0x0003`), and the falcon reset skipped on purpose (a GB20x card boots through its FSP). The normal run right
     after opened with no power cycle, with S11 byte-identical.
   - The 2-byte vendor-ID read guards only the falcon step, so it does not run on GB20x. On an Ada card the same read
-    is measured: the Intel session's recorder logs hold 5.1 M of them on the RTX 4060 Ti, all 0x10de except the
-    two card losses (0xffff). The end-to-end fail:BOOT run on Ada waits for that card on an Apple-silicon Mac.
+    is measured: the Intel session's recorder logs hold 7.8 M of them on the RTX 4060 Ti (7,823,101 of 0x10de,
+    2 of 0xffff at the two card losses). The end-to-end fail:BOOT run on Ada waits for that card on an Apple-silicon Mac.
   - `card_sensors` (the P-state control) answered with the GSP resident: P0 at the open and at the close.
 - **First connection:** newer macOS asks "Allow accessory to connect?" for a new Thunderbolt enclosure. The card
   is not reachable until a person presses Allow.

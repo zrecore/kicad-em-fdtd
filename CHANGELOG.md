@@ -52,12 +52,14 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - A PCI_COMMAND of all ones still gets no write and no register access. A vendor-ID read now says which case it
   is: the card left, or PCI_COMMAND misread while the vendor still answers.
 - A vendor read that raises (the server refusing it) also counts as not ready, with the reason named: no ID seen,
-  no register access. When config reads fail the bus-master write probably failed too, so neither safeguard ran,
-  and the log says to switch the enclosure off. The not-ready and gone lines say "no further register access"
-  (one reset write may already have gone out).
-- Evidence on a real Ada card: the Intel session's recorder logs (RTX 4060 Ti, 2026-12-27 to 29) hold 5,136,471
-  two-byte vendor-ID reads at offset 0 through the same tinygrad `read_config` path, all 0x10de except 2 of
-  0xffff at the two known card losses, and no 0x0001. Not covered: the quiesce's own reads after a failed boot,
+  no register access. The line says what did happen: bus master off with the falcons not held, or, when bus master
+  was not confirmed off either (and for a PCI_COMMAND misread), that neither safeguard ran and to switch the
+  enclosure off (on an Intel Mac, shut the Mac down first). The not-ready and gone lines say "no further register
+  access" (one reset write may already have gone out).
+- Evidence on a real Ada card: the Intel session's recorder logs (RTX 4060 Ti, 2026-12-27 to 29, 14 logs with no
+  overlap in time) hold 7,823,103 two-byte vendor-ID reads at offset 0 through the same tinygrad `read_config`
+  path: 7,823,101 of 0x10de and 2 of 0xffff at the two known card losses, no 0x0001 and no other value; 924 of
+  them with bus mastering off. Not covered: the quiesce's own reads after a failed boot,
   with a falcon held in reset; that end-to-end run waits for an Ada card on an Apple-silicon Mac (the Intel
   session judged a forced boot failure on its Mac too risky).
 - From the lessons swap with the femto-gpu-driver session.

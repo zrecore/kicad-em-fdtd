@@ -1144,17 +1144,25 @@ def _g_vendor16_sequence(st, values):
     st["vendor16"] = [int(v, 16) for v in values.replace(", then", ",").split(", ")]
 
 
-@then(
-    "the helper logged that the card is not ready because its vendor-ID read failed, and to switch the "
-    "enclosure off"
-)
+@then("the helper logged that the card is not ready because its vendor-ID read failed, with bus master off")
 def _t_logged_vendor_read_failed(st):
-    """The not-ready line names the failed read, and says to switch the enclosure off: when config reads fail,
-    the bus-master write probably failed too, so neither safeguard ran."""
+    """The not-ready line names the failed read and what did happen: bus master off (written and read back
+    just before), the falcons not held; no switch-off advice, since the main safeguard ran."""
     assert _logged(st, "not ready"), st["log"]
     assert _logged(st, "vendor-ID read before the GSP reset failed"), st["log"]
-    assert _logged(st, "switch the enclosure off"), st["log"]
+    assert _logged(st, "bus master is off, the falcons are not held"), st["log"]
+    assert not _logged(st, "switch the enclosure off"), st["log"]
     assert _logged(st, "no further register access"), st["log"]
+
+
+@then(
+    "the helper logged that neither safeguard ran and to switch the enclosure off, shutting an Intel Mac "
+    "down first"
+)
+def _t_logged_switch_off(st):
+    """Bus master not confirmed off and no falcon held: the line says so and gives the person's step."""
+    assert _logged(st, "neither safeguard ran"), st["log"]
+    assert _logged(st, "switch the enclosure off (on an Intel Mac, shut the Mac down first)"), st["log"]
 
 
 @then("the GSP reset was written and read back, and the SEC2 reset was not written")
