@@ -95,6 +95,9 @@ WEDGE_FILE = "wedged.json"
 # configuration), so an agent restart does not offer the card again.
 STAND_DOWN_AFTER = 2
 STAND_DOWN_FILE = "stood_down.json"
+STAND_DOWN_LOCK = (
+    "stood_down.json.lock"  # stand_down_lock: the worker's and enable_device's changes, one at a time
+)
 STAND_DOWN_HOW = (
     "switch its enclosure off and on, then re-enable it: emfdtd-farm agent configure --enable-device {uuid}"
 )
@@ -129,16 +132,80 @@ NO_GUARD_WHY = (
 
 def read_stand_downs(path):
     """{device uuid: {"failures": n, "stood_down": bool, "reason": text, "since": epoch}} from the work
-    folder's stood_down.json ({} when missing or unreadable)."""
-    with contextlib.suppress(OSError, ValueError, TypeError):
-        data = json.loads(Path(path).read_text())
-        if isinstance(data, dict):
-            return {str(k): dict(v) for k, v in data.items() if isinstance(v, dict)}
-    return {}
+    folder's stood_down.json ({} when missing or unreadable: callers that act on the record use
+    load_stand_downs, which says when it cannot be read)."""
+    return load_stand_downs(path)[0]
+
+
+def load_stand_downs(path):
+    """(records, problem): the record as read_stand_downs gives it and None, or ({}, why) when the file exists
+    but cannot be read, is not JSON, or is not an object of objects ("cannot be read (...)"). A missing file
+    is ({}, None). Since the card guard a STOP may be in it, so a caller keeps every eGPU out on a problem
+    rather than reading it as empty (fail closed)."""
+    try:
+        text = Path(path).read_text()
+    except FileNotFoundError:
+        return {}, None
+    except OSError as e:
+        return {}, f"cannot be read ({e.strerror or e})"
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        return {}, f"cannot be read (not JSON: {str(e)[:80]})"
+    if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
+        return {}, "cannot be read (not a JSON object of device records)"
+    return {str(k): dict(v) for k, v in data.items()}, None
+
+
+class StandDownsUnreadable(Exception):
+    """stood_down.json exists but cannot be read (load_stand_downs's problem): it is left as it is, since a
+    rewrite would drop the records it may hold."""
+
+
+@contextlib.contextmanager
+def stand_down_lock(work_root):
+    """Serializes the read-merge-write of stood_down.json between the worker and `agent configure
+    --enable-device` (an flock on stood_down.json.lock beside it), so neither overwrites a change the other
+    made at the same moment (a STOP, a re-enable). Where there is no fcntl (Windows) it takes no lock: the
+    writes are still atomic, and the window is a person's command against a worker's write."""
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    Path(work_root).mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(Path(work_root) / STAND_DOWN_LOCK), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def update_stand_downs(work_root, uuid_, entry):
+    """Under stand_down_lock: re-reads stood_down.json, sets `uuid_`'s record to `entry` (or drops it for
+    None) and writes the file atomically. Returns the records now on disk. Raises StandDownsUnreadable when
+    the file cannot be read (left untouched) and OSError when it cannot be written."""
+    path = Path(work_root) / STAND_DOWN_FILE
+    with stand_down_lock(work_root):
+        records, problem = load_stand_downs(path)
+        if problem:
+            raise StandDownsUnreadable(f"{path} {problem}")
+        if entry is None:
+            if uuid_ not in records:
+                return records
+            del records[uuid_]
+        else:
+            records[uuid_] = dict(entry)
+        write_stand_downs(path, records)
+        return records
 
 
 def write_stand_downs(path, data):
-    """Writes the record atomically (a worker and `agent configure --enable-device` may both write it)."""
+    """Writes the record atomically (a worker and `agent configure --enable-device` may both write it: they
+    do it through update_stand_downs and enable_device, under stand_down_lock)."""
     write_record(path, data)
 
 
@@ -184,14 +251,21 @@ def _sync(fd):
 def enable_device(work_root, uuid_):
     """A person's re-enable of a stood-down device: drops its record (its failure count too) from the work
     folder's stood_down.json; the running worker offers it again at its next heartbeat. Returns True when
-    there was a record."""
+    there was a record. Under stand_down_lock (a STOP the worker records at the same moment is kept). Raises
+    StandDownsUnreadable when the file cannot be read: nothing is re-enabled then (it may hold a STOP)."""
     path = Path(work_root) / STAND_DOWN_FILE
-    data = read_stand_downs(path)
-    if uuid_ not in data:
-        return False
-    del data[uuid_]
-    write_stand_downs(path, data)
-    return True
+    with stand_down_lock(work_root):
+        data, problem = load_stand_downs(path)
+        if problem:
+            raise StandDownsUnreadable(
+                f"{path} {problem}: check every eGPU (a card guard stop may be recorded in it), then repair "
+                "or remove the file"
+            )
+        if uuid_ not in data:
+            return False
+        del data[uuid_]
+        write_stand_downs(path, data)
+        return True
 
 
 # A CPU job behind a local CPU queue (cpu_lock_command, e.g. with_cpu_lock.sh) may wait hours for its turn.
@@ -596,6 +670,11 @@ class Worker:
         self._wedged = {}  # eGPU uuid -> epoch seconds when it is offered again (WEDGE_MARKERS, WEDGE_FILE)
         self._stand_downs = {}  # eGPU uuid -> its failed opens in a row, and whether it is stood down
         self._stand_down_stamp = None  # (mtime_ns, size) of stood_down.json when last read
+        # Fail closed (the card guard's STOP is in this record): why stood_down.json cannot be read (every
+        # recorded eGPU is then kept out), and the stand-downs not yet on disk (a failed write: kept in
+        # memory, in the status file for the doctor, written again at each heartbeat)
+        self._stand_downs_problem = None
+        self._unsaved_downs = {}
         self._gentle_timers = {}  # job id -> the SIGKILL timer of a cancel that asked an eGPU solve to stop
         self.wedge_retry_s = WEDGE_RETRY_S
         self.bundle, self.host, self.port = bundle, host, port
@@ -1242,12 +1321,17 @@ class Worker:
 
     @staticmethod
     def _write_sidecar(work, job, step, device):
-        """What `hello` reports: the newest checkpoint of this job (the solver's own files are binary)."""
+        """What `hello` reports: the newest checkpoint of this job (the solver's own files are binary). The
+        card guard's mark of the job's earlier record (`guard`, _mark_guard) is kept: a checkpoint line after
+        the STOP marker must not erase it (an owner's resume clears it on purpose)."""
+        record = {"job": job, "step": int(step), "device": device, "written": time.time()}
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+            old = json.loads((work / "checkpoint.json").read_text())
+            if old.get("job") == job and isinstance(old.get("guard"), str) and old["guard"]:
+                record["guard"] = old["guard"]
         with contextlib.suppress(OSError):
             tmp = work / "checkpoint.tmp"
-            tmp.write_text(
-                json.dumps({"job": job, "step": int(step), "device": device, "written": time.time()})
-            )
+            tmp.write_text(json.dumps(record))
             os.replace(str(tmp), str(work / "checkpoint.json"))
 
     @staticmethod
@@ -1388,12 +1472,28 @@ class Worker:
                 beat.cancel()
             if dog:
                 dog.cancel()
-            for r in list(self.running.values()):  # the coordinator requeues; do not leave orphans running
-                r.kill_tree()
-            for t in list(self.tasks.values()):
-                t.cancel()
+            self._on_session_end()
             with contextlib.suppress(Exception):
                 writer.close()
+
+    def _on_session_end(self):
+        """The end of a session for its runs: the GPU of every running solve is kept out of hellos and
+        heartbeats from now (_ending), every running solver is killed (the coordinator requeues; no orphans
+        are left running) and every run's task is cancelled. The GPU is recorded here, not when the run's
+        cleanup starts: that waits until the cancelled solve has unwound, and procs.pump holds the cancel
+        until the solver's output closes, seconds later for an eGPU solver writing its checkpoint, while a
+        reconnect's hello comes about a second after the end (the review of 1c024da). Recorded from
+        _job_devices, which run_forever clears just after; a job held for a process that outlived SIGKILL is
+        kept out already (_stuck_devices). The run's cleanup (or the hold's end) drops the entry."""
+        for job in list(self.running):
+            device = self._job_devices.get(job)
+            stuck = (self._stuck_devices.get(device) or (None,))[0] == job
+            if device and not jobs.is_cpu_device(device) and not stuck:
+                self._ending[job] = device
+        for r in list(self.running.values()):
+            r.kill_tree()
+        for t in list(self.tasks.values()):
+            t.cancel()
 
     def _start_offer(self, msg, writer):
         """Starts the run of an offer as a task. A discard still pending for the job was meant for an earlier
@@ -1457,6 +1557,7 @@ class Worker:
         self._children.pop(job, None)
         self._ckpt_dirs.pop(job, None)
         self._owners.pop(job, None)
+        self._ending.pop(job, None)  # its GPU is no longer kept out for this job's cleanup
         self._job_done(job)
         if job in self._discarded:  # the coordinator discarded its checkpoint meanwhile
             self._discarded.discard(job)
@@ -1476,10 +1577,10 @@ class Worker:
         command) as the reason. The record is written before this returns, so a worker or agent restarted
         right after keeps the device out."""
         self._reload_stand_downs()
-        entry = self._stand_downs.setdefault(device, {"failures": 0})
+        entry = dict(self._stand_downs.get(device) or {"failures": 0})
         entry.update(stood_down=True, since=time.time(), reason=f"{why}; " + how.format(uuid=device))
-        self._save_stand_downs()
         self.bad_devices.add(device)
+        self._set_stand_down(device, entry)
 
     def _drop_task(self, job, me):
         """`me` has ended: if it is the job's entry in `tasks`, the entry goes back to the newest earlier run
@@ -1563,7 +1664,7 @@ class Worker:
         re-enable it), and this machine's RAM and memory pressure. The devices in `also` are listed even when
         nothing else would list them (a device back in service after a stuck process exited)."""
         back = self._reload_stand_downs() | self._expire_wedged()
-        down = {u for u in self._stand_downs if self._stood_down(u)}
+        down = self._down_set()
         # an eGPU kept out for want of a card guard, and a GPU whose run is still ending, are listed even when
         # nothing else names them
         guardless = self._recorded_egpus() if EXIT_CARD_GUARD not in self.solver_exits else set()
@@ -1583,7 +1684,7 @@ class Worker:
                 self._said_ending.add(u)
             d = {"uuid": u, "ok": ok, "mcells_per_s": self._speed.get(u, 0.0)}
             if u in down:
-                d["stood_down"] = self._stand_downs[u].get("reason") or "stood down"
+                d["stood_down"] = self._stand_down_reason(u)
             payload.append(d)
         return {"type": "heartbeat", "devices": payload, "host": hostmem.available()}
 
@@ -1613,16 +1714,30 @@ class Worker:
     def _stand_down_reason(self, uuid_):
         """Why the device is stood down and what to do (its record's reason), or the failed-open advice when
         the record has none."""
-        return self._stand_downs.get(uuid_, {}).get("reason") or STAND_DOWN_HOW.format(uuid=uuid_)
+        reason = self._stand_downs.get(uuid_, {}).get("reason")
+        if not reason and self._stand_downs_problem:
+            return self._unreadable_why()
+        return reason or STAND_DOWN_HOW.format(uuid=uuid_)
+
+    def _unreadable_why(self):
+        """What a stood-down eGPU says while stood_down.json cannot be read."""
+        return (
+            f"{STAND_DOWN_FILE} {self._stand_downs_problem}: every eGPU is kept out; check each card (a card "
+            "guard stop may be recorded there), then repair or remove the file"
+        )
 
     def _stood_down(self, uuid_):
-        """Whether the device is stood down until a person re-enables it."""
-        return bool(self._stand_downs.get(uuid_, {}).get("stood_down"))
+        """Whether the device is stood down until a person re-enables it: its record says so, or the record
+        cannot be read and it is an eGPU (fail closed)."""
+        if self._stand_downs.get(uuid_, {}).get("stood_down"):
+            return True
+        return bool(self._stand_downs_problem) and self.recorded_backend(uuid_) == "tinygpu"
 
     def _reload_stand_downs(self):
         """Re-reads stood_down.json when it changed (one stat per heartbeat; `agent configure --enable-device`
         edits it); stood-down devices are kept out (bad_devices), and the ones a person re-enabled come back.
         Returns the uuids that came back."""
+        self._flush_unsaved_downs()
         try:
             st = self._stand_down_file().stat()
             stamp = (st.st_mtime_ns, st.st_size)
@@ -1631,9 +1746,16 @@ class Worker:
         if stamp == self._stand_down_stamp:
             return set()
         self._stand_down_stamp = stamp
-        old = {u for u in self._stand_downs if self._stood_down(u)}
-        self._stand_downs = read_stand_downs(self._stand_down_file()) if stamp else {}
-        now = {u for u in self._stand_downs if self._stood_down(u)}
+        old = self._down_set()
+        records, problem = load_stand_downs(self._stand_down_file())
+        if problem and problem != self._stand_downs_problem:
+            print(f"worker: {self._unreadable_why_for(problem)}", flush=True)
+            self._status(last_error=self._unreadable_why_for(problem)[:300])
+        self._stand_downs_problem = problem
+        # on a problem the records held in memory stay (a non-eGPU stood down, too); stand-downs not yet
+        # written stay in any case
+        self._stand_downs = {**(self._stand_downs if problem else records), **self._unsaved_downs}
+        now = self._down_set()
         self.bad_devices.update(now)
         back = old - now
         for u in back:
@@ -1641,6 +1763,66 @@ class Worker:
             if self._wedged.pop(u, None) is not None:
                 self._save_wedged()
         return back
+
+    def _unreadable_why_for(self, problem):
+        """The log line for a stood_down.json that cannot be read (`problem`)."""
+        return (
+            f"{self._stand_down_file()} {problem}: every recorded eGPU is kept out until it is repaired or "
+            "removed (check each card first: a card guard stop may be recorded in it)"
+        )
+
+    def _down_set(self):
+        """The devices stood down now: by their record, and every recorded eGPU while the record cannot be
+        read."""
+        down = {u for u in self._stand_downs if self._stood_down(u)}
+        if self._stand_downs_problem:
+            down |= self._recorded_egpus()
+        return down
+
+    def _set_stand_down(self, device, entry):
+        """Records `device`'s stand-down `entry` (None: drops its record, a run that opened the card) in
+        memory at once and on disk under the lock (update_stand_downs), merging what the file holds now (a
+        person's re-enable of another device is kept). A failed write (a full disk, a record that cannot be
+        read) keeps a stand-down in memory, says so loudly (the log, the status file's stand_down_unsaved,
+        which the doctor reads) and is written again at each heartbeat (_flush_unsaved_downs)."""
+        if entry is None:
+            self._stand_downs.pop(device, None)
+            self._unsaved_downs.pop(device, None)
+        else:
+            self._stand_downs[device] = dict(entry)
+        try:
+            records = update_stand_downs(self.work_root, device, entry)
+        except (OSError, StandDownsUnreadable) as e:
+            if entry is not None:
+                self._unsaved_downs[device] = dict(entry)
+                why = (
+                    f"the stand-down of {device} is NOT RECORDED on disk ({e}); it is kept out in memory only"
+                )
+                print(f"worker: {why}", flush=True)
+                self._status(last_error=why[:300])
+            self._status_unsaved()
+            return
+        self._unsaved_downs.pop(device, None)
+        self._stand_downs = {**records, **self._unsaved_downs}
+        with contextlib.suppress(OSError):
+            st = self._stand_down_file().stat()
+            self._stand_down_stamp = (st.st_mtime_ns, st.st_size)
+        self._status_unsaved()
+
+    def _flush_unsaved_downs(self):
+        """Writes again the stand-downs a failed write kept in memory (at each heartbeat and reload)."""
+        for device, entry in list(self._unsaved_downs.items()):
+            try:
+                update_stand_downs(self.work_root, device, entry)
+            except (OSError, StandDownsUnreadable):
+                return
+            del self._unsaved_downs[device]
+            print(f"worker: the stand-down of {device} is recorded on disk now", flush=True)
+            self._status_unsaved()
+
+    def _status_unsaved(self):
+        """The status file's stand_down_unsaved: {device: reason} of the stand-downs held in memory only."""
+        self._status(stand_down_unsaved={u: e.get("reason", "") for u, e in self._unsaved_downs.items()})
 
     def _wedge_file(self):
         """The work folder's record of each eGPU's wait after a failed open (WEDGE_FILE)."""
@@ -1690,20 +1872,10 @@ class Worker:
         except OSError as e:
             self._status(last_error=f"could not record the eGPU's wait after a failed open: {e}"[:300])
 
-    def _save_stand_downs(self):
-        """Writes the failure counts and stand-downs (errors are reported in the status file, not raised)."""
-        try:
-            write_stand_downs(self._stand_down_file(), self._stand_downs)
-            st = self._stand_down_file().stat()
-            self._stand_down_stamp = (st.st_mtime_ns, st.st_size)
-        except OSError as e:
-            self._status(last_error=f"could not record the eGPU's stand-down: {e}"[:300])
-
     def _opened(self, device):
         """A run on the device got past opening it (it finished or paused): its failed opens count from 0."""
         if device in self._stand_downs and not self._stood_down(device):
-            del self._stand_downs[device]
-            self._save_stand_downs()
+            self._set_stand_down(device, None)
 
     def watch_memory(self, loop):
         """Starts the memory watch once (memguard.Watch: events where the system has them); each level change
@@ -2012,8 +2184,8 @@ class Worker:
             try:
                 await self._end_held_run(job, lease, ctl, work, me, keep, device, early)
             finally:
-                if ending and self._ending.get(job) == device:
-                    del self._ending[job]
+                if ending:
+                    self._ending.pop(job, None)  # (also dropped with the job's state: _drop_job_state)
                     if device in self._said_ending and device not in self._ending.values():
                         self._said_ending.discard(device)
                         await self._offer_again_after_cleanup(device)
@@ -2296,7 +2468,7 @@ class Worker:
 
         def on_line(line):
             self._watch_model(check, state, running, line)
-            self._watch_guard(state, line, job, device, ctl)
+            self._watch_guard(state, line, job, device, ctl, lease)
             c = CKPT_LINE.match(line)
             if c:
                 state["ckpt_step"] = int(c.group(1))
@@ -2403,7 +2575,7 @@ class Worker:
         ):
             return False
         self._reload_stand_downs()
-        entry = self._stand_downs.setdefault(device, {"failures": 0})
+        entry = dict(self._stand_downs.get(device) or {"failures": 0})
         entry["failures"] = int(entry.get("failures", 0)) + 1
         self.bad_devices.add(device)
         said = last_words(last, 1, 120)
@@ -2433,7 +2605,7 @@ class Worker:
                 "and the job goes back to the queue if it has an attempt left (after two, it fails and its "
                 "checkpoint is dropped)"
             )
-        self._save_stand_downs()
+        self._set_stand_down(device, entry)
         with contextlib.suppress(Exception):
             await self._send(ctl, self._heartbeat_message())
         await self._send(
@@ -2442,7 +2614,7 @@ class Worker:
         self._status(last_error=reason[:300])
         return True
 
-    def _watch_guard(self, state, line, job, device, ctl):
+    def _watch_guard(self, state, line, job, device, ctl, lease):
         """Feeds one line of a run to the card guard watch: the first STOP marker line (GUARD_PREFIX: a
         warning's does not match) goes in state["guard"] and stands the device down at once, before the solver
         has exited (it may still be writing its checkpoint), so a worker or agent restarted meanwhile keeps it
@@ -2456,6 +2628,11 @@ class Worker:
                 self._stand_down(device, v["why"], v["how"])
                 asyncio.ensure_future(self._send_quietly(ctl, self._heartbeat_message()))
             self._mark_guard(self._job_folder(job), job, v["job"])
+            # the coordinator keeps the stop on the job at once (a progress line under this run's lease, with
+            # the guard's reason; an older coordinator reads only the line): a worker lost before its report
+            # then never sends the job back to the queue (Scheduler.guard)
+            report = {"type": "progress", "job": job, "lease": lease, "line": line[:200]}
+            asyncio.ensure_future(self._send_quietly(ctl, {**report, "guard": v["job"][:300]}))
         elif (
             state["guard"] is not None and state["guard_text"] is None and line.startswith(GUARD_TEXT_PREFIX)
         ):

@@ -49,6 +49,40 @@ Feature: A card guard STOP pauses the job and stands its eGPU down until a perso
     When the eGPU is re-enabled as "agent configure --enable-device" does
     Then for 2 seconds the job stays paused and its solver is not started again
 
+  # The worker tells the coordinator about the STOP as soon as the marker appears (a progress line with the
+  # guard's reason, under the job's lease), and the coordinator keeps it on the job: a worker that is lost
+  # afterwards (switched off, crashed) then never sends the job back to the queue or holds it for a return.
+  Scenario Outline: A worker lost after the STOP marker leaves the job paused by the card guard at once
+    Given a farm with a coordinator
+    And the coordinator holds a lost worker's job for its checkpoint for <hold> seconds
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job whose card guard stops it with R1 at step 10 and whose solver then takes 5 seconds to exit
+    And the work folder's stand-down record names the card guard within 4 seconds
+    And the coordinator has heard of the card guard's stop
+    And the worker "mac" is lost for good
+    Then within 5 seconds the job is paused at step 10, its reason naming "card guard" and "rule=R1"
+    And the job's solver ran once
+
+    Examples:
+      | hold |
+      | 3600 |
+      | 0    |
+
+  Scenario: A worker lost after a STOP with no checkpoint fails the job without a retry
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job with no checkpoint whose card guard stops it with R2 at step 10 and whose solver then takes 5 seconds to exit
+    And the work folder's stand-down record names the card guard within 4 seconds
+    And the coordinator has heard of the card guard's stop
+    And the worker "mac" is lost for good
+    Then within 5 seconds the job fails without a retry, its reason naming "card guard" and "no checkpoint"
+    And the job's solver ran once
+
+  Scenario: A checkpoint line after the STOP marker keeps the card guard's mark on the job's checkpoint
+    Then a job folder whose checkpoint carries the card guard's mark keeps it when the worker records a later checkpoint
+
   Scenario: A card guard pause's reason keeps the re-enable command, the resume command and the whole marker
     Then a STOP with a full-length marker, paused at step 999999 on a worker named "mbp-intel-egpu", keeps the marker, "--enable-device 746710de2803aaaa" and "emfdtd-farm resume" in its reason
 

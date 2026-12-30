@@ -10,6 +10,7 @@ import fcntl
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -768,6 +769,141 @@ def _g_agent_stood_down(tg):
         {EGPU: {"failures": 2, "stood_down": True, "reason": "failed to open 2 times in a row"}},
     )
     tg["cfg"] = agent.load()
+
+
+def _agent_worker(tg):
+    """A worker on the agent's work folder and status file (never connected), with a solver that has the
+    card guard; kept in tg["worker"]."""
+    w = Worker(
+        {}, "", 0, STUB, agent.work_dir({}), ["stub gpu a", "7467"], no_lock=True,
+        status_file=agent.status_file(), device_locks={"7467": []},
+    )  # fmt: skip
+    w.solver_exits = frozenset({65, 73, 75, 77})
+    tg["worker"] = w
+    return w
+
+
+GUARD_WHY = "card guard STOP R2 in job abcdef01: emfdtd card-guard: rule=R2 degc_x10=881"
+OTHER_EGPU = "746710de2803aaaa"  # a synthetic second eGPU in the stand-down record
+
+
+@given("the agent's worker cannot write its stand-down record")
+def _g_unwritable(tg, monkeypatch):
+    """Every write of stood_down.json fails as on a full disk (other records are written as usual)."""
+    real = worker_mod.write_record
+
+    def full(path, data):
+        """Raises for the stand-down record, writes anything else."""
+        if Path(path).name == worker_mod.STAND_DOWN_FILE:
+            raise OSError(28, "No space left on device")
+        real(path, data)
+
+    monkeypatch.setattr(worker_mod, "write_record", full)
+    tg["cfg"] = agent.load()
+
+
+@given("the agent's stand-down record is damaged")
+def _g_damaged(tg):
+    """stood_down.json holds text that is not JSON."""
+    path = agent.work_dir({}) / worker_mod.STAND_DOWN_FILE
+    path.write_text('{"746710de28030000": {"stood_down": tr')
+    tg["cfg"] = agent.load()
+
+
+@given(parsers.parse("the agent's record has another eGPU {other} stood down"))
+def _g_other_down(tg, other):
+    """The record as the worker writes it, for a second eGPU."""
+    worker_mod.write_stand_downs(
+        agent.work_dir({}) / worker_mod.STAND_DOWN_FILE,
+        {other: {"failures": 2, "stood_down": True, "reason": "failed to open 2 times in a row"}},
+    )
+    tg["cfg"] = agent.load()
+
+
+@when("the agent's worker stands the eGPU down for a card guard STOP")
+def _w_stand_down(tg, capsys):
+    """The worker's stand-down after a STOP marker; its log lines are kept in tg["log"]."""
+    w = _agent_worker(tg)
+    w._reload_stand_downs()
+    w._stand_down(EGPU, GUARD_WHY, worker_mod.GUARD_HOW)
+    tg["log"] = capsys.readouterr().out
+
+
+@when("a worker starts on the agent's work folder")
+def _w_worker_starts(tg):
+    """A worker reads the record as run_forever does at start."""
+    _agent_worker(tg)._reload_stand_downs()
+
+
+def _hello_and_beat(w):
+    """The device rows of the worker's hello and of its heartbeat, by uuid."""
+
+    async def both():
+        """Both messages, on a running loop as the worker builds them."""
+        return w.hello(w.recorded_devices()), w._heartbeat_message()
+
+    hello, beat = asyncio.run(both())
+    return {d["uuid"]: d for d in hello["devices"]}, {d["uuid"]: d for d in beat["devices"]}
+
+
+@then("the worker sends the eGPU not ok in its hello and its heartbeat")
+def _t_egpu_out(tg):
+    """Not ok in both, and the heartbeat says why."""
+    hello, beat = _hello_and_beat(tg["worker"])
+    assert hello[EGPU].get("ok") is False, hello
+    assert beat[EGPU]["ok"] is False and beat[EGPU].get("stood_down"), beat
+
+
+@then("the worker sends the Apple GPU ok in its hello")
+def _t_apple_ok(tg):
+    """Only eGPUs are kept out by a damaged record."""
+    hello, _ = _hello_and_beat(tg["worker"])
+    assert hello[GPU_A].get("ok") is not False, hello
+
+
+@then("the worker's log and status say the stand-down was not recorded")
+def _t_unrecorded(tg):
+    """A loud log line, and the status file lists the stand-down kept only in memory."""
+    assert "NOT RECORDED" in tg["log"], tg["log"]
+    status = json.loads(agent.status_file().read_text())
+    assert EGPU in (status.get("stand_down_unsaved") or {}), status
+
+
+@when(
+    parsers.parse(
+        "a person re-enables {other} while the agent's worker stands the eGPU down for a card guard STOP"
+    )
+)
+def _w_race(tg, other, monkeypatch):
+    """The person's re-enable reads the record, then stalls 0.5 s before writing it (inside its lock, when
+    there is one); the worker's stand-down of the eGPU comes during that stall."""
+    w = _agent_worker(tg)
+    w._reload_stand_downs()  # the worker read the record before the person's re-enable
+    real = worker_mod.load_stand_downs
+    stalled = threading.Event()
+
+    def slow(path):
+        """The record, read; the person's thread then stalls."""
+        got = real(path)
+        if threading.current_thread().name == "person":
+            stalled.set()
+            time.sleep(0.5)
+        return got
+
+    monkeypatch.setattr(worker_mod, "load_stand_downs", slow)
+    t = threading.Thread(target=worker_mod.enable_device, args=(agent.work_dir({}), other), name="person")
+    t.start()
+    assert stalled.wait(5)
+    w._stand_down(EGPU, GUARD_WHY, worker_mod.GUARD_HOW)
+    t.join(5)
+
+
+@then(parsers.parse("the record has the eGPU stood down by the card guard and {other} no longer stood down"))
+def _t_race_record(other):
+    """The file on disk: the STOP survived the re-enable, and the re-enable took effect."""
+    data = worker_mod.read_stand_downs(agent.work_dir({}) / worker_mod.STAND_DOWN_FILE)
+    assert data.get(EGPU, {}).get("stood_down") and "card guard" in data[EGPU]["reason"], data
+    assert other not in data, data
 
 
 @then("the eGPU is no longer stood down and the saved configuration is unchanged")

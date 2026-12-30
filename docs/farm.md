@@ -320,19 +320,31 @@ job to it like any device (`submit --device WORKER:7467`).
     `STOOD DOWN: card guard STOP R2 in job ...: emfdtd card-guard: ...; switch the enclosure OFF and check the
     power plug, then re-enable it: emfdtd-farm agent configure --enable-device <uuid>`, and `agent doctor` fails
     its `tinygpu` check with that line (a warning at `agent start`, which still starts: the worker keeps the eGPU
-    out by itself, and its other devices stay in the farm; since 2026-12-30 for every stand-down). A stop does not remove power from the card: only the enclosure's switch
-    does, and no software sees a melting plug (docs/hazards.md, H6a). Nothing re-enables it but a person.
+    out by itself, and its other devices stay in the farm; since 2026-12-30 for every stand-down). A stop does not
+    remove power from the card: only the enclosure's switch does, and no software sees a melting plug
+    (docs/hazards.md, H6a). Nothing re-enables it but a person. **The record fails closed** (since 2026-12-30): a
+    write that fails (a full disk) keeps the stand-down in memory, says so in the log (`NOT RECORDED`) and in the
+    status file, where the doctor reads it, and is written again at each heartbeat (an agent restarted meanwhile
+    would forget it); a `stood_down.json` that cannot be read keeps every recorded eGPU out until a person checks
+    the cards and repairs or removes it (the doctor says so, and `--enable-device` refuses); and the worker's
+    changes and `--enable-device` read, merge and write it under a lock file (`stood_down.json.lock`, flock; no
+    lock on Windows), so a re-enable never overwrites a STOP recorded at the same moment.
   - **The job is paused at its checkpoint**, `paused at step N on WORKER (card guard); emfdtd-farm resume JOB;
     stood down (enclosure OFF, check the power plug; emfdtd-farm agent configure --enable-device <uuid>); emfdtd
     card-guard: rule=R2 ...`. It is never resumed or offered again by itself, not
     even when the eGPU is re-enabled (a "ceiling" pause works the same way): its owner resumes it, once the card is
     checked, with `emfdtd-farm resume JOB` (the job waits for that worker's eGPU, so re-enable it first). It is not
     a failed attempt. `scripts/farm_wait.py` sees the pause (exit 3), `queue` shows the reason, and `results` says
-    the job is paused, with the reason. A cancelled job stays cancelled (the eGPU is still stood down). The report
-    can be lost (the agent restarts, or the session drops, between the marker and the report): the coordinator then
-    holds the job for its worker's checkpoint, as after any lost worker, but the worker marks that checkpoint when
-    the marker appears (`guard` in `checkpoint.json`, listed in its hello), and the coordinator turns such a hold
-    into the same pause. An owner's `resume` clears the mark when the resumed run starts.
+    the job is paused, with the reason. A cancelled job stays cancelled (the eGPU is still stood down). **The
+    report can be lost** (the machine switched off, the agent restarted, the session dropped between the marker and
+    the report). The worker tells the coordinator when the marker appears, before the solver has exited (a progress
+    line under the job's lease with the guard's reason), and the coordinator keeps that on the job: a worker lost
+    afterwards, a coordinator restart or a failed run then leaves the job paused at its checkpoint at once (or
+    failed without a retry when there is none), never queued again or held for the worker's return. As a backstop
+    the worker also marks the job's checkpoint (`guard` in `checkpoint.json`, kept by later checkpoint lines and
+    listed in its hello), and the coordinator turns a hold for it into the same pause. An owner's `resume` or
+    `restart` clears both. An older coordinator ignores the progress line's field (only the hello's mark, which it
+    also ignores, would help): update the coordinator first.
   - **A refusal before the card opened** (`before_open=1`: R0, no data for the card's model or a data file that
     fails validation; R4, a card record with no sensor switch) writes no checkpoint. The eGPU is stood down with
     the cause the solver named (`fix that, then re-enable it`; no power cycle is needed: the card was never
@@ -354,9 +366,10 @@ job to it like any device (`submit --device WORKER:7467`).
     eGPU is out of the farm. Update the coordinator first, too: an older one takes the `guard` pause for a worker
     that stopped and resumes the job by itself once its eGPU is offered again.
   - Not covered: a guard stop whose run was cancelled at the same moment only stands the device down (the job is
-    cancelled); a lost report whose job's coordinator never heard of its checkpoint (the `checkpointed` message
-    lost too) requeues the job from step 0 on any device but the stood-down one; a worker that never comes back
-    within the hold time (60 min) leaves the job to start again from step 0 elsewhere, as after any lost worker.
+    cancelled); a worker lost before its progress line reached the coordinator (the marker and the loss within the
+    same instant) leaves the job to the usual path: held for that worker's checkpoint (the hello's mark then pauses
+    it) or, with no checkpoint the coordinator knows of, queued again on any device but the stood-down one; an
+    older coordinator does none of this.
 - **One card per Mac, each by its own uuid.** Since 2026-12-26 a TinyGPU uuid is `7467` + vendor + device + 4 hex digits of
   its enclosure (docs/tinygpu.md, "Which card is which"), so two cards of one model on two Macs, or one after the other on
   one Mac, are told apart. `--tinygpu-check` (and so the doctor) fails while more than one TinyGPU card is attached to one
@@ -871,7 +884,7 @@ paused at step 91200 on mac-m1 (ceiling reached); resume with: emfdtd-farm resum
   and its device is kept out. A GPU is reported not ok (a heartbeat first) and refuses other jobs, naming the
   process, until it exits; an eGPU is also stood down as after a second failed open (`STOOD DOWN: a process of
   job ... (pid N) was still alive ...`), so a person re-enables it with `agent configure --enable-device`. A CPU
-  slot's job is only held. A reconnect's hello sends such a GPU not ok too. So does it, and every heartbeat, while a run's cleanup on a GPU is still under way, before any process has been declared stuck (since 2026-12-30: a reconnect inside a dropped run's reap offered its GPU as ok, and the coordinator places jobs right after a hello); a heartbeat names the GPU again once that cleanup is over. When the process exits, the hold drops
+  slot's job is only held. A reconnect's hello sends such a GPU not ok too. So does it, and every heartbeat, from a session's end until each of its runs' cleanup on a GPU is over, before any process has been declared stuck (since 2026-12-30: a reconnect inside a dropped run's reap offered its GPU as ok, and the coordinator places jobs right after a hello; the GPU is kept out from the session's end, since a cancelled solve unwinds only when its solver's output closes, seconds later for an eGPU solver writing its checkpoint); a heartbeat names the GPU again once that cleanup is over. When the process exits, the hold drops
   the job's folder and state as the cleanup would have, says "stopped" if the job was cancelled (so the
   coordinator frees the device), and a GPU is offered again, unless the worker is stopping. Before 2026-12-29 the new run started at once: it emptied the job folder while
   the old solver was writing its checkpoint, the two solvers ran together, and the old run's cleanup then dropped

@@ -4,6 +4,7 @@ opened, and the eGPU's uuid is the stub's synthetic one."""
 
 import asyncio
 import importlib.util
+import json
 import threading
 import time
 from pathlib import Path
@@ -430,6 +431,58 @@ def _t_stays_queued(farm, n):
         info = farm.job_info("alice", farm.jobs[0])
         assert info["state"] == "queued" and _solves(farm) == 0, (info, _life(farm))
         time.sleep(0.1)
+
+
+@given(parsers.parse("the coordinator holds a lost worker's job for its checkpoint for {n:d} seconds"))
+def _g_hold(farm, n):
+    """The coordinator's hold time (serve --hold-minutes; 0: a lost worker's job is not held)."""
+    farm.coord.sched.hold_s = float(n)
+
+
+@when(
+    parsers.parse(
+        '"alice" submits an eGPU job with no checkpoint whose card guard stops it with R{rule:d} at step '
+        "{n:d} and whose solver then takes {s:d} seconds to exit"
+    )
+)
+def _w_stop_no_ckpt_slow(farm, rule, n, s):
+    """No periodic checkpoints and the STOP's own fails, with `s` seconds between the marker and the exit."""
+    _egpu_job(
+        farm, lines=200, sleep=0.02, guard_at=n, guard_rule=rule, guard_exit_wait=s, guard_ckpt_fails=True
+    )
+
+
+@when("the coordinator has heard of the card guard's stop")
+def _w_coord_heard(farm):
+    """The coordinator has recorded the guard's stop on the job (the worker's progress line with it)."""
+    end = time.time() + 5
+    while time.time() < end:
+        job = farm.coord.sched.jobs.get(farm.jobs[0])
+        if job is not None and getattr(job, "guard", None):
+            return
+        time.sleep(0.05)
+    raise AssertionError("the coordinator never recorded the card guard's stop")
+
+
+@when(parsers.parse('the worker "{name}" is lost for good'))
+def _w_lost(farm, name):
+    """The worker goes away with its report unsent (switched off) and does not come back."""
+    farm.kill_worker(name)
+
+
+@then(
+    "a job folder whose checkpoint carries the card guard's mark keeps it when the worker records a later "
+    "checkpoint"
+)
+def _t_mark_kept(tmp_path):
+    """_write_sidecar after _mark_guard: the new step is recorded, and the guard's mark stays."""
+    work, job = tmp_path / "job", "c" * 32
+    work.mkdir()
+    Worker._write_sidecar(work, job, 10, EGPU)
+    Worker._mark_guard(work, job, "stood down (...); emfdtd card-guard: rule=R2 degc_x10=881")
+    Worker._write_sidecar(work, job, 15, EGPU)
+    data = json.loads((work / "checkpoint.json").read_text())
+    assert data["step"] == 15 and "rule=R2" in data.get("guard", ""), data
 
 
 @when("the work folder's stand-down record names the card guard within 4 seconds")

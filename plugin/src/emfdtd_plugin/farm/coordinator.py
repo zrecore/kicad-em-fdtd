@@ -176,6 +176,7 @@ class Coordinator:
         while True:
             await asyncio.sleep(self.check_every)
             lost = self.sched.expire(self.clock())
+            self._audit_guard_settled(("coordinator", "main"), lost)
             for name, w in self.sched.workers.items():
                 if not w["online"] and name in self.sessions:
                     self.sessions.pop(name).close()
@@ -532,7 +533,7 @@ class Coordinator:
             if self.sessions.get(name) is sess:
                 del self.sessions[name]
                 if not self._stopping:  # a stopping coordinator closed it: the job is not lost (see stop)
-                    self.sched.worker_lost(name, self.clock())
+                    self._audit_guard_settled(ident, self.sched.worker_lost(name, self.clock()))
                     audit.record(ident, "worker_gone", True)
             sess.close()
             if not self._stopping:
@@ -650,6 +651,13 @@ class Coordinator:
             self._dispatch()
         elif kind == "progress":
             self.sched.progress(msg["job"], msg["lease"], str(msg["line"]))
+            # the card guard's STOP marker, reported before the solver has exited (an older coordinator
+            # ignores the field): kept on the job, so a worker lost before its report never sends it back to
+            # the queue
+            guard = msg.get("guard")
+            if isinstance(guard, str) and guard and self.sched.guard(msg["job"], msg["lease"], guard):
+                audit.record(ident, "card_guard", True, msg["job"], guard[:200])
+                self._persist()
         elif kind == "stopped":
             self._confirm_dead(msg["job"], msg["lease"])
             self.sched.stopped(msg["job"], name)  # a cancelled job's device is free once its solver is gone
@@ -924,6 +932,16 @@ class Coordinator:
             if isinstance(cpu_cap, (int, float)) and cpu_cap > 0:
                 cpu_known.append(cpu_cap)
             self.sched.set_ceiling(name, min(c for c in known if c), min(c for c in cpu_known if c))
+
+    def _audit_guard_settled(self, ident, job_ids):
+        """An audit line for each of `job_ids` (jobs of a lost worker) that the card guard had stopped and
+        that is now paused or failed instead of queued again (Scheduler._settle_guard): `job_paused` or
+        `job_failed`, the lines scripts/farm_wait.py wakes on."""
+        for job_id in job_ids or []:
+            job = self.sched.jobs.get(job_id)
+            if job is not None and job.guard and job.state in ("paused", "failed"):
+                action = "job_paused" if job.state == "paused" else "job_failed"
+                audit.record(ident, action, True, job_id, job.reason[:200])
 
     def _dispatch_offers(self):
         for job, worker, device in self.sched.next_offers(self.clock()):

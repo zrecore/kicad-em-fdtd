@@ -226,3 +226,20 @@ Feature: Two runs of the same job never overlap on one worker
       | what    | name |
       | a GPU   | GPU  |
       | an eGPU | eGPU |
+
+  # The run's cleanup starts only once its solve has unwound, and procs.pump holds the cancel until the solver's
+  # output closes: an eGPU solver given SIGTERM is still writing its checkpoint and closing the card, seconds
+  # after the session ended. The device is kept out from the session's end, not from the cleanup's start (the
+  # review of 1c024da: a hello 1 s after the end said ok).
+  Scenario Outline: A reconnect while a dropped run's solve is still unwinding sends that run's device not ok
+    Given a worker with <what> whose run's solve takes 2 seconds to unwind after a cancel
+    When the session ends as the worker ends it
+    Then a hello while the solve unwinds sends the <name> not ok
+    When the run has ended
+    Then the <name> is reported ok again
+    And a hello now offers the <name> as ok
+
+    Examples:
+      | what    | name |
+      | a GPU   | GPU  |
+      | an eGPU | eGPU |

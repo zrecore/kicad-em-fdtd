@@ -1178,10 +1178,30 @@ def _tinygpu_check(cfg, recorded):
     egpus = [d for d in choose(recorded or [], cfg["devices"]) if device_backend(d) == "tinygpu"]
     if not egpus:
         return _check("tinygpu", True, "no eGPU is offered")
-    from .worker import STAND_DOWN_FILE, read_stand_downs
+    from .worker import STAND_DOWN_FILE, load_stand_downs
 
     # an eGPU the worker stood down (it failed to open twice in a row) waits for a person: say so first
-    downs = read_stand_downs(work_dir(cfg) / STAND_DOWN_FILE)
+    path = work_dir(cfg) / STAND_DOWN_FILE
+    downs, problem = load_stand_downs(path)
+    unsaved = _unsaved_stand_downs()
+    # A record that cannot be read, or a stand-down the worker could not write, keeps the eGPUs out (the
+    # worker fails closed: a card guard stop may be in it); neither blocks a start, as below.
+    if problem or unsaved:
+        check = _check(
+            "tinygpu",
+            False,
+            (
+                f"{path} {problem}: the worker keeps every eGPU out"
+                if problem
+                else "the worker could not record a stand-down on disk (kept in memory only, lost if the "
+                f"agent restarts): {'; '.join(f'{u}: {r}' for u, r in unsaved.items())}"
+            )[:300],
+            "check every eGPU (a card guard stop may be recorded there), then repair or remove the file"
+            if problem
+            else "free disk space in the work folder: the worker writes the record again at each heartbeat",
+        )
+        check["blocks_start"] = False
+        return check
     down = [d for d in egpus if downs.get(d["uuid"], {}).get("stood_down")]
     # Neither of the two results below blocks `agent start` (2026-12-30): the worker keeps such an eGPU out by
     # itself, and a refused start would also take the Apple GPU and the CPU slot out of the farm, as after an
@@ -1243,6 +1263,16 @@ def _tinygpu_check(cfg, recorded):
     intel = next((c for c in rows if c.get("id") == "intel_mac"), None)
     warn = f"; {intel.get('detail')}" if intel else ""
     return _check("tinygpu", True, f"{names}: {ids} pass (python {report.get('python', '?')}){warn}"[:400])
+
+
+def _unsaved_stand_downs():
+    """{device: reason} of the stand-downs the running worker holds in memory only (its status file's
+    stand_down_unsaved: a write of stood_down.json failed); {} when there are none or no status is read."""
+    with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+        data = json.loads(status_file().read_text()).get("stand_down_unsaved")
+        if isinstance(data, dict):
+            return {str(k): str(v) for k, v in data.items()}
+    return {}
 
 
 def _read_json_list(path):
@@ -1593,12 +1623,15 @@ def _enable_devices(args, out):
     """`agent configure --enable-device UUID`: drops each device's stand-down record from the worker's work
     folder (worker.enable_device); a running worker offers it again at its next heartbeat. Raises AgentError
     for a device that was not stood down (a mistyped uuid must not read as done)."""
-    from .worker import enable_device
+    from .worker import StandDownsUnreadable, enable_device
 
     work = work_dir()
     done, unknown = [], []
     for uuid_ in args.enable_device:
-        (done if enable_device(work, uuid_.lower()) else unknown).append(uuid_.lower())
+        try:
+            (done if enable_device(work, uuid_.lower()) else unknown).append(uuid_.lower())
+        except StandDownsUnreadable as e:
+            raise AgentError(str(e)) from None
     if unknown:
         raise AgentError(f"not stood down (nothing to re-enable) in {work}: {', '.join(unknown)}")
     _emit(

@@ -215,6 +215,40 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     And the check "tinygpu" has a fix saying "agent configure --enable-device 746710de28030000"
     And the check "tinygpu" does not block a start
 
+  # The stand-down record is a safety record since the card guard (a STOP may be in it), so losing it fails
+  # closed: a write that fails keeps the device out in memory and says so, a record that cannot be read keeps
+  # every eGPU out, and a person's re-enable never overwrites a STOP written at the same moment.
+  Scenario: A stand-down that cannot be recorded keeps the eGPU out, and the worker and the doctor say so
+    Given a clean farm home
+    And an agent configured for the stub GPU A and the eGPU
+    And the agent's worker cannot write its stand-down record
+    When the agent's worker stands the eGPU down for a card guard STOP
+    Then the worker sends the eGPU not ok in its hello and its heartbeat
+    And the worker's log and status say the stand-down was not recorded
+    When the user runs "agent doctor --json"
+    Then the check "tinygpu" fails saying "could not record"
+    And the check "tinygpu" does not block a start
+
+  Scenario: A stand-down record that cannot be read keeps every eGPU out, and the doctor says how to fix it
+    Given a clean farm home
+    And an agent configured for the stub GPU A and the eGPU
+    And the agent's stand-down record is damaged
+    When a worker starts on the agent's work folder
+    Then the worker sends the eGPU not ok in its hello and its heartbeat
+    And the worker sends the Apple GPU ok in its hello
+    When the user runs "agent doctor --json"
+    Then the check "tinygpu" fails saying "cannot be read"
+    And the check "tinygpu" has a fix saying "repair"
+    When the user runs "agent configure --enable-device 746710de28030000"
+    Then the command fails saying "cannot be read" with the configuration kept
+
+  Scenario: A re-enable of one eGPU at the same moment as a STOP on another keeps the STOP
+    Given a clean farm home
+    And an agent configured for the stub GPU A and the eGPU
+    And the agent's record has another eGPU 746710de2803aaaa stood down
+    When a person re-enables 746710de2803aaaa while the agent's worker stands the eGPU down for a card guard STOP
+    Then the record has the eGPU stood down by the card guard and 746710de2803aaaa no longer stood down
+
   Scenario Outline: A TinyGPU card's speed moves once to its new uuid
     Given a worker's speed history with <old> at 3044 Mcells/s
     When the recorded devices are <recorded>

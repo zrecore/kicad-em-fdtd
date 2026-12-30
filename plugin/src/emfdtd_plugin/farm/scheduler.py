@@ -27,7 +27,7 @@ STALE_BUSY_S = 120.0  # a device still marked busy for a job that ended this lon
 JOB_FIELDS = (
     "id", "owner", "spec", "input_sha256", "input_bytes", "label", "group",
     "state", "attempts", "created", "finished", "reason", "files",
-    "ckpt", "hold_worker", "hold_until", "resume", "run_limit", "memory_stops",
+    "ckpt", "hold_worker", "hold_until", "resume", "run_limit", "memory_stops", "guard",
 )  # fmt: skip
 # A job stopped this many times at critical memory pressure fails with the reason instead of going round for
 # ever: its own peak may be what presses the machine (the advisor's review, 2026-12-22)
@@ -91,6 +91,9 @@ class Job:
         )
         self.resume = False  # the next run continues from the checkpoint
         self.run_limit = None  # minutes: a shorter ceiling for the next run only (resume --max-minutes)
+        # The worker's reason when the card guard stopped this job's run (Scheduler.guard), until its owner
+        # resumes or restarts it: the job is then never queued again by itself (_settle_guard)
+        self.guard = None
 
     def public(self):
         return {
@@ -358,6 +361,10 @@ class Scheduler:
         job = self._live(job_id, lease)
         if not job:
             return False
+        if (
+            job.guard and why != "guard"
+        ):  # the card guard stopped this run first: its pause, whatever came after
+            why, reason = "guard", reason or job.guard
         worker = job.worker
         job.ckpt = {"worker": worker, "device": job.device, "step": int(step)}
         if why == "memory":
@@ -422,6 +429,7 @@ class Scheduler:
                 )
             job.run_limit = float(max_minutes)
         job.state, job.resume = "queued", True
+        job.guard = None  # its owner resumes it once the card is checked
         job.hold_worker, job.hold_until = worker, None
         job.attempts = max(0, job.attempts - 1)  # resuming a paused job is not a failed attempt
         job.reason = ""
@@ -434,10 +442,45 @@ class Scheduler:
         if job.state not in ("paused", "queued") or not (job.ckpt or job.hold_worker):
             raise SchedulerError("only a paused job, or one waiting for its checkpoint, can be restarted")
         self._clear_hold(job, "restarting from step 0 (the checkpoint was discarded)")
+        job.guard = None  # its owner starts it again, on any worker
         job.state = "queued"
         job.attempts = max(0, job.attempts - 1)
 
+    def guard(self, job_id, lease, reason):
+        """The worker saw the card guard's STOP marker in this run (a progress line with the guard's reason,
+        sent before the solver has exited): kept on the job, so a worker lost before its report (switched off,
+        crashed), a hold that runs out or no hold at all never queues the job again (_settle_guard). True when
+        the job is the live one of that lease."""
+        job = self._live(job_id, lease)
+        if not job:
+            return False
+        job.guard = str(reason)[:300] or "the card guard stopped the run"
+        return True
+
+    def _settle_guard(self, job, now, why):
+        """A job the card guard stopped, whose run ended without the worker's report (`why`: the worker was
+        lost, the coordinator restarted, the run failed): paused at its checkpoint for its owner to resume, as
+        the worker's own report would have left it, or failed without a retry when there is no checkpoint to
+        pause at (docs/farm.md, "A card guard stop"). Never queued again, never held."""
+        self._release_device(job)
+        worker = (job.ckpt or {}).get("worker") or job.worker or "its worker"
+        job.lease, job.device, job.progress = None, None, ""
+        job.hold_worker = job.hold_until = None
+        job.resume = False
+        if job.ckpt:
+            job.state = "paused"
+            job.reason = self._guard_reason(job, worker, job.ckpt["step"], job.guard)
+            return
+        job.state, job.finished = "failed", now
+        job.reason = (
+            f"card guard stop on {worker}, then {why}; no checkpoint to pause at, so the job fails (resubmit "
+            f"it once the card is checked): {job.guard}"
+        )[:300]
+
     def _requeue(self, job, now, why):
+        if job.guard:
+            self._settle_guard(job, now, why)
+            return
         if (
             job.ckpt
             and job.ckpt.get("worker") == job.worker
@@ -1284,6 +1327,8 @@ class Scheduler:
                     # now (its worker has not reconnected yet), so a restart never costs a checkpoint
                     job.hold_until = max(job.hold_until, now + self.hold_s)
                 job.resume = bool(row.get("resume")) and job.ckpt is not None
+                g = row.get("guard")
+                job.guard = g[:300] if isinstance(g, str) and g else None
                 rl = row.get("run_limit")
                 job.run_limit = (
                     rl if isinstance(rl, (int, float)) and not isinstance(rl, bool) and rl > 0 else None
