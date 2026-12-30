@@ -1950,7 +1950,11 @@ RTX 5070 Ti the guard is temperature only, and the RTX 4060 Ti (Ada, where the p
 full guard through `card_power_page`. The two experiments planned beside it (the page with a resident GSP behind a
 test-only gate, and bus mastering off at a resident close) were parked on the local branch
 `wip/card-guard-experiments-ab` (the user, 2026-12-29: "I don't care to advance TinyGPU more than we need to"). Not built: the farm worker's side (exit 77 to a paused job and a
-stood-down card, after PR E). Not shown on a card: everything (trust.md, Open).
+stood-down card, after PR E). Not shown on a card: everything (trust.md, Open). The 2026-12-30 review's decisions: the
+forced-STOP TEST data file may only tighten the installed one (a direction per value in `guard.TEST_DIRECTIONS`, the
+same fields and cards, checked in the helper at arm; R0 otherwise), is recorded in the checkpoint (no resume across
+TEST status) and refuses `--sweep`; guard words or a SENSORS reply that cannot be read are a STOP by R4, never "all
+well"; `scripts/check.sh` runs the helper's pytest suite (`scripts/helper_suite.py`).
 
 ### Card identity and the RTX 50 preparations (built 2026-12-26, late; the user approved the overrides and the uuid change the same day)
 

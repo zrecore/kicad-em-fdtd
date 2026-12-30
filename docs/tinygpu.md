@@ -539,14 +539,38 @@ folder's earlier state as kept. The `--json` document's `checkpoint_state` is `w
 the window cannot run a TinyGPU card yet. A `--sweep` gets the stop and the exit status but writes no
 `card_sensors.jsonl` and prints no warnings (its runs do not pass the run folder to the helper).
 
+**Words that cannot be read stop the run (2026-12-30 review).** Only words of the known version whose action is
+0 mean "all well": words cut short, of another version, or a STEP reply that is not exactly the port words and
+the guard's words are a STOP by R4, and so is any action but a warning (1), on a STEP reply and in the
+SENSORS reply's `guard` field alike. HELLO says `"guard": "armed"` or `"off"`; when the guard watches the card
+and the SENSORS reply at the run's end is lost or cannot be read (a STOP pending there could be in it), the run
+stops by R4 with exit 77 instead of ending as if all were well.
+
 **A forced STOP for an attended session.** `EMFDTD_CARD_GUARD_TEST_DATA=<file>` names a copy of
 `data/card_guard.json`, for example with the card's `max_gpu_temp_c` lowered to 40 (the lowest the validation accepts),
 so R2 stops the run on an ordinary warm-up through the normal close (checkpoint, exit 77, QUIT; the helper is never
-killed). It is honoured only with `EMFDTD_TINYGPU_TESTING=1` as well; without it the variable is ignored, with a line on
-stderr saying so. The file goes through the same full validation (an invalid one is refused before the card opens,
-R0), and a run made with it says `card guard: TEST data file: <path>` on stderr at the start and before the stop's
-marker, in `summary.txt`, and in the `--json` documents (`card_guard_test_data`, `test_data_file`), so its result
-never passes for a normal run.
+killed). It is honoured only with `EMFDTD_TINYGPU_TESTING=1` exactly as well (in emfdtd and again in the helper's own
+environment); without it the variable is ignored, with a line on stderr saying so.
+
+**A TEST file may only tighten (the 2026-12-30 review).** emfdtd passes the installed file as `--guard-data` and the
+TEST copy beside it as `--guard-test-data`; the helper loads both before the card opens and uses the copy only when
+it is no looser in every value (`guard.TEST_DIRECTIONS`): limits, factors, sample counts, durations, periods and
+the grace at or below the installed ones; `temperature_warn_below_max_c` and `collapse_fraction` at or above;
+`temp_control_drain_s` and `collapse_window_samples` equal (neither way is plainly tighter); `required_sections`
+and `thermal_cut_reasons` a superset; `temperature_plausible_c` inside the installed range; each card's
+`board_power_w` and `max_gpu_temp_c` at or below; and exactly the installed fields and cards at every level (an
+unknown field is refused, never ignored). Anything else is refused before the card opens (R0) naming the value and
+the TEST file (`CARD GUARD REFUSED (R0) ...: fix the TEST data file <path>`); before the review a copy could raise
+a card's rating to 2000 W and leave R4 watching the P-state only. Lowering `board_power_w` also lowers the
+plausible power bound (`power_plausible_factor` times it) and the clamp on the live limit: a load reading above
+the lowered bound is then no reading, and the run stops by R4 after `stale_stop_s`, not by R1.
+
+A run made with it says `card guard: TEST data file: <path>` on stderr at the start and before the stop's marker,
+in `summary.txt`, and in the `--json` documents (`card_guard_test_data` in a finished or paused run's,
+`test_data_file` in a stop's), so its result never passes for a normal run. Its checkpoint records the file's path
+and content hash: it resumes only with the same file and content, never as a normal run, and a normal checkpoint
+never resumes with a TEST file (exit 65, `emfdtd: checkpoint refused: ...`). `--sweep` is refused while a TEST
+file is honoured (exit 2): a sweep's outputs do not all name it.
 
 **Where the readings go.** Every sample is one JSON line in the run folder's `card_sensors.jsonl` (appended, so a
 resumed run keeps the first part's), with `t_s`, `unix_s`, `source` (`page` or `control`), `avg_w`, `inst_w`, `degc`,
