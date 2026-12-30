@@ -8,7 +8,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 ### Added (the farm acts on a card guard stop, 2026-12-30)
 - When the card guard stops a run on an eGPU, the farm now pauses the job at its checkpoint and takes the eGPU out of
   use until you check the card and re-enable it; the job continues only when you resume it. A worker whose solver
-  has no card guard no longer offers its eGPU.
+  has no card guard no longer offers its eGPU. (#TBD)
 
 ### Fixed (tests that ran once inside a loop, 2026-12-29)
 - One test case had never run: two of its values got the same name, so it was skipped. It runs now, and passes.

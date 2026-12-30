@@ -1249,6 +1249,13 @@ class Scheduler:
             if self._memory_limit(job, now):
                 return True
             job.attempts = max(0, job.attempts - 1)
+        if job.guard and job.resume and reason.startswith(CHECKPOINT_REFUSED):
+            # the card guard stopped this run first: a refused checkpoint would start the job again from step
+            # 0 on any worker, so the guard's stop decides (paused for its owner; a resume that is refused
+            # again then starts it over, its owner's call). A retry goes to _requeue, which settles it the
+            # same way.
+            self._settle_guard(job, now, reason)
+            return True
         if job.resume and reason.startswith(CHECKPOINT_REFUSED):
             # the worker could not continue from the checkpoint (damaged, or the setup changed): start again
             self._release_device(job)

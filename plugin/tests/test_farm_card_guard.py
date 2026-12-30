@@ -433,6 +433,59 @@ def _t_stays_queued(farm, n):
         time.sleep(0.1)
 
 
+@pytest.fixture
+def sched_ctx():
+    """The direct scheduler scenario's state."""
+    return {}
+
+
+def _offer_once(s, now):
+    """The one offer the scheduler makes now: (job, lease)."""
+    offers = s.next_offers(now)
+    assert len(offers) == 1, offers
+    return offers[0][0], offers[0][0].lease
+
+
+@given(
+    parsers.parse(
+        'a scheduler whose job, resumed on the eGPU of "{name}" from a checkpoint at step {step:d}, had its '
+        "card guard stop reported"
+    )
+)
+def _g_sched_guarded(sched_ctx, name, step):
+    """A worker with the eGPU; a job paused at its ceiling at `step`, resumed by its owner and offered again;
+    then the worker's early report of a card guard STOP in that run (Scheduler.guard)."""
+    from emfdtd_plugin.farm.scheduler import Scheduler
+
+    s, now, owner = Scheduler(), 1000.0, "client:alice"
+    device = {"uuid": EGPU, "name": "eGPU", "driver": "tinygrad", "mcells_per_s": 1000.0, "ok": True}
+    s.worker_hello(name, [device], now, features=["checkpoint"])
+    job = s.submit(owner, {}, "0" * 64, 10, "t", now)
+    s.input_received(job.id)
+    _, lease = _offer_once(s, now)
+    assert s.pause(job.id, lease, step, "ceiling", now)
+    s.resume(job.id, owner, None, now)
+    _, lease = _offer_once(s, now)
+    assert job.resume and s.guard(job.id, lease, "stood down (...); emfdtd card-guard: rule=R2 degc_x10=881")
+    sched_ctx.update(s=s, job=job, lease=lease, now=now)
+
+
+@when("the worker reports that the job's checkpoint was refused")
+def _w_refused(sched_ctx):
+    """The worker's failure of the resumed run with a refused checkpoint (it restarts a job from step 0)."""
+    c = sched_ctx
+    reason = "checkpoint refused: ckpt.a was written for other inputs"
+    assert c["s"].fail(c["job"].id, c["lease"], reason, c["now"], retry=False)
+
+
+@then(parsers.parse("the scheduler has the job paused at step {step:d} by the card guard, not queued again"))
+def _t_sched_paused(sched_ctx, step):
+    """Paused at its checkpoint by the card guard, its checkpoint kept, not queued from step 0."""
+    job = sched_ctx["job"]
+    seen = (job.state, (job.ckpt or {}).get("step"), "card guard" in job.reason, job.resume)
+    assert seen == ("paused", step, True, False), (seen, job.reason)
+
+
 @given(parsers.parse('the early card guard reports of "{name}" {fate}'))
 def _g_early_report(farm, name, fate):
     """`fate` "reach the coordinator": as sent. "never reach the coordinator": the worker's progress line with

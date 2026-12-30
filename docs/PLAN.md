@@ -1949,8 +1949,9 @@ the RTX 5070 Ti needs); board power exists only on the shared page, which is ref
 RTX 5070 Ti the guard is temperature only, and the RTX 4060 Ti (Ada, where the page is allowed and measured) gets the
 full guard through `card_power_page`. The two experiments planned beside it (the page with a resident GSP behind a
 test-only gate, and bus mastering off at a resident close) were parked on the local branch
-`wip/card-guard-experiments-ab` (the user, 2026-12-29: "I don't care to advance TinyGPU more than we need to"). Not built: the farm worker's side (exit 77 to a paused job and a
-stood-down card, after PR E). Not shown on a card: everything (trust.md, Open). The 2026-12-30 review's decisions: the
+`wip/card-guard-experiments-ab` (the user, 2026-12-29: "I don't care to advance TinyGPU more than we need to"). The farm worker's side (exit 77 to a paused job and a
+stood-down card; no eGPU offers without exit 77) is built against stand-in solvers on feat/card-guard-worker
+(docs/farm.md, "A card guard stop"). Not shown on a card: everything (trust.md, Open). The 2026-12-30 review's decisions: the
 forced-STOP TEST data file may only tighten the installed one (a direction per value in `guard.TEST_DIRECTIONS`, the
 same fields and cards, checked in the helper at arm; R0 otherwise), is recorded in the checkpoint (no resume across
 TEST status) and refuses `--sweep`; guard words or a SENSORS reply that cannot be read are a STOP by R4, never "all

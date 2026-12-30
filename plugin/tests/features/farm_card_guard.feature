@@ -187,3 +187,11 @@ Feature: A card guard STOP pauses the job and stands its eGPU down until a perso
     When the eGPU is offered a job
     Then the job is refused with retry before it starts, saying the solver has no card guard
     And a heartbeat saying the eGPU is not ok went before the refusal
+
+  # A refused checkpoint normally starts a job again from step 0 on any worker; for a job the card guard stopped,
+  # the guard's stop wins (the review of 3b13d92: the refused-checkpoint branch of Scheduler.fail requeued
+  # without looking at it).
+  Scenario: A refused checkpoint reported for a job the card guard stopped does not start it again
+    Given a scheduler whose job, resumed on the eGPU of "mac" from a checkpoint at step 40, had its card guard stop reported
+    When the worker reports that the job's checkpoint was refused
+    Then the scheduler has the job paused at step 40 by the card guard, not queued again
