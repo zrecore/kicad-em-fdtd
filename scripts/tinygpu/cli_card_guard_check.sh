@@ -4,7 +4,8 @@
 # (the test hook EMFDTD_TINYGPU_TEST_SENSORS, with EMFDTD_TINYGPU_TESTING=1) reads 90 degC at its fifth sample. The
 # run must stop at a quiet point and exit 77 with the integer marker line, leave a checkpoint and the run folder's
 # card_sensors.jsonl, say the same in its --json document, refuse a card with no sensor source with exit 77 before
-# any run, and resume from the checkpoint once the readings are normal. No card, no GPU. Usage:
+# any run, and resume from the checkpoint once the readings are normal. A TEST data file may only tighten the
+# installed one, is named everywhere, never resumes as a normal run and refuses --sweep. No card, no GPU. Usage:
 #   scripts/tinygpu/cli_card_guard_check.sh PATH/TO/emfdtd SCRATCH_DIR
 set -eu
 EMFDTD=${1:?path to emfdtd}
@@ -105,13 +106,21 @@ grep -q "card guard: OFF (guard_unwatched)" "$SCRATCH/off.out" || fail "the --js
 # 6. a TEST data file (EMFDTD_CARD_GUARD_TEST_DATA, honoured only with EMFDTD_TINYGPU_TESTING=1): a forced STOP on
 #    an ordinary warm-up for the attended sessions, always named so its result never passes for a normal run
 DATA="$HERE/../../data/card_guard.json"
-testdata() { # file max_degc [rule value]: a copy of the data file with the RTX 5070 Ti's maximum lowered
+testdata() { # file max_degc [rule value]: a copy of the data file with the RTX 5070 Ti's maximum set; "loose"
+             # as the rule: every value of the 2026-12-30 review's loose example instead
   "$PY" -I - "$DATA" "$1" "$2" "${3:-}" "${4:-}" <<'PYEOF'
 import json, sys
 src, dst, top, rule, value = sys.argv[1:6]
 d = json.load(open(src))
 d["cards"]["10de:2c05"]["max_gpu_temp_c"]["value"] = float(top)
-if rule:
+if rule == "loose":
+    for card in d["cards"].values():
+        card["board_power_w"]["value"], card["max_gpu_temp_c"]["value"] = 2000, 130
+    for name, v in {"stale_stop_s": 600, "stop_grace_s": 600, "power_over_limit_factor": 3,
+                    "power_over_limit_samples": 60, "sample_period_s": 60,
+                    "temperature_plausible_c": [-1e9, 1e9], "required_sections": ["pstate"]}.items():
+        d["rules"][name]["value"] = v
+elif rule:
     d["rules"][rule]["value"] = json.loads(value)
 json.dump(d, open(dst, "w"))
 PYEOF
@@ -133,13 +142,43 @@ EMFDTD_CARD_GUARD_TEST_DATA="$SCRATCH/same.json" run testok "$SCRATCH/ok.json" -
 TESTDIR=$(sed -n 's/^results: //p' "$SCRATCH/testok.err")
 grep -q "card guard: TEST data file: $SCRATCH/same.json" "$TESTDIR/summary.txt" || fail "summary.txt does not name the TEST data file"
 grep -q "\"card_guard_test_data\": \"$SCRATCH/same.json\"" "$SCRATCH/testok.out" || fail "the --json document does not name it"
-# 6c. an invalid test file goes through the same validation: refused before the card opens (R0)
+# 6c. an invalid test file goes through the same validation: refused before the card opens (R0), naming it
 testdata "$SCRATCH/bad.json" 40 stale_stop_s null
 EMFDTD_CARD_GUARD_TEST_DATA="$SCRATCH/bad.json" run testbad "$SCRATCH/ok.json"
 [ "$(cat "$SCRATCH/testbad.code")" = 77 ] || fail "an invalid test file exited $(cat "$SCRATCH/testbad.code")"
 grep -q "^emfdtd card-guard: rule=R0 before_open=1$" "$SCRATCH/testbad.err" || fail "no R0 refusal: $(cat "$SCRATCH/testbad.err")"
-grep -q "^CARD GUARD REFUSED (R0) before the card was opened: fix data/card_guard.json" "$SCRATCH/testbad.err" ||
-  fail "the R0 text does not say to fix the data file: $(cat "$SCRATCH/testbad.err")"
+grep -q "^CARD GUARD REFUSED (R0) before the card was opened: fix the TEST data file $SCRATCH/bad.json" \
+  "$SCRATCH/testbad.err" || fail "the R0 text does not name the TEST data file: $(cat "$SCRATCH/testbad.err")"
+# 6e. a TEST file looser than the installed one (the RTX 5070 Ti's maximum raised to 95 degC) is refused (R0)
+testdata "$SCRATCH/hotter.json" 95
+EMFDTD_CARD_GUARD_TEST_DATA="$SCRATCH/hotter.json" run testloose "$SCRATCH/ok.json"
+[ "$(cat "$SCRATCH/testloose.code")" = 77 ] || fail "a looser test file exited $(cat "$SCRATCH/testloose.code")"
+grep -q "^emfdtd card-guard: rule=R0 before_open=1$" "$SCRATCH/testloose.err" || fail "no R0 for a looser file"
+grep -q "max_gpu_temp_c is 95.0, above the installed 88" "$SCRATCH/testloose.err" ||
+  fail "the helper does not name the looser value: $(cat "$SCRATCH/testloose.err")"
+grep -q "fix the TEST data file $SCRATCH/hotter.json" "$SCRATCH/testloose.err" || fail "the looser file is not named"
+# 6f. the 2026-12-30 review's loose example (2000 W, 130 degC, R4 on the P-state only, ...) is refused (R0)
+testdata "$SCRATCH/loose.json" 130 loose
+EMFDTD_CARD_GUARD_TEST_DATA="$SCRATCH/loose.json" run testreview "$SCRATCH/ok.json"
+[ "$(cat "$SCRATCH/testreview.code")" = 77 ] || fail "the review's loose file exited $(cat "$SCRATCH/testreview.code")"
+grep -q "^emfdtd card-guard: rule=R0 before_open=1$" "$SCRATCH/testreview.err" || fail "no R0 for the loose file"
+# 6g. the checkpoint of the TEST-file STOP (6a) never resumes as a normal run (exit 65, the farm's line), and
+#     resumes with the same TEST file once the readings are normal (the checkpoint itself is good)
+run resumeplain "$SCRATCH/ok.json" --checkpoint-dir "$SCRATCH/ckpt3" --resume
+[ "$(cat "$SCRATCH/resumeplain.code")" = 65 ] ||
+  fail "a normal resume of a TEST-file checkpoint exited $(cat "$SCRATCH/resumeplain.code"): $(tail -3 "$SCRATCH/resumeplain.err")"
+grep -q "^emfdtd: checkpoint refused: .*TEST data file $SCRATCH/low.json" "$SCRATCH/resumeplain.err" ||
+  fail "the refusal does not name the TEST data file: $(cat "$SCRATCH/resumeplain.err")"
+hook "$SCRATCH/cooldown.json" '{"card_power_page": true}' "$cool, $cool, $cool, $cool, $cool, $cool, $cool, $cool"
+EMFDTD_CARD_GUARD_TEST_DATA="$SCRATCH/low.json" run resumetest "$SCRATCH/cooldown.json" --checkpoint-dir "$SCRATCH/ckpt3" --resume
+[ "$(cat "$SCRATCH/resumetest.code")" = 0 ] ||
+  fail "the resume with the same TEST file exited $(cat "$SCRATCH/resumetest.code"): $(tail -5 "$SCRATCH/resumetest.err")"
+grep -q "resuming from the checkpoint at step" "$SCRATCH/resumetest.out" || fail "the TEST-file resume did not resume"
+# 6h. --sweep is refused while a TEST file is honoured (its outputs would not all name it)
+EMFDTD_CARD_GUARD_TEST_DATA="$SCRATCH/low.json" run testsweep "$SCRATCH/ok.json" --sweep mesh_preset=coarse,medium
+[ "$(cat "$SCRATCH/testsweep.code")" = 2 ] || fail "a sweep with a TEST file exited $(cat "$SCRATCH/testsweep.code")"
+grep -q "sweep is refused while a card guard TEST data file is honoured" "$SCRATCH/testsweep.err" ||
+  fail "the sweep refusal does not say why: $(cat "$SCRATCH/testsweep.err")"
 # 6d. without the opt-in the variable is ignored, and said (no fake page either: the reference device unwatched)
 set +e
 env -u EMFDTD_TINYGPU_TESTING -u EMFDTD_TINYGPU_TEST_SENSORS EMFDTD_CARD_GUARD_TEST_DATA="$SCRATCH/low.json" "$EMFDTD" \

@@ -30,6 +30,11 @@ std::uint32_t crc32c(std::span<const std::uint8_t> bytes);
 // resolved run options: a checkpoint written for other inputs never matches. 32 lowercase hex digits.
 std::string hashRun(const board::Model& model, const sim::RunOptions& options);
 
+// The same change detector over a file's bytes (32 lowercase hex digits), for Identity::cardGuardTest; a file
+// that cannot be read, or is larger than 16 MiB (a card guard data file is a few KiB), gives "unreadable", so
+// the identity still differs from that of a file that was read.
+std::string hashFile(const std::filesystem::path& path);
+
 // What a checkpoint must match to be resumed (all but runDir), plus where the run's results go.
 struct Identity {
   std::string runHash;
@@ -39,6 +44,11 @@ struct Identity {
   std::array<std::uint64_t, 3> nodes{}; // grid nodes per axis
   double dt = 0;
   std::string runDir; // the results folder of the run (kept by a resume)
+  // The card guard's TEST data file, "<path> (content <hashFile>)", or "" for a normal run: a checkpoint of a
+  // run with a TEST file resumes only with the same file and content, and never as a normal run, nor the
+  // reverse (the 2026-12-30 review). Written at the end of META only when not empty, so a normal run's file
+  // is laid out as before.
+  std::string cardGuardTest;
 };
 
 struct Loaded {

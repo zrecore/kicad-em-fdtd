@@ -118,9 +118,10 @@ struct RunOutcome {
 };
 // `emfdtd SNAPSHOT --json` after a headless run.
 std::string run(const std::string& version, const RunFacts& facts, const RunOutcome& outcome);
-// A run that wrote a checkpoint on request and stopped (exit status 75): docs/checkpoint.md.
+// A run that wrote a checkpoint on request and stopped (exit status 75): docs/checkpoint.md;
+// "card_guard_test_data" names the card guard's TEST data file `testData` (null for a normal run).
 std::string paused(const std::string& version, const std::string& runDir, std::size_t checkpointStep,
-                   const std::string& checkpointDir);
+                   const std::string& checkpointDir, const std::string& testData = "");
 // A run the card guard stopped (exit status 77, docs/tinygpu.md "Card guard"): the alarm (its rule, its
 // integer readings, null when not read, and the text every alarm path shows), the step and, when the run
 // writes them (`checkpointDir` not empty), the checkpoint; null otherwise.

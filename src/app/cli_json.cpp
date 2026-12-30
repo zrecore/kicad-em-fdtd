@@ -349,13 +349,14 @@ std::string run(const std::string& version, const RunFacts& f, const RunOutcome&
 }
 
 std::string paused(const std::string& version, const std::string& runDir, std::size_t checkpointStep,
-                   const std::string& checkpointDir) {
+                   const std::string& checkpointDir, const std::string& testData) {
   Json j = header(version);
   j["mode"] = "run";
   j["paused"] = true;
   j["checkpoint_step"] = checkpointStep;
   j["checkpoint_dir"] = checkpointDir;
   j["results_dir"] = runDir;
+  j["card_guard_test_data"] = testData.empty() ? Json(nullptr) : Json(testData);
   j["exit_status"] = kExitPaused;
   return j.dump(2);
 }
@@ -370,7 +371,7 @@ std::string cardGuardStopped(const std::string& version, const std::string& runD
                      {"watts_x10", alarm.wattsX10 ? Json(*alarm.wattsX10) : Json(nullptr)},
                      {"degc_x10", alarm.degcX10 ? Json(*alarm.degcX10) : Json(nullptr)},
                      {"before_open", alarm.beforeOpen},
-                     {"text", cardGuardText(alarm, card)}};
+                     {"text", cardGuardText(alarm, card, testData)}};
   j["steps"] = steps;
   j["checkpoint_state"] = checkpointState;
   j["test_data_file"] = testData.empty() ? Json(nullptr) : Json(testData);

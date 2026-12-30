@@ -36,6 +36,9 @@ struct DeviceAlarm {
   // With beforeOpen and rule R0, the cause: the data file failed its validation (fix it), or none was given
   // (reinstall emfdtd); neither: the card's model has no entry.
   bool fixData = false, reinstall = false;
+  // With fixData: the file to fix is the card guard's TEST data file, not the installed one (it failed its
+  // checks or is looser than the installed file in a value: tinygpu_helper/guard.py, load_test_data).
+  bool testDataFile = false;
 };
 
 // A device that refuses to go on for its card guard where no quiet point can be reached (building the engine,

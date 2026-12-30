@@ -169,7 +169,7 @@ std::optional<HelperConfig> loadHelperConfig() {
       std::filesystem::path(core::resourceDir("data", FDTD_DATA_DIR)) / "card_guard.json",
       std::getenv(app::kGuardTestDataVar), std::getenv("EMFDTD_TINYGPU_TESTING"));
   c.guardData = choice.path;
-  c.guardTestData = choice.test;
+  c.guardTestPath = choice.testPath;
   if (!choice.note.empty() && !choice.test) // a test file is named by the run itself (main.cpp)
     std::fprintf(stderr, "emfdtd: %s\n", choice.note.c_str());
   return c;
@@ -178,13 +178,18 @@ std::optional<HelperConfig> loadHelperConfig() {
 // See the header.
 std::optional<sim::DeviceAlarm> decodeGuardWords(std::span<const std::uint8_t> bytes,
                                                  bool beforeOpenAllowed) {
+  sim::DeviceAlarm untrusted; // words cut short or of another version: the readings cannot be trusted
+  untrusted.stop = true;
+  untrusted.rule = 4;
   if (bytes.size() < protocol::kGuardWordsBytes)
-    return std::nullopt;
+    return untrusted;
   std::uint32_t head[4];
   std::int32_t values[2];
   std::memcpy(head, bytes.data(), sizeof head);
   std::memcpy(values, bytes.data() + sizeof head, sizeof values);
-  if (head[0] != protocol::kGuardWordsVersion || head[1] == 0)
+  if (head[0] != protocol::kGuardWordsVersion)
+    return untrusted;
+  if (head[1] == 0) // all well: the only words that are not an alarm
     return std::nullopt;
   sim::DeviceAlarm a;
   a.stop = head[1] != 1; // fail closed: only a warning (1) lets the run go on; an unknown action stops it
@@ -199,8 +204,65 @@ std::optional<sim::DeviceAlarm> decodeGuardWords(std::span<const std::uint8_t> b
     a.pageHint = a.beforeOpen && (head[3] & 16u) != 0;
     a.fixData = a.beforeOpen && (head[3] & 32u) != 0;
     a.reinstall = a.beforeOpen && (head[3] & 64u) != 0;
+    a.testDataFile = a.fixData && (head[3] & 128u) != 0;
   }
   return a;
+}
+
+// See the header.
+std::optional<sim::DeviceAlarm> guardFromStepReply(std::span<const std::uint8_t> reply,
+                                                   std::size_t portBytes) {
+  if (reply.size() != portBytes + protocol::kGuardWordsBytes) {
+    sim::DeviceAlarm a;
+    a.stop = true;
+    a.rule = 4;
+    return a;
+  }
+  return decodeGuardWords(reply.subspan(portBytes));
+}
+
+// See the header.
+SensorsReply parseSensorsReply(std::span<const std::uint8_t> reply, bool guarded) {
+  SensorsReply out;
+  try {
+    const auto j = nlohmann::json::parse(reply.begin(), reply.end());
+    for (const auto& line : j.value("lines", nlohmann::json::array()))
+      if (line.is_string())
+        out.lines.push_back(line.get<std::string>());
+    if (const auto g = j.find("guard"); g != j.end()) { // a STOP the guard found after the last STEP
+      sim::DeviceAlarm a;
+      a.rule = 4;
+      if (g->is_object()) {
+        const auto action = g->value("action", 0);
+        a.stop = action != 1; // fail closed, as on the STEP path
+        a.rule = g->value("rule", 4);
+        const auto flags = g->value("flags", 0u);
+        if (g->contains("watts_x10") && (*g)["watts_x10"].is_number_integer())
+          a.wattsX10 = (*g)["watts_x10"].get<int>();
+        if (g->contains("degc_x10") && (*g)["degc_x10"].is_number_integer())
+          a.degcX10 = (*g)["degc_x10"].get<int>();
+        a.temperatureOnly = (flags & 4u) != 0;
+      } else {
+        a.stop = true;
+      }
+      out.alarm = a;
+    }
+  } catch (const std::exception& e) {
+    out.lines.clear();
+    out.problem = reply.empty() ? std::string("no reply") : e.what();
+    if (guarded) {
+      sim::DeviceAlarm a;
+      a.stop = true;
+      a.rule = 4;
+      out.alarm = a;
+    }
+  }
+  if (reply.empty() && out.problem.empty()) { // an empty reply is a failed request, never "all well"
+    out.problem = "no reply";
+    if (guarded)
+      out.alarm = sim::DeviceAlarm{.rule = 4, .stop = true};
+  }
+  return out;
 }
 
 namespace {
@@ -464,6 +526,10 @@ HelperProcess::HelperProcess(const HelperConfig& config, void (*onWait)(const st
   if (!config.guardData.empty()) { // the card guard (docs/tinygpu.md, "Card guard")
     argv.emplace_back("--guard-data");
     argv.push_back(config.guardData.string());
+  }
+  if (!config.guardTestPath.empty()) { // a TEST copy, used only when no looser (guard.load_test_data)
+    argv.emplace_back("--guard-test-data");
+    argv.push_back(config.guardTestPath.string());
   }
   if (!config.sensorLog.empty()) {
     argv.emplace_back("--sensor-log");

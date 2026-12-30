@@ -60,6 +60,7 @@ TinyGpuEngine::TinyGpuEngine(const HelperConfig& config, fdtd::Solver<float>& in
                         : 0.0;
   info_.watcherPid =
       hello.contains("watcher") && hello["watcher"].is_number_integer() ? hello["watcher"].get<int>() : -1;
+  guardArmed_ = !(hello.contains("guard") && hello["guard"] == "off"); // absent: watched (fail closed)
 
   std::vector<std::uint32_t> mat(layout_.nodes);
   std::vector<std::array<float, core::kMaxPoles>> poleWeights;
@@ -134,11 +135,17 @@ void TinyGpuEngine::advance(std::uint32_t steps) {
     const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     slowestStepSeconds_ = std::max(slowestStepSeconds_, took / chunk);
     words_ = floatsAt(reply, 0, layout_.portWords);
-    // the card guard's words after the port words (an older helper sends none): a warning or a STOP for the
-    // quiet point after this advance (sim::runOnePort asks takeDeviceAlarms)
-    if (reply.size() >= 4 * layout_.portWords + protocol::kGuardWordsBytes)
-      if (const auto alarm = decodeGuardWords(std::span(reply).subspan(4 * layout_.portWords)))
-        alarms_.push_back(*alarm);
+    // the card guard's words after the port words, in every STEP reply: a warning or a STOP for the quiet
+    // point after this advance (sim::runOnePort asks takeDeviceAlarms); a reply of another length or words
+    // that cannot be read are a STOP by R4 (guardFromStepReply)
+    if (const auto alarm = guardFromStepReply(reply, 4 * layout_.portWords)) {
+      if (alarm->rule == 4 && reply.size() != 4 * layout_.portWords + protocol::kGuardWordsBytes)
+        std::fprintf(stderr,
+                     "TinyGPU: a STEP reply of %zu bytes, not the port words and the card guard's "
+                     "words: a STOP (R4)\n",
+                     reply.size());
+      alarms_.push_back(*alarm);
+    }
     if (!ports_.empty())
       fdtd_gpu::readPortLog(ports_, chunk, words_, portDl_, portV_);
     for (auto& l : lists_)
@@ -277,34 +284,29 @@ void TinyGpuEngine::restoreState(core::ByteReader& r) {
 }
 
 // See the header. A helper that does not know SENSORS refuses it (HelperError, the helper stays usable for
-// QUIT); any failure leaves the summary without a sensor line rather than failing a finished run.
+// QUIT); a failed request is parsed as an empty reply, so a guarded run whose end-of-run reply is lost stops
+// by R4 (exit 77) instead of ending as if all were well (the 2026-12-30 review).
 std::vector<std::string> TinyGpuEngine::deviceNotes() {
-  std::vector<std::string> lines;
+  std::vector<std::uint8_t> reply;
+  std::string failed;
   try {
-    const auto reply = helper_->call(protocol::kSensors, std::span<const std::uint8_t>{}, longDeadline());
-    const auto j = nlohmann::json::parse(reply.begin(), reply.end());
-    for (const auto& line : j.value("lines", nlohmann::json::array()))
-      if (line.is_string())
-        lines.push_back(line.get<std::string>());
-    // a STOP the guard found after the last STEP, as integers (tinygpu_helper/server.py, sensors): taken at
-    // the run's end like any other alarm (sim::runOnePort asks takeDeviceAlarms after these notes)
-    if (const auto g = j.find("guard"); g != j.end() && g->is_object() && g->value("action", 0) == 2) {
-      sim::DeviceAlarm a;
-      a.stop = true;
-      a.rule = g->value("rule", 4);
-      const auto flags = g->value("flags", 0u);
-      if (g->contains("watts_x10") && (*g)["watts_x10"].is_number_integer())
-        a.wattsX10 = (*g)["watts_x10"].get<int>();
-      if (g->contains("degc_x10") && (*g)["degc_x10"].is_number_integer())
-        a.degcX10 = (*g)["degc_x10"].get<int>();
-      a.temperatureOnly = (flags & 4u) != 0;
-      alarms_.push_back(a);
-    }
+    reply = helper_->call(protocol::kSensors, std::span<const std::uint8_t>{}, longDeadline());
   } catch (const std::exception& e) {
-    std::fprintf(stderr, "TinyGPU: no card sensor line for the summary (%s)\n", e.what());
-    lines.clear();
+    failed = e.what();
   }
-  return lines;
+  auto parsed = parseSensorsReply(reply, guardArmed_);
+  if (!parsed.problem.empty()) {
+    std::fprintf(stderr, "TinyGPU: no card sensor line for the summary (%s)\n",
+                 failed.empty() ? parsed.problem.c_str() : failed.c_str());
+    if (parsed.alarm)
+      std::fprintf(stderr,
+                   "TinyGPU: the card guard's end-of-run reply could not be read, so a STOP pending at "
+                   "the run's end may be lost: a STOP (R4)\n");
+  }
+  // taken at the run's end like any other alarm (sim::runOnePort asks takeDeviceAlarms after these notes)
+  if (parsed.alarm)
+    alarms_.push_back(*parsed.alarm);
+  return std::move(parsed.lines);
 }
 
 } // namespace fdtd_tg

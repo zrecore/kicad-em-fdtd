@@ -438,10 +438,23 @@ SCENARIO("A card guard TEST data file is used only with the explicit test opt-in
   }
   GIVEN("EMFDTD_CARD_GUARD_TEST_DATA set with EMFDTD_TINYGPU_TESTING=1") {
     const auto c = app::chooseGuardData(normal, "/runs/low.json", "1");
-    THEN("the test file is used and named as a TEST data file") {
-      REQUIRE(c.path == std::filesystem::path("/runs/low.json"));
+    THEN("the installed file stays the data, the test file goes beside it, named as a TEST data file") {
+      REQUIRE(c.path == normal); // the helper checks the TEST copy against it (guard.load_test_data)
+      REQUIRE(c.testPath == std::filesystem::path("/runs/low.json"));
       REQUIRE(c.test);
       REQUIRE_THAT(c.note, ContainsSubstring("TEST data file: /runs/low.json"));
+    }
+  }
+  GIVEN("EMFDTD_TINYGPU_TESTING set to anything but exactly 1") {
+    THEN("the TEST data file is ignored for each of 0, empty, true and ' 1'") {
+      for (const char* testing : {"0", "", "true", " 1"}) {
+        const auto c = app::chooseGuardData(normal, "/runs/low.json", testing);
+        INFO("EMFDTD_TINYGPU_TESTING='" << testing << "'");
+        REQUIRE_FALSE(c.test);
+        REQUIRE(c.testPath.empty());
+        REQUIRE(c.path == normal);
+        REQUIRE_THAT(c.note, ContainsSubstring("ignored"));
+      }
     }
   }
   GIVEN("no test file asked for") {
@@ -449,7 +462,60 @@ SCENARIO("A card guard TEST data file is used only with the explicit test opt-in
     THEN("the installed data file, and nothing to say") {
       REQUIRE(c.path == normal);
       REQUIRE_FALSE(c.test);
+      REQUIRE(c.testPath.empty());
       REQUIRE(c.note.empty());
+    }
+  }
+  GIVEN("EMFDTD_CARD_GUARD_TEST_DATA set to an empty value") {
+    const auto c = app::chooseGuardData(normal, "", "1");
+    THEN("no test file, and nothing to say") {
+      REQUIRE_FALSE(c.test);
+      REQUIRE(c.testPath.empty());
+      REQUIRE(c.note.empty());
+    }
+  }
+}
+
+SCENARIO("An R0 refusal of a card guard TEST data file names that file, not the installed one",
+         "[card_guard]") {
+  GIVEN("an R0 refusal whose words say the TEST data file failed its checks or is looser") {
+    sim::DeviceAlarm a = stopAlarm(0, std::nullopt, std::nullopt);
+    a.beforeOpen = true;
+    a.fixData = true;
+    a.testDataFile = true;
+    const std::string text = app::cardGuardText(a, "", "/runs/low.json");
+    THEN("it says to fix the TEST data file by its path, first, and that it may only tighten") {
+      REQUIRE_THAT(text, StartsWith("CARD GUARD REFUSED (R0) before the card was opened: fix the TEST data "
+                                    "file /runs/low.json"));
+      REQUIRE_THAT(text, ContainsSubstring("only tighten"));
+      REQUIRE_THAT(text, !ContainsSubstring("fix data/card_guard.json"));
+    }
+  }
+  GIVEN("an R0 refusal of the installed data file in a run that also had a TEST data file") {
+    sim::DeviceAlarm a = stopAlarm(0, std::nullopt, std::nullopt);
+    a.beforeOpen = true;
+    a.fixData = true;
+    THEN("it names the installed data file, not the TEST one") {
+      const std::string text = app::cardGuardText(a, "", "/runs/low.json");
+      REQUIRE_THAT(text, ContainsSubstring("fix data/card_guard.json"));
+      REQUIRE_THAT(text, !ContainsSubstring("/runs/low.json"));
+    }
+  }
+}
+
+SCENARIO("A paused run's --json document names the card guard TEST data file, or has null", "[card_guard]") {
+  GIVEN("a run with a TEST data file that wrote a checkpoint on request and stopped") {
+    const auto doc =
+        nlohmann::json::parse(app::clijson::paused("0.0.0", "/runs/r1", 48, "/ckpt", "/runs/low.json"));
+    THEN("card_guard_test_data names it") {
+      REQUIRE(doc["card_guard_test_data"] == "/runs/low.json");
+      REQUIRE(doc["exit_status"] == app::kExitPaused);
+    }
+  }
+  GIVEN("a normal run that paused") {
+    const auto doc = nlohmann::json::parse(app::clijson::paused("0.0.0", "/runs/r1", 48, "/ckpt", ""));
+    THEN("card_guard_test_data is null") {
+      REQUIRE(doc["card_guard_test_data"].is_null());
     }
   }
 }

@@ -27,22 +27,28 @@ std::string cardGuardMarker(const sim::DeviceAlarm& alarm);
 // A refusal before the card was opened (alarm.beforeOpen) says instead what to set up, first (a farm keeps a
 // failed job's last 200 characters): "CARD GUARD REFUSED (R4) before the card was opened: run
 // scripts/tinygpu/setup.sh --card <card> --override card_temp_control=on ...", and nothing about switching
-// the enclosure off (the card was never opened). `card` is the card's uuid ("UUID" when empty).
-std::string cardGuardText(const sim::DeviceAlarm& alarm, const std::string& card = "");
+// the enclosure off (the card was never opened). `card` is the card's uuid ("UUID" when empty). An R0
+// refusal of the TEST data file (alarm.testDataFile) names `testData`, its path, as the file to fix.
+std::string cardGuardText(const sim::DeviceAlarm& alarm, const std::string& card = "",
+                          const std::string& testData = "");
 
 // The variable naming a TEST copy of the card guard's data file, for an attended forced STOP (a lowered
-// maximum temperature makes R2 stop on an ordinary warm-up); honoured only with EMFDTD_TINYGPU_TESTING=1.
+// maximum temperature makes R2 stop on an ordinary warm-up); honoured only with EMFDTD_TINYGPU_TESTING=1,
+// and used by the helper only when it is no looser than the installed file in every value.
 inline constexpr const char* kGuardTestDataVar = "EMFDTD_CARD_GUARD_TEST_DATA";
 
 // Which data file the card guard reads, and what to say about it.
 struct GuardDataChoice {
-  std::filesystem::path path; // the file the helper loads (and validates in full)
-  bool test = false;          // a TEST data file: every output of the run names it
-  std::string note;           // one line for stderr ("" when there is nothing to say)
+  std::filesystem::path path;     // the installed data file, always (the helper's --guard-data)
+  std::filesystem::path testPath; // the TEST data file beside it, empty when none is honoured
+  bool test = false;              // a TEST data file: every output of the run names it
+  std::string note;               // one line for stderr ("" when there is nothing to say)
 };
-// `normal` (the installed data/card_guard.json) unless `testData` (kGuardTestDataVar's value, may be null) is
-// set and `testing` (EMFDTD_TINYGPU_TESTING's value, may be null) is "1": then the test file, with the note
-// "card guard: TEST data file: <path> ...". Set without the opt-in it is ignored, with a note saying so.
+// The installed `normal` (data/card_guard.json) as the data, and `testData` (kGuardTestDataVar's value, may
+// be null) as the TEST file beside it when set and `testing` (EMFDTD_TINYGPU_TESTING's value, may be null) is
+// exactly "1", with the note "card guard: TEST data file: <path> ...". The helper loads both and uses the
+// TEST copy only when it is no looser in every value (the 2026-12-30 review: a copy alone could loosen the
+// guard). Set without the opt-in it is ignored, with a note saying so.
 GuardDataChoice chooseGuardData(const std::filesystem::path& normal, const char* testData,
                                 const char* testing);
 

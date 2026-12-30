@@ -54,10 +54,10 @@ GuardDataChoice chooseGuardData(const std::filesystem::path& normal, const char*
              normal.string() + ")";
     return c;
   }
-  c.path = testData;
+  c.testPath = testData;
   c.test = true;
   c.note = std::string("card guard: TEST data file: ") + testData +
-           " (a test run: its limits are not the card's; never a normal result)";
+           " (a test run: its limits may only tighten the installed file's; never a normal result)";
   return c;
 }
 
@@ -77,7 +77,7 @@ std::string cardGuardMarker(const sim::DeviceAlarm& a) {
 }
 
 // See the header.
-std::string cardGuardText(const sim::DeviceAlarm& a, const std::string& card) {
+std::string cardGuardText(const sim::DeviceAlarm& a, const std::string& card, const std::string& testData) {
   if (a.beforeOpen) {
     const std::string uuid = card.empty() ? std::string("UUID") : card;
     const std::string head =
@@ -85,6 +85,12 @@ std::string cardGuardText(const sim::DeviceAlarm& a, const std::string& card) {
     if (a.rule == 0 && a.reinstall)
       return head +
              "reinstall emfdtd, then run again; the card guard's data file was not given to the helper.";
+    if (a.rule == 0 && a.fixData && a.testDataFile)
+      return head + "fix the TEST data file " +
+             (testData.empty() ? std::string("(EMFDTD_CARD_GUARD_TEST_DATA)") : testData) +
+             ", then run again; it failed the card guard's checks or is looser than the installed "
+             "data/card_guard.json in a value (a TEST file may only tighten; the helper's line above names "
+             "it).";
     if (a.rule == 0 && a.fixData)
       return head +
              "fix data/card_guard.json, then run again; a value in it failed the card guard's validation "

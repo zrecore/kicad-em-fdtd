@@ -260,6 +260,63 @@ SCENARIO("A checkpoint that does not belong to this run is refused with the reas
   }
 }
 
+SCENARIO("A checkpoint resumes only with the same card guard TEST data file, or with none as it was written",
+         "[checkpoint][card_guard]") {
+  // Identity::cardGuardTest: "" for a normal run, else the TEST data file's path and content hash (the
+  // 2026-12-30 review: a forced-STOP run's checkpoint must never resume as a normal run, nor the reverse)
+  const std::string low = "/runs/low.json (content 0123456789abcdef0123456789abcdef)";
+  GIVEN("a checkpoint written by a normal run") {
+    Store store(scratch("guard_test_normal"));
+    store.save(identity(), state(320));
+    THEN("a normal run resumes it") {
+      REQUIRE(store.load(identity()).state.steps == 320);
+    }
+    THEN("a run with a TEST data file is refused as Unresumable, naming the TEST data file") {
+      Identity other = identity();
+      other.cardGuardTest = low;
+      REQUIRE_THROWS_AS(store.load(other), Unresumable);
+      REQUIRE_THROWS_WITH(store.load(other), ContainsSubstring("TEST data file"));
+    }
+  }
+  GIVEN("a checkpoint written by a run with a TEST data file") {
+    Store store(scratch("guard_test_low"));
+    Identity id = identity();
+    id.cardGuardTest = low;
+    store.save(id, state(320));
+    THEN("the same TEST data file resumes it, and the identity read back names it") {
+      const auto got = store.load(id);
+      REQUIRE(got.state.steps == 320);
+      REQUIRE(got.identity.cardGuardTest == low);
+    }
+    THEN("a normal run is refused, naming the TEST data file it was written with") {
+      REQUIRE_THROWS_AS(store.load(identity()), Unresumable);
+      REQUIRE_THROWS_WITH(store.load(identity()), ContainsSubstring("/runs/low.json"));
+    }
+    THEN("another TEST data file, or the same path with another content, is refused") {
+      Identity other = identity();
+      other.cardGuardTest = "/runs/low.json (content ffffffffffffffffffffffffffffffff)";
+      REQUIRE_THROWS_AS(store.load(other), Unresumable);
+    }
+  }
+}
+
+SCENARIO("A file's content hash for a checkpoint identity changes with its content and says when it cannot "
+         "be read",
+         "[checkpoint][card_guard]") {
+  GIVEN("two files that differ in one byte, and a missing one") {
+    const fs::path dir = scratch("hash_file");
+    std::ofstream(dir / "a.json") << "{\"x\": 1}";
+    std::ofstream(dir / "b.json") << "{\"x\": 2}";
+    THEN("the hashes are 32 hex digits and differ; the missing file has its own text") {
+      const std::string a = hashFile(dir / "a.json"), b = hashFile(dir / "b.json");
+      REQUIRE(a.size() == 32);
+      REQUIRE(a != b);
+      REQUIRE(a == hashFile(dir / "a.json"));
+      REQUIRE_THAT(hashFile(dir / "missing.json"), ContainsSubstring("unreadable"));
+    }
+  }
+}
+
 SCENARIO("A fresh run clears the files of an earlier one", "[checkpoint]") {
   GIVEN("a store with two generations and a stop file") {
     Store store(scratch("clear"));
