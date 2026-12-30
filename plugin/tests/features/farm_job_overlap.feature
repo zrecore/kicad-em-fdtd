@@ -124,6 +124,7 @@ Feature: Two runs of the same job never overlap on one worker
     And a worker with a GPU whose first run of a job is ending, its solver slow to exit
     When the earlier run's cleanup gives up on its solver
     Then the GPU is reported not ok, and the earlier run's solver and folder are still the job's
+    And a hello now sends the GPU not ok
     When another job is offered for a GPU
     Then that job is refused with retry before it starts, naming the process that would not exit, after a heartbeat saying the device is not ok
     When the earlier run's solver exits
@@ -164,3 +165,22 @@ Feature: Two runs of the same job never overlap on one worker
     And the coordinator cancels the job
     Then within 5 seconds the later run has ended
     And the worker holds nothing of the job any more
+
+  Scenario: A cancel of a job whose solver outlives SIGKILL says "stopped" only once the solver has exited
+    Given killed solvers get 0.2 seconds to exit
+    And a worker with a GPU whose first run of a job is ending, its solver slow to exit
+    When the coordinator cancels the job
+    And the earlier run's cleanup gives up on its solver
+    Then the earlier run has not said "stopped"
+    When the earlier run's solver exits
+    Then the earlier run says "stopped" with its own lease
+    And the worker holds nothing of the job any more
+
+  Scenario: A GPU whose stuck solver exits while the worker is stopping stays out
+    Given killed solvers get 0.2 seconds to exit
+    And a worker with a GPU whose first run of a job is ending, its solver slow to exit
+    When the earlier run's cleanup gives up on its solver
+    And the worker begins to stop
+    And the earlier run's solver exits
+    Then the worker holds nothing of the job any more
+    And the GPU is still out

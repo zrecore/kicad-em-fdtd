@@ -1022,7 +1022,9 @@ class Worker:
             if jobs.is_cpu_device(d["uuid"]):
                 wire["queue_wait_s"] = self.cpu_wait_s if self.cpu_lock_command else 0.0
             u = d["uuid"]
-            if self._stood_down(u) or self._wedge_left(u) > 0:
+            # a GPU with a process still alive after SIGKILL is out as well (_hold_stuck): a reconnect during
+            # the hold must not offer it, whose refusal would cost each job offered an attempt
+            if self._stood_down(u) or self._wedge_left(u) > 0 or u in self._stuck_devices:
                 wire["ok"] = False
             out.append(wire)
         return out
@@ -1887,7 +1889,7 @@ class Worker:
             # (a cancel that came during the reap may have armed the kill timer again: it acts only while this
             # run holds the job, _gentle_kill)
             if stuck:
-                await self._hold_stuck(job, me, work, keep, stuck)
+                await self._hold_stuck(job, me, work, keep, stuck, lease)
                 return
             if job in self.cancelled:
                 self.cancelled.discard(job)
@@ -1901,19 +1903,23 @@ class Worker:
                 await self._send(ctl, {"type": "stopped", "job": job, "lease": lease})
         self._drop_task(job, me)
 
-    async def _hold_stuck(self, job, me, work, keep, stuck):
+    async def _hold_stuck(self, job, me, work, keep, stuck, lease):
         """A process of run `me` of `job` (`stuck`) is still alive after SIGKILL: a process stuck in the
         kernel, as on a wedged card (docs/hazards.md H1). The job stays held, by a task that waits for those
         processes to exit (_release_when_gone), with its solver entry and its folder (which the process may
-        still write): no later run of the job starts meanwhile (_blockers), and nothing says "stopped" (that
-        would free the device). Its device is kept out (a GPU's: not ok, a heartbeat first, and no other job
-        on it; an eGPU is stood down as after a second failed open, so a person re-enables it); a CPU slot's
-        job is only held."""
+        still write): no later run of the job starts meanwhile (_blockers), and nothing says "stopped" until
+        they have exited (it frees the device). Its device is kept out (a GPU's: not ok, a heartbeat first, no
+        other job on it, not ok in a hello either; an eGPU is stood down as after a second failed open, so a
+        person re-enables it); a CPU slot's job is only held. A cancel of run `me` (lease `lease`) gets its
+        "stopped" when the processes have exited."""
         device = self._job_devices.get(job)
         pids = ", ".join(str(r.proc.pid) for r in stuck)
         why = f"a process of job {job[:8]} (pid {pids}) was still alive {REAP_WAIT_S:g} s after it was killed"
+        stopped_for = lease if job in self.cancelled else None
         self.cancelled.discard(job)
-        self._owners[job] = asyncio.ensure_future(self._release_when_gone(job, work, keep, stuck, device))
+        self._owners[job] = asyncio.ensure_future(
+            self._release_when_gone(job, work, keep, stuck, device, stopped_for)
+        )
         self._drop_task(job, me)
         self._status(last_error=why[:300])
         if not device or jobs.is_cpu_device(device):
@@ -1925,19 +1931,25 @@ class Worker:
         with contextlib.suppress(Exception):
             await self._send(self._ctl_writer, self._heartbeat_message())
 
-    async def _release_when_gone(self, job, work, keep, stuck, device):
+    async def _release_when_gone(self, job, work, keep, stuck, device, stopped_for=None):
         """The hold of _hold_stuck: waits (no bound) until every process in `stuck` has exited, then drops the
-        job's state and folder as the run's cleanup would have, and lets the device be offered again (a GPU at
-        once, with a heartbeat; a stood-down eGPU only when a person re-enables it)."""
+        job's state and folder as the run's cleanup would have, says "stopped" under lease `stopped_for` when
+        the run was cancelled (so the coordinator frees the device), and lets the device be offered again (a
+        GPU at once, with a heartbeat, unless the worker is stopping; a stood-down eGPU only when a person
+        re-enables it). Messages go to the session of the moment."""
         for r in stuck:
             with contextlib.suppress(Exception):
                 await r.proc.wait()
         if self._owners.get(job) is asyncio.current_task():
             self._drop_job_state(job, work, keep)
+        if stopped_for is not None:
+            with contextlib.suppress(Exception):
+                await self._send(self._ctl_writer, {"type": "stopped", "job": job, "lease": stopped_for})
         if device is None or (self._stuck_devices.get(device) or (None,))[0] != job:
             return
         del self._stuck_devices[device]
-        if self.recorded_backend(device) != "tinygpu":
+        # a stopping worker has said every device is out (_say_unavailable): that stays so
+        if self.recorded_backend(device) != "tinygpu" and not self._stop:
             self.bad_devices.discard(device)
             with contextlib.suppress(Exception):
                 await self._send(self._ctl_writer, self._heartbeat_message(also=[device]))

@@ -706,6 +706,35 @@ def _t_still_waiting(direct):
     assert seen == (False, False, False, True), seen
 
 
+@then('the earlier run has not said "stopped"')
+def _t_no_stopped_yet(direct):
+    """Run 1's solver is still alive after SIGKILL: "stopped" (which frees the device) is not sent yet."""
+    assert "stopped" not in _sent(direct, L1), direct["sent"]
+
+
+@then('the earlier run says "stopped" with its own lease')
+def _t_stopped_earlier(direct):
+    """Once run 1's solver has exited, its cancel is answered: one "stopped" under run 1's lease."""
+    assert _sent(direct, L1).count("stopped") == 1, direct["sent"]
+
+
+@then(parsers.parse("a hello now sends the {name} not ok"))
+def _t_hello_not_ok(direct, name):
+    """A reconnect's hello (the device rows as _wire_devices sends them) has the device not ok."""
+    device = {"GPU": GPU, "eGPU": EGPU}[name]
+    row = {"uuid": device, "name": "stub", "driver": "stub", "memory_bytes": 1 << 30}
+    wire = _run(direct, lambda: direct["w"]._wire_devices([row]))
+    assert wire[0].get("ok") is False, wire
+
+
+@then(parsers.parse("the {name} is still out"))
+def _t_still_out(direct, name):
+    """The device stays marked not ok (a stopping worker has said every device is out), and no heartbeat
+    since said it is ok."""
+    device = {"GPU": GPU, "eGPU": EGPU}[name]
+    assert device in direct["w"].bad_devices and _device_ok(direct, device) is not True, direct["sent"]
+
+
 @given("the job is held by a run that has already ended")
 def _g_stale_holder(direct):
     """A leftover: the job's holder is a task that has ended (no path leaves one)."""

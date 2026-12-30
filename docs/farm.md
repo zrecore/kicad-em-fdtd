@@ -307,7 +307,9 @@ job to it like any device (`submit --device WORKER:7467`).
   <uuid>` under its row, the Farm tab shows the same line, and `agent doctor` fails its `tinygpu` check with that fix. The
   record is `stood_down.json` in the worker's work folder (an agent restart keeps it); a run that gets past opening the card
   (finished or paused) clears its count. The field reaches `queue` and the Farm tab through the coordinator, so a coordinator
-  older than this change shows the device only as not ok: restart it after updating.
+  older than this change shows the device only as not ok: restart it after updating. A solve whose process is still alive
+  10 s after its SIGKILL (stuck in the kernel) stands the eGPU down the same way, the reason naming its pid (since
+  2026-12-29; "A job offered again while its run is ending" under "Pausing and resuming").
 - **One card per Mac, each by its own uuid.** Since 2026-12-26 a TinyGPU uuid is `7467` + vendor + device + 4 hex digits of
   its enclosure (docs/tinygpu.md, "Which card is which"), so two cards of one model on two Macs, or one after the other on
   one Mac, are told apart. `--tinygpu-check` (and so the doctor) fails while more than one TinyGPU card is attached to one
@@ -822,8 +824,9 @@ paused at step 91200 on mac-m1 (ceiling reached); resume with: emfdtd-farm resum
   and its device is kept out. A GPU is reported not ok (a heartbeat first) and refuses other jobs, naming the
   process, until it exits; an eGPU is also stood down as after a second failed open (`STOOD DOWN: a process of
   job ... (pid N) was still alive ...`), so a person re-enables it with `agent configure --enable-device`. A CPU
-  slot's job is only held. When the process exits, the hold drops the job's folder and state as the cleanup would
-  have, and a GPU is offered again. Before 2026-12-29 the new run started at once: it emptied the job folder while
+  slot's job is only held. A reconnect's hello sends such a GPU not ok too. When the process exits, the hold drops
+  the job's folder and state as the cleanup would have, says "stopped" if the job was cancelled (so the
+  coordinator frees the device), and a GPU is offered again, unless the worker is stopping. Before 2026-12-29 the new run started at once: it emptied the job folder while
   the old solver was writing its checkpoint, the two solvers ran together, and the old run's cleanup then dropped
   the new run's entries and, with nothing to keep, its folder, so a cancel, the watchdog and a graceful stop could
   no longer reach the new solver (`plugin/tests/features/farm_job_overlap.feature`).
