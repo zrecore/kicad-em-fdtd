@@ -90,13 +90,16 @@ class Device:
         return []
 
     def info(self):
-        """What HELLO reports: backend, name, arch, vram_bytes and the tinygrad version (or None)."""
+        """What HELLO reports: backend, name, arch, vram_bytes, the tinygrad version (or None) and "guard":
+        "armed" when the card guard watches the device, "off" otherwise (emfdtd then knows whether a lost
+        end-of-run SENSORS reply may have carried a STOP)."""
         return {
             "backend": self.backend,
             "name": self.name,
             "arch": self.arch,
             "vram_bytes": self.vram_bytes,
             "tinygrad": None,
+            "guard": "armed" if self.guard is not None else "off",
         }
 
     def close(self):
@@ -111,12 +114,13 @@ class ReferenceDevice(Device):
     name = "reference (CPU, the TinyGPU kernels' C++ build)"
     arch = "reference"
 
-    def __init__(self, cache, card=None, say=None, guard_data=None, sensor_log=None):
+    def __init__(self, cache, card=None, say=None, guard_data=None, sensor_log=None, guard_test_data=None):
         """Builds or loads the reference library from `cache`. With `card`, checks it as a card would be
         checked after opening (check_identity) against what setup recorded for that uuid; the reference device
         says only its arch ("reference") and, under the test hook IDENTITY_HOOK, a GPU UUID. Under the test
         hook guard.TEST_HOOK (with EMFDTD_TINYGPU_TESTING=1) it also has a fake card page, watched by the card
-        guard exactly as a card's (guard.arm with `guard_data`, the stream to `sensor_log`), on a fake clock
+        guard exactly as a card's (guard.arm with `guard_data` and the TEST copy `guard_test_data`, the stream
+        to `sensor_log`), on a fake clock
         that moves the hook's tick_s per request; raises guard.GuardRefusal as a card's open would, ValueError
         for an ungated hook."""
         hook = G.test_hook_source()
@@ -129,7 +133,7 @@ class ReferenceDevice(Device):
         self.fake_now, self.tick_s = 0.0, 1.0
         if hook is not None:
             source, pci, flags, self.tick_s = hook
-            armed = G.arm(flags, pci, guard_data, say)
+            armed = G.arm(flags, pci, guard_data, say, test_path=guard_test_data)
             self.unwatched = armed is None
             if armed is not None:
                 data, watts, degc, _kind = armed  # the hook's fake page stands for either source
@@ -190,11 +194,14 @@ class TinyGpuDevice(Device):
 
     backend = "tinygpu"
 
-    def __init__(self, cache, card=None, say=None, lister=None, guard_data=None, sensor_log=None):
+    def __init__(
+        self, cache, card=None, say=None, lister=None, guard_data=None, sensor_log=None, guard_test_data=None
+    ):
         """Reads the cubins setup compiled for `card` (a uuid; None: the only attached card), refusing at
         once, before the card is touched, when there are none (a run never compiles) or when the card is not
         the one attached alone (preflight; `lister` replaces the IOKit listing). Then applies the card's
-        opt-in overrides (overrides.py) and arms the card guard (guard.arm with the data file `guard_data`;
+        opt-in overrides (overrides.py) and arms the card guard (guard.arm with the data file `guard_data` and
+        its TEST copy `guard_test_data`, used only when no looser;
         raises guard.GuardRefusal, before the card is opened, for a card it cannot watch; its samples go to
         `sensor_log`), opens the card (boots its GSP; one process at a time), checks that
         the card that opened is the one asked for (check_identity: CardMismatch) and loads the cubins. Raises
@@ -206,7 +213,9 @@ class TinyGpuDevice(Device):
         self.card = card
         self.overrides = O.install(record.get("overrides"), listed["device"], say=say)
         pci = f"{listed.get('vendor', '10de')}:{listed['device']}"
-        armed = G.arm(record.get("overrides"), pci, guard_data, say)  # before the card is touched
+        armed = G.arm(
+            record.get("overrides"), pci, guard_data, say, test_path=guard_test_data
+        )  # untouched card
         self.unwatched = armed is None
         from tinygrad.device import BufferSpec, TinyELF
         from tinygrad.device import Device as TgDevice
@@ -418,15 +427,30 @@ def traced_boot(guard, opener, **fields):
     return dev
 
 
-def open_device(backend, cache, card=None, say=None, guard_data=None, sensor_log=None):
+def open_device(backend, cache, card=None, say=None, guard_data=None, sensor_log=None, guard_test_data=None):
     """The device for `backend` ("tinygpu" or "reference"); `card` is the uuid emfdtd asked for (None: the
     only card set up), checked after opening (check_identity). `say(text)` reports on stderr; `guard_data` is
     the card guard's data file (data/card_guard.json, from emfdtd), `sensor_log` the run folder's
-    card_sensors.jsonl (None: no file)."""
+    card_sensors.jsonl (None: no file), `guard_test_data` a TEST copy of the data file (None: none; used
+    only when no looser, guard.load_test_data)."""
     if backend == "reference":
-        return ReferenceDevice(cache, card, say=say, guard_data=guard_data, sensor_log=sensor_log)
+        return ReferenceDevice(
+            cache,
+            card,
+            say=say,
+            guard_data=guard_data,
+            sensor_log=sensor_log,
+            guard_test_data=guard_test_data,
+        )
     if backend == "tinygpu":
-        return TinyGpuDevice(cache, card, say=say, guard_data=guard_data, sensor_log=sensor_log)
+        return TinyGpuDevice(
+            cache,
+            card,
+            say=say,
+            guard_data=guard_data,
+            sensor_log=sensor_log,
+            guard_test_data=guard_test_data,
+        )
     raise ValueError(f"unknown backend {backend!r} (tinygpu or reference)")
 
 

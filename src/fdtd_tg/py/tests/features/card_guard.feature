@@ -407,6 +407,10 @@ Feature: The card guard: the eGPU's power and temperature watched during a run, 
     When HELLO is sent
     Then HELLO is refused with the guard status and rule 4
 
+  Scenario: HELLO says whether the card guard watches the card, so emfdtd knows a lost end-of-run reply matters
+    Given a device with no card guard, and one with a guard
+    Then HELLO's guard field is "off" for the first and "armed" for the second
+
   Scenario: The fake sensor hook needs EMFDTD_TINYGPU_TESTING=1
     Given the fake sensor hook is set without EMFDTD_TINYGPU_TESTING
     When the reference device is opened

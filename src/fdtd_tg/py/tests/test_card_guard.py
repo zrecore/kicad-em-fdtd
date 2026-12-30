@@ -10,6 +10,7 @@ import struct
 
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
+from tinygpu_helper import devices as D
 from tinygpu_helper import guard as G
 from tinygpu_helper import overrides as O
 from tinygpu_helper import protocol as P
@@ -1092,3 +1093,16 @@ def _t_r0_cause(st, cause):
     reinstall, fix = bool(w["flags"] & G.FLAG_R0_REINSTALL), bool(w["flags"] & G.FLAG_R0_FIX_DATA)
     want = {"model missing": (False, False), "reinstall emfdtd": (True, False), "fix the data": (False, True)}
     assert (reinstall, fix) == want[cause], w
+
+
+@given("a device with no card guard, and one with a guard")
+def _g_devices(st):
+    """Two bare devices (no kernels): one whose guard is None, one with the scenario's guard."""
+    st["devices"] = [D.Device.__new__(D.Device), D.Device.__new__(D.Device)]
+    st["devices"][1].guard = _guard(st)
+
+
+@then('HELLO\'s guard field is "off" for the first and "armed" for the second')
+def _t_hello_guard(st):
+    """Device.info, what HELLO reports."""
+    assert [d.info()["guard"] for d in st["devices"]] == ["off", "armed"]

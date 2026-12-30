@@ -1,7 +1,8 @@
 """The TinyGPU helper's command line (docs/tinygpu.md):
 
   python -m tinygpu_helper --serve --fd-in N --fd-out M [--fd-life L [--orphan-grace G]] [--start-deadline S]
-  [--backend tinygpu|reference] [--cache DIR] [--card UUID] [--guard-data FILE] [--sensor-log FILE]
+  [--backend tinygpu|reference] [--cache DIR] [--card UUID] [--guard-data FILE] [--guard-test-data FILE]
+  [--sensor-log FILE]
   python -m tinygpu_helper --setup [--card UUID]
   [--arch sm_89] [--no-compile] [--cache DIR] # compile the kernels once (Docker), record the card python -m
   tinygpu_helper --adopt --card UUID [--from OLD]  # a pre-2026-12-26 record (or OLD's) to that card python -m
@@ -13,9 +14,11 @@
 --serve is what emfdtd starts: frames on fds N and M (protocol.py), logs on stderr; with --fd-life the read
 end of emfdtd's lifeline pipe, watched by a watcher process forked first thing (watchdog.py), and a deadline
 of S seconds for opening the device; --card is the uuid emfdtd chose, checked before and after the card is
-opened (devices.py); --guard-data is the card guard's data file (data/card_guard.json) and --sensor-log the
-run folder's card_sensors.jsonl, both from emfdtd (guard.py: a card the guard cannot watch is refused before
-it is opened, its first request answered with the GUARD status). --probe never opens a card: the farm lists
+opened (devices.py); --guard-data is the card guard's data file (data/card_guard.json), --guard-test-data
+a TEST copy for an attended forced STOP (used only with EMFDTD_TINYGPU_TESTING=1 and when no looser in any
+value: guard.py, load_test_data) and --sensor-log the run folder's card_sensors.jsonl, all from emfdtd
+(guard.py: a card the guard cannot watch is refused before it is opened, its first request answered with the
+GUARD status). --probe never opens a card: the farm lists
 devices before every job (docs/PLAN.md, "TinyGPU back end", advisor change 5). Exit status 0, or 2 on bad
 arguments, 1 on a failed probe, setup, adoption, override or prefetch (--check exits 0 and says in its JSON).
 --setup without --arch opens the card, so it first takes emfdtd's TinyGPU lock (checks.card_turn).
@@ -249,6 +252,7 @@ def main(argv):
     ap.add_argument("--orphan-grace", type=float)  # likewise (watchdog.DEFAULT_GRACE_SECONDS when absent)
     ap.add_argument("--start-deadline", type=float, default=0.0)
     ap.add_argument("--guard-data")  # --serve: the card guard's data file (data/card_guard.json)
+    ap.add_argument("--guard-test-data")  # --serve: a TEST copy of it (tighter only; guard.load_test_data)
     ap.add_argument("--sensor-log")  # --serve: the run folder's card_sensors.jsonl
     a = ap.parse_args(argv)
     if a.probe:
@@ -307,7 +311,13 @@ def main(argv):
         W.arm(a.start_deadline)
         try:
             return D.open_device(
-                a.backend, a.cache, a.card, say=_say, guard_data=a.guard_data, sensor_log=a.sensor_log
+                a.backend,
+                a.cache,
+                a.card,
+                say=_say,
+                guard_data=a.guard_data,
+                sensor_log=a.sensor_log,
+                guard_test_data=a.guard_test_data,
             )
         finally:
             W.disarm()

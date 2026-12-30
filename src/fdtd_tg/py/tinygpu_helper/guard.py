@@ -63,6 +63,10 @@ FLAG_PAGE_HINT = 0x10
 # was given ("reinstall emfdtd"); neither: the card's model has no entry. emfdtd's last line, the one a farm
 # keeps, says the real cause.
 FLAG_R0_FIX_DATA, FLAG_R0_REINSTALL = 0x20, 0x40
+# With FLAG_R0_FIX_DATA: the file to fix is the TEST data file emfdtd passed (--guard-test-data), not the
+# installed one: it failed its validation or is looser than the installed file in a value (the 2026-12-30
+# review).
+FLAG_R0_TEST_DATA = 0x80
 TEMP_ONLY_RULES = [
     "R1",
     "R3",
@@ -161,6 +165,36 @@ RULE_CHECKS = {
     "temperature_plausible_c": _range_pair,
 }
 CARD_CHECKS = {"board_power_w": _number(0, 2000, lo_open=True), "max_gpu_temp_c": _number(40, 130)}
+# How a TEST data file's value may differ from the installed one's (looser_problem): the direction in which
+# the guard stops sooner, or watches more. A TEST file is for forcing a STOP in an attended session, so it may
+# only tighten; the 2026-12-30 review showed a copy that raised a card's rating to 2000 W and left R4 watching
+# the P-state only. Every RULE_NAMES value has one (a scenario checks it, and a rule without one is refused).
+TEST_DIRECTIONS = {
+    "sample_period_s": "at most",  # samples at least as often
+    "power_over_limit_factor": "at most",  # R1 at a lower power
+    "power_over_limit_samples": "at most",  # R1 after fewer readings
+    "temperature_warn_below_max_c": "at least",  # R2 warns earlier (a wider margin below the maximum)
+    "thermal_cut_stop_s": "at most",  # R3 stops sooner
+    "thermal_cut_reasons": "superset",  # R3 counts every reason the installed file counts
+    "stale_stop_s": "at most",  # R4 stops sooner
+    "first_sample_wait_s": "at most",  # the open refuses sooner for want of readings
+    "required_sections": "superset",  # R4 needs every section the installed file needs
+    "collapse_fraction": "at least",  # R5 warns at a smaller fall
+    "collapse_s": "at most",  # R5 warns sooner
+    "collapse_baseline_samples": "at most",  # R5 judges from fewer samples, so sooner
+    "stop_grace_s": "at most",  # the helper refuses STEPs sooner after a STOP
+    "temp_control_timeout_s": "at most",  # a silent temperature control counts as no reading sooner
+    # equal: a shorter drain lets a late reply land in a later control, a longer one delays the samples
+    "temp_control_drain_s": "equal",
+    # equal: the window bounds memory and sets R5's median; neither way is plainly tighter
+    "collapse_window_samples": "equal",
+    "power_plausible_factor": "at most",  # fewer readings taken as plausible (the rest are no reading: R4)
+    "limit_clamp_factor": "at most",  # a live power limit is clamped lower
+    "temperature_plausible_c": "inside",  # the plausible range within the installed one
+}
+assert set(TEST_DIRECTIONS) == set(RULE_NAMES), "every rule value needs a TEST direction"
+# A card's figures in a TEST file: at most the installed ones (R1 and R2 at a lower power and temperature).
+TEST_CARD_DIRECTIONS = {"board_power_w": "at most", "max_gpu_temp_c": "at most"}
 SCRIPTED_SECTIONS = ("avg_power", "temperature_gpu", "pstate")  # what the test hook's fake page writes
 
 
@@ -272,6 +306,80 @@ def rules(data):
     return {n: data["rules"][n]["value"] for n in RULE_NAMES}
 
 
+def _no_looser(direction, test, installed):
+    """Whether the TEST value `test` is no looser than `installed` in `direction` (TEST_DIRECTIONS' words);
+    both values have passed load_data's checks."""
+    if direction == "at most":
+        return test <= installed
+    if direction == "at least":
+        return test >= installed
+    if direction == "equal":
+        return test == installed
+    if direction == "superset":
+        return set(test) >= set(installed)
+    if direction == "inside":
+        return installed[0] <= test[0] and test[1] <= installed[1]
+    raise ValueError(f"unknown direction {direction!r}")
+
+
+def _fields_problem(where, installed, test):
+    """Why the dict `test` does not have exactly the fields of `installed` at `where`, or None."""
+    extra, missing = sorted(set(test) - set(installed)), sorted(set(installed) - set(test))
+    if extra:
+        return f"{where} has fields the installed file does not ({', '.join(map(str, extra))})"
+    if missing:
+        return f"{where} lacks fields of the installed file ({', '.join(map(str, missing))})"
+    return None
+
+
+def _structure_problem(installed, test):
+    """Why the TEST data dict `test` is not shaped exactly as `installed` (the same fields at every level, the
+    same schema, the same cards), or None. A field the installed file lacks is refused, never ignored."""
+    why = _fields_problem("the file", installed, test)
+    if why or test["schema"] != installed["schema"]:
+        return why or f"its schema {test['schema']!r} is not the installed {installed['schema']!r}"
+    why = _fields_problem("its rules", installed["rules"], test["rules"])
+    for name, entry in installed["rules"].items():
+        if why is None and isinstance(entry, dict):
+            why = _fields_problem(f"rule {name}", entry, test["rules"][name])
+    why = why or _fields_problem("its cards", installed["cards"], test["cards"])
+    for key, card in installed["cards"].items():
+        why = why or _fields_problem(f"card {key}", card, test["cards"][key])
+        for field, figure in card.items():
+            if why is None and isinstance(figure, dict):
+                why = _fields_problem(f"card {key} {field}", figure, test["cards"][key][field])
+    return why
+
+
+def looser_problem(installed, test):
+    """Why the loaded TEST data `test` is looser than the loaded installed data `installed` anywhere, or None:
+    exactly the installed fields and cards (_structure_problem), every rule value no looser in its
+    TEST_DIRECTIONS direction, every card figure at most the installed one."""
+    why = _structure_problem(installed, test)
+    if why:
+        return why
+    for name, entry in test["rules"].items():
+        if not isinstance(entry, dict):
+            continue  # the rules' status text
+        direction = TEST_DIRECTIONS.get(name)
+        if direction is None:
+            return f"rule {name} has no TEST direction (only the guard's own rule values may differ)"
+        mine, theirs = entry["value"], installed["rules"][name]["value"]
+        if not _no_looser(direction, mine, theirs):
+            return (
+                f"rule {name} is {mine!r}, looser than the installed {theirs!r} (it must be {direction} that)"
+            )
+    for key, card in test["cards"].items():
+        for field, direction in TEST_CARD_DIRECTIONS.items():
+            mine, theirs = card[field]["value"], installed["cards"][key][field]["value"]
+            if not _no_looser(direction, mine, theirs):
+                return (
+                    f"card {key} {field} is {mine!r}, above the installed {theirs!r} "
+                    f"(it must be {direction} that)"
+                )
+    return None
+
+
 def refusal(rule, text, todo="", page_hint=False, cause_flags=0):
     """A GuardRefusal by `rule` before the card is opened (its words carry FLAG_BEFORE_OPEN): the message is
     "<todo>: the card guard refused this card before opening it (R<rule>): <text>", what to do first, since a
@@ -298,28 +406,61 @@ def sensor_switch(pci):
     return "card_temp_control" if is_blackwell(pci) else "card_power_page"
 
 
-def card_figures(data, pci):
+def card_figures(data, pci, path="data/card_guard.json"):
     """(board power W, maximum GPU temperature degC) of the card model `pci` ("10de:2c05"); raises
-    GuardRefusal (R0) when the data file has no entry for it."""
+    GuardRefusal (R0) naming the data file `path` when it has no entry for it."""
     card = (data.get("cards") or {}).get(str(pci).lower())
     if card is None:
         raise refusal(
             0,
-            f"data/card_guard.json has no entry for {pci} (its board power and maximum temperature from "
+            f"{path} has no entry for {pci} (its board power and maximum temperature from "
             "NVIDIA's spec page, each with its source)",
-            todo=f"add {pci} to data/card_guard.json",
+            todo=f"add {pci} to {path}",
         )
     return float(card["board_power_w"]["value"]), float(card["max_gpu_temp_c"]["value"])
 
 
-def arm(flags, pci, data_path, say=None):
+def load_test_data(installed, data_path, test_path, environ=None):
+    """The TEST data file `test_path` loaded, checked like the installed file (load_data) and no looser than
+    the loaded `installed` (from `data_path`) anywhere (looser_problem); honoured only with
+    EMFDTD_TINYGPU_TESTING=1 in `environ` (default os.environ), so a stray argument never loosens or replaces
+    the installed limits. Raises GuardRefusal (R0, FLAG_R0_FIX_DATA | FLAG_R0_TEST_DATA) naming the TEST
+    file."""
+    env = os.environ if environ is None else environ
+    cause = FLAG_R0_FIX_DATA | FLAG_R0_TEST_DATA
+    todo = f"fix the TEST data file {test_path}"
+    if env.get("EMFDTD_TINYGPU_TESTING") != "1":
+        raise refusal(
+            0,
+            f"the TEST data file {test_path} is honoured only with EMFDTD_TINYGPU_TESTING=1",
+            todo=f"drop the TEST data file {test_path}",
+            cause_flags=cause,
+        )
+    try:
+        test = load_data(test_path)
+    except GuardDataError as e:
+        raise refusal(0, f"the TEST data file: {e}", todo=todo, cause_flags=cause) from e
+    why = looser_problem(installed, test)
+    if why:
+        raise refusal(
+            0,
+            f"the TEST data file {test_path}: {why}; a TEST file may only tighten the installed {data_path}",
+            todo=todo,
+            cause_flags=cause,
+        )
+    return test
+
+
+def arm(flags, pci, data_path, say=None, test_path=None, environ=None):
     """Before a card is opened: whether the guard watches it, and through what. Returns (data, board W, max
     degC, source) when the card's record has a sensor source on: "page" for card_power_page (power,
     temperature, clock cuts), else "control" for card_temp_control (temperature only); None when the record
-    says guard_unwatched (logged: the person said the card has no sensors). Raises GuardRefusal: R0 when no
-    data file is given or it has no entry for `pci` (a card is never run silently unwatched), R4 when the
-    record has no sensor source and no opt-in (no readings: the run does not start). guard_unwatched with a
-    sensor source is refused earlier, by overrides.install."""
+    says guard_unwatched (logged: the person said the card has no sensors). With `test_path` (emfdtd's
+    --guard-test-data) the data are the TEST file's, used only when it is no looser than the installed
+    `data_path` in every value (load_test_data, with `environ`; logged). Raises GuardRefusal: R0 when no data
+    file is given, a file fails its checks, the TEST file is looser or it has no entry for `pci` (a card is
+    never run silently unwatched), R4 when the record has no sensor source and no opt-in (no readings: the run
+    does not start). guard_unwatched with a sensor source is refused earlier, by overrides.install."""
     flags = flags or {}
     say = say or (lambda text: None)
     page, control = bool(flags.get("card_power_page")), bool(flags.get("card_temp_control"))
@@ -350,8 +491,14 @@ def arm(flags, pci, data_path, say=None):
     try:
         data = load_data(data_path)
     except GuardDataError as e:
-        raise refusal(0, str(e), todo="fix data/card_guard.json", cause_flags=FLAG_R0_FIX_DATA) from e
-    watts, degc = card_figures(data, pci)
+        raise refusal(0, str(e), todo=f"fix {data_path}", cause_flags=FLAG_R0_FIX_DATA) from e
+    if test_path is not None:
+        data = load_test_data(data, data_path, test_path, environ)
+        say(
+            f"card guard: TEST data file {test_path} is used: no looser than the installed {data_path} "
+            "in any value"
+        )
+    watts, degc = card_figures(data, pci, data_path)
     if page and control:
         say("card guard: card_power_page and card_temp_control are both on: the page is used (it has power)")
     return data, watts, degc, "page" if page else "control"
