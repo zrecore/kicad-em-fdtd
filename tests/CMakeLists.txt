@@ -1,6 +1,21 @@
 include(FetchContent)
 FetchContent_Declare(Catch2 GIT_REPOSITORY https://github.com/catchorg/Catch2.git GIT_TAG v3.16.1 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(Catch2)
+# In the sanitizer builds Catch2 is compiled with our sanitizer options and hardening definitions too
+# (CMakeLists.txt holds both lists). Built plainly, it shares libc++'s untagged container helpers
+# (__push_back_slow_path, __split_buffer, __swap_out_circular_buffer: 345 weak std symbols in libCatch2d.a, none
+# in ImGui, GLFW or Catch2Main) with our instrumented code, and ASan reports a false container-overflow when
+# instrumented and uninstrumented code use one container's helpers: every tests_cpu run aborted at exit on the
+# Intel Mac (Apple clang 17, libc++ 19, 2026-12-29), not on the M1 (libc++ 22). Definitions alone were clean
+# there too, but which copy of a helper the linker keeps depends on link order, so that could return or quietly
+# leave our own code uninstrumented; the full set costs about 2 % (measured there over all 400 cases). No link
+# options: Catch2 is static, and every test executable links with -fsanitize through fdtd_options.
+if(FDTD_SANITIZE AND NOT MSVC)
+  foreach(_fdtd_catch2_target Catch2 Catch2WithMain)
+    target_compile_options(${_fdtd_catch2_target} PRIVATE ${FDTD_SANITIZE_COMPILE_OPTIONS})
+    target_compile_definitions(${_fdtd_catch2_target} PRIVATE ${FDTD_STDLIB_HARDENING_DEFINITIONS})
+  endforeach()
+endif()
 
 # Labels: `ctest -L cpu` runs anywhere; `ctest -L gpu` needs a GPU and runs under the GPU lock.
 add_executable(tests_cpu cpu/units_test.cpp cpu/solver_test.cpp cpu/boundary_test.cpp cpu/board_test.cpp cpu/sim_test.cpp cpu/mesh_test.cpp cpu/viz_test.cpp cpu/settings_test.cpp cpu/volume_test.cpp cpu/phasor_test.cpp cpu/view_axes_test.cpp cpu/surface_current_test.cpp cpu/parts_test.cpp cpu/netwalk_test.cpp cpu/ntff_test.cpp cpu/sweep_test.cpp cpu/geometry_override_test.cpp cpu/vtk_test.cpp cpu/isosurface_test.cpp cpu/probes_test.cpp cpu/dft_known_test.cpp cpu/volume_renderer_test.cpp cpu/run_archive_test.cpp cpu/antenna_test.cpp cpu/line_impedance_test.cpp cpu/refine_test.cpp cpu/build_info_test.cpp cpu/line2d_test.cpp cpu/feed_solve_test.cpp cpu/device_select_test.cpp cpu/farm_client_test.cpp cpu/cli_json_test.cpp cpu/checkpoint_test.cpp cpu/checkpoint_file_test.cpp cpu/field_recorder_test.cpp cpu/far_field_test.cpp cpu/voxelize_bounds_test.cpp cpu/fixed_lines_test.cpp cpu/continuity_test.cpp cpu/drc_gate_test.cpp cpu/ring_down_test.cpp cpu/run_end_test.cpp cpu/tolerance_test.cpp cpu/part_sensitivity_test.cpp cpu/part_strips_test.cpp cpu/dielectric_loss_note_test.cpp cpu/host_memory_test.cpp cpu/solver_memory_test.cpp cpu/dispatch_test.cpp cpu/ui_fonts_test.cpp cpu/kicad_text_test.cpp cpu/parallel_test.cpp cpu/device_model_test.cpp cpu/port_record_test.cpp cpu/field_plan_test.cpp cpu/open_url_test.cpp cpu/vk_check_test.cpp cpu/mesh_limits_test.cpp)
