@@ -8,23 +8,23 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 ### Added (the farm acts on a card guard stop, 2026-12-30)
 - When the card guard stops a run on an eGPU, the farm now pauses the job at its checkpoint and takes the eGPU out of
   use until you check the card and re-enable it; the job continues only when you resume it. A worker whose solver
-  has no card guard no longer offers its eGPU. (#TBD)
+  has no card guard no longer offers its eGPU. (#34)
 
 ### Fixed (tests that ran once inside a loop, 2026-12-29)
 - One test case had never run: two of its values got the same name, so it was skipped. It runs now, and passes.
-  A new check in `scripts/check.sh` stops a test inside a loop from silently checking only its first value.
+  A new check in `scripts/check.sh` stops a test inside a loop from silently checking only its first value. (#31)
 
 ### Added (the eGPU card guard, 2026-12-29)
 - An eGPU run now watches the card's power and temperature and stops safely when they go out of bounds (with
   `--checkpoint-dir` it saves its progress first); every alarm tells you to switch the enclosure off and check the
   power plug, because a stop does not cut power and no software can see a melting connector. On the RTX 5070 Ti
-  it watches temperature only; on the RTX 4060 Ti, power and temperature. A TinyGPU card now needs a sensor setting (or an explicit "no sensors" opt-out)
-  before it will run; details in docs/tinygpu.md, "Card guard".
+  it watches temperature only; on the RTX 4060 Ti, power and temperature. A TinyGPU card now needs a sensor setting
+  (or an explicit "no sensors" opt-out) before it will run; details in docs/tinygpu.md, "Card guard". (#33)
 
 ### Changed (the test builds check standard-library bounds, 2026-12-29)
 - The sanitizer builds (debug, ci, fuzz) now stop at an out-of-range index into a standard container, which the
   address sanitizer alone can miss, and the test run names the scenario that stopped. Release builds and their
-  results are unchanged.
+  results are unchanged. (#29)
 
 ### Fixed (overlapping runs and refusals on a worker, 2026-12-29)
 - A job offered again to a worker while its earlier run there was still stopping (an eGPU job after a dropped
@@ -32,7 +32,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   to finish. A solver that will not die even when killed now keeps its device out of use until it exits (an eGPU
   is stood down until you re-enable it). A GPU missing at its pre-job check, or a stood-down eGPU offered by an
   older coordinator, could fail a job after two quick refusals; the worker now reports the device unavailable
-  first, so the job waits.
+  first, so the job waits. (#32)
 
 ### Fixed (farm holds, 2026-12-29)
 - When the farm gave a checkpoint up (a resume refused with exit 65, a hold that ran out, a reconnecting worker
@@ -51,7 +51,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   fails if it was its last). A stood-down eGPU is also sent with `ok: false` in the hello, and a refusal says the card
   is not ok before the failure. A damaged record (not JSON, nesting too deep, a time too large) is ignored with a log
   line and never stops the worker from starting; a wait longer than 15 minutes (a wall clock set back) is cut to
-  15 minutes; `wedged.json` and `stood_down.json` are synced to disk before they replace the old file.
+  15 minutes; `wedged.json` and `stood_down.json` are synced to disk before they replace the old file. (#28)
 
 ### Changed (no disk room is its own exit status, 2026-12-29)
 - A run refused before its solver is built for lack of free disk space now exits 73 (it was 1, as any failure),
@@ -65,13 +65,13 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   checkpoint file on each backend. It is a file size, not the host memory of `estimate.host_bytes.checkpoint_*`.
 - `scripts/checkpoint_kill_check.sh` (in `checkpoint_cli`, and the `gpu` ctest `checkpoint_kill_gpu` on Vulkan):
   a resume killed with SIGKILL right after it reads its checkpoint, and another inside a checkpoint write, leave
-  one the next resume finishes from, with the uninterrupted S11 byte for byte. Skipped on Windows.
+  one the next resume finishes from, with the uninterrupted S11 byte for byte. Skipped on Windows. (#27)
 
 ### Changed (TinyGPU eGPU: safer cleanup after a failed start, 2026-12-29)
 - When an eGPU fails to start, the cleanup now touches the card's registers only if the card clearly answers as an
   NVIDIA card, so a card that is still starting up or has gone away is left alone. If the cleanup could not make
   the card safe, the log says so and asks you to switch the enclosure off (on an Intel Mac, shut the Mac down
-  first).
+  first). (#30)
 
 ### Changed (the CPU queue's grant caps every thread request, 2026-12-29)
 - With a CPU-queue grant (`EMFDTD_CPU_CORES_GRANTED`, set by `scripts/with_cpu_lock.sh`; the whole budget
@@ -82,14 +82,14 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   (EMFDTD_CPU_CORES_GRANTED), so this run uses 2`) and the run summary names both numbers. Without a grant
   nothing changes; a value above the logical processors is still refused. Results do not depend on the thread
   count (bit-identical). The user's decision (option A). The farm's CPU-queue launcher still lowers
-  `--threads` to the grant, for workers pinned to an older solver.
+  `--threads` to the grant, for workers pinned to an older solver. (#26)
 
 ### Fixed (farm certificates: SHA-256 with macOS's own openssl, 2026-12-29)
 - The farm's certificate authority names its signature digest (`-sha256`) when it makes the CA, a request and a
   device certificate. With macOS's `/usr/bin/openssl` (LibreSSL 3.3.6) first on the coordinator's PATH, device
   certificates came out signed with SHA-1, which a Python with OpenSSL 3 refuses (`CA_MD_TOO_WEAK`), so a worker
   or the coordinator could not load them. Found by the Intel Mac's plugin suite (179 of 900 failed there).
-  Certificates already issued with Homebrew's OpenSSL were SHA-256 and are unaffected.
+  Certificates already issued with Homebrew's OpenSSL were SHA-256 and are unaffected. (#25)
 
 ### Added (fuzz testing, 2026-12-28)
 - Fuzz targets for every reader of untrusted input (`fuzz/`, docs/fuzzing.md): the board snapshot, the snapshot
@@ -98,7 +98,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   the ci sanitizers too); random exploration with libFuzzer is a hand step (`cmake --preset fuzz`,
   `scripts/fuzz.sh TARGET SECONDS`). Port records and phasor files can now be read from bytes
   (`app::parsePortRecord`, `app::parsePhasors`); the file readers call them, unchanged.
-- Property tests (Hypothesis 6.141.1, dev only) of the farm protocol: framing, decoding and blob receipt.
+- Property tests (Hypothesis 6.141.1, dev only) of the farm protocol: framing, decoding and blob receipt. (#23)
 
 ### Fixed (found by fuzzing, 2026-12-28)
 - A snapshot port whose corner was an empty array (`"a": []`) was read past its end (undefined behaviour); a
@@ -112,7 +112,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   OSError instead of being refused.
 - The DRC result file's `"schema"` and `"pid"` and the farm tool's `"percent"`, `"attempts"` and `"pid"` given as
   a huge float were cast to integers (undefined behaviour); the DRC result is refused, the farm values clamped.
-- `src/board/mesh.cpp` built only through another header's `<string>` (LLVM 23's libc++ refused it).
+- `src/board/mesh.cpp` built only through another header's `<string>` (LLVM 23's libc++ refused it). (#23)
 
 ### Changed (resource safety: the farm, 2026-12-29)
 - A refused checkpoint is now its own exit status: `--resume` exits 65 with `emfdtd: checkpoint refused: ...` when
@@ -138,7 +138,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   the one the worker recorded, names any it left alone (the window too), and touches only the status file of the
   worker its own agent started.
 - Farm: behind a CPU queue that grants cores, a CPU job's `--threads` is lowered to the grant; a job may no longer
-  set `host_memory_check`, `disk_space_check`, `disk_free_margin_mb` or `cpu_threads`.
+  set `host_memory_check`, `disk_space_check`, `disk_free_margin_mb` or `cpu_threads`. (#24)
 
 ### Changed (resource safety: sizes capped, host memory checked, 2026-12-28)
 - A run whose host memory peak is above this computer's total memory is now refused (it was only warned
@@ -152,14 +152,14 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   crashed) and a cell of 0 or below (a negative one dropped every refinement silently).
 - Saved field files must be exactly the size their header claims (a short file once made the reader zero-fill up
   to 16 GiB first); port and far-field records, `--fixed-lines` files, text files read whole (1 GiB) and the
-  Gerber rasteriser are capped likewise. Results are bit-identical to before on the comparison set.
+  Gerber rasteriser are capped likewise. Results are bit-identical to before on the comparison set. (#20)
 
 ### Changed (TinyGPU: card_power_page on an Intel Mac, 2026-12-28)
 - `card_power_page` on an Intel Mac no longer needs `EMFDTD_TINYGPU_TESTING=1`: the Intel session's series with the
   page on passed (30 of 30 warm runs, a 60,000-step run at no measurable cost, a helper killed mid-run with bus
   mastering turned off by the driver; S11 identical in all 38 runs). It still needs `guard_card_access` and
   `sysmem_flush_page`, and now also the self-built TinyGPU driver at build 4 or later, enabled (read from
-  `systemextensionsctl list` before the card is opened; build 4 turns bus mastering off when a client goes away).
+  `systemextensionsctl list` before the card is opened; build 4 turns bus mastering off when a client goes away). (#19)
 
 ### Fixed (resource safety: disk space, whole results, concurrent runs, 2026-12-28)
 - A headless run is refused before its solver is built when the disk of its results folder (or of
@@ -181,7 +181,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   first one's checkpoints ([docs/checkpoint.md](docs/checkpoint.md)).
 - `scripts/plugin_linux_check.sh` copies only the source into its container (not `out/`, `build/`, `.venv`, `.git`,
   `.claude`) and refuses a copy above 1 GiB; `--list` shows what it would copy. Four selftests keep their scratch in
-  `out/selftest` instead of the system temp folder.
+  `out/selftest` instead of the system temp folder. (#21)
 
 ### Added (TinyGPU card sensors, follow-up, 2026-12-28)
 - With either card sensor switch on, the run's `summary.txt` (which the farm returns with every job) has one line:
@@ -192,7 +192,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   `EMFDTD_TINYGPU_TESTING=1` (a test series only, for now) instead of refused.
 - With `sysmem_flush_page` or `card_power_page` on, a GSP unload that fails at exit now turns the card's bus mastering
   off before tinygrad's error goes on (tinygrad's teardown stopped there before, so it stayed on).
-- `intel-setup.sh`'s warning says the path is independent of tinygrad and that problems go to this project.
+- `intel-setup.sh`'s warning says the path is independent of tinygrad and that problems go to this project. (#17)
 
 
 ### Added (TinyGPU: card sensors, stage 1, 2026-12-28)
@@ -208,14 +208,14 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   reasons clocks were cut; the helper logs a line a minute and the run's peaks. The close stops the firmware's
   writes in order (polling off, the page unlinked and checked still, the unload, bus mastering off) before the page
   is freed. Measured on the M1 (RTX 4060 Ti): about 25.5 W at idle (open, P0) and about 105 W in a short solve;
-  polling off is what stops the firmware's writes (the documented unlink with address 0 did not).
+  polling off is what stops the firmware's writes (the documented unlink with address 0 did not). (#16)
 
 ### Fixed (farm doctor: a configured GPU that was never recorded, 2026-12-28)
 - `agent doctor`'s `devices` check now fails when a configured device matches none of the recorded ones (a GPU
   added with `agent configure --device` but not yet recorded by `devices --save`), naming it and the fix; it passed
   before as long as another configured device matched, while the new one was silently not offered.
   `agent start` (and the autostart at login) still starts with the recorded GPUs and prints the problem as a
-  warning, so one unrecorded entry does not take a working worker off the farm.
+  warning, so one unrecorded entry does not take a working worker off the farm. (#15)
 
 ### Added (TinyGPU: an experimental Intel Mac path, 2026-12-27)
 - TinyGPU on an Intel Mac, **experimental and not supported** (Apple silicon stays the supported path): a section
@@ -234,14 +234,14 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   project version 4, as patches to tinygrad's MIT driver source with tinygrad's license notice; no TinyGPU.app or
   built binary is shipped. `scripts/tinygpu/intel/provenance.json` holds the per-file hashes and the tested build's.
 - `emfdtd --tinygpu-check` and the farm doctor show an `intel_mac` row on an Intel Mac ("experimental TinyGPU path;
-  guard_card_access required: on|off"), failing while the guard is off for an attached card.
+  guard_card_access required: on|off"), failing while the guard is off for an attached card. (#14)
 
 ### Changed (TinyGPU: card identity on an Intel Mac, 2026-12-27)
 - A card's uuid now comes from its enclosure's Thunderbolt UID on an Intel Mac too (the enclosure's tunnel GUID, or
   the host's bus found through the NHI's DROM), so the RTX 4060 Ti in its Sonnet box lists as `746710de2803c51d` there
   as on the M1, not `746710de2803cb02`. A record kept under the old uuid is not moved silently: the probe names it and
   `scripts/tinygpu/setup.sh --card NEW --adopt --from OLD` moves it, overrides and all
-  ([docs/tinygpu.md](docs/tinygpu.md), "Which card is which").
+  ([docs/tinygpu.md](docs/tinygpu.md), "Which card is which"). (#14)
 
 ### Added (TinyGPU: boot overrides, 2026-12-27)
 - TinyGPU: four opt-in per-card overrides, off by default and refused unless tinygrad's files are 0.14.0's
@@ -265,13 +265,13 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   before the booter (with every host buffer's size and bus address ranges so far) and after it, and when the GSP's
   status queue comes up; a progress line about every 5 s during a run; local wall-clock time on every line. Tested
   with fakes only.
-- TinyGPU: on an Intel Mac the helper refuses to open a card unless `guard_card_access` is on for it.
+- TinyGPU: on an Intel Mac the helper refuses to open a card unless `guard_card_access` is on for it. (#13)
 
 ### Fixed (TinyGPU: the quiesce, 2026-12-27)
 - TinyGPU: the quiesce no longer touches a card that has left the bus. When the card's PCI command register or
   vendor ID reads all ones (the vendor ID is now read before each falcon reset write and before its read-back),
   it makes no further config write and no register access; before, a card whose command register read 0xffff
-  still got both falcon reset writes. Tested with fakes only.
+  still got both falcon reset writes. Tested with fakes only. (#13)
 
 ## [0.2.0] - 2026-12-27
 
