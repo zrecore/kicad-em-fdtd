@@ -1880,9 +1880,8 @@ class Worker:
         self._early_cancels.discard(me)
         stuck = []
         if self._owners.get(job) is me:
-            self._cancel_gentle(
-                job
-            )  # this attempt has ended: its cancel's kill timer must not hit a later one
+            # this attempt has ended: its cancel's kill timer must not hit a later one
+            self._cancel_gentle(job)
             stuck = await self._reap(job)
         if self._owners.get(job) is me:
             # (a cancel that came during the reap may have armed the kill timer again: it acts only while this
