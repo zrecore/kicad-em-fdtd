@@ -286,8 +286,7 @@ SCENARIO("A lumped inductor does not make the scheme unstable, even a very small
         "edge") {
     const auto grid = Grid::uniform({16, 16, 16}, {0.016, 0.016, 0.016});
     for (double lnh : {0.01, 1.0, 100.0}) {
-      WHEN("the inductance is " + std::to_string(lnh) +
-           " nH and the run is 20000 steps at 99 % of the CFL limit") {
+      WHEN("the inductance is " << lnh << " nH and the run is 20000 steps at 99 % of the CFL limit") {
         Solver<double> s(grid, 0.99);
         s.addSource({Z, 8, 8, 8, [](double t) { return std::exp(-std::pow((t - 4e-11) / 1e-11, 2)); }});
         LumpedPort port{4, 5, 6, Z, std::numeric_limits<double>::infinity(), [](double) { return 0.0; }};

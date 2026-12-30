@@ -53,8 +53,8 @@ std::size_t by200Steps(double) {
 SCENARIO("A run ends when its signal has died away, at whatever time step and phase") {
   for (const double dt : {0.03e-12, 0.07e-12, 0.123e-12, 0.235e-12, 0.5e-12, 1.0e-12})
     for (const double phase : {0.0, 0.7, 1.3, 2.1, 2.9}) {
-      GIVEN("a 2.45 GHz swing that falls by 1/e every 1.4 ns, time step " + std::to_string(dt * 1e12) +
-            " ps, phase " + std::to_string(phase)) {
+      GIVEN("a 2.45 GHz swing that falls by 1/e every 1.4 ns, time step " << dt * 1e12 << " ps, phase "
+                                                                          << phase) {
         const auto signal = [=](double t) {
           return std::exp(-t / 1.4e-9) * std::cos(2 * kPi * 2.45e9 * t + phase);
         };
@@ -73,8 +73,8 @@ SCENARIO("A run ends when its signal has died away, at whatever time step and ph
 SCENARIO("Two modes that beat do not end a run in a null of their beat") {
   for (const double dt : {0.07e-12, 0.123e-12, 0.235e-12})
     for (const double second : {0.5, 0.9, 1.0}) {
-      GIVEN("the coupon's two modes, 2.30 and 2.63 GHz, the second " + std::to_string(second) +
-            " as strong, time step " + std::to_string(dt * 1e12) + " ps") {
+      GIVEN("the coupon's two modes, 2.30 and 2.63 GHz, the second " << second << " as strong, time step "
+                                                                     << dt * 1e12 << " ps") {
         const auto signal = [=](double t) {
           return std::exp(-t / 1.4e-9) *
                  (std::cos(2 * kPi * 2.30e9 * t) + second * std::cos(2 * kPi * 2.63e9 * t + 0.4));
@@ -123,8 +123,7 @@ SCENARIO("The old rule, the last 200 steps, ends runs with several times the lev
 
 SCENARIO("A slow signal is judged over its own periods: the span follows the band, at 30 MHz as at 10 GHz") {
   for (const double f : {30e6, 300e6, 900e6, 2.45e9, 10e9}) {
-    GIVEN("a swing at " + std::to_string(f * 1e-6) +
-          " MHz that falls by 1/e every 3.5 periods, 1500 steps a period") {
+    GIVEN("a swing at " << f * 1e-6 << " MHz that falls by 1/e every 3.5 periods, 1500 steps a period") {
       const auto rule = [=](double chunk) {
         return sim::ringDownChunks(sim::ringDownSeconds(sim::slowestHz(0.7 * f, 0.8 * f, 1.3 * f)), chunk,
                                    12);
@@ -241,8 +240,8 @@ SCENARIO("A run cut short by its step limit says how many more steps its stop ru
   const std::size_t window = byPeriods(static_cast<double>(kChunk) * dt);
   const std::size_t pulseChunks = 200; // the pulse is over long before the caps below
   for (const double tau : {3e-9, 8e-9}) {
-    GIVEN("a 2.45 GHz swing that falls by 1/e every " + std::to_string(tau * 1e9) +
-          " ns, stopped at 1e-3 and cut at 60 % of where it ends") {
+    GIVEN("a 2.45 GHz swing that falls by 1/e every "
+          << tau * 1e9 << " ns, stopped at 1e-3 and cut at 60 % of where it ends") {
       const auto signal = [=](double t) { return std::exp(-t / tau) * std::cos(2 * kPi * 2.45e9 * t); };
       const Played whole = play(signal, dt, 1e-3, window, 0, 2'000'000);
       REQUIRE(whole.endStep > 0);

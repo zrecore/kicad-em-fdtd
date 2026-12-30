@@ -301,7 +301,7 @@ SCENARIO("A summary says how its run ended, and one that does not say is not cal
 SCENARIO("How far a run is, is a fraction of its time") {
   // an antenna that rings as the estimate expects, one for half as long and one for twice as long
   for (const double tau : {0.5e-9, 1.4e-9, 4e-9}) {
-    GIVEN("one that falls by 1/e every " + std::to_string(tau * 1e9) + " ns") {
+    GIVEN("one that falls by 1/e every " << tau * 1e9 << " ns") {
       std::vector<std::pair<double, double>> seen; // time, progress
       auto o = options();
       o.onProgress = [&](const sim::RunResult& p) {
@@ -361,7 +361,7 @@ SCENARIO("A port that sees nothing ends the run as soon as the pulse is over, an
 SCENARIO("Fields that become infinite are an error, never a result") {
   for (const double bad :
        {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
-    GIVEN("a run that becomes " + std::to_string(bad) + " after 4 ns") {
+    GIVEN("a run that becomes " << bad << " after 4 ns") {
       THEN("it stops with the reason") {
         REQUIRE_THROWS_WITH(
             play(options(), [=](double t) { return t > 4e-9 ? bad : std::cos(2 * kPi * 2.45e9 * t); }),
