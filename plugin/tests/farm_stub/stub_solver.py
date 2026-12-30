@@ -211,6 +211,23 @@ if fail_open:
 if stub.get("reject"):
     print("emfdtd: unknown setting", file=sys.stderr, flush=True)
     sys.exit(7)
+# "life_log": a file outside the job folder where each solve appends "start PID TIME" and, when it exits by
+# itself, "end PID TIME", so a scenario can tell whether two solves of a job overlapped.
+LIFE_LOG = stub.get("life_log")
+
+
+def life(word):
+    """Appends one line about this solve to the life log (nothing without one)."""
+    if LIFE_LOG:
+        with open(LIFE_LOG, "a") as f:
+            f.write(f"{word} {os.getpid()} {time.time():.3f}\n")
+
+
+if LIFE_LOG:
+    import atexit
+
+    life("start")
+    atexit.register(life, "end")
 print("backend: CPU reference" if "--cpu" in opts else "backend: GPU (Stub)", flush=True)
 # The real solver's preamble (apps/emfdtd/main.cpp): the grid line, then the mesh report in the run folder, then
 # "results: DIR", then the solve. stub "grid": [nx, ny, nz] and "dt_ps" set the grid line ("no_grid": none),
@@ -296,7 +313,37 @@ elif ckdir:
     for n in os.listdir(ckdir):
         os.remove(os.path.join(ckdir, n))  # a fresh run clears the files of an earlier run
 every = int(stub.get("checkpoint_lines", 0))
+current = start
+if stub.get("term_wait") is not None:
+    # An eGPU solve's answer to SIGTERM, slowed down: it takes "term_wait" seconds before it writes its checkpoint
+    # and exits 75 (the real solver writes a checkpoint and closes the card). Further SIGTERMs are ignored. The
+    # life log then says whether the checkpoint landed in the folder the solve started in ("intact") or that
+    # folder was removed, replaced or emptied meanwhile ("clobbered"): a marker file this solve leaves in it at
+    # start must still be there (an inode comparison could be fooled by a file system that reuses inodes).
+    import signal
+
+    marker = os.path.join(ckdir, f".stub-solve-{os.getpid()}") if ckdir else None
+    if marker:
+        open(marker, "w").write("mine\n")
+
+    def on_term(signum, frame):
+        """Writes the checkpoint slowly and exits 75 (see above)."""
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        time.sleep(float(stub["term_wait"]))
+        verdict = "intact"
+        try:
+            write_checkpoint(current)
+            if not os.path.exists(marker):
+                verdict = "clobbered: the folder was replaced or emptied"
+        except (OSError, TypeError) as e:
+            verdict = f"clobbered: {e}"
+        life("checkpoint-" + verdict.split(":")[0])
+        print(f"paused: checkpoint at step {current}", flush=True)
+        sys.exit(75)
+
+    signal.signal(signal.SIGTERM, on_term)
 for n in range(start, int(stub.get("lines", 2))):
+    current = n
     if ckdir and os.path.exists(os.path.join(ckdir, "stop")):
         write_checkpoint(n)
         if stub.get("stop_marker"):  # a scenario can tell a run that stopped by itself from a killed one

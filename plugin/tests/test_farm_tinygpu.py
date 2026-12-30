@@ -658,6 +658,53 @@ def _t_stood_down_kept_out(farm, n, worker):
         time.sleep(0.05)
 
 
+@when('"alice" submits two more jobs pinned to the eGPU, which wait for it')
+def _w_two_wait(farm):
+    """Two jobs pinned to the stood-down eGPU (whose card still will not open); both stay queued."""
+    for _ in range(2):
+        _submit(farm, "mac:7467", open_fail_file=str(farm.wedged))
+    time.sleep(0.5)
+    for job in farm.jobs[-2:]:
+        info = farm.job_info("alice", job)
+        assert info["state"] == "queued" and not info.get("attempts"), info
+
+
+def _waiting_jobs(farm):
+    """The coordinator's rows of the two jobs submitted last."""
+    return [farm.job_info("alice", j) for j in farm.jobs[-2:]]
+
+
+@then("within 5 seconds one of the waiting jobs has been offered and refused, the card not opened")
+def _t_refused_stood_down(farm):
+    """The older coordinator took the restarted worker's hello as ok and offered a waiting job; the worker
+    refused it before any open (the job has an attempt; its reason is the scheduler's own once it is queued
+    again, so the attempt is what shows the offer)."""
+    end, seen = time.time() + 5, None
+    while time.time() < end:
+        seen = _waiting_jobs(farm)
+        if any(j.get("attempts") for j in seen):
+            assert _opens(farm) == 2, (seen, _opens(farm))
+            return
+        time.sleep(0.05)
+    raise AssertionError(seen)
+
+
+@then(
+    "for 2 more seconds no waiting job is failed, one attempt was made in all and the card was opened twice "
+    "in all"
+)
+def _t_one_attempt_stood_down(farm):
+    """Polled for 2 s: the heartbeat the worker sent with its refusal told the coordinator the eGPU is not
+    ok, so it was not offered again (each offer would cost an attempt, and two fail a job); the card was
+    only ever opened by the first job's two failed opens."""
+    end = time.time() + 2
+    while time.time() < end:
+        seen = [(j["state"], j.get("attempts") or 0) for j in _waiting_jobs(farm)]
+        assert all(s != "failed" for s, _ in seen) and sum(a for _, a in seen) == 1, (seen, _opens(farm))
+        assert _opens(farm) == 2, (seen, _opens(farm))
+        time.sleep(0.05)
+
+
 class _SetBackClock:
     """The time module as the worker sees it, with time() a fixed offset behind the real clock."""
 

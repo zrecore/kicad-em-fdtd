@@ -3,7 +3,7 @@ folder's "stub-hide" file), then lists again, across a reconnect of the same wor
 
 import time
 
-from pytest_bdd import parsers, scenarios, then, when
+from pytest_bdd import given, parsers, scenarios, then, when
 
 from conftest import spec
 from emfdtd_plugin.farm import client
@@ -76,3 +76,55 @@ def _newest_finishes(farm, n):
     passed this time."""
     info = farm.wait_state(farm.who, farm.jobs[-1], ("done", "failed"), timeout=n)
     assert info["state"] == "done", info
+
+
+@given(parsers.parse('a worker "{name}" offering "{allow}", with its heartbeats {n:d} seconds apart'))
+def _worker_slow_beats(farm, name, allow, n):
+    """A worker whose periodic heartbeat does not come within the scenario: only a heartbeat the worker sends
+    with a refusal can tell the coordinator its GPU is not ok."""
+    farm.add_worker(name, allow, heartbeat=float(n))
+
+
+@when(parsers.parse('"{who}" submits two plain jobs'))
+def _submit_two(farm, who):
+    """Two short jobs with default settings, one after the other."""
+    _submit_plain(farm, who)
+    _submit_plain(farm, who)
+
+
+def _jobs_of(farm, ids):
+    """The coordinator's rows of the jobs `ids`, in that order."""
+    st = farm.call(client.status, farm.who)
+    return [next(j for j in st["jobs"] if j["job"] == i) for i in ids]
+
+
+@then(parsers.parse('within {n:d} seconds one of the jobs has been offered to "{worker}" and refused'))
+def _refused_missing(farm, n, worker):
+    """The coordinator offered one of the two jobs and the worker's live check did not find the GPU: the job
+    has an attempt and is no longer running (its reason may be the scheduler's own once it is queued
+    again)."""
+    end, seen = time.time() + n, None
+    while time.time() < end:
+        seen = _jobs_of(farm, farm.jobs[-2:])
+        if any(j.get("attempts") and j["state"] != "running" for j in seen):
+            return
+        time.sleep(0.05)
+    raise AssertionError(seen)
+
+
+@then("for 2 more seconds no job is failed and only one attempt was made in all")
+def _one_attempt(farm):
+    """Polled for 2 s: neither job is failed and their attempts add up to one (the refused offer); the
+    heartbeat that came with the refusal kept the coordinator from offering the missing GPU again."""
+    end = time.time() + 2
+    while time.time() < end:
+        seen = [(j["state"], j.get("attempts") or 0) for j in _jobs_of(farm, farm.jobs[-2:])]
+        assert all(s != "failed" for s, _ in seen) and sum(a for _, a in seen) == 1, seen
+        time.sleep(0.05)
+
+
+@then(parsers.parse('the coordinator shows the GPU of "{worker}" not ok'))
+def _not_ok_now(farm, worker):
+    """The coordinator's row of GPU A says not ok."""
+    row = _gpu_row(farm, worker)
+    assert row.get("ok") is False, row

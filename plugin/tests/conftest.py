@@ -164,7 +164,8 @@ class Farm:
 
     def add_worker(self, name, allow, limits=None, via_proxy=False, solver=None, **worker_args):
         """A worker with the stub solver. Unless a test passes a turn mechanism, the stub GPU is nobody
-        else's: an explicit no_lock, which the Worker would otherwise refuse to start without."""
+        else's: an explicit no_lock, which the Worker would otherwise refuse to start without. Heartbeats are
+        0.3 s apart unless `heartbeat` says otherwise."""
         policy.add_device("worker", name, limits=limits)
         bundle = pki.issue("worker", name)
         if not any(k in worker_args for k in ("lock_command", "turn_from_coordinator")):
@@ -177,7 +178,7 @@ class Farm:
             port = self.proxy.port if via_proxy else self.coord.port
             w = Worker(
                 bundle, "127.0.0.1", port, solver or STUB, self.tmp / ("work-" + name), [allow],
-                heartbeat=0.3, **worker_args,
+                **{"heartbeat": 0.3, **worker_args},
             )  # fmt: skip
             self.workers[name] = w
             self.worker_tasks[name] = asyncio.ensure_future(w.run_forever())

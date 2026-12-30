@@ -64,6 +64,12 @@ MAX_TASK_LOG_BYTES = (
 )  # a task job's log (a whole build's output); task.json says if it was cut
 PROGRESS_EVERY = 2.0
 CHECKPOINT_WAIT_S = 60.0  # how long a solver asked to pause gets to write its checkpoint before it is killed
+REAP_WAIT_S = 10.0  # how long a run's cleanup waits for each killed process, on top of its grace (_reap)
+# A new run of a job whose earlier run on this worker is still ending waits this much longer than the
+# cleanup's own bound (REAP_WAIT_S plus the eGPU's grace) before it gives up: the margin covers the earlier
+# run's last messages (to a closed connection, which fail at once) and the removal of its folder
+# (_earlier_runs_wait_s).
+EARLIER_RUN_MARGIN_S = 15.0
 CHECKPOINT_EVERY_RANGE = (10.0, 3600.0)  # seconds between checkpoints: the offer's value is clamped to this
 RETENTION_S = 7 * 24 * 3600  # job folders (and so checkpoints) are kept this long
 MAX_CHECKPOINTS_IN_HELLO = 64
@@ -582,7 +588,15 @@ class Worker:
         self.running = {}  # job id -> procs.Running (the solve)
         self._children = {}  # job id or None -> other solver children (device listing)
         self.cancelled = set()  # jobs the coordinator told us to stop
-        self.tasks = {}
+        self.tasks = {}  # job id -> the newest run of the job (the one a cancel is meant for)
+        # Runs of one job never overlap (docs/farm.md, "A job offered again while its run is ending"): every
+        # run of a job not yet ended, oldest first (_start_offer); the run that holds the job's state (its
+        # solver, child processes, checkpoint folder, status entry, cancel mark, folder), which a run takes
+        # only when every earlier run of the job has ended; and the runs a cancel reached before they held the
+        # job.
+        self._job_runs = {}
+        self._owners = {}
+        self._early_cancels = set()
         self._jobs = {}  # job id -> its status entry: two GPUs of this machine may each run a job
         self._job_devices = {}  # job id -> the device it runs on (a GPU uuid or "cpu"), for the status file
         self._lock = None  # asyncio objects are created inside the running loop (Python 3.9 binds them early)
@@ -759,7 +773,7 @@ class Worker:
             r.kill_tree()
         for r in procs_:
             with contextlib.suppress(Exception):  # an eGPU solve gets its grace to close the card
-                await asyncio.wait_for(r.proc.wait(), 10 + (r.grace_s or 0))
+                await asyncio.wait_for(r.proc.wait(), REAP_WAIT_S + (r.grace_s or 0))
 
     def _check_cancelled(self, job):
         if job in self.cancelled:
@@ -1274,9 +1288,57 @@ class Worker:
     def _start_offer(self, msg, writer):
         """Starts the run of an offer as a task. A discard still pending for the job was meant for an earlier
         run's folder (it came while that run was ending): the new run starts from what the offer says, and its
-        own pause must keep its folder."""
-        self._discarded.discard(msg["job"])
-        self.tasks[msg["job"]] = asyncio.ensure_future(self._run_offer(msg, writer))
+        own pause must keep its folder. The run is listed among the job's runs not yet ended, so it waits for
+        any earlier one (_run_offer)."""
+        job = msg["job"]
+        self._discarded.discard(job)
+        task = asyncio.ensure_future(self._run_offer(msg, writer))
+        self._job_runs.setdefault(job, []).append(task)
+        task.add_done_callback(lambda t: self._run_ended(job, t))
+        self.tasks[job] = task
+
+    def _run_ended(self, job, task):
+        """A run of `job` has ended (its task is done): it is no longer one of the job's runs."""
+        runs = self._job_runs.get(job, [])
+        if task in runs:
+            runs.remove(task)
+        if not runs:
+            self._job_runs.pop(job, None)
+        self._early_cancels.discard(task)
+
+    def _earlier_runs(self, job, me):
+        """The runs of `job` started before `me` that have not ended yet ([] for a run not started through
+        _start_offer)."""
+        runs = self._job_runs.get(job, [])
+        if me not in runs:
+            return []
+        return [t for t in runs[: runs.index(me)] if not t.done()]
+
+    def _earlier_runs_wait_s(self):
+        """How long a run waits for the earlier runs of its job to end: their cleanup waits for each killed
+        process REAP_WAIT_S plus its grace (an eGPU solve's is checkpoint_wait_s, and its kill turns into
+        SIGKILL after that grace), and EARLIER_RUN_MARGIN_S covers the rest of that cleanup."""
+        return REAP_WAIT_S + self.checkpoint_wait_s + EARLIER_RUN_MARGIN_S
+
+    def _hold_job(self, job, me, device):
+        """`me` now holds the job's state (every earlier run of it has ended): its status entry, and a cancel
+        that reached it while it waited becomes its cancel mark."""
+        self._owners[job] = me
+        self._job_status(job, device=device)
+        if me in self._early_cancels:
+            self._early_cancels.discard(me)
+            self.cancelled.add(job)
+
+    def _drop_task(self, job, me):
+        """`me` has ended: if it is the job's entry in `tasks`, the entry goes back to the newest earlier run
+        still ending (a run that ended while it waited for it), or away. Another run's entry is left alone."""
+        if self.tasks.get(job) is not me:
+            return
+        left = [t for t in self._job_runs.get(job, []) if t is not me and not t.done()]
+        if left:
+            self.tasks[job] = left[-1]
+        else:
+            self.tasks.pop(job, None)
 
     def hello(self, devs, data_hash="", solver_version=""):
         """The hello this worker sends when it connects. A worker with task jobs on also says "task" in its
@@ -1608,8 +1670,13 @@ class Worker:
         fail = {"type": "fail", "job": job, "lease": lease, "retry": False}
         keep = False  # a paused job keeps its folder: the checkpoint is in it
         ckpt = self._checkpoint_plan(offer, work)
-        self._job_status(job, device=device)
+        me = asyncio.current_task()
+        earlier = self._earlier_runs(job, me)
+        if not earlier:
+            self._hold_job(job, me, device)
         try:
+            if not earlier:  # a cancel that came before this run's first step: nothing is touched
+                self._check_cancelled(job)
             if cpu and not self.cpu_slot:
                 raise jobs.JobError("this worker offers no CPU slot")
             if cpu != jobs.wants_cpu(offer.get("spec")):
@@ -1618,6 +1685,30 @@ class Worker:
             if not cpu and not own_turn and self.mode == "coordinator" and offer.get("turn") is not True:
                 raise jobs.JobError("this worker only runs jobs while the coordinator holds the GPU turn")
             await self._send(ctl, {"type": "accept", "job": job, "lease": lease})
+            if earlier:
+                # An earlier run of this job is still ending here (an eGPU solve whose session dropped has its
+                # grace to checkpoint and close the card, and the coordinator offered the job again after the
+                # reconnect). This run waits for it rather than refusing: a refusal costs the job one of its
+                # two attempts (the scheduler gives one back only for memory pressure or a refused
+                # checkpoint), and the coordinator would offer the job straight back to this same device.
+                # Nothing of the job is touched before the earlier run's cleanup is over, and every message
+                # sent carries this offer's lease (the coordinator ignores a late one from the earlier lease).
+                if not await self._wait_for_earlier(ctl, job, lease, earlier):
+                    # its processes outlived SIGKILL by EARLIER_RUN_MARGIN_S: refused, costing an attempt. A
+                    # cancel that reached this run gets no "stopped": that frees the device, and the earlier
+                    # run's solver is still on it
+                    self._early_cancels.discard(me)
+                    await self._send(
+                        ctl,
+                        {
+                            **fail, "retry": True,
+                            "reason": "an earlier run of this job on this worker has not ended after "
+                            f"{self._earlier_runs_wait_s():.0f} s; queued again",
+                        },
+                    )  # fmt: skip
+                    return
+                self._hold_job(job, me, device)
+                self._check_cancelled(job)
             if jobs.is_task(offer.get("spec")):  # commands, not the solver: before anything asks the solver
                 await self._run_task(job, lease, offer, work, ctl)
                 return
@@ -1645,16 +1736,15 @@ class Worker:
                 await self._dry_run(job, lease, spec, work, limits, ctl)
                 return
             if not cpu and self._stood_down(device):  # offered before the coordinator heard: never open it
-                raise DeviceGone("the eGPU is stood down: " + STAND_DOWN_HOW.format(uuid=device))
+                await self._refuse_device(
+                    ctl, device, "the eGPU is stood down: " + STAND_DOWN_HOW.format(uuid=device)
+                )
             if not cpu and self._wedge_left(device) > 0:  # an older coordinator ignores ok false in a hello
-                # the heartbeat goes first, as in _wedge_check: told only of the failure, an older coordinator
-                # would offer the next job waiting for this card at once, and each refusal costs an attempt
-                self.bad_devices.add(device)
-                with contextlib.suppress(Exception):
-                    await self._send(ctl, self._heartbeat_message())
-                raise DeviceGone(
+                await self._refuse_device(
+                    ctl,
+                    device,
                     f"the eGPU waits {self._wedge_left(device) / 60:.1f} more min after a failed open "
-                    "(docs/tinygpu.md, recovering a card); it is offered again then"
+                    "(docs/tinygpu.md, recovering a card); it is offered again then",
                 )
             if not cpu:  # a live check, inside this device's turn; the CPU slot needs none
                 await self._phase(ctl, job, lease, "checking that the GPU is present")
@@ -1662,8 +1752,7 @@ class Worker:
                 # turn)
                 kind = self.recorded_backend(device)
                 if device not in {d["uuid"] for d in await self.devices(kind, device)}:
-                    self.bad_devices.add(device)
-                    raise DeviceGone("the GPU is not present any more")
+                    await self._refuse_device(ctl, device, "the GPU is not present any more")
                 self.bad_devices.discard(device)
             argv = jobs.build_argv(
                 self.solver,
@@ -1696,16 +1785,29 @@ class Worker:
         except JobCancelled:
             pass
         except asyncio.CancelledError:
-            if job not in self.cancelled:
+            if self._owners.get(job) is not me or job not in self.cancelled:
                 # the session ended or the watchdog fired: nobody to report to. The solver is dead, but a
                 # checkpoint it wrote stays: the job waits for this worker (docs/farm.md)
                 keep = (work / "checkpoint.json").exists()
                 raise
         finally:
+            await self._end_run(job, lease, ctl, work, me, keep)
+
+    async def _end_run(self, job, lease, ctl, work, me, keep):
+        """The cleanup of run `me` of `job` (_run_offer's last step): it removes only what it still holds. A
+        run that held the job reaps its processes first; if it still holds the job then (only a run that did
+        not wait for it, never one _start_offer started, could have taken it meanwhile) it says "stopped" for
+        a cancel and drops the job's entries, status and, unless `keep`, its folder. A run that ended while it
+        waited for an earlier one holds nothing but its own task entry, and says "stopped" if a cancel reached
+        it (no process of its lease ever started)."""
+        early = me in self._early_cancels
+        self._early_cancels.discard(me)
+        if self._owners.get(job) is me:
             timer = self._gentle_timers.pop(job, None)
             if timer is not None:  # this attempt has ended: its cancel's kill timer must not hit a later one
                 timer.cancel()
             await self._reap(job)  # no solver process of this job may outlive this point
+        if self._owners.get(job) is me:
             if job in self.cancelled:
                 self.cancelled.discard(job)
                 with contextlib.suppress(Exception):
@@ -1713,13 +1815,41 @@ class Worker:
             self.running.pop(job, None)
             self._children.pop(job, None)
             self._ckpt_dirs.pop(job, None)
-            self.tasks.pop(job, None)
+            self._owners.pop(job, None)
+            self._drop_task(job, me)
             self._job_done(job)
             if job in self._discarded:  # the coordinator discarded its checkpoint meanwhile
                 self._discarded.discard(job)
                 keep = False
             if not keep:
                 shutil.rmtree(str(work), ignore_errors=True)
+            return
+        if early:
+            with contextlib.suppress(Exception):
+                await self._send(ctl, {"type": "stopped", "job": job, "lease": lease})
+        self._drop_task(job, me)
+
+    async def _wait_for_earlier(self, ctl, job, lease, earlier):
+        """Waits (bounded by _earlier_runs_wait_s) for the runs in `earlier` to end, saying so in the job's
+        progress; True when they all have. asyncio.wait, not wait_for: a timeout or this run's own cancel must
+        not cancel an earlier run in the middle of its cleanup, and an earlier run that ends by re-raising its
+        cancel is not this run's cancel."""
+        with contextlib.suppress(Exception):  # the status entry is still the earlier run's: only the message
+            line = "waiting for an earlier run of this job on this worker to end"
+            await self._send(ctl, {"type": "progress", "job": job, "lease": lease, "line": line})
+        _, pending = await asyncio.wait(earlier, timeout=self._earlier_runs_wait_s())
+        return not pending
+
+    async def _refuse_device(self, ctl, device, reason):
+        """Refuses a job on `device` (stood down, waiting after a failed open, missing at the live check):
+        the device is marked not ok and a heartbeat saying so goes before the failure, as in _wedge_check.
+        Told only of the failure, the coordinator (an older one that took the hello as ok, too) would offer
+        the next job for this device, or the same one, at once, and two refusals fail a job after both its
+        attempts. Raises DeviceGone(reason)."""
+        self.bad_devices.add(device)
+        with contextlib.suppress(Exception):
+            await self._send(ctl, self._heartbeat_message())
+        raise DeviceGone(reason)
 
     def _checkpoint_plan(self, offer, work):
         """{"every", "resume"} when the coordinator offered checkpointing (only to a worker that said
@@ -1754,6 +1884,12 @@ class Worker:
         unusable."""
         task = self.tasks.get(job)
         if task is None:
+            return
+        if self._owners.get(job) is not task:
+            # the run does not hold the job yet (it waits for an earlier run to end): that run's solver, stop
+            # file and cancel mark are not this cancel's. The run stops where it would start (_hold_job), and
+            # its "stopped" then is true: nothing of its lease has run, and the earlier run has ended.
+            self._early_cancels.add(task)
             return
         self.cancelled.add(job)
         if self._stop_gently(job):
