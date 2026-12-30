@@ -537,18 +537,80 @@ def _w_turn_on(st):
 
 # ---- thens ---------------------------------------------------------------------------------
 @then(
-    "its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, "
-    "pcie_link_pin off, refuse_warm_open off, guard_card_access off, card_sensors off, card_power_page off, "
-    "card_temp_control off and guard_unwatched off"
+    "its description names gsp_fw_570_190 off, gsp_resident_at_exit off, bus_master_off_at_exit off, "
+    "sysmem_flush_page on, pcie_link_pin off, refuse_warm_open off, guard_card_access off, card_sensors off, "
+    "card_power_page off, card_temp_control off and guard_unwatched off"
 )
 def _t_describe(st):
-    """All ten, in OVERRIDES' order."""
+    """All eleven, in OVERRIDES' order."""
     assert O.describe(st["flags"]) == (
-        "gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, "
-        "refuse_warm_open off, guard_card_access off, card_sensors off, card_power_page off, "
-        "card_temp_control off, guard_unwatched off"
+        "gsp_fw_570_190 off, gsp_resident_at_exit off, bus_master_off_at_exit off, sysmem_flush_page on, "
+        "pcie_link_pin off, refuse_warm_open off, guard_card_access off, card_sensors off, "
+        "card_power_page off, card_temp_control off, guard_unwatched off"
     )
     assert O.enabled(st["flags"]) == ["sysmem_flush_page"]
+
+
+@when("tinygrad closes the card at exit with its GSP left resident")
+def _w_close_resident(st):
+    """NVDev.fini's order (nvdev.py:89) on a GB20x card: the GSP's fini_hw through the overrides' GSP class
+    (with gsp_resident_at_exit it returns without unloading), then the falcon's fini_hw."""
+    st["card"].events.append(("gsp fini",))
+    st["nvdev"].NV_GSP(st["dev"]).fini_hw()
+    st["flcn"].fini_hw()
+
+
+def _after_fini(st):
+    """The card's events after the GSP's fini."""
+    ev = st["card"].events
+    return ev[ev.index(("gsp fini",)) + 1 :]
+
+
+@then("after the GSP's fini the card saw PCI_COMMAND written 0x0402 and read back, and no register written")
+def _t_resident_bm_off(st):
+    """Bus master off (read, written with bit 2 clear, read back) after the GSP was left resident; no
+    register write."""
+    after = _after_fini(st)
+    writes = [e for e in after if e[0] in ("config write", "register write")]
+    assert writes == [("config write", 0x04, 0x0402, 2)], after
+    i = after.index(("config write", 0x04, 0x0402, 2))
+    assert after[i - 1] == ("config read", 0x04, 2) and after[i + 1] == ("config read", 0x04, 2), after
+
+
+@then("after the GSP's fini the card saw no config or register write")
+def _t_resident_bm_on(st):
+    """The resident close as it was: nothing written."""
+    after = _after_fini(st)
+    assert not [e for e in after if e[0] in ("config write", "register write")], after
+
+
+@given("a kernel cache with a Blackwell card and an Ada card set up")
+def _g_two_cards(st):
+    """Records for a GB203 and an AD106 card (synthetic uuids)."""
+    st["cache"] = st["tmp"] / "cache"
+    st["blackwell"], st["ada"] = "746710de2c05aaaa", "746710de2803aaaa"
+    for uuid, arch in ((st["blackwell"], "sm_120"), (st["ada"], "sm_89")):
+        K.update_card_record(st["cache"], uuid, {"arch": arch})
+
+
+@when("bus_master_off_at_exit is turned on for the Blackwell card")
+def _w_bm_on(st):
+    """--override bus_master_off_at_exit=on (no download)."""
+    M.set_overrides(st["cache"], st["blackwell"], ["bus_master_off_at_exit=on"], prefetch=lambda: None)
+
+
+@then("the Blackwell card's record says bus_master_off_at_exit on")
+def _t_bm_record(st):
+    """Recorded per card."""
+    assert K.card_record(st["cache"], st["blackwell"])["overrides"] == {"bus_master_off_at_exit": True}
+
+
+@then(parsers.parse('turning bus_master_off_at_exit on for the Ada card is refused naming "{text}"'))
+def _t_bm_ada(st, text):
+    """Not a GB20x card: refused, nothing recorded."""
+    with pytest.raises(O.OverrideError, match=text):
+        M.set_overrides(st["cache"], st["ada"], ["bus_master_off_at_exit=on"], prefetch=lambda: None)
+    assert not K.card_record(st["cache"], st["ada"]).get("overrides")
 
 
 @then(parsers.parse('it is refused naming "{a}" and "{b}", and every module is unchanged'))

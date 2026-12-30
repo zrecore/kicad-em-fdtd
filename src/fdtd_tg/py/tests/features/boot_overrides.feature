@@ -10,9 +10,9 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
   docs/tinygpu.md "Boot overrides"; guard_card_access has its own feature, card_access_guard.feature). These scenarios run against stand-ins for tinygrad's modules and a fake card that records every
   config and register access, the page allocation and the first falcon reset in one ordered list; no card is opened.
 
-  Scenario: Every switch is named with its state, and all ten parse
+  Scenario: Every switch is named with its state, and all eleven parse
     Given a card record with sysmem_flush_page on and pcie_link_pin off
-    Then its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, refuse_warm_open off, guard_card_access off, card_sensors off, card_power_page off, card_temp_control off and guard_unwatched off
+    Then its description names gsp_fw_570_190 off, gsp_resident_at_exit off, bus_master_off_at_exit off, sysmem_flush_page on, pcie_link_pin off, refuse_warm_open off, guard_card_access off, card_sensors off, card_power_page off, card_temp_control off and guard_unwatched off
 
   Scenario: The flush page on a Blackwell card is refused before the card is opened
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
@@ -223,6 +223,31 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
       | "*\t*\tABCDE12345\torg.tinygrad.tinygpu.driver2 (1.0.0/5)\tTinyGPU\t[activated enabled]"      | none  |
       | "*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/3)\tTinyGPU\t[activated enabled]\n*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/4)\tTinyGPU\t[activated enabled]" | 3     |
       | "*\t*\t-\torg.tinygrad.tinygpu.driver2 (1.0.0/4)\tTinyGPU\t[activated disabled]"              | none  |
+
+  Scenario: With gsp_resident_at_exit and bus_master_off_at_exit, a Blackwell card's close leaves the GSP running, then turns bus mastering off
+    Given a fake Blackwell card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
+    When the card boots with gsp_resident_at_exit and bus_master_off_at_exit on
+    And tinygrad closes the card at exit with its GSP left resident
+    Then the helper logged "gsp_resident_at_exit: the GSP of GB203 stays running"
+    And after the GSP's fini the card saw PCI_COMMAND written 0x0402 and read back, and no register written
+    And the helper logged "bus_master_off_at_exit: bus master off at close (PCI_COMMAND 0x0406 -> 0x0402, reads back 0x0402, PCI Status 0x0010)"
+
+  Scenario: With gsp_resident_at_exit alone, a Blackwell card's close leaves bus mastering on, as before
+    Given a fake Blackwell card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
+    When the card boots with gsp_resident_at_exit on
+    And tinygrad closes the card at exit with its GSP left resident
+    Then after the GSP's fini the card saw no config or register write
+
+  Scenario: bus_master_off_at_exit on an Ada card is refused before the card is opened, as the resident switch is
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    When bus_master_off_at_exit is installed for PCI device 2803
+    Then it is refused naming "bus_master_off_at_exit" and "GB20x", and every module is unchanged
+
+  Scenario: Turning bus_master_off_at_exit on records it for a Blackwell card and refuses it for an Ada card
+    Given a kernel cache with a Blackwell card and an Ada card set up
+    When bus_master_off_at_exit is turned on for the Blackwell card
+    Then the Blackwell card's record says bus_master_off_at_exit on
+    And turning bus_master_off_at_exit on for the Ada card is refused naming "GB20x"
 
   Scenario: card_power_page is refused with gsp_resident_at_exit
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules

@@ -15,6 +15,10 @@ Two for a Blackwell (GB20x) card, an RTX 50 card that fails its TinyGPU gates (a
   next open then finds WPR2 up and tinygrad resets the card itself. Never on Ada: a GSP left resident on an
   Ada card kept reading host memory and macOS 27 panicked (same notes), so the chip is read before the GSP is
   left running.
+- bus_master_off_at_exit (GB20x only, off by default; the attended test of 2026-12-29's session plan, step 3):
+  the card's bus mastering turned off at the close even when its GSP stays resident (today the resident close
+  leaves it on unless card_power_page is on). The question it answers: does a resident GB20x GSP still reopen
+  cleanly when bus mastering was off between clients? Untested on a card.
 
 Three boot overrides, from an Intel MacBook Pro 2018 on which an RTX 4060 Ti (AD106) crashed the Mac at every
 GSP start; one cold start came up with the first two done before the boot, both of which tinygrad 0.14.0
@@ -73,6 +77,7 @@ from . import trace as T
 OVERRIDES = {
     "gsp_fw_570_190": "GSP firmware 570.190 and Blackwell nonWprHeapSize 0x230000 (tinygrad 16e34206b)",
     "gsp_resident_at_exit": "leave a GB20x card's GSP running when the helper exits (never on Ada)",
+    "bus_master_off_at_exit": "a GB20x card's bus mastering off at the close, even with its GSP resident",
     "sysmem_flush_page": "point the sysmem flush at a zeroed host page before the GSP starts (not GB20x)",
     "pcie_link_pin": "pin the card's PCIe link at its current speed before the GSP starts",
     "refuse_warm_open": "refuse a card whose WPR2 is up instead of resetting it (power-cycle the enclosure)",
@@ -83,7 +88,7 @@ OVERRIDES = {
     "guard_unwatched": "a card with no sensors: run it without the card guard (guard.py; not with the page)",
 }
 # Which cards each switch may touch, by the PCI device id (known before the card is opened).
-BLACKWELL_ONLY = ("gsp_fw_570_190", "gsp_resident_at_exit")
+BLACKWELL_ONLY = ("gsp_fw_570_190", "gsp_resident_at_exit", "bus_master_off_at_exit")
 NOT_BLACKWELL = ("sysmem_flush_page", "pcie_link_pin")  # flush: ga100 dev_fb.h registers, GB20x has its own;
 # pin: tried only on an AD106 (the Intel Mac, 2026-12-27); GB20x cards boot through their FSP, untested
 # tinygrad 0.14.0's files the overrides rely on (path in the package -> SHA-256 of the wheel's file, equal to
@@ -503,9 +508,9 @@ def flcn_class(base, flush, pin, say=None, bm_off=None):
     (whose first statement is the first falcon reset, ip.py:189), and fini_hw puts the registers back to 0
     after a clean unload (NVDev.fini unloads the GSP first, nvdev.py:89, so a failed unload never gets here);
     with `pin`, init_hw first pins the PCIe link (pin_link); with `bm_off` (the name of the switch that asks
-    for it: card_power_page; None: none), fini_hw turns bus mastering off after the clean unload even
-    without the flush page, so a GSP that still writes its shared data page cannot reach host memory once the
-    helper exits. `say(text)` logs."""
+    for it: card_power_page or bus_master_off_at_exit; None: none), fini_hw turns bus mastering off after the
+    clean unload (or after a GSP left resident) even without the flush page, so a GSP that still writes its
+    shared data page cannot reach host memory once the helper exits. `say(text)` logs."""
     say = say or (lambda text: None)
 
     class EmfdtdFlcn(base):
@@ -749,8 +754,14 @@ def install(
     power = "card_power_page" in names
     # card_temp_control's controls must never leave bus mastering on after a failed GSP unload either
     temp = "card_temp_control" in names
-    bm_name = "card_power_page" if power else None  # the switch whose close turns bus mastering off
-    if ip is None and (fw or resident or flush or pin or power or temp):
+    bm = "bus_master_off_at_exit" in names
+    # the switch whose close turns bus mastering off (flcn_class's bm_off): the page's first, it is the
+    # reason. bus_master_off_at_exit reaches NV_FLCN_COT only (a GB20x card boots through it, nvdev.py:118),
+    # not the failed-unload path: NV_FLCN and NV_GSP stay as card_power_page, sysmem_flush_page and
+    # card_temp_control make them, so the Ada path is untouched (the 2026-12-30 experiment build)
+    page_name = "card_power_page" if power else None
+    bm_name = page_name or ("bus_master_off_at_exit" if bm else None)
+    if ip is None and (fw or resident or flush or pin or power or temp or bm):
         from tinygrad.runtime.support.nv import ip
     if nvdev is None:
         from tinygrad.runtime.support.nv import nvdev
@@ -761,13 +772,13 @@ def install(
     if fw:
         ip.fetch_fw = firmware_fetch(fetch)
     if fw or resident or flush or power or temp:  # bus mastering off even after a failed unload
-        failure = bm_name or ("sysmem_flush_page" if flush else ("card_temp_control" if temp else None))
+        failure = page_name or ("sysmem_flush_page" if flush else ("card_temp_control" if temp else None))
         nvdev.NV_GSP = gsp_class(
             ip.NV_GSP, ip.nv, heap=fw, resident=resident, say=say, bm_off_on_failure=failure
         )
     if flush or pin or power:  # built from ip's classes, tinygrad's own, so a second install does not stack
-        nvdev.NV_FLCN = flcn_class(ip.NV_FLCN, flush=flush, pin=pin, say=say, bm_off=bm_name)
-    if pin or power:  # GB20x boots through NV_FLCN_COT: the pin and bus master off only (no flush there)
+        nvdev.NV_FLCN = flcn_class(ip.NV_FLCN, flush=flush, pin=pin, say=say, bm_off=page_name)
+    if pin or power or bm:  # GB20x boots through NV_FLCN_COT: the pin and bus master off only (no flush)
         nvdev.NV_FLCN_COT = flcn_class(ip.NV_FLCN_COT, flush=False, pin=pin, say=say, bm_off=bm_name)
     if "guard_card_access" in names:  # system.py's RemotePCIDevice, which TinyGPU's device inherits
         real = system is None

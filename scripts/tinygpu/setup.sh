@@ -36,7 +36,9 @@
 #            the GPU temperature asked of the GSP for the card guard (temperature only; works with
 #            gsp_resident_at_exit); guard_unwatched: the last resort for a card with no sensors at all, run
 #            without the card guard (refused here with card_power_page or card_temp_control; a card with none
-#            of the three is refused before it opens: docs/tinygpu.md, "Card guard")
+#            of the three is refused before it opens: docs/tinygpu.md, "Card guard");
+#            bus_master_off_at_exit (RTX 50 only): bus mastering off at the close even with
+#            gsp_resident_at_exit on (an attended test; docs/tinygpu.md, "Blackwell overrides")
 # Exit status: 0 ready; 3 a manual step is missing (the message says which); 1 a step failed.
 # The card is opened only by the compile step, under emfdtd's own TinyGPU lock (the helper takes it); on a Mac
 # where other work shares the GPU lock (CLAUDE.md), run this script under that lock too.
