@@ -1934,6 +1934,20 @@ script's compile step on a fresh Mac; a worker process that exits before its gra
 fires; emfdtd still stops by itself); PLAN phase 6's "Docker stopped" gate (shown instead: no container or child
 process starts).
 
+### The card guard (built 2026-12-29 against fakes; the user asked for it the same day)
+
+The user asked the farm to watch an eGPU's power and temperature and to stop safely on an anomaly ("cable melting /
+fire"), before the RTX 5070 Ti goes into use. Decisions (design: out/card-guard-20261229/DESIGN.md; docs/tinygpu.md,
+"Card guard"): the guard runs in the helper, next to the data, so it works without the farm; limits are data
+(`data/card_guard.json`: NVIDIA's board power and maximum temperature per card model, the card's live power limit
+first; every multiplier and window provisional for the advisor and the user); a stop is an exit status (77, chosen
+in the sysexits range away from 65, 69, 73 and 75; to be reconciled with the planned "device unavailable" 69) with an
+integer marker line, after a checkpoint, never a word in a message (lesson 63), and never a kill of the helper (H1); a
+card with no sensor source and no explicit `guard_unwatched` is refused (an unwatched card on an unattended farm is
+the hazard). Temperature can be asked of the GSP on demand (`card_temp_control`, which works with the resident GSP
+the RTX 5070 Ti needs); board power exists only on the shared page, which is refused with the resident GSP. Not built: the farm worker's side (exit 77 to a paused job and a
+stood-down card, after PR E). Not shown on a card: everything (trust.md, Open).
+
 ### Card identity and the RTX 50 preparations (built 2026-12-26, late; the user approved the overrides and the uuid change the same day)
 
 Tiers A2 to A4 and B1 to B6 of out/tinygpu-multi-20261226/PLAN.md, ahead of the RTX 5070 Ti (docs/tinygpu.md, "Which card

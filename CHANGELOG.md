@@ -9,6 +9,13 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - One test case had never run: two of its values got the same name, so it was skipped. It runs now, and passes.
   A new check in `scripts/check.sh` stops a test inside a loop from silently checking only its first value.
 
+### Added (the eGPU card guard, 2026-12-29)
+- An eGPU run now watches the card's power and temperature and stops safely, saving its progress, when they go out
+  of bounds; every alarm tells you to switch the enclosure off and check the power plug, because a stop does not cut
+  power and no software can see a melting connector. On the RTX 5070 Ti it watches temperature only; on the RTX
+  4060 Ti, power and temperature. A TinyGPU card now needs a sensor setting (or an explicit "no sensors" opt-out)
+  before it will run; details in docs/tinygpu.md, "Card guard".
+
 ### Changed (the test builds check standard-library bounds, 2026-12-29)
 - The sanitizer builds (debug, ci, fuzz) now stop at an out-of-range index into a standard container, which the
   address sanitizer alone can miss, and the test run names the scenario that stopped. Release builds and their

@@ -452,6 +452,76 @@ stopped it. So the close relies on polling off and the stillness check, then bus
 NVIDIA's documented de-init, not as a guarantee (whether the firmware rejected it or ignored it cannot be told: the
 controls' status is not visible to the helper). Sources and the verified layout: out/telemetry-20261228 (private).
 
+## Card guard (built 2026-12-29 against fakes; not yet run on a card)
+
+The card guard watches an eGPU's power and temperature during a run and stops the run safely when they look wrong.
+It runs in the helper, next to the data, so it works with or without the farm (a plain `emfdtd --device <uuid>` gets
+the same stop). Design and reasoning: out/card-guard-20261229/DESIGN.md (private).
+
+**What it cannot do.** It cannot see a melting power connector: one 12 V pin can overheat while the board's total
+power and the GPU temperature stay normal, and only a meter or probe at the plug sees that (docs/hazards.md, H6).
+And **a stop does not remove power**: the card may stay powered and clocked after a run stops (with the GSP resident
+it probably does). Only switching the enclosure off removes power, so every alarm says: *switch the enclosure OFF and
+check the power plug.*
+
+**Where the readings come from** (per card, in its record):
+- `card_power_page` (Card sensors, above): average and instant power, temperature, P-state, power limit, clock-cut
+  reasons. The full guard.
+- `card_temp_control` (off by default; `setup.sh --card <uuid> --override card_temp_control=on --skip-compile`): the
+  GPU temperature asked of the GSP once a second with the read-only control `0x20808513`
+  (`THERMAL_SYSTEM_EXECUTE_V2_PHYSICAL`; `0x20800513` only after NOT_SUPPORTED). It shares no memory with the card,
+  so it works with `gsp_resident_at_exit`, which the RTX 5070 Ti needs and which refuses the page. **Temperature
+  only, no power reading**: rules R1, R3 and R5 are written as not available, never as passing. Both failure places
+  are checked (the RPC result and the control's own status word); any failure, a sensor 0 that is not the GPU or no
+  answer within `temp_control_timeout_s` turns it off for the run with one log line, and R4 then stops the run.
+- `guard_unwatched`: this card has no sensors; it runs without the guard, and the log says so. Refused together with
+  either sensor switch. **A card with no sensor switch and no `guard_unwatched` is refused before it is opened** (R4),
+  so every existing record needs one of the three (deployment note: the RTX 5070 Ti's record, with the page refused
+  next to `gsp_resident_at_exit`, needs `card_temp_control` or `guard_unwatched`).
+- A card model with no entry in `data/card_guard.json` is refused before it is opened (R0), never run unwatched.
+
+**The rules** (limits in `data/card_guard.json`: per card model the board power and maximum temperature from NVIDIA's
+spec page, each with its source; the page's own live power limit wins over the data file; every multiplier and window
+there is provisional, for the advisor and then the user):
+
+| Rule | Condition | Action |
+|---|---|---|
+| R1 | average power above limit x 1.10 for 3 distinct readings in a row | STOP |
+| R2 | temperature at or above the card's maximum / within 5 °C of it | STOP / WARN once |
+| R3 | firmware cut clocks for thermal slowdown / still cut after 30 s | WARN once / STOP |
+| R4 | a needed reading whose firmware timestamp has not moved for 5 s while the solver steps; no readings within 5 s of the start | STOP / the run does not start |
+| R5 | power under 10 % of the run's median for 3 s while the solver steps | WARN |
+| R6 | temperature rise, °C/s | recorded only |
+| R0 | no data file or no entry for the card model | the run does not start |
+
+R4 is judged on the firmware's own timestamps, so a long request (a checkpoint write) is not a stale page; the guard
+is blind for the length of one request (it samples between requests).
+
+**What a stop does.** The helper puts integer words after the port words of every STEP reply (rule, action, watts x
+10, °C x 10, flags; docs/lessons.md 63); a refused request gets the protocol's GUARD status with the same words. emfdtd
+stops at the next quiet point, writes a checkpoint when `--checkpoint-dir` is given (the job is never dropped), prints
+`emfdtd card-guard: rule=R<n> [watts_x10=N] [degc_x10=N] [temp_only=1]` on stderr (a reading not read is left out,
+never 0) and the alarm's text, and **exits 77**. The helper still serves the checkpoint and QUIT and closes the card
+normally; it is never killed for a stop (H1). If emfdtd does not act, the helper refuses further STEPs itself after
+`stop_grace_s`. A warning prints `emfdtd card-guard-warning: ...` and the run goes on. A STOP in the chunk where the
+run would have finished wins (no result; the resumed job finishes it). The window shows each alarm in its run pane,
+read out by a screen reader (a stop at once), with the same text; the window cannot run a TinyGPU card yet.
+
+**Where the readings go.** Every sample is one JSON line in the run folder's `card_sensors.jsonl` (appended, so a
+resumed run keeps the first part's), with `t_s`, `unix_s`, `source` (`page` or `control`), `avg_w`, `inst_w`, `degc`,
+`pstate`, `limit_w` and `limit_source` (`page` or `data`), `clocks_cut`, `stepping`, `degc_per_s` and, temperature
+only, `not_available`; a section the firmware has not written is left out, never 0. Alarms are lines there too. With
+`EMFDTD_TINYGPU_TRACE` set each sample is also a synced trace line (`card_sample`, `card_alarm`). The run summary's
+card sensors line is followed by the guard's (`card guard: watched (...), N samples, no alarm`).
+
+**Tested with fakes only** (no card opened): `card_guard.feature` and `card_temp_control.feature` (the helper),
+`tests/cpu/card_guard_test.cpp` (the stop at a quiet point, exit 77, the marker and text), the `[card_guard]`
+scenarios in `tests/tinygpu/` (the reference device with a scripted page through the test hook
+`EMFDTD_TINYGPU_TEST_SENSORS`, accepted only with `EMFDTD_TINYGPU_TESTING=1`), and `scripts/ui_card_guard_check.sh`
+(the window, with the test aid `EMFDTD_TEST_CARD_ALARM`). Not shown: whether GB203 firmware fills the page or answers
+the temperature control; the RTX 5070 Ti's real baselines (the planned attended session); the farm's side (it will
+map exit 77 to a paused job and a stood-down card; another change).
+
 ## Tracing a freeze (built 2026-12-27; opt-in; used on the card in the 2026-12-27 sessions)
 
 A freeze of the whole Mac leaves no log: the helper's stderr goes with it. With `EMFDTD_TINYGPU_TRACE=FILE` in

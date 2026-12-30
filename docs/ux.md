@@ -215,6 +215,15 @@ A tab next to Preview, available before any run: the checks read the board as dr
 ### Limits to keep in mind
 Metal outside the PCB (a case, a connector shell, the host the board plugs into) is not in the board file, so it is not in these numbers, and it can matter more than anything on the board. The tab's ground figures describe the PCB only.
 
+## Card guard alarm (2026-12-29; under the standing UI approval of 2026-12-25)
+
+A card guard alarm (docs/tinygpu.md, "Card guard") is shown at the end of the run pane's status area, one line per
+alarm, in the error colour for a stop and the warning colour for a warning, with the text the headless run prints
+(`app::cardGuardText`): what was seen, and "switch the enclosure OFF and check the power plug" (a stop also says it
+does not remove power from the card). Each is a status line for a screen reader, a stop read out at once. The alarms
+stay until the next run starts. The window cannot run a TinyGPU card yet, so today only the test aid
+`EMFDTD_TEST_CARD_ALARM` shows one (`scripts/ui_card_guard_check.sh`, 720x520, both themes).
+
 ## Farm screen (decided by the user 2026-11-25: "I approve the UX"; built the same day: items 1 to 5; the details below are mine, from the GPU farm plan)
 
 The farm (`docs/farm.md`, `docs/PLAN.md` "GPU farm") is off by default and is configured and watched in a **Farm** tab of the

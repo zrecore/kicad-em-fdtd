@@ -1028,7 +1028,7 @@ the new build is enough; a change of the farm's own code (the agent bundle) stil
 carries `mesh.json` (the solver's mesh report, docs/cli-json.md) when the solver writes one. Every
 build records the git commit it came from: `emfdtd --build-info` prints `rev=<12 hex> dirty=<0|1>` (dirty: tracked
 files under `src apps data shaders cmake CMakeLists.txt VERSION` differed from the commit; since 2026-12-29 a second line,
-`exits=65,73,75`, names the exit statuses a worker may act on, and the farm reads the first line by itself), and each run's
+`exits=65,73,75,77`, names the exit statuses a worker may act on, and the farm reads the first line by itself), and each run's
 `summary.txt` has a `solver build:` line, so a result says which solver made it. A solver is **current** when it was
 built from the last commit that changed those paths, or a later one (`scripts/solver_rev_check.py` works that out
 with `git log` and `git merge-base --is-ancestor`). It is checked in these places:
