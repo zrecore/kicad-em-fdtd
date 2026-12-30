@@ -432,6 +432,54 @@ def _t_stays_queued(farm, n):
         time.sleep(0.1)
 
 
+@when("the work folder's stand-down record names the card guard within 4 seconds")
+def _w_record_appears(farm):
+    """Waits for stood_down.json to name the card guard (the marker line has been read)."""
+    end = time.time() + 4
+    while time.time() < end:
+        entry = _records(farm).get(EGPU) or {}
+        if entry.get("stood_down") and "card guard" in entry.get("reason", ""):
+            return
+        time.sleep(0.05)
+    raise AssertionError(_records(farm))
+
+
+@when('the agent of "mac" is restarted on the same work folder before the solver exits')
+def _w_restart_early(farm):
+    """The worker process ends with its report unsent (its solver goes with it) and a new one starts on the
+    same folder, as `agent stop` and `agent start` do."""
+    assert not [w for w, _ in _life(farm) if w == "end"], _life(farm)
+    farm.kill_worker("mac")
+    _mac_worker(farm, "mac", MAC_ALLOW, no_lock=True, device_locks={"7467": []})
+
+
+@then(
+    parsers.parse(
+        'a STOP with a full-length marker, paused at step {step:d} on a worker named "{name}", keeps the '
+        'marker, "{enable}" and "{resume}" in its reason'
+    )
+)
+def _t_long_reason(step, name, enable, resume, tmp_path):
+    """The worker's reason for a STOP with the longest marker a real solver prints, through the scheduler's
+    pause head, still holds the whole marker, the re-enable command and the resume command within the
+    coordinator's 300 characters."""
+    from emfdtd_plugin.farm.scheduler import Scheduler
+
+    marker = "emfdtd card-guard: rule=R1 watts_x10=33412 degc_x10=1001 temp_only=1"
+    device = enable.split()[-1]
+    w = Worker(None, "127.0.0.1", 1, STUB, tmp_path / "work", ["x"], no_lock=True)
+    v = w._guard_verdict(77, {"guard": marker, "guard_text": None}, "a" * 32, device)
+
+    class Job:
+        """What the reason needs of a job: its id."""
+
+        id = "b" * 32
+
+    reason = Scheduler._guard_reason(Job, name, step, v["job"][:300])
+    assert len(reason) <= 300 and marker in reason and enable in reason, reason
+    assert f"{resume} {Job.id}" in reason and f"step {step}" in reason, reason
+
+
 @then("the job is refused with retry before it starts, saying the solver has no card guard")
 def _t_refused_direct(direct):
     """One fail with retry under the offer's lease, naming the missing card guard; nothing was fetched or

@@ -540,7 +540,8 @@ class Coordinator:
 
     @staticmethod
     def _clean_checkpoints(raw):
-        """What a worker says it holds: [{"job", "step", "device"}], validated and capped."""
+        """What a worker says it holds: [{"job", "step", "device"}], validated and capped; "guard" (text, at
+        most 300 characters) kept for a checkpoint the card guard's stop left (worker._mark_guard)."""
         out = []
         for c in (raw or [])[:64] if isinstance(raw, list) else []:
             if (
@@ -554,6 +555,8 @@ class Coordinator:
                 continue
             dev = c.get("device")
             out.append({"job": c["job"], "step": step, "device": dev if isinstance(dev, str) else None})
+            if isinstance(c.get("guard"), str) and c["guard"]:
+                out[-1]["guard"] = c["guard"][:300]
         return out
 
     @staticmethod

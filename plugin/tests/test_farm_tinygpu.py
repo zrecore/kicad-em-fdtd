@@ -1076,6 +1076,13 @@ def _g_check_ok(monkeypatch):
     monkeypatch.setattr(procs, "ENV_KEEP_EXACT", procs.ENV_KEEP_EXACT | {"STUB_TINYGPU_CHECK"})
 
 
+@then(parsers.parse('the check "{cid}" does not block a start'))
+def _t_not_blocking(tg, cid):
+    """The failed check is marked so `agent start` only warns (the worker keeps such an eGPU out itself)."""
+    check = _check(tg, cid)
+    assert check["ok"] is False and check.get("blocks_start") is False, check
+
+
 @given("the solver names exits 65,73,75 only")
 def _g_old_exits(monkeypatch):
     """The stub's --build-info says a build from before the card guard: its second line has no 77."""

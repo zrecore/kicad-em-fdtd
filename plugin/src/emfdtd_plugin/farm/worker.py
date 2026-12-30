@@ -1250,8 +1250,31 @@ class Worker:
             )
             os.replace(str(tmp), str(work / "checkpoint.json"))
 
+    @staticmethod
+    def _mark_guard(work, job, reason):
+        """Marks the job's checkpoint (its sidecar, when the folder holds one) as stopped by the card guard,
+        with `reason` (the job's reason), or clears the mark when `reason` is None. A worker that lists the
+        checkpoint in its hello says so (held_checkpoints), so a job whose report was lost (the session
+        dropped, the worker or agent restarted between the marker and the report) is paused by the coordinator
+        instead of resumed by itself (Scheduler._reconcile_checkpoints). Written atomically; errors are
+        ignored (the stand-down still keeps the device out)."""
+        path = work / "checkpoint.json"
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+            data = json.loads(path.read_text())
+            if data.get("job") != job:
+                return
+            if reason is None:
+                if data.pop("guard", None) is None:
+                    return
+            else:
+                data["guard"] = str(reason)[:300]
+            tmp = work / "checkpoint.tmp"
+            tmp.write_text(json.dumps(data))
+            os.replace(str(tmp), str(path))
+
     def held_checkpoints(self):
-        """[{"job", "step", "device"}] for the job folders that hold a checkpoint (validated, capped)."""
+        """[{"job", "step", "device"}] for the job folders that hold a checkpoint (validated, capped); with
+        "guard" (the job's reason) for one the card guard stopped (_mark_guard)."""
         out = []
         for side in sorted((self.work_root / "jobs").glob("*/checkpoint.json")):
             try:
@@ -1268,7 +1291,10 @@ class Worker:
                     continue
             except (OSError, ValueError, KeyError, TypeError):
                 continue
-            out.append({"job": job, "step": step, "device": dev if isinstance(dev, str) else None})
+            entry = {"job": job, "step": step, "device": dev if isinstance(dev, str) else None}
+            if isinstance(data.get("guard"), str) and data["guard"]:
+                entry["guard"] = data["guard"][:300]
+            out.append(entry)
         return out[:MAX_CHECKPOINTS_IN_HELLO]
 
     def sweep_jobs(self, now=None):
@@ -1584,6 +1610,11 @@ class Worker:
         """The work folder's record of failed opens and stand-downs (STAND_DOWN_FILE)."""
         return self.work_root / STAND_DOWN_FILE
 
+    def _stand_down_reason(self, uuid_):
+        """Why the device is stood down and what to do (its record's reason), or the failed-open advice when
+        the record has none."""
+        return self._stand_downs.get(uuid_, {}).get("reason") or STAND_DOWN_HOW.format(uuid=uuid_)
+
     def _stood_down(self, uuid_):
         """Whether the device is stood down until a person re-enables it."""
         return bool(self._stand_downs.get(uuid_, {}).get("stood_down"))
@@ -1871,6 +1902,9 @@ class Worker:
                     str(work / "in"), ignore_errors=True
                 )  # the input is fetched again; the rest stays
                 (work / "in").mkdir(parents=True)
+                self._mark_guard(
+                    work, job, None
+                )  # its owner resumed it: the card guard's mark has done its job
             else:
                 shutil.rmtree(str(work), ignore_errors=True)
                 (work / "in").mkdir(parents=True)
@@ -1891,7 +1925,7 @@ class Worker:
                 )
             if not cpu and self._stood_down(device):  # offered before the coordinator heard: never open it
                 await self._refuse_device(
-                    ctl, device, "the eGPU is stood down: " + STAND_DOWN_HOW.format(uuid=device)
+                    ctl, device, "the eGPU is stood down: " + self._stand_down_reason(device)
                 )
             if not cpu and self._no_card_guard(device):  # never open an eGPU that nothing would stop
                 # not marked bad (that outlives a switch to a solver with the guard): the heartbeat names it
@@ -2412,14 +2446,16 @@ class Worker:
         """Feeds one line of a run to the card guard watch: the first STOP marker line (GUARD_PREFIX: a
         warning's does not match) goes in state["guard"] and stands the device down at once, before the solver
         has exited (it may still be writing its checkpoint), so a worker or agent restarted meanwhile keeps it
-        out; the first line for people after it goes in state["guard_text"]. The stand-down is rewritten with
-        the final verdict when the run has ended (_guard_end)."""
+        out, and the job's checkpoint is marked (_mark_guard), so a report lost to a dropped session or a
+        restart still leaves the job paused; the first line for people after it goes in state["guard_text"].
+        The stand-down is rewritten with the final verdict when the run has ended (_guard_end)."""
         if state["guard"] is None and line.startswith(GUARD_PREFIX):
             state["guard"] = line[:500]
+            v = self._guard_verdict(EXIT_CARD_GUARD, state, job, device)
             if device and not jobs.is_cpu_device(device):
-                v = self._guard_verdict(EXIT_CARD_GUARD, state, job, device)
                 self._stand_down(device, v["why"], v["how"])
                 asyncio.ensure_future(self._send_quietly(ctl, self._heartbeat_message()))
+            self._mark_guard(self._job_folder(job), job, v["job"])
         elif (
             state["guard"] is not None and state["guard_text"] is None and line.startswith(GUARD_TEXT_PREFIX)
         ):
@@ -2457,7 +2493,7 @@ class Worker:
                 "kind": "refused", "why": f"{head} (job {job[:8]}): {cause[:160]}", "how": GUARD_REFUSED_HOW,
                 "job": f"{head}{held}: {cause}",
             }  # fmt: skip
-        held = f"stood down (switch the enclosure OFF, check the power plug; then {enable}); " if down else ""
+        held = f"stood down (enclosure OFF, check the power plug; {enable}); " if down else ""
         if m:
             rule = f"R{int(m.group(1))}"
             return {
@@ -2507,6 +2543,7 @@ class Worker:
             return None
         step = self._sidecar_step(work, job)
         if step is not None:
+            self._mark_guard(work, job, v["job"])  # the final verdict, for a hello after a lost report
             msg = {"type": "paused", "job": job, "lease": lease, "step": step, "why": "guard"}
             await self._send(ctl, {**msg, "reason": v["job"][:300]})
             return "paused"

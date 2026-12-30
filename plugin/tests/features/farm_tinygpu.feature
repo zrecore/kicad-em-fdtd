@@ -213,6 +213,7 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     When the user runs "agent doctor --json"
     Then the check "tinygpu" fails saying "stood down"
     And the check "tinygpu" has a fix saying "agent configure --enable-device 746710de28030000"
+    And the check "tinygpu" does not block a start
 
   Scenario Outline: A TinyGPU card's speed moves once to its new uuid
     Given a worker's speed history with <old> at 3044 Mcells/s
@@ -293,6 +294,7 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     When the user runs "agent doctor --json"
     Then the check "tinygpu" fails saying "no card guard"
     And the check "tinygpu" has a fix saying "card guard"
+    And the check "tinygpu" does not block a start
 
   Scenario: Setup records the eGPU and gives it its own turn
     Given a clean farm home

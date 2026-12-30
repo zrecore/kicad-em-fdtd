@@ -35,6 +35,23 @@ Feature: A card guard STOP pauses the job and stands its eGPU down until a perso
     And a worker started again on the same folder sends the eGPU not ok in its hello and its first heartbeat
     And within 15 seconds the job is paused at step 10, its reason naming "rule=R1" and "--enable-device 746710de28030000"
 
+  # The worker's report can be lost: its agent restarts, or the session drops, between the marker and the report.
+  # The coordinator then only sees a lost worker and holds the job for its checkpoint; the job's checkpoint carries
+  # the card guard's mark, so the restarted worker's hello turns that hold into the guard's pause.
+  Scenario: An agent restarted between the STOP marker and the worker's report leaves the job paused, not resumed
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job whose card guard stops it with R1 at step 10 and whose solver then takes 5 seconds to exit
+    And the work folder's stand-down record names the card guard within 4 seconds
+    And the agent of "mac" is restarted on the same work folder before the solver exits
+    Then within 15 seconds the job is paused at step 10, its reason naming "card guard" and "rule=R1"
+    When the eGPU is re-enabled as "agent configure --enable-device" does
+    Then for 2 seconds the job stays paused and its solver is not started again
+
+  Scenario: A card guard pause's reason keeps the re-enable command, the resume command and the whole marker
+    Then a STOP with a full-length marker, paused at step 999999 on a worker named "mbp-intel-egpu", keeps the marker, "--enable-device 746710de2803aaaa" and "emfdtd-farm resume" in its reason
+
   Scenario: A card guard warning is not a stop
     Given a farm with a coordinator
     And a client "alice"

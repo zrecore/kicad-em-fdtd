@@ -319,14 +319,20 @@ job to it like any device (`submit --device WORKER:7467`).
     a worker or agent restarted right after keeps it out, then a heartbeat says it is not ok. `queue` prints
     `STOOD DOWN: card guard STOP R2 in job ...: emfdtd card-guard: ...; switch the enclosure OFF and check the
     power plug, then re-enable it: emfdtd-farm agent configure --enable-device <uuid>`, and `agent doctor` fails
-    its `tinygpu` check with that line. A stop does not remove power from the card: only the enclosure's switch
+    its `tinygpu` check with that line (a warning at `agent start`, which still starts: the worker keeps the eGPU
+    out by itself, and its other devices stay in the farm; since 2026-12-30 for every stand-down). A stop does not remove power from the card: only the enclosure's switch
     does, and no software sees a melting plug (docs/hazards.md, H6a). Nothing re-enables it but a person.
-  - **The job is paused at its checkpoint**, `paused at step N on WORKER (card guard); resume: emfdtd-farm resume
-    JOB; stood down (...); emfdtd card-guard: rule=R2 ...`. It is never resumed or offered again by itself, not
+  - **The job is paused at its checkpoint**, `paused at step N on WORKER (card guard); emfdtd-farm resume JOB;
+    stood down (enclosure OFF, check the power plug; emfdtd-farm agent configure --enable-device <uuid>); emfdtd
+    card-guard: rule=R2 ...`. It is never resumed or offered again by itself, not
     even when the eGPU is re-enabled (a "ceiling" pause works the same way): its owner resumes it, once the card is
     checked, with `emfdtd-farm resume JOB` (the job waits for that worker's eGPU, so re-enable it first). It is not
     a failed attempt. `scripts/farm_wait.py` sees the pause (exit 3), `queue` shows the reason, and `results` says
-    the job is paused, with the reason. A cancelled job stays cancelled (the eGPU is still stood down).
+    the job is paused, with the reason. A cancelled job stays cancelled (the eGPU is still stood down). The report
+    can be lost (the agent restarts, or the session drops, between the marker and the report): the coordinator then
+    holds the job for its worker's checkpoint, as after any lost worker, but the worker marks that checkpoint when
+    the marker appears (`guard` in `checkpoint.json`, listed in its hello), and the coordinator turns such a hold
+    into the same pause. An owner's `resume` clears the mark when the resumed run starts.
   - **A refusal before the card opened** (`before_open=1`: R0, no data for the card's model or a data file that
     fails validation; R4, a card record with no sensor switch) writes no checkpoint. The eGPU is stood down with
     the cause the solver named (`fix that, then re-enable it`; no power cycle is needed: the card was never
@@ -342,14 +348,15 @@ job to it like any device (`submit --device WORKER:7467`).
   - **A solver without the card guard gets no eGPU offers.** The worker reads `--build-info` when it connects (and
     whenever the solver file changes): unless its second line lists 77, every recorded eGPU is sent not ok in the
     hello and the heartbeats and refused if offered anyway (`the pinned solver has no card guard ...`), and
-    `agent doctor` fails its `tinygpu` check (`the solver has no card guard (exits=65,73,75; no exit 77)`). So
+    `agent doctor` fails its `tinygpu` check (`the solver has no card guard (exits=65,73,75; no exit 77)`; a
+    warning at `agent start`, which still starts with the other devices). So
     install and pin a solver built with the card guard before updating a worker that offers an eGPU; until then its
     eGPU is out of the farm. Update the coordinator first, too: an older one takes the `guard` pause for a worker
     that stopped and resumes the job by itself once its eGPU is offered again.
   - Not covered: a guard stop whose run was cancelled at the same moment only stands the device down (the job is
-    cancelled); a worker that dies between the solver's exit and its report leaves the job to the coordinator's
-    usual "waiting for WORKER" hold (the eGPU is stood down, so it is not offered there, but after the hold time
-    the job starts again from step 0 on another device).
+    cancelled); a lost report whose job's coordinator never heard of its checkpoint (the `checkpointed` message
+    lost too) requeues the job from step 0 on any device but the stood-down one; a worker that never comes back
+    within the hold time (60 min) leaves the job to start again from step 0 elsewhere, as after any lost worker.
 - **One card per Mac, each by its own uuid.** Since 2026-12-26 a TinyGPU uuid is `7467` + vendor + device + 4 hex digits of
   its enclosure (docs/tinygpu.md, "Which card is which"), so two cards of one model on two Macs, or one after the other on
   one Mac, are told apart. `--tinygpu-check` (and so the doctor) fails while more than one TinyGPU card is attached to one

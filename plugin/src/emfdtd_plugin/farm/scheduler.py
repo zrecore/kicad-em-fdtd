@@ -232,6 +232,17 @@ class Scheduler:
             elif job.state == "paused" and job.ckpt and job.ckpt["worker"] == name:
                 job.ckpt["step"] = c["step"]
                 wanted.add(job.id)
+            elif job.state == "queued" and job.hold_worker == name and c.get("guard") and job.hold_until:
+                # held only because its worker went away (a timed hold, not its owner's resume) while the card
+                # guard had stopped its run: the worker's report was lost, so it is paused here as it would
+                # have been, never resumed by itself
+                job.ckpt = {"worker": name, "device": c.get("device") or (job.ckpt or {}).get("device"),
+                            "step": c["step"]}  # fmt: skip
+                job.hold_worker = job.hold_until = None
+                job.resume = False
+                job.state, job.lease, job.device, job.progress = "paused", None, None, ""
+                job.reason = self._guard_reason(job, name, c["step"], c["guard"])
+                wanted.add(job.id)
             elif job.state == "queued" and job.hold_worker == name:
                 job.ckpt = {
                     "worker": name,
@@ -366,8 +377,7 @@ class Scheduler:
             # a ceiling.
             self._release_device(job)
             job.state, job.lease, job.device, job.progress = "paused", None, None, ""
-            head = f"paused at step {step} on {worker} (card guard); resume: emfdtd-farm resume {job.id}; "
-            job.reason = (head + (reason or "the card guard stopped the run"))[:300]
+            job.reason = self._guard_reason(job, worker, step, reason)
             return True
         if why == "ceiling":
             self._release_device(job)
@@ -382,6 +392,13 @@ class Scheduler:
                 job, now, f"paused at step {step} (the worker stopped); it resumes when {worker} is back"
             )
         return True
+
+    @staticmethod
+    def _guard_reason(job, worker, step, reason):
+        """A job paused by the card guard: where, how to resume it, then the worker's `reason` (the stand-down
+        and the marker), cut at 300 characters."""
+        head = f"paused at step {step} on {worker} (card guard); emfdtd-farm resume {job.id}; "
+        return (head + (reason or "the card guard stopped the run"))[:300]
 
     def resume(self, job_id, requester, max_minutes, now):
         """The owner continues a paused job. It runs again only on the worker that holds the checkpoint;

@@ -1183,9 +1183,12 @@ def _tinygpu_check(cfg, recorded):
     # an eGPU the worker stood down (it failed to open twice in a row) waits for a person: say so first
     downs = read_stand_downs(work_dir(cfg) / STAND_DOWN_FILE)
     down = [d for d in egpus if downs.get(d["uuid"], {}).get("stood_down")]
+    # Neither of the two results below blocks `agent start` (2026-12-30): the worker keeps such an eGPU out by
+    # itself, and a refused start would also take the Apple GPU and the CPU slot out of the farm, as after an
+    # agent restart right after a card guard stop.
     if down:
         d = down[0]
-        return _check(
+        check = _check(
             "tinygpu",
             False,
             f"{d['name']} ({d['uuid']}) is stood down: {downs[d['uuid']].get('reason', '')}"[:300],
@@ -1193,6 +1196,8 @@ def _tinygpu_check(cfg, recorded):
             "a card guard STOP: switch it OFF and check the power plug), then: emfdtd-farm agent "
             f"configure --enable-device {d['uuid']}",
         )
+        check["blocks_start"] = False
+        return check
     # an eGPU runs only on a solver with the card guard (exit 77): the worker offers none otherwise
     code, out = _solver_check(cfg["solver"], "--build-info")
     exits = solver_rev.parse_exits(out) if code == 0 else frozenset()
@@ -1200,13 +1205,15 @@ def _tinygpu_check(cfg, recorded):
         said = next((ln for ln in out.splitlines() if ln.startswith("exits=")), "no exits line")
         said = said if code == 0 else "no build info"
         detail = f"the solver has no card guard ({said}; no exit 77): the worker offers no eGPU"
-        return _check(
+        check = _check(
             "tinygpu",
             False,
             detail[:300],
             "pin a solver built with the card guard (docs/tinygpu.md, Card guard): install the current "
             "build and run emfdtd-farm agent configure --solver PATH",
         )
+        check["blocks_start"] = False
+        return check
     fix = "run scripts/tinygpu/setup.sh on this Mac (docs/tinygpu.md, Setup), then the doctor again"
     try:
         r = subprocess.run(
