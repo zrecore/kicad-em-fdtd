@@ -79,7 +79,9 @@ SCENARIO("A refinement cell below the smallest allowed is refused before the mes
          "[mesh][resource]") {
   GIVEN("the default smallest cell, min_cell_mm = 0.001 mm") {
     for (const double cell : {1e-12, 0.0, -1e-4}) {
-      WHEN("a refinement box asks for a cell of " + std::to_string(cell) + " m") {
+      // the value is streamed (1e-12, 0, -0.0001): std::to_string printed 0.000000 for both 1e-12 and 0, one
+      // section name for two passes, so Catch2 skipped the 0 case (docs/lessons.md 64)
+      WHEN("a refinement box asks for a cell of " << cell << " m") {
         std::uint64_t growth = 0;
         const std::string error = refusalFor(cell, growth);
         THEN("prepare refuses it, naming the setting, and the memory peak grows by less than 64 MiB") {
