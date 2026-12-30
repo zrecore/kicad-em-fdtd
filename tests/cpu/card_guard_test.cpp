@@ -393,13 +393,16 @@ SCENARIO("Every card guard alarm tells the person to switch the enclosure off an
         a.degcX10 = 700;
         a.wattsX10 = 2000;
         const std::string text = app::cardGuardText(a);
-        THEN("the text names the rule and says to switch the enclosure OFF and check the power plug") {
+        THEN("R"
+             << rule << (stop ? " stop" : " warning")
+             << ": the text names the rule and says to switch the enclosure OFF and check the power plug") {
           REQUIRE_THAT(text, ContainsSubstring("(R" + std::to_string(rule) + ")"));
           REQUIRE_THAT(text, ContainsSubstring("switch the enclosure OFF and check the power plug"));
           REQUIRE_THAT(text, StartsWith(stop ? "CARD GUARD STOP" : "CARD GUARD WARNING"));
         }
         if (stop)
-          AND_THEN("a stop says that it does not remove power from the card") {
+          AND_THEN("R" << rule << (stop ? " stop" : " warning")
+                       << ": it says that it does not remove power from the card") {
             REQUIRE_THAT(text, ContainsSubstring("does not remove power from the card"));
           }
       }
