@@ -79,6 +79,7 @@ OVERRIDES = {
     "guard_card_access": "send nothing more to a card that has left the bus (vendor ID read per BAR request)",
     "card_sensors": "read the card's P-state at the open and before the close (read-only; sensors.py)",
     "card_power_page": "the GSP's shared data page: power, temperature, P-state during runs (power_page.py)",
+    "card_temp_control": "the GPU temperature asked of the GSP on demand, for the card guard (thermal.py)",
     "guard_unwatched": "a card with no sensors: run it without the card guard (guard.py; not with the page)",
 }
 # Which cards each switch may touch, by the PCI device id (known before the card is opened).
@@ -695,11 +696,13 @@ def refuse_unwatched_with_sensors(names):
     """Raises OverrideError for guard_unwatched with card_power_page: the opt-in says the card has no
     sensors, and a card whose sensors are on is always watched (the card guard, guard.py; docs/tinygpu.md
     "Card guard")."""
-    if "guard_unwatched" in names and "card_power_page" in names:
-        raise OverrideError(
-            "guard_unwatched cannot be used with card_power_page: the card's sensors are on, so the card "
-            "guard watches it; turn guard_unwatched off (setup.sh --card UUID --override guard_unwatched=off)"
-        )
+    for sensor in ("card_power_page", "card_temp_control"):
+        if "guard_unwatched" in names and sensor in names:
+            raise OverrideError(
+                f"guard_unwatched cannot be used with {sensor}: the card's sensors are on, so the card "
+                "guard watches it; turn guard_unwatched off (setup.sh --card UUID --override "
+                "guard_unwatched=off)"
+            )
 
 
 def install(

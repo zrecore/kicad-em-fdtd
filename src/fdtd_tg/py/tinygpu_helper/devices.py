@@ -22,6 +22,7 @@ from . import overrides as O
 from . import power_page as PP
 from . import quiesce as Q
 from . import sensors as S
+from . import thermal as TH
 from . import trace as T
 
 LOCAL = 256  # threads per block, written into the kernels (blockDim reads 0 under tinygrad's NV runtime)
@@ -129,7 +130,7 @@ class ReferenceDevice(Device):
             source, pci, flags, self.tick_s = hook
             armed = G.arm(flags, pci, guard_data, say)
             if armed is not None:
-                data, watts, degc = armed
+                data, watts, degc, _kind = armed  # the hook's fake page stands for either source
                 self.guard = G.Guard(
                     source,
                     data,
@@ -252,8 +253,14 @@ class TinyGpuDevice(Device):
         # the card guard (guard.py): with the page, its samples once a period; without one (a start that
         # failed), no readings, so INIT waits for them and refuses (R4)
         if armed is not None:
-            data, watts, degc = armed
-            source = G.PageSource(self.power) if self.power is not None else G.ScriptedSource([], empty=True)
+            data, watts, degc, kind = armed
+            if kind == "control":  # card_temp_control: temperature only, asked once a period (thermal.py)
+                timeout = G.rules(data)["temp_control_timeout_s"]
+                source = TH.TempControlSource(TH.ThermalControl(self.dev, timeout_s=timeout, say=say))
+            elif self.power is not None:
+                source = G.PageSource(self.power)
+            else:
+                source = G.ScriptedSource([], empty=True)
             self.guard = G.Guard(source, data, pci, stream=sensor_log, say=say, rated=(watts, degc))
 
     def poll_sensors(self, stepping=False, every=5.0):

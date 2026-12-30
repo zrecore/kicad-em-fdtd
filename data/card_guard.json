@@ -63,6 +63,11 @@
       "source": "added for rule R5 (not in the design note): the median needs this many stepping samples before a collapse is judged",
       "provisional": true
     },
+    "temp_control_timeout_s": {
+      "value": 2.0,
+      "source": "added for card_temp_control (not in the design note): the bounded wait for the GSP's answer to the temperature control, once a second between solver chunks (GSP timeouts on unknown controls were seen in bug logs: out/card-guard-20261229/GSP-CONTROLS.md); tinygrad's own default wait is 10 s",
+      "provisional": true
+    },
     "stop_grace_s": {
       "value": 10.0,
       "source": "added for the stop (not in the design note): after a STOP is delivered the helper still runs STEPs this long, so emfdtd can finish the advance it is in and write its checkpoint; after it the helper refuses STEPs itself",

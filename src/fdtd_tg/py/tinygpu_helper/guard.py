@@ -47,6 +47,13 @@ WORDS_VERSION = 1
 # version, action, rule, flags (FLAG_*: which readings are present), watts x 10, degC x 10 (signed): 24 bytes
 WORDS = struct.Struct("<IIIIii")
 FLAG_WATTS, FLAG_DEGC = 0x1, 0x2
+# The guard watches temperature only (card_temp_control: no power page), so R1, R3 and R5 cannot be judged.
+FLAG_TEMP_ONLY = 0x4
+TEMP_ONLY_RULES = [
+    "R1",
+    "R3",
+    "R5",
+]  # what a temperature-only guard cannot judge (no power, no clock-cut flags)
 ENCLOSURE = "switch the enclosure OFF and check the power plug (a stop does not remove power from the card)"
 # The test hook: a JSON file of scripted samples the reference device reads as its card's page (the precedent
 # is devices.IDENTITY_HOOK); accepted only with EMFDTD_TINYGPU_TESTING=1.
@@ -67,6 +74,7 @@ RULE_NAMES = (
     "collapse_s",
     "collapse_baseline_samples",
     "stop_grace_s",
+    "temp_control_timeout_s",
 )
 SCRIPTED_SECTIONS = ("avg_power", "temperature_gpu", "pstate")  # what the test hook's fake page writes
 
@@ -80,8 +88,9 @@ class Alarm:
     `degc`: floats, None when not read) and `text` (one line for people)."""
 
     def __init__(self, rule, action, watts=None, degc=None, text=""):
-        """Keeps the fields."""
+        """Keeps the fields (`temperature_only` is set by the guard that raises it)."""
         self.rule, self.action, self.watts, self.degc, self.text = rule, action, watts, degc, text
+        self.temperature_only = False
 
     @property
     def watts_x10(self):
@@ -96,6 +105,7 @@ class Alarm:
     def words(self):
         """The alarm as WORDS (an absent reading is 0 with its flag clear, never a 0 reading)."""
         flags = (FLAG_WATTS if self.watts is not None else 0) | (FLAG_DEGC if self.degc is not None else 0)
+        flags |= FLAG_TEMP_ONLY if self.temperature_only else 0
         return WORDS.pack(
             WORDS_VERSION, self.action, self.rule, flags, self.watts_x10 or 0, self.degc_x10 or 0
         )
@@ -176,23 +186,25 @@ def card_figures(data, pci):
 
 
 def arm(flags, pci, data_path, say=None):
-    """Before a card is opened: whether the guard watches it. Returns (data, board W, max degC) when the
-    card's record has card_power_page on (the guard's only sensor source today); None when the record says
-    guard_unwatched (logged: the person said the card has no sensors). Raises GuardRefusal: R0 when no data
-    file is given or it has no entry for `pci` (a card is never run silently unwatched), R4 when the record
-    has neither switch (no readings: the run does not start). The two switches together are refused earlier,
-    by overrides.install."""
+    """Before a card is opened: whether the guard watches it, and through what. Returns (data, board W, max
+    degC, source) when the card's record has a sensor source on: "page" for card_power_page (power,
+    temperature, clock cuts), else "control" for card_temp_control (temperature only); None when the record
+    says guard_unwatched (logged: the person said the card has no sensors). Raises GuardRefusal: R0 when no
+    data file is given or it has no entry for `pci` (a card is never run silently unwatched), R4 when the
+    record has no sensor source and no opt-in (no readings: the run does not start). guard_unwatched with a
+    sensor source is refused earlier, by overrides.install."""
     flags = flags or {}
     say = say or (lambda text: None)
-    if flags.get(UNWATCHED) and not flags.get("card_power_page"):
+    page, control = bool(flags.get("card_power_page")), bool(flags.get("card_temp_control"))
+    if flags.get(UNWATCHED) and not (page or control):
         say("card guard: OFF for this card (guard_unwatched: no power or temperature readings)")
         return None
-    if not flags.get("card_power_page"):
+    if not (page or control):
         raise refusal(
             4,
-            "this card has no power or temperature readings (card_power_page is off); turn card_power_page "
-            "on, or, for a card with no sensors, guard_unwatched on (scripts/tinygpu/setup.sh --card UUID "
-            "--override guard_unwatched=on --skip-compile)",
+            "this card has no power or temperature readings (card_power_page and card_temp_control are off); "
+            "turn one on, or, for a card with no sensors, guard_unwatched on (scripts/tinygpu/setup.sh "
+            "--card UUID --override guard_unwatched=on --skip-compile)",
         )
     if data_path is None:
         raise refusal(0, "no card guard data was given (emfdtd passes --guard-data)")
@@ -201,7 +213,9 @@ def arm(flags, pci, data_path, say=None):
     except GuardDataError as e:
         raise refusal(0, str(e)) from e
     watts, degc = card_figures(data, pci)
-    return data, watts, degc
+    if page and control:
+        say("card guard: card_power_page and card_temp_control are both on: the page is used (it has power)")
+    return data, watts, degc, "page" if page else "control"
 
 
 class PageSource:
@@ -284,6 +298,10 @@ class Guard:
         self.sleep = sleep or (lambda seconds: time.sleep(seconds))
         self.r = rules(data)
         self.rated_w, self.max_c = rated if rated is not None else card_figures(data, pci)
+        # a temperature-only source (thermal.TempControlSource) is judged on the temperature alone
+        self.source_name = getattr(source, "name", "page")
+        self.temp_only = bool(getattr(source, "temperature_only", False))
+        self.required = ["temperature_gpu"] if self.temp_only else list(self.r["required_sections"])
         self.started = self.clock()
         self.last_sample = None
         self.fresh_at, self.last_stamp = {}, {}  # section -> when its timestamp last moved, its last value
@@ -327,7 +345,7 @@ class Guard:
     # ---- sampling ------------------------------------------------------------------------------------------
     def ready(self):
         """Whether every required section has been read fresh at least once."""
-        return all(s in self.fresh_at for s in self.r["required_sections"])
+        return all(s in self.fresh_at for s in self.required)
 
     def wait_first(self):
         """Before the run: samples once a period until every required section is fresh, for at most
@@ -344,7 +362,7 @@ class Guard:
     def first_refusal(self):
         """The R4 STOP for readings that never came before the run (raised and logged; not delivered on a
         STEP: it goes back as INIT's GUARD answer)."""
-        missing = ", ".join(s for s in self.r["required_sections"] if s not in self.fresh_at)
+        missing = ", ".join(s for s in self.required if s not in self.fresh_at)
         wait = self.r["first_sample_wait_s"]
         text = (
             f"card guard: STOP (R4): no readings of {missing} within {wait:g} s of the start; the run did "
@@ -379,7 +397,10 @@ class Guard:
         """One sample's line: what the page gave (absent sections left out), the limit that applies and where
         it came from ("page": the card's own live limit; "data": the data file's rating)."""
         live = reading.get("power_limit_w")
-        record = {"t_s": _round(now - self.started), "unix_s": round(self.wall(), 3), "source": "page"}
+        record = {"t_s": _round(now - self.started), "unix_s": round(self.wall(), 3)}
+        record["source"] = self.source_name
+        if self.temp_only:  # said in every line: never read as passing
+            record["not_available"] = list(TEMP_ONLY_RULES)
         for key, out in (("power_w", "avg_w"), ("inst_power_w", "inst_w"), ("temperature_c", "degc")):
             if key in reading:
                 record[out] = _round(reading[key])
@@ -485,7 +506,7 @@ class Guard:
     def _r4(self, now):
         """R4: a required section seen before whose timestamp has not moved for stale_stop_s (the start waits
         for the first readings itself)."""
-        for section in self.r["required_sections"]:
+        for section in self.required:
             seen = self.fresh_at.get(section)
             if seen is not None and now - seen >= float(self.r["stale_stop_s"]):
                 text = (
@@ -532,6 +553,7 @@ class Guard:
         Only the first STOP counts (the run is already stopping). Returns the alarm."""
         if alarm.action == STOP and self.stop is not None:
             return self.stop
+        alarm.temperature_only = self.temp_only
         self.alarms.append(alarm)
         if alarm.action == STOP:
             self.stop = alarm
@@ -570,12 +592,21 @@ class Guard:
         """The run summary's line from the guard (SENSORS): "card guard: STOP by R2 (...)" or "card guard:
         watched (...), N samples, no alarm"."""
         if self.stop is not None:
-            return [f"card guard: STOP by R{self.stop.rule} ({self.stop.text.split(': ', 2)[-1]})"]
+            only = ""
+            if self.temp_only:
+                only = "; temperature only, no power reading; R1, R3 and R5 not available (no power page)"
+            return [f"card guard: STOP by R{self.stop.rule} ({self.stop.text.split(': ', 2)[-1]}){only}"]
         warns = [a for a in self.alarms if a.action == WARN]
         rise = f"; fastest rise {self.peak_rise:.2f} degC/s" if self.peak_rise is not None else ""
         what = "no alarm"
         if warns:
             plural = "s" if len(warns) != 1 else ""
             what = f"{len(warns)} warning{plural} ({', '.join(f'R{a.rule}' for a in warns)})"
+        if self.temp_only:
+            return [
+                f"card guard: watched, temperature only, no power reading (card_temp_control; maximum "
+                f"{self.max_c:g} degC; R1, R3 and R5 not available (no power page)), {self.samples} samples, "
+                f"{what}{rise}"
+            ]
         limits = f"limits {self.rated_w:g} W or the card's own, {self.max_c:g} degC"
         return [f"card guard: watched (card_power_page; {limits}), {self.samples} samples, {what}{rise}"]
