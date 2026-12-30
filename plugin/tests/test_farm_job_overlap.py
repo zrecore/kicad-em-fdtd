@@ -137,8 +137,9 @@ class _FakeProc:
         self.dead = asyncio.Event()
 
     async def wait(self):
-        """Returns when the process has exited."""
+        """Returns when the process has exited (its returncode is then 0, as asyncio's Process sets it)."""
         await self.dead.wait()
+        self.returncode = 0
         return 0
 
 
@@ -210,11 +211,12 @@ def _g_slow_ending(tmp_path, monkeypatch, cleanup):
     cleanup.update(w=w, job="d" * 32, runs=runs)
 
 
-def _offer(job, lease):
-    """A CPU offer of `job` under `lease`, with checkpoints."""
+def _offer(job, lease, device="cpu"):
+    """An offer of `job` under `lease` for `device` (the CPU slot by default), with checkpoints."""
     return {
-        "job": job, "lease": lease, "device": "cpu", "spec": {"cpu": True}, "limits": {},
-        "checkpoint": {"every": 300, "resume": False}, "input_sha256": "0" * 64, "input_bytes": 1,
+        "job": job, "lease": lease, "device": device, "spec": {"cpu": True} if device == "cpu" else {},
+        "limits": {}, "checkpoint": {"every": 300, "resume": False}, "input_sha256": "0" * 64,
+        "input_bytes": 1,
     }  # fmt: skip
 
 
@@ -245,6 +247,7 @@ def _w_overlap(cleanup):
         await _until(lambda: "1" * 32 in runs, "run 1 reached its solve")
         t1.cancel()
         await _until(lambda: runs["1" * 32].killed, "run 1's cleanup stopped its solver")
+        w._blockers = lambda _job, _me: ([], [], False)  # run 2 goes past the take-over guard too
         t2 = asyncio.ensure_future(w._run_offer(_offer(job, "2" * 32), _Writer()))
         w.tasks[job] = t2
         await _until(lambda: "2" * 32 in runs, "run 2 reached its solve")
@@ -284,7 +287,8 @@ def _t_later_cancelled(cleanup):
 
 # --- runs started as the session starts them ----------------------------------------------------------------
 
-L1, L2 = "1" * 32, "2" * 32  # the leases of the earlier and the later run
+L1, L2, L3 = "1" * 32, "2" * 32, "3" * 32  # the leases of the earlier run, the later run, another job's run
+GPU, EGPU = "aaaa1111bbbb2222cccc3333dddd4444", "746710de28030000"  # a Vulkan GPU and a TinyGPU eGPU
 
 
 @pytest.fixture
@@ -342,16 +346,23 @@ def _direct_worker(tmp_path, monkeypatch, d):
         return {}
 
     async def solve(job_, lease, argv, work, *_a, **_k):
-        """Registers this run's fake solver and waits until the run is stopped."""
-        run = _FakeRun(len(d["runs"]) + 1, slow=not d["runs"])
+        """Registers this run's fake solver (process id 4241 for the first, then 4242, ...) and waits until
+        the run is stopped."""
+        run = _FakeRun(4241 + len(d["runs"]), slow=not d["runs"])
         d["runs"][lease] = run
         w._track(job_, run)
         await asyncio.Event().wait()
+
+    async def devices(_kind=None, _device=None):
+        """The live listing: the GPU and the eGPU are there."""
+        return [{"uuid": GPU}, {"uuid": EGPU}]
 
     monkeypatch.setattr(w, "_send", send)
     monkeypatch.setattr(w, "_fetch_input", fetch)
     monkeypatch.setattr(w, "tiers", tiers)
     monkeypatch.setattr(w, "_solve", solve)
+    monkeypatch.setattr(w, "devices", devices)
+    monkeypatch.setattr(w, "recorded_backend", lambda dev: "tinygpu" if dev == EGPU else "vulkan")
     monkeypatch.setattr(jobs, "validate", lambda spec, tiers, limits: dict(spec))
     monkeypatch.setattr(jobs, "build_argv", lambda *a, **k: ["solver"])
     _run(d, lambda: setattr(w, "_heard", asyncio.get_running_loop().time()))
@@ -364,13 +375,23 @@ def _g_direct(tmp_path, monkeypatch, direct):
     _direct_worker(tmp_path, monkeypatch, direct)
 
 
-@given("a worker with a CPU slot whose first run of a job is ending, its solver slow to exit")
-def _g_first_ending(tmp_path, monkeypatch, direct):
-    """Run 1, started as the session starts an offer, reaches its solve; then its session ends (its task is
-    cancelled) and its cleanup waits for the slow solver."""
+DEVICES = {"a CPU slot": "cpu", "a GPU": GPU, "an eGPU": EGPU}  # what each Given's worker runs run 1 on
+
+
+@given(parsers.parse("killed solvers get {s:f} seconds to exit"))
+def _g_reap_short(monkeypatch, s):
+    """The cleanup's wait for a killed process (REAP_WAIT_S, 10 s), cut short; set before run 1 starts."""
+    monkeypatch.setattr(worker, "REAP_WAIT_S", s)
+
+
+@given(parsers.parse("a worker with {what} whose first run of a job is ending, its solver slow to exit"))
+def _g_first_ending(tmp_path, monkeypatch, direct, what):
+    """Run 1 on `what` (DEVICES), started as the session starts an offer, reaches its solve; then its session
+    ends (its task is cancelled) and its cleanup waits for the slow solver."""
     d = direct
+    d["device"] = DEVICES[what]
     w = _direct_worker(tmp_path, monkeypatch, d)
-    _run(d, lambda: w._start_offer(_offer(d["job"], L1), None))
+    _run(d, lambda: w._start_offer(_offer(d["job"], L1, d["device"]), None))
     d["t1"] = w.tasks[d["job"]]
     _spin(d, lambda: L1 in d["runs"], "run 1 reached its solve")
     _run(d, d["t1"].cancel)
@@ -392,17 +413,29 @@ def _sent(d, lease):
 def _w_offer_again(direct):
     """Run 2 of the job, started as the session starts an offer, while run 1's cleanup still waits."""
     d = direct
-    _run(d, lambda: d["w"]._start_offer(_offer(d["job"], L2), None))
+    _run(d, lambda: d["w"]._start_offer(_offer(d["job"], L2, d.get("device", "cpu")), None))
     d["t2"] = d["w"].tasks[d["job"]]
-    _spin(d, lambda: _sent(d, L2), "run 2 said something")
-    _pause(d, 0.1)
+    _spin(d, lambda: "progress" in _sent(d, L2) or d["t2"].done(), "run 2 waits (or ended)")
 
 
 @when("the coordinator cancels the job")
 def _w_cancel(direct):
-    """The cancel message, as the session hands it to the worker."""
-    _run(direct, lambda: direct["w"]._cancel(direct["job"]))
-    _pause(direct, 0.1)
+    """The cancel message, as the session hands it to the worker; the step ends once the worker has marked
+    the cancel (on the run that holds the job, or on a run still waiting)."""
+    w = direct["w"]
+    target = w.tasks.get(direct["job"])
+    _run(direct, lambda: w._cancel(direct["job"]))
+    _spin(direct, lambda: w.cancelled or w._early_cancels or target.done(), "the cancel is marked")
+
+
+@when("the earlier run's task is cancelled again, as at the end of the next session")
+def _w_cancel_again(direct):
+    """The next session ends while run 1's cleanup still waits for its solver: the session cancels every task
+    in `tasks`, which names run 1 (no later run, or a later run that handed the entry back)."""
+    d = direct
+    assert d["w"].tasks.get(d["job"]) is d["t1"], d["w"].tasks
+    _run(d, lambda: [t.cancel() for t in list(d["w"].tasks.values())])
+    _pause(d, 0.2)
 
 
 @when("the later run's session ends")
@@ -415,11 +448,56 @@ def _w_session_ends(direct):
 
 @when("the earlier run's solver exits")
 def _w_first_exits(direct):
-    """Run 1's slow solver exits; every run of the job is let finish."""
+    """Run 1's slow solver exits; every run of the job is let finish, and so is any hold of the job."""
+    d = direct
+    w, job = d["w"], d["job"]
+    d["runs"][L1].proc.dead.set()
+    runs = [t for t in (d["t1"], d.get("t2")) if t is not None]
+    _spin(d, lambda: all(t.done() for t in runs) and job not in w._owners, "every run of the job ended")
+    _pause(d, 0.05)
+
+
+@when("the earlier run's solver exits, and the later run reaches its solve")
+def _w_first_exits_second_solves(direct):
+    """Run 1's slow solver exits; run 2, which waited for it, then reaches its solve."""
     d = direct
     d["runs"][L1].proc.dead.set()
-    _spin(d, lambda: d["t1"].done() and d["t2"].done(), "both runs ended")
+    _spin(d, lambda: d["t1"].done() and L2 in d["runs"], "run 1 ended and run 2 reached its solve")
+
+
+@when("the earlier run's cleanup gives up on its solver")
+def _w_reap_gives_up(direct):
+    """Run 1's cleanup has waited REAP_WAIT_S for its killed solver, which is still alive: run 1's task ends
+    (the hold, if any, goes on)."""
+    d = direct
+    _spin(d, d["t1"].done, "run 1's task ended")
     _pause(d, 0.05)
+
+
+@when(parsers.parse("another job is offered for {what}"))
+def _w_other_job(direct, what):
+    """A different job, for the device run 1's solver is still on."""
+    d = direct
+    other = "f" * 32
+    _run(d, lambda: d["w"]._start_offer(_offer(other, L3, DEVICES[what]), None))
+    d["t3"] = d["w"].tasks[other]
+    _spin(d, d["t3"].done, "the other job's run ended")
+
+
+@when("the worker begins to stop")
+def _w_stopping(direct):
+    """The worker's graceful stop has begun (its flag is set)."""
+    direct["w"]._stop = True
+
+
+def _device_ok(d, device):
+    """What the last heartbeat sent said about `device` (None when no heartbeat named it)."""
+    beats = [m for m in d["sent"] if m["type"] == "heartbeat"]
+    for beat in reversed(beats):
+        row = next((x for x in beat["devices"] if x["uuid"] == device), None)
+        if row is not None:
+            return row["ok"]
+    return None
 
 
 @when("a job is offered and cancelled before its run's first step")
@@ -468,21 +546,171 @@ def _t_entry_back(direct):
     assert seen == (True, True, False), seen
 
 
-@then(
-    "within 2 seconds the later run has failed with retry under its own lease without starting, and the "
-    "earlier run still holds the job"
-)
-def _t_timed_out(direct):
-    """Run 2 gave up waiting: one fail with retry under its lease, nothing fetched or solved; run 1 is still
-    in its cleanup, holds the job and is its task entry again."""
-    d = direct
-    w, job = d["w"], d["job"]
-    _spin(d, d["t2"].done, "run 2 gave up", seconds=2.0)
+def _later_failed_unstarted(d, n):
+    """Waits up to `n` s for run 2 to end; it sent one fail with retry under its lease and never fetched its
+    input or solved."""
+    _spin(d, d["t2"].done, "run 2 gave up", seconds=float(n))
     fails = [m for m in d["sent"] if m.get("lease") == L2 and m["type"] == "fail"]
     assert len(fails) == 1 and fails[0]["retry"] is True, d["sent"]
-    seen = (L2 in d["runs"], L2 in d["fetched"], d["t1"].done(), w._owners.get(job) is d["t1"])
-    assert seen == (False, False, False, True), seen
-    assert w.tasks.get(job) is d["t1"]
+    assert (L2 in d["runs"], L2 in d["fetched"]) == (False, False), (d["runs"], d["fetched"])
+
+
+@then(
+    parsers.parse(
+        "within {n:d} seconds the later run has failed with retry under its own lease without starting, "
+        "and the earlier run still holds the job"
+    )
+)
+def _t_timed_out(direct, n):
+    """Run 2 gave up waiting without starting; run 1 is still in its cleanup, holds the job and is its task
+    entry again."""
+    d = direct
+    w, job = d["w"], d["job"]
+    _later_failed_unstarted(d, n)
+    seen = (d["t1"].done(), w._owners.get(job) is d["t1"], w.tasks.get(job) is d["t1"])
+    assert seen == (False, True, True), seen
+
+
+@then(
+    parsers.parse(
+        "within {n:d} seconds the later run has failed with retry under its own lease without starting, "
+        "and the earlier run's solver and folder are still the job's"
+    )
+)
+def _t_timed_out_stuck(direct, n):
+    """Run 2 gave up waiting for a solver that outlived SIGKILL, without starting; that solver and the job's
+    folder are still the job's."""
+    _later_failed_unstarted(direct, n)
+    _t_solver_kept(direct)
+
+
+@then("the earlier run is still in its cleanup and still holds the job")
+def _t_still_cleaning(direct):
+    """Run 1's task has not ended (its cleanup waits for the slow solver) and it holds the job."""
+    d = direct
+    seen = (d["t1"].done(), d["w"]._owners.get(d["job"]) is d["t1"], d["job"] in d["w"].running)
+    assert seen == (False, True, True), seen
+
+
+@then("the earlier run's solver and folder are still the job's")
+def _t_solver_kept(direct):
+    """The solver that outlived SIGKILL is still the job's (so nothing else of the job starts beside it) and
+    the job's folder, which it may still write, is still there."""
+    d = direct
+    w, job = d["w"], d["job"]
+    seen = (w.running.get(job) is d["runs"][L1], w._job_folder(job).is_dir(), job in w._owners)
+    assert seen == (True, True, True), seen
+
+
+@then(parsers.parse("within {n:d} seconds the later run has ended"))
+def _t_later_ended(direct, n):
+    """Run 2's task is done."""
+    _spin(direct, direct["t2"].done, "run 2 ended", seconds=float(n))
+    _pause(direct, 0.05)
+
+
+@then(
+    parsers.parse(
+        "the {name} is reported not ok, and the earlier run's solver and folder are still the job's"
+    )
+)
+def _t_reported_not_ok(direct, name):
+    """A heartbeat said the device is not ok (`name`: GPU or eGPU), and the hold keeps the solver and the
+    folder."""
+    d = direct
+    device = {"GPU": GPU, "eGPU": EGPU}[name]
+    assert _device_ok(d, device) is False, [m for m in d["sent"] if m["type"] == "heartbeat"]
+    _t_solver_kept(d)
+
+
+@then(parsers.parse("the {name} is reported ok again"))
+def _t_reported_ok(direct, name):
+    """The last heartbeat says the device is ok: the process that kept it out has exited."""
+    device = {"GPU": GPU, "eGPU": EGPU}[name]
+    assert _device_ok(direct, device) is True, [m for m in direct["sent"] if m["type"] == "heartbeat"]
+
+
+@then(
+    "that job is refused with retry before it starts, naming the process that would not exit, after a "
+    "heartbeat saying the device is not ok"
+)
+def _t_other_refused(direct):
+    """The other job's run sent one fail with retry, naming process 4241, preceded by a heartbeat with the
+    device not ok; it never solved."""
+    d = direct
+    sent = d["sent"]
+    fail = next(i for i, m in enumerate(sent) if m.get("lease") == L3 and m["type"] == "fail")
+    assert sent[fail]["retry"] is True and "4241" in sent[fail]["reason"], sent[fail]
+    beats = [i for i, m in enumerate(sent[:fail]) if m["type"] == "heartbeat"]
+    assert beats, sent
+    row = next(x for x in sent[beats[-1]]["devices"] if x["uuid"] == d["device"])
+    assert row["ok"] is False and L3 not in d["runs"], (row, d["runs"])
+
+
+@then("the eGPU is stood down, the reason naming the solver's process")
+def _t_stood_down_pid(direct):
+    """The worker stood the eGPU down (recorded in stood_down.json, as after a second failed open), and the
+    reason names process 4241 and how to re-enable the card."""
+    w = direct["w"]
+    entry = worker.read_stand_downs(w._stand_down_file()).get(EGPU) or {}
+    assert w._stood_down(EGPU) and entry.get("stood_down"), entry
+    assert "4241" in entry.get("reason", "") and "--enable-device " + EGPU in entry["reason"], entry
+
+
+@then("the eGPU is still stood down")
+def _t_still_stood_down(direct):
+    """The solver's exit does not re-enable the card: a person does."""
+    assert direct["w"]._stood_down(EGPU)
+    assert _device_ok(direct, EGPU) is not True
+
+
+@given(parsers.parse("the worker's checkpoint grace is {s:f} seconds"))
+def _g_grace(direct, s):
+    """How long an eGPU solve asked to stop gets before it is killed (checkpoint_wait_s)."""
+    direct["w"].checkpoint_wait_s = s
+
+
+@then("the later run reaches its solve and is still solving 1 second later")
+def _t_still_solving(direct):
+    """Run 2 reached its solve; a second later its solver was not killed and its run has not ended."""
+    d = direct
+    _spin(d, lambda: L2 in d["runs"], "run 2 reached its solve")
+    _pause(d, 1.0)
+    seen = (d["runs"][L2].killed, d["t2"].done())
+    assert seen == (False, False), seen
+
+
+@then("the later run ended without starting, with a retry under its own lease")
+def _t_not_started_stopping(direct):
+    """Run 2 ended once run 1 had: one fail with retry under its lease, no fetch, no solve."""
+    _later_failed_unstarted(direct, 5)
+
+
+@then(
+    parsers.parse(
+        "within {n:d} seconds the later run has failed with retry under its own lease without starting"
+    )
+)
+def _t_failed_unstarted(direct, n):
+    """Run 2 ended without fetching or solving: one fail with retry under its lease."""
+    _later_failed_unstarted(direct, n)
+
+
+@given("the job is held by a run that has already ended")
+def _g_stale_holder(direct):
+    """A leftover: the job's holder is a task that has ended (no path leaves one)."""
+    d = direct
+    done = d["loop"].create_task(asyncio.sleep(0))
+    d["loop"].run_until_complete(done)
+    d["w"]._owners[d["job"]] = done
+
+
+@given("a live process of the job is left with nobody holding it")
+def _g_stale_process(direct):
+    """A leftover: a process of the job still alive in `running`, with no holder (no path leaves one)."""
+    d = direct
+    d["stale"] = _run(d, lambda: _FakeRun(4299, slow=True))
+    d["w"].running[d["job"]] = d["stale"]
 
 
 @then('the later run never said "stopped"')
