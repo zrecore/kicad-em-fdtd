@@ -101,11 +101,23 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
     And the run ends with end of file and the helper finishes serving
     Then the page was stopped without the confirming wait and not summed up
 
-  Scenario: A page that cannot start is undone and the run goes on without power readings
+  Scenario: A page that cannot start is undone, and the card guard then refuses the run for want of readings (R4)
     Given a fake Ada card set up with card_power_page on, whose page fails to start with "RPC call 76 failed"
     When the helper opens it
     Then the open succeeded and the log says "card_power_page: could not start"
     And the failed page was stopped, and requests do not sample it
+    And INIT is refused with the guard status and rule 4 after the guard waited for readings
+
+  Scenario: A card with no sensor source is refused by the real card guard before tinygrad opens it
+    Given a fake Ada card set up with no overrides, whose GSP answers the P-state control with 0x1
+    And the real card guard arms the open
+    When the helper tries to open it
+    Then the open was refused by the card guard (R4) before the card was opened
+
+  Scenario: A card with card_temp_control on is watched through the temperature control, temperature only
+    Given a fake Blackwell card set up with card_temp_control on
+    When the helper opens it
+    Then its card guard reads the temperature control, temperature only
 
   Scenario: A sensor sample that raises does not end the run
     When a server whose device's sensor sample raises is sent HELLO, then QUIT

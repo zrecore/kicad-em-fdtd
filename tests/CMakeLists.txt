@@ -161,6 +161,11 @@ if(APPLE)
   fdtd_sh_test(tg_cli_card tg_ref ${CMAKE_SOURCE_DIR}/scripts/tinygpu/cli_card_check.sh $<TARGET_FILE:emfdtd>
                ${CMAKE_BINARY_DIR}/test-tmp/tg_cli_card)
   set_tests_properties(tg_cli_card PROPERTIES TIMEOUT 300)
+  # The card guard's stop through emfdtd itself (docs/tinygpu.md, "Card guard"): a stand-in Python starts the real
+  # helper on its reference device with a scripted page; exit 77, the marker line, the checkpoint and the resume
+  fdtd_sh_test(tg_cli_card_guard tg_ref ${CMAKE_SOURCE_DIR}/scripts/tinygpu/cli_card_guard_check.sh $<TARGET_FILE:emfdtd>
+               ${CMAKE_BINARY_DIR}/test-tmp/tg_cli_card_guard)
+  set_tests_properties(tg_cli_card_guard PROPERTIES TIMEOUT 600)
 endif()
 
 # ThreadSanitizer's canary: a deliberate race the sanitizer must report (tests/tsan_canary.cpp). Built in every

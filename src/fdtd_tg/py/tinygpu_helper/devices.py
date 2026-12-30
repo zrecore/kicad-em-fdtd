@@ -239,14 +239,15 @@ class TinyGpuDevice(Device):
         if self.sensors is not None:
             self.sensors.snapshot("open")
         # card_power_page (opt-in): the GSP's shared data page, polled by the GSP itself; a start that fails
-        # is logged, undone as far as it got (stop) and the run goes on without it
+        # is logged and undone as far as it got (stop), and the card guard then has no readings, so its INIT
+        # refuses the run (R4)
         self.power, self._last_poll = None, None
         if "card_power_page" in self.overrides:
             page = PP.PowerPage(self.dev, say=say, keep=O.KEPT_PAGES.append)
             try:
                 page.start()
                 self.power = page
-            except Exception as e:  # noqa: BLE001 (best effort: the run goes on without power readings)
+            except Exception as e:  # noqa: BLE001 (logged; the card guard decides at INIT, R4)
                 if say:
                     say(f"card_power_page: could not start ({type(e).__name__}: {e}); no power readings")
                 page.stop()

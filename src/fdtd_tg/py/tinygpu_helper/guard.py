@@ -39,6 +39,7 @@ import statistics
 import struct
 import time
 
+from . import power_page as PP
 from . import trace as T
 
 NONE, WARN, STOP = 0, 1, 2
@@ -316,6 +317,7 @@ class Guard:
         self.stop, self.stop_delivered_at = None, None
         self.stream, self.stream_failed = None, False
         self.samples = 0
+        self.judged_at = self.started  # when a sample was last judged without an error (the guard's own R4)
 
     # ---- the stream ----------------------------------------------------------------------------------------
     def _write(self, record):
@@ -384,14 +386,31 @@ class Guard:
         except Exception as e:  # noqa: BLE001 (a failed read is a stale reading: R4 judges it)
             self.say(f"card guard: the page could not be read ({type(e).__name__}: {e})")
             reading, stamps = {}, {}
-        fresh = self._freshness(stamps, now)
-        record = self._record(reading, now, stepping)
-        self._judge(reading, fresh, now, stepping, record["limit_w"], record)
+        try:
+            fresh = self._freshness(stamps, now)
+            record = self._record(reading, now, stepping)
+            self._judge(reading, fresh, now, stepping, record["limit_w"], record)
+        except Exception as e:  # noqa: BLE001 (the guard fails closed: R4 below once it lasts)
+            self.say(f"card guard: could not judge a sample ({type(e).__name__}: {e})")
+            self._unjudged(now, stepping)
+            return None
+        self.judged_at = now
         self.samples += 1
         self._write(record)
         fields = {k: v for k, v in record.items() if k != "clocks_cut"}
         T.phase("card_sample", **fields, clocks_cut=",".join(record.get("clocks_cut", ())))
         return record
+
+    def _unjudged(self, now, stepping):
+        """After a sample the guard itself could not judge (a bug in a rule, a reading of an odd type): an R4
+        STOP once no sample has been judged for stale_stop_s while the solver steps, so a broken guard never
+        leaves the card unwatched."""
+        if stepping and now - self.judged_at >= float(self.r["stale_stop_s"]):
+            text = (
+                f"card guard: STOP (R4): no sample could be judged for {now - self.judged_at:.0f} s while "
+                f"the solver ran (the card is unwatched); {ENCLOSURE}"
+            )
+            self._raise(Alarm(4, STOP, text=text))
 
     def _record(self, reading, now, stepping):
         """One sample's line: what the page gave (absent sections left out), the limit that applies and where
@@ -418,7 +437,14 @@ class Guard:
         each was last fresh."""
         fresh = set()
         for section, stamp in stamps.items():
-            if stamp and stamp != self.last_stamp.get(section):
+            # only a set, settled timestamp counts (power_page.data_valid: not 0, not all ones, not an odd
+            # sequence number being written)
+            if (
+                stamp
+                and PP.data_valid(stamp)
+                and stamp != PP.TIMESTAMP_WRITE_IN_PROGRESS
+                and (stamp != self.last_stamp.get(section))
+            ):
                 fresh.add(section)
                 self.fresh_at[section] = now
             self.last_stamp[section] = stamp

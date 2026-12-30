@@ -11,10 +11,12 @@ import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 from tinygpu_helper import __main__ as M
 from tinygpu_helper import devices as D
+from tinygpu_helper import guard as G
 from tinygpu_helper import power_page as PP
 from tinygpu_helper import protocol as P
 from tinygpu_helper import sensors as S
 from tinygpu_helper import server as SV
+from tinygpu_helper import thermal as TH
 from tinygpu_helper import trace as T
 
 import test_quiesce as TQ
@@ -320,6 +322,62 @@ class FakePowerPage:
         return True
 
 
+@then(parsers.parse('the helper logged "{text}"'))
+def _t_logged_line(st, text):
+    """A log line, exactly."""
+    assert text in st["log"], st["log"]
+
+
+@then("INIT is refused with the guard status and rule 4 after the guard waited for readings")
+def _t_init_refused(st, monkeypatch):
+    """A real EngineServer on the opened device answers INIT with GUARD (R4): the page never started, so no
+    reading comes; the guard's waits move the scenario's clock instead of sleeping."""
+    monkeypatch.setattr(D.time, "sleep", lambda s: st["now"].__setitem__(0, st["now"][0] + s))
+    status, parts = SV.EngineServer(st["device"]).handle(P.INIT, b"")
+    assert status == P.GUARD and G.decode(parts[0])["rule"] == 4, (status, parts)
+
+
+@given("the real card guard arms the open")
+def _g_real_arm(st):
+    """test_quiesce's opener uses the real guard.arm (no unwatched stand-in)."""
+    st["real_arm"] = True
+
+
+@when("the helper tries to open it")
+def _w_try_open(st, monkeypatch):
+    """The helper's TinyGpuDevice on the fake card; keeps what it raised."""
+    TQ._make_pci(st)
+    try:
+        st["device"] = TQ._open_tinygpu(st, monkeypatch)
+        st["raised"] = None
+    except Exception as e:  # noqa: BLE001 (the scenario looks at it)
+        st["raised"] = e
+
+
+@then("the open was refused by the card guard (R4) before the card was opened")
+def _t_refused_before_boot(st):
+    """guard.GuardRefusal by R4, and no event of tinygrad's open on the fake card."""
+    assert isinstance(st["raised"], G.GuardRefusal) and st["raised"].alarm.rule == 4, st["raised"]
+    assert not [e for e in st["events"] if e[0] in ("tinygrad early init", "falcon reset", "fsp boot")], st[
+        "events"
+    ]
+
+
+@given("a fake Blackwell card set up with card_temp_control on")
+def _g_temp_control(st, monkeypatch):
+    """A GB203 card whose record turns the temperature control on (nothing of tinygrad is replaced for it)."""
+    st["uuid"] = TQ.BLACKWELL_UUID
+    st["overrides"] = {"card_temp_control": True}
+    monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: ["card_temp_control"])
+
+
+@then("its card guard reads the temperature control, temperature only")
+def _t_temp_source(st):
+    """The guard's source is the temperature control's, and the guard judges temperature only."""
+    guard = st["device"].guard
+    assert isinstance(guard.source, TH.TempControlSource) and guard.temp_only, guard
+
+
 @given(
     parsers.re(
         r"a fake Ada card set up with card_power_page on, whose page "
@@ -403,7 +461,7 @@ def _w_poll_raises(st, capfd):
             """A minimal HELLO."""
             return {"backend": "test"}
 
-        def poll_sensors(self):
+        def poll_sensors(self, stepping=False):
             """Fails as a broken page read would."""
             raise ValueError("page gone")
 
@@ -500,7 +558,7 @@ def _w_sensors_request(st, behave):
                 raise OSError("page gone")
             return [behave.split('"')[1]]
 
-        def poll_sensors(self):
+        def poll_sensors(self, stepping=False):
             """Nothing."""
 
     req_r, req_w = os.pipe()

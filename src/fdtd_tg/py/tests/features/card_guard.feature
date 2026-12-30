@@ -148,6 +148,22 @@ Feature: The card guard: the eGPU's power and temperature watched during a run, 
     When the power moves every second from 1.0 s to 7.0 s while the temperature was written only at 1.0 s
     Then the guard's verdict is a STOP by rule R4
 
+  Scenario: A guard whose own judging fails stays closed: R4 stops the run when no sample was judged for 5 s
+    Given a guard for the card "10de:2c05" writing its stream to a file
+    And the page reads 100.0 W at 1.0 s
+    And the guard's judging raises from now on
+    When the guard samples every second from 2.0 s to 5.0 s while stepping
+    Then the guard has no verdict
+    When the guard samples at 6.0 s while stepping
+    Then the guard's verdict is a STOP by rule R4
+    And the helper said that the guard could not judge a sample
+
+  Scenario: A section whose timestamp says it is being written is not counted as fresh
+    Given a guard for the card "10de:2c05" writing its stream to a file
+    And the page reads 100.0 W at 1.0 s
+    When the power section's timestamp reads all ones, as one being written, every second from 2.0 s to 6.0 s while stepping
+    Then the guard's verdict is a STOP by rule R4
+
   Scenario: R5, power collapsing under 10 % of the run's median for 3 s while the solver steps warns
     Given a guard for the card "10de:2c05" writing its stream to a file
     When the page reads 200.0 W every second from 1.0 s to 12.0 s while stepping

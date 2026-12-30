@@ -39,25 +39,34 @@ public:
   }
   // The alarms raised since the last call (each once).
   std::vector<sim::DeviceAlarm> takeDeviceAlarms() override { return std::exchange(pending_, {}); }
+  // The inner engine's port-edge voltages.
   const std::vector<double>& edgeVoltage(std::size_t edge) const override {
     return inner_->edgeVoltage(edge);
   }
+  // The inner engine's field.
   std::span<const float> field(fdtd::Kind kind, fdtd::Axis component) const override {
     return inner_->field(kind, component);
   }
+  // The inner engine's time of E (s).
   double time() const override { return inner_->time(); }
+  // The inner engine's phasor list.
   std::size_t addPhasorList(std::vector<fdtd::PhasorChannel> channels,
                             std::vector<double> frequenciesHz) override {
     return inner_->addPhasorList(std::move(channels), std::move(frequenciesHz));
   }
+  // The inner engine's accumulation.
   void accumulate(std::size_t list, double weight) override { inner_->accumulate(list, weight); }
+  // The inner engine's phasor.
   std::complex<double> phasor(std::size_t list, std::size_t frequency, std::size_t channel) const override {
     return inner_->phasor(list, frequency, channel);
   }
+  // The inner engine's phasors, copied.
   void copyPhasors(std::size_t list, std::span<float> re, std::span<float> im) const override {
     inner_->copyPhasors(list, re, im);
   }
+  // The inner engine's state, for a checkpoint.
   void saveState(core::ByteWriter& w) const override { inner_->saveState(w); }
+  // The inner engine's state, back from a checkpoint.
   void restoreState(core::ByteReader& r) override { inner_->restoreState(r); }
 
 private:

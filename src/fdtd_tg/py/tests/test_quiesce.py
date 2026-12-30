@@ -323,11 +323,12 @@ def _open_tinygpu(st, monkeypatch):
         """The card guard's arming (guard.arm); a record with no sensor source counts as guard_unwatched:
         these scenarios are not about the guard (card_guard.feature is)."""
         flags = dict(flags or {})
-        if not flags.get("card_power_page"):
+        if not (flags.get("card_power_page") or flags.get("card_temp_control")):
             flags["guard_unwatched"] = True
         return real_arm(flags, pci, data, say=lambda text: None)
 
-    monkeypatch.setattr(D.G, "arm", arm)
+    if not st.get("real_arm"):  # a scenario about the guard's own refusal keeps the real one
+        monkeypatch.setattr(D.G, "arm", arm)
     return D.TinyGpuDevice(
         cache,
         st["uuid"],

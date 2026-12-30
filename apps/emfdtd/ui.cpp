@@ -5491,9 +5491,11 @@ void Ui::drawCardAlarms() {
     std::scoped_lock lock(mu_);
     alarms = cardAlarms_;
   }
-  for (const auto& a : alarms) {
+  for (const auto& a : alarms) { // drawn wrapped, recorded once, as a status line (not also as plain text)
     const std::string text = app::cardGuardText(a);
-    coloured(ImColor(a.stop ? pal.bad : pal.warn), text);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(ImColor(a.stop ? pal.bad : pal.warn), "%s", text.c_str());
+    ImGui::PopTextWrapPos();
     noteStatus(text, a.stop ? "card guard stop" : "card guard warning", a.stop);
   }
 }

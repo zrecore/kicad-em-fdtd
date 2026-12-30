@@ -311,6 +311,51 @@ def _w_power_span(st, w, a, b):
         t += 1.0
 
 
+@given("the guard's judging raises from now on")
+def _g_judging_raises(st):
+    """A bug in the rules, as a guard would meet it: every sample's judging raises."""
+
+    def broken(*args, **kwargs):
+        """Raises as a broken rule would."""
+        raise ZeroDivisionError("a broken rule")
+
+    st["guard"]._judge = broken
+
+
+@when(
+    parsers.parse(
+        "the power section's timestamp reads all ones, as one being written, every second from {a:g} s to "
+        "{b:g} s while stepping"
+    )
+)
+def _w_being_written(st, a, b):
+    """The firmware's "being written" value (power_page.TIMESTAMP_WRITE_IN_PROGRESS) in the power section,
+    which moves nothing; the temperature section goes on being written."""
+    st["source"].live = False
+    t = a
+    while t <= b + 1e-9:
+        st["source"].counter += 1
+        st["source"].stamps["avg_power"] = 0xFFFFFFFFFFFFFFFF
+        st["source"].stamps["temperature_gpu"] = st["source"].counter
+        _tick(st, t)
+        t += 1.0
+
+
+@when(parsers.parse("the guard samples every second from {a:g} s to {b:g} s while stepping"))
+def _w_every_second(st, a, b):
+    """A tick every second while stepping, the page written each time (live)."""
+    t = a
+    while t <= b + 1e-9:
+        _tick(st, t)
+        t += 1.0
+
+
+@then("the helper said that the guard could not judge a sample")
+def _t_said_judging(st):
+    """The failure is logged."""
+    assert any("could not judge a sample" in x for x in st["log"]), st["log"]
+
+
 # ---- thens ---- --------------------------------------------------------------------------------------------
 
 
