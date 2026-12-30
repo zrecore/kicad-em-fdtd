@@ -13,6 +13,7 @@ from pytest_bdd import given, parsers, scenarios, then, when
 from tinygpu_helper import guard as G
 from tinygpu_helper import overrides as O
 from tinygpu_helper import protocol as P
+from tinygpu_helper import server as SV
 from tinygpu_helper import trace as T
 
 import support
@@ -76,7 +77,7 @@ def _guard(st, card="10de:2c05", stream=None):
         data,
         card,
         stream=stream if stream is not None else st["stream"],
-        say=st["log"].append,
+        say=lambda text: st.get("say", st["log"].append)(text),
         clock=lambda: st["now"],
         sleep=lambda s: st.__setitem__("now", st["now"] + s),
     )
@@ -739,7 +740,11 @@ def _t_save_sensors(st):
 
 @then(parsers.parse('the SENSORS lines include "{text}"'))
 def _t_sensor_lines(st, text):
-    """The guard's line in the summary."""
+    """The guard's line in the summary (SENSORS is asked here when no earlier step asked it)."""
+    if "sensor_lines" not in st:
+        status, payload = st["client"].call(P.SENSORS)
+        assert status == P.OK, payload
+        st["sensor_lines"] = json.loads(payload)["lines"]
     assert any(text in x for x in st["sensor_lines"]), st["sensor_lines"]
 
 
@@ -798,3 +803,157 @@ def _w_ref_open(st):
 def _t_open_raises(st, text):
     """The gate's refusal."""
     assert st["error"] is not None and text in str(st["error"]), st["error"]
+
+
+# ---- review fixes ------------------------------------------------------------------------------------------
+@given("the run has started")
+def _g_running(st):
+    """The server accepted INIT: every sample is now one of the run's."""
+    st["guard"].running = True
+
+
+@given("the helper's log raises OSError from now on")
+def _g_log_raises(st):
+    """stderr gone (EPIPE) or a full disk (ENOSPC): every log line raises."""
+
+    def broken(text):
+        """Raises as a closed or full stderr would."""
+        raise OSError(28, "No space left on device")
+
+    st["say"] = broken
+
+
+@then(parsers.parse("the next STEP words are a STOP by rule {rule:d}"))
+def _t_next_words(st, rule):
+    """The words the next STEP reply carries."""
+    w = G.decode(st["guard"].take_words())
+    assert w["action"] == G.STOP and w["rule"] == rule, w
+
+
+@then("STEPs are refused once the stop's grace has passed")
+def _t_grace_refuses(st):
+    """refuses_step after stop_grace_s."""
+    st["now"] += float(G.rules(G.load_data(DATA))["stop_grace_s"])
+    assert st["guard"].refuses_step()
+
+
+@given(parsers.parse("a copy of the project's data file whose rule {rule} is {value}"))
+def _g_bad_rule(st, rule, value):
+    """The data file with one rule value replaced (JSON)."""
+    raw = json.loads(DATA.read_text())
+    raw["rules"][rule]["value"] = json.loads(value)
+    st["data_path"] = st["tmp"] / "card_guard.json"
+    st["data_path"].write_text(json.dumps(raw))
+
+
+@given(parsers.parse('a copy of the project\'s data file whose card "{card}" has board power {w:g}'))
+def _g_bad_card(st, card, w):
+    """The data file with one card's board power replaced."""
+    raw = json.loads(DATA.read_text())
+    raw["cards"][card]["board_power_w"]["value"] = w
+    st["data_path"] = st["tmp"] / "card_guard.json"
+    st["data_path"].write_text(json.dumps(raw))
+
+
+@when("the guard is armed for it with that data file")
+def _w_arm_copy(st):
+    """Armed with the scenario's data file."""
+    _arm(st, st["data_path"])
+
+
+@given("a server whose device's guard raises when it samples, after the run has started")
+def _g_server_raises(st):
+    """A real EngineServer on a device whose sampling raises (a bug in the guard, a page gone bad); its STEP
+    handler stands in for a run (no buffers needed)."""
+    guard = _guard(st)
+    guard.running = True
+
+    class Device:
+        """A device with a guard whose sampling raises."""
+
+        def __init__(self):
+            """The scenario's guard."""
+            self.guard = guard
+
+        def poll_sensors(self, stepping=False):
+            """Raises as a broken guard would."""
+            raise TypeError("'<' not supported between instances of 'NoneType' and 'float'")
+
+    server = SV.EngineServer(Device())
+    server.step = lambda payload: [b"port words"]
+    st["server"] = server
+
+
+@when("a STEP is answered")
+def _w_step_answered(st):
+    """handle(STEP)."""
+    st["reply"] = st["server"].handle(P.STEP, b"")
+
+
+@then(parsers.parse("its guard words are a STOP by rule {rule:d}"))
+def _t_reply_words(st, rule):
+    """The STEP reply's last part."""
+    status, parts = st["reply"]
+    w = G.decode(parts[-1])
+    assert status == P.OK and w["action"] == G.STOP and w["rule"] == rule, (status, w)
+
+
+@then("the helper said a reading was implausible")
+def _t_implausible(st):
+    """Logged."""
+    assert any("implausible" in x for x in st["log"]), st["log"]
+
+
+@then("the helper said the live limit was clamped")
+def _t_clamped(st):
+    """Logged."""
+    assert any("clamped" in x for x in st["log"]), st["log"]
+
+
+@then("the guard keeps no more stepping samples than the data file's collapse_window_samples")
+def _t_window(st):
+    """A bounded window."""
+    window = int(G.rules(G.load_data(DATA))["collapse_window_samples"])
+    assert 0 < len(st["guard"].stepping_powers) <= window
+
+
+@when("a field is read")
+def _w_field(st):
+    """FIELD 0 (ex)."""
+    status, _ = st["client"].call(P.FIELD, struct.pack("<I", 0))
+    assert status == P.OK
+
+
+@then(parsers.parse("the SENSORS reply carries a STOP by rule {rule:d}"))
+def _t_sensors_stop(st, rule):
+    """The undelivered STOP in SENSORS' JSON, as integers."""
+    status, payload = st["client"].call(P.SENSORS)
+    guard = json.loads(payload).get("guard")
+    assert status == P.OK and guard and guard["action"] == G.STOP and guard["rule"] == rule, payload
+
+
+@then("the refusal's words say it was refused before the card was opened")
+def _t_before_open(st):
+    """FLAG_BEFORE_OPEN in the refusal's words."""
+    w = G.decode(st["refusal"].alarm.words())
+    assert w["flags"] & G.FLAG_BEFORE_OPEN, w
+
+
+@then(parsers.parse('the refusal\'s message starts with "{text}"'))
+def _t_refusal_starts(st, text):
+    """The setup command first (the farm keeps a job's last 200 characters)."""
+    assert str(st["refusal"]).startswith(text), str(st["refusal"])
+
+
+@then("the refusal's message names guard_unwatched only as the last resort")
+def _t_last_resort(st):
+    """guard_unwatched after the sensor switches, called the last resort."""
+    m = str(st["refusal"])
+    assert "last resort" in m and m.index("guard_unwatched") > m.index("card_temp_control"), m
+
+
+@given(parsers.parse('the reference helper with a fake card "{card}" whose record says guard_unwatched'))
+def _g_ref_unwatched(st, kernel_cache, card):
+    """A record that opts out of the guard."""
+    st["card"], st["cache"] = card, kernel_cache
+    _hook(st, _normal(3), overrides={"guard_unwatched": True})

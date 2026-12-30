@@ -22,9 +22,10 @@ DATA = pathlib.Path(__file__).resolve().parents[4] / "data" / "card_guard.json"
 ROOT, SUBDEVICE = 0xC1D00001, 0xCAFE0002  # synthetic handles
 
 
-def reply(status=0, successful=3, results=(0, 0, 0), available=1, target=1, value=47):
-    """A GSP_RM_CONTROL reply: the 24-byte control header (status at offset 12) and the 1432-byte params as
-    the firmware fills them for the three instructions."""
+def reply(status=0, successful=3, results=(0, 0, 0), available=1, target=1, value=47, cmd=0):
+    """A GSP_RM_CONTROL reply: the 24-byte control header (the control at offset 8, the status at offset 12)
+    and the 1432-byte params as the firmware fills them for the three instructions. `cmd` 0: the fake GSP puts
+    in the control that was asked (FakeGsp._wait)."""
     params = bytearray(TH.build_request())
     struct.pack_into("<I", params, 16, successful)
     for i, result in enumerate(results):
@@ -32,7 +33,7 @@ def reply(status=0, successful=3, results=(0, 0, 0), available=1, target=1, valu
     struct.pack_into("<I", params, 24 + 12, available)
     struct.pack_into("<II", params, 24 + 44 + 12, 0, target)
     struct.pack_into("<Ii", params, 24 + 88 + 12, 0, value)
-    head = struct.pack("<IIIIII", ROOT, SUBDEVICE, TH.CMD_PHYSICAL, status, len(params), 0)
+    head = struct.pack("<IIIIII", ROOT, SUBDEVICE, cmd, status, len(params), 0)
     return head + bytes(params)
 
 
@@ -53,9 +54,13 @@ class FakeGsp:
         self.last_cmd = cmd
 
     def _wait(self, func, timeout=10000):
-        """The answer to the last RPC; records the wait asked for (ms)."""
+        """The answer to the last RPC, naming the control that was asked unless the answer names another;
+        records the wait asked for (ms)."""
         self.waits.append((func, timeout))
-        return self.answer(self.last_cmd)
+        res = bytearray(self.answer(self.last_cmd))
+        if struct.unpack_from("<I", res, 8)[0] == 0:
+            struct.pack_into("<I", res, 8, self.last_cmd)
+        return bytes(res)
 
 
 def fake_dev(gsp):
@@ -78,8 +83,13 @@ def st(tmp_path):
 def _control(st, answer):
     """A ThermalControl on a fake GSP answering with `answer`."""
     st["gsp"] = FakeGsp(answer)
-    timeout = G.rules(G.load_data(DATA))["temp_control_timeout_s"]
-    st["control"] = TH.ThermalControl(fake_dev(st["gsp"]), timeout_s=timeout, say=st["log"].append)
+    r = G.rules(G.load_data(DATA))
+    st["control"] = TH.ThermalControl(
+        fake_dev(st["gsp"]),
+        timeout_s=r["temp_control_timeout_s"],
+        say=st["log"].append,
+        drain_s=r["temp_control_drain_s"],
+    )
     st["source"] = TH.TempControlSource(st["control"])
 
 
@@ -228,6 +238,69 @@ def _t_off(st, text):
     """One line saying the path is off, naming the reason."""
     hits = [x for x in st["log"] if "card_temp_control: off for this run" in x]
     assert len(hits) == 1 and text in hits[0], st["log"]
+
+
+@given(parsers.parse("a fake GSP whose temperature reply names control {cmd}"))
+def _g_other_cmd(st, cmd):
+    """RPC success, but the reply is another control's (a late answer to something else)."""
+    _control(st, lambda c: reply(cmd=int(cmd, 16)))
+
+
+@given("a fake GSP that never answers the temperature control in time, then sends its late reply")
+def _g_late(st):
+    """The first wait times out; the late reply is there at the next wait (the drain)."""
+    calls = []
+
+    def answer(cmd):
+        """Times out once, then answers."""
+        calls.append(cmd)
+        if len(calls) == 1:
+            raise RuntimeError("Timeout waiting for RPC response for command 76")
+        return reply(value=47)
+
+    _control(st, answer)
+
+
+@then("the late reply was drained once, waiting at most the data file's temp_control_drain_s")
+def _t_drained(st):
+    """Two waits in all: the control's bounded one, then one drain bounded by temp_control_drain_s; one RPC
+    sent."""
+    r = G.rules(G.load_data(DATA))
+    assert len(st["gsp"].sent) == 1, st["gsp"].sent
+    assert st["gsp"].waits == [
+        (76, int(r["temp_control_timeout_s"] * 1000)),
+        (76, int(r["temp_control_drain_s"] * 1000)),
+    ], st["gsp"].waits
+
+
+@then("the helper logged that the late reply was drained")
+def _t_drained_log(st):
+    """Logged."""
+    assert any("late reply" in x and "drained" in x for x in st["log"]), st["log"]
+
+
+@when("card_temp_control and guard_unwatched are turned on together for that card")
+def _w_pair(st):
+    """--override card_temp_control=on --override guard_unwatched=on."""
+    try:
+        M.set_overrides(
+            st["cache"], st["uuid"], ["card_temp_control=on", "guard_unwatched=on"], prefetch=None
+        )
+        st["error"] = None
+    except O.OverrideError as e:
+        st["error"] = e
+
+
+@then(parsers.parse('the setup command refuses naming "{text}"'))
+def _t_setup_refuses(st, text):
+    """Refused at setup."""
+    assert st["error"] is not None and text in str(st["error"]), st["error"]
+
+
+@then("the card's record has no overrides")
+def _t_no_record(st):
+    """Nothing recorded."""
+    assert not K.card_record(st["cache"], st["uuid"]).get("overrides")
 
 
 # ---- the temperature-only guard ----------------------------------------------------------------------------

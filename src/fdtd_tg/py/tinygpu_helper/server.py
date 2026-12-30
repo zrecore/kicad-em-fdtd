@@ -51,12 +51,20 @@ class EngineServer:
 
     def sensors(self, payload):
         """SENSORS: the run summary's lines from the card sensors as JSON {lines: [...]} (devices.Device.
-        sensor_lines; empty when they are off). Never an error: a failure gives no lines."""
+        sensor_lines; empty when they are off), and "guard": the card guard's undelivered STOP as integers
+        (guard.Guard.pending_stop), so a STOP found after the run's last STEP still stops it. Never an error:
+        a failure gives no lines."""
         try:
             lines = list(self.dev.sensor_lines())
         except Exception:  # noqa: BLE001 (a sensor never fails a run; the summary then has no sensor line)
             lines = []
-        return [json.dumps({"lines": lines}).encode()]
+        doc = {"lines": lines}
+        guard = getattr(self.dev, "guard", None)
+        if guard is not None:
+            stop = guard.pending_stop()
+            if stop is not None:
+                doc["guard"] = stop
+        return [json.dumps(doc).encode()]
 
     def init(self, payload):
         """INIT: the layout, the step parameters and every buffer's initial content (fields default to 0). A
@@ -312,19 +320,28 @@ class EngineServer:
         if guard is not None:  # the card guard's refusals (guard.py): a GUARD status with the STOP's words
             if code == P.INIT and not guard.ready() and not guard.wait_first():
                 return P.GUARD, [guard.first_refusal().words()]
+            if code == P.INIT and guard.stop is not None:  # the first readings were already over a limit
+                guard.pending_stop()  # delivered here, as INIT's refusal
+                return P.GUARD, [guard.stop.words()]
             if code == P.STEP and guard.refuses_step():  # a STOP delivered, its grace over, emfdtd went on
                 return P.GUARD, [guard.stop.words()]
         try:
             reply = P.OK, getattr(self, name)(payload)
         except RunError as e:
             return P.ERROR, [str(e).encode()]
+        if guard is not None and code == P.INIT:
+            guard.running = True  # R4 is judged on every sample of the run from now on
         try:  # the card guard's samples (a host memory read): a failed sample goes stale, and R4 judges it
             self.dev.poll_sensors(stepping=code == P.STEP)
-        except Exception as e:  # noqa: BLE001 (logged; the reply goes out as if nothing happened)
-            with contextlib.suppress(OSError):
+        except Exception as e:  # noqa: BLE001 (during a run: an R4 STOP, never only a log line)
+            with contextlib.suppress(OSError, ValueError):
                 print(
                     f"tinygpu_helper: card sensors: a sample failed ({type(e).__name__}: {e})",
                     file=sys.stderr,
+                )
+            if guard is not None and (guard.running or code == P.STEP):
+                guard.force_stop(
+                    4, f"the card guard's sampling failed ({type(e).__name__}); the card is unwatched"
                 )
         if (
             code == P.STEP

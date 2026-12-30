@@ -137,11 +137,125 @@ Feature: The card guard: the eGPU's power and temperature watched during a run, 
     When the page reads 101.0 W at 31.0 s while stepping
     Then the guard has no verdict
 
-  Scenario: R4 is judged only while the solver steps, not while it is idle or saving
+  Scenario: R4 is not judged before the run starts (no INIT yet)
     Given a guard for the card "10de:2c05" writing its stream to a file
     And the page reads 100.0 W at 1.0 s
     When the firmware writes nothing new and the guard samples every second from 2.0 s to 20.0 s while idle
     Then the guard has no verdict
+
+  Scenario: R4 is judged after every request of a run, a save or a field read as well as a step
+    Given a guard for the card "10de:2c05" writing its stream to a file
+    And the run has started
+    And the page reads 100.0 W at 1.0 s
+    When the firmware writes nothing new and the guard samples every second from 2.0 s to 6.0 s while idle
+    Then the guard's verdict is a STOP by rule R4
+
+  # ---- review fixes: the guard must never fail open -------------------------------------------------------------
+
+  Scenario: A STOP is delivered even when its log line cannot be written (stderr gone, or a full disk)
+    Given a guard for the card "10de:2c05" writing its stream to a file
+    And the helper's log raises OSError from now on
+    When the page reads 95.0 degC at 1.0 s
+    Then the next STEP words are a STOP by rule 2
+    And STEPs are refused once the stop's grace has passed
+
+  Scenario: A guard whose judging fails while its log raises still stops by R4
+    Given a guard for the card "10de:2c05" writing its stream to a file
+    And the page reads 100.0 W at 1.0 s
+    And the guard's judging raises from now on
+    And the helper's log raises OSError from now on
+    When the guard samples every second from 2.0 s to 6.0 s while stepping
+    Then the next STEP words are a STOP by rule 4
+
+  Scenario Outline: A data file with a rule value of the wrong type or out of range is refused before the card opens (R0)
+    Given a copy of the project's data file whose rule <rule> is <value>
+    And a card record with card_power_page on for the PCI device "10de:2c05"
+    When the guard is armed for it with that data file
+    Then the arming refuses by rule R0 naming "<rule>"
+
+    Examples:
+      | rule                     | value |
+      | stale_stop_s             | null  |
+      | power_over_limit_factor  | "x"   |
+      | sample_period_s          | 0     |
+      | required_sections        | []    |
+      | thermal_cut_reasons      | 5     |
+      | power_over_limit_samples | 2.5   |
+      | collapse_fraction        | 1.5   |
+
+  Scenario: A card entry whose figures are out of range is refused before the card opens (R0)
+    Given a copy of the project's data file whose card "10de:2c05" has board power -1
+    And a card record with card_power_page on for the PCI device "10de:2c05"
+    When the guard is armed for it with that data file
+    Then the arming refuses by rule R0 naming "board_power_w"
+
+  Scenario: Any error from the guard's sampling during a run becomes an R4 STOP on the STEP reply, never only a log line
+    Given a server whose device's guard raises when it samples, after the run has started
+    When a STEP is answered
+    Then its guard words are a STOP by rule 4
+
+  # ---- review fixes: readings that cannot be right ------------------------------------------------------------
+
+  Scenario: A page of zeros whose timestamps move is not a reading: R4 stops the run
+    Given a guard for the card "10de:2c05" writing its stream to a file
+    And the page reads average 0.0 W and 0.0 degC with no limit
+    When the guard samples every second from 1.0 s to 6.0 s while stepping
+    Then the guard's verdict is a STOP by rule R4
+    And the helper said a reading was implausible
+
+  Scenario: A temperature outside -40..150 degC is not a reading
+    Given a guard for the card "10de:2c05" writing its stream to a file
+    And the page reads average 100.0 W and 400.0 degC with no limit
+    When the guard samples every second from 1.0 s to 6.0 s while stepping
+    Then the guard's verdict is a STOP by rule R4
+    And the stream's last line has no "degc"
+
+  Scenario: A power above the plausible bound is not a reading
+    Given a guard for the card "10de:2c05" writing its stream to a file
+    And the page reads average 5000.0 W and 50.0 degC with no limit
+    When the guard samples every second from 1.0 s to 6.0 s while stepping
+    Then the guard's verdict is a STOP by rule R4
+
+  Scenario: A live power limit far above the card's rating is clamped to the data file's bound, and R1 still works
+    Given a guard for the card "10de:2c05" writing its stream to a file
+    And the page's power limit is 1000000.0 W
+    When the page reads 400.0 W at 1.0 s and 401.0 W at 2.0 s
+    And the page reads 402.0 W at 3.0 s
+    Then the guard's verdict is a STOP by rule R1
+    And the stream's last line has limit_source "clamped"
+    And the helper said the live limit was clamped
+
+  Scenario: R5's baseline is a bounded window of the run's latest stepping samples
+    Given a guard for the card "10de:2c05" writing its stream to a file
+    When the page reads 200.0 W every second from 1.0 s to 1000.0 s while stepping
+    Then the guard keeps no more stepping samples than the data file's collapse_window_samples
+
+  # ---- review fixes: a STOP is never lost at the start or the end of a run ------------------------------------
+
+  Scenario: A first reading already over the card's maximum refuses INIT
+    Given the reference helper with a fake card "10de:2c05" whose temperature reaches 90.0 degC at the first sample
+    When a run is set up
+    Then INIT is refused with the guard status and rule 2
+
+  Scenario: A STOP found after the last STEP is carried by the SENSORS reply
+    Given the reference helper with a fake card "10de:2c05" whose temperature reaches 90.0 degC at the fourth sample
+    When a run is set up and stepped once
+    And a field is read
+    Then the SENSORS reply carries a STOP by rule 2
+
+  # ---- review fixes: a refusal before the card opens says what to do ------------------------------------------
+
+  Scenario: The refusal of a card with no sensor switch puts the setup command first and guard_unwatched last
+    Given a card record with no switches for the PCI device "10de:2c05"
+    When the guard is armed for it
+    Then the refusal's words say it was refused before the card was opened
+    And the refusal's message starts with "scripts/tinygpu/setup.sh --card UUID --override card_temp_control=on"
+    And the refusal's message names guard_unwatched only as the last resort
+
+  Scenario: A card that runs unwatched says so in its summary line
+    Given the reference helper with a fake card "10de:2c05" whose record says guard_unwatched
+    When a run is set up and stepped once
+    Then the SENSORS lines include "card guard: OFF (guard_unwatched)"
 
   Scenario: R4, a temperature that stops changing while the power still moves stops the run too
     Given a guard for the card "10de:2c05" writing its stream to a file

@@ -538,6 +538,12 @@ def _t_lines(st, line):
     assert st["device"].sensor_lines() == [line]
 
 
+@then("its only sensor line says the card guard is off (guard_unwatched)")
+def _t_only_unwatched(st):
+    """No card sensor line; the record (guard_unwatched in test_quiesce's opener) is said."""
+    assert st["device"].sensor_lines() == [G.UNWATCHED_LINE], st["device"].sensor_lines()
+
+
 @then("it has no sensor lines")
 def _t_no_lines(st):
     """sensor_lines() is empty."""

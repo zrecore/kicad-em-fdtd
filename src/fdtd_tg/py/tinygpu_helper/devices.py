@@ -57,6 +57,7 @@ class Device:
     arch = "?"
     vram_bytes = 0
     guard = None  # the card guard (guard.Guard) when the device is watched; the server asks it (server.py)
+    unwatched = False  # the card's record says guard_unwatched: no guard, and the summary says so
 
     def alloc(self, nbytes, host=False):
         """A zeroed buffer of nbytes; `host` asks for memory the host reads without a copy (if the device has
@@ -129,6 +130,7 @@ class ReferenceDevice(Device):
         if hook is not None:
             source, pci, flags, self.tick_s = hook
             armed = G.arm(flags, pci, guard_data, say)
+            self.unwatched = armed is None
             if armed is not None:
                 data, watts, degc, _kind = armed  # the hook's fake page stands for either source
                 self.guard = G.Guard(
@@ -153,7 +155,10 @@ class ReferenceDevice(Device):
             self.guard.tick(stepping=stepping)
 
     def sensor_lines(self):
-        """The guard's summary line under the sensor hook; none otherwise."""
+        """The guard's summary line under the sensor hook (or that the card runs unwatched); none
+        otherwise."""
+        if self.unwatched:
+            return [G.UNWATCHED_LINE]
         return self.guard.summary_lines() if self.guard is not None else []
 
     def alloc(self, nbytes, host=False):
@@ -202,6 +207,7 @@ class TinyGpuDevice(Device):
         self.overrides = O.install(record.get("overrides"), listed["device"], say=say)
         pci = f"{listed.get('vendor', '10de')}:{listed['device']}"
         armed = G.arm(record.get("overrides"), pci, guard_data, say)  # before the card is touched
+        self.unwatched = armed is None
         from tinygrad.device import BufferSpec, TinyELF
         from tinygrad.device import Device as TgDevice
         from tinygrad.helpers import Target
@@ -256,8 +262,14 @@ class TinyGpuDevice(Device):
         if armed is not None:
             data, watts, degc, kind = armed
             if kind == "control":  # card_temp_control: temperature only, asked once a period (thermal.py)
-                timeout = G.rules(data)["temp_control_timeout_s"]
-                source = TH.TempControlSource(TH.ThermalControl(self.dev, timeout_s=timeout, say=say))
+                r = G.rules(data)
+                control = TH.ThermalControl(
+                    self.dev,
+                    timeout_s=r["temp_control_timeout_s"],
+                    say=say,
+                    drain_s=r["temp_control_drain_s"],
+                )
+                source = TH.TempControlSource(control)
             elif self.power is not None:
                 source = G.PageSource(self.power)
             else:
@@ -295,6 +307,8 @@ class TinyGpuDevice(Device):
             if peaks:
                 parts.append(f"{peaks} (the card firmware's own figures)")
         guard = self.guard.summary_lines() if self.guard is not None else []
+        if self.unwatched:
+            guard = [G.UNWATCHED_LINE]
         return (["card sensors: " + "; ".join(parts)] if parts else []) + guard
 
     def before_close(self, ended="quit"):
@@ -302,6 +316,9 @@ class TinyGpuDevice(Device):
         card_sensors on and `ended` "quit", the card's P-state once more (not after "eof": emfdtd has gone and
         the exit must stay short); with card_power_page on, one last sample, the run's peaks and the page's
         stop (after "eof" without the wait that confirms it, power_page.PowerPage.stop)."""
+        drain = getattr(getattr(self.guard, "source", None), "drain", None)
+        if drain is not None:  # a timed-out temperature control's late reply, before any later control
+            drain()
         if self.sensors is not None and ended == "quit":
             self.sensors.snapshot("close")
         if self.power is not None:

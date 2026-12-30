@@ -176,6 +176,7 @@ def set_overrides(cache, card, settings, prefetch=O.prefetch_firmware):
             raise O.OverrideError(f"--override takes NAME=on or NAME=off, not {s!r}")
         O.parse_flags({name: True})
         flags[name] = value == "on"
+    O.refuse_unwatched_with_sensors(O.enabled(flags))  # at setup, not at the next run (the 2026-12-29 review)
     wrong = O.arch_problems(O.enabled(flags), card[8:12])
     if wrong:
         raise O.OverrideError(f"card {card} (PCI device {card[8:12]}): {'; '.join(wrong)}")

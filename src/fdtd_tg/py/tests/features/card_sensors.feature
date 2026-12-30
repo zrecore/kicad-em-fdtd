@@ -132,10 +132,10 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
     When the helper opens it
     Then its sensor lines are "card sensors: P-state P0 at the open; peak 1.0 W average power (the card firmware's own figures)" and the card guard's line
 
-  Scenario: With the card sensors off SENSORS gives no line
+  Scenario: With the card sensors off SENSORS gives no sensor line, only that the card runs unwatched
     Given a fake Ada card set up with no overrides, whose GSP answers the P-state control with 0x1
     When the helper opens it
-    Then it has no sensor lines
+    Then its only sensor line says the card guard is off (guard_unwatched)
 
   Scenario Outline: The server answers SENSORS with JSON lines, and with none when the device fails
     When a server whose device's sensor lines <behave> is sent SENSORS

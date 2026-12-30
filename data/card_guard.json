@@ -68,6 +68,31 @@
       "source": "added for card_temp_control (not in the design note): the bounded wait for the GSP's answer to the temperature control, once a second between solver chunks (GSP timeouts on unknown controls were seen in bug logs: out/card-guard-20261229/GSP-CONTROLS.md); tinygrad's own default wait is 10 s",
       "provisional": true
     },
+    "temp_control_drain_s": {
+      "value": 10.0,
+      "source": "added for card_temp_control after the 2026-12-29 review: after a timed-out temperature control, how long the helper waits once, between requests, for its late reply, so no later control (the close's P-state, the page's stop, the unload) reads it; tinygrad's own default wait is 10 s",
+      "provisional": true
+    },
+    "collapse_window_samples": {
+      "value": 600,
+      "source": "added for rule R5 after the 2026-12-29 review: the run's median power is taken over this many latest stepping samples (10 minutes at one a second), a bounded window",
+      "provisional": true
+    },
+    "power_plausible_factor": {
+      "value": 2.0,
+      "source": "added after the 2026-12-29 review: a power reading above the card's rating times this (or below 0, or exactly 0 W while the solver steps) cannot be right and is not taken as a reading; R1 stops at 1.10 x the limit long before",
+      "provisional": true
+    },
+    "limit_clamp_factor": {
+      "value": 1.2,
+      "source": "added after the 2026-12-29 review: the card's live power limit is used up to the rating times this (factory-overclocked cards ship limits a little above NVIDIA's reference figure); a live limit above it, which would switch R1 off, is clamped and logged",
+      "provisional": true
+    },
+    "temperature_plausible_c": {
+      "value": [-40, 150],
+      "source": "added after the 2026-12-29 review: a GPU temperature outside this range cannot be right and is not taken as a reading (the same bounds as the temperature control's, tinygpu_helper/thermal.py)",
+      "provisional": true
+    },
     "stop_grace_s": {
       "value": 10.0,
       "source": "added for the stop (not in the design note): after a STOP is delivered the helper still runs STEPs this long, so emfdtd can finish the advance it is in and write its checkpoint; after it the helper refuses STEPs itself",

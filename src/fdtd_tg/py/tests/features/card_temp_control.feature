@@ -58,6 +58,24 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
     Then no sample has a temperature
     And the helper logged once that the temperature control is off for this run, naming "no answer"
 
+  Scenario: A reply for another control is not taken as the temperature answer
+    Given a fake GSP whose temperature reply names control 0x20802068
+    When the temperature is read 2 times
+    Then no sample has a temperature
+    And the helper logged once that the temperature control is off for this run, naming "reply for control 0x20802068"
+
+  Scenario: After a timeout the late reply is drained once, before any later control and before the close
+    Given a fake GSP that never answers the temperature control in time, then sends its late reply
+    When the temperature is read 3 times
+    Then the late reply was drained once, waiting at most the data file's temp_control_drain_s
+    And the helper logged that the late reply was drained
+
+  Scenario: guard_unwatched is refused with a sensor switch at the setup command, and nothing is recorded
+    Given a kernel cache with a Blackwell card set up for the temperature control
+    When card_temp_control and guard_unwatched are turned on together for that card
+    Then the setup command refuses naming "guard_unwatched cannot be used with card_temp_control"
+    And the card's record has no overrides
+
   Scenario: A temperature-only guard stops on R2 and says R1, R3 and R5 are not available, never that they pass
     Given a temperature-only guard for the card "10de:2c05" whose control reads 60 degC, then 88 degC
     When the guard samples at 1.0 and 2.0 s while stepping

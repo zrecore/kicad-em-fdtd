@@ -35,7 +35,7 @@ INSTRUCTION_BYTES, INSTRUCTION_MAX = 44, 32  # sizeof(NV2080_CTRL_THERMAL_SYSTEM
 HEADER_BYTES = 24  # six NvU32 before the instruction list
 PARAMS_BYTES = HEADER_BYTES + INSTRUCTION_BYTES * INSTRUCTION_MAX  # 1432
 CONTROL_HEADER_BYTES = 24  # rpc_gsp_rm_control_v03_00: hClient, hObject, cmd, status, paramsSize, flags
-STATUS_OFFSET = 12  # the control's own status word in that header
+CMD_OFFSET, STATUS_OFFSET = 8, 12  # the reply's control and the control's own status word in that header
 EXECUTE_FLAGS_IGNORE_FAIL = 1  # run every instruction even after one fails
 GET_INFO_SENSORS_AVAILABLE, GET_INFO_SENSOR_TARGET, GET_STATUS_SENSOR_READING = 0x500, 0x520, 0x1500
 TARGET_GPU = 1  # NV2080_CTRL_THERMAL_SYSTEM_TARGET_GPU
@@ -123,46 +123,83 @@ def rpc_result(error):
 
 
 def tinygpu_send(dev):
-    """send(cmd, params, timeout_ms) -> (status word, reply params) for the card `dev` (tinygrad's NVDevice
-    through TinyGPU): one GSP_RM_CONTROL RPC on dev.subdevice with the iface's root client, as tinygrad's
-    rpc_rm_control sends it (ip.py:582-586, read as the interface), waiting at most timeout_ms for the answer
-    (tinygrad's wait_resp raises after it). Raises what tinygrad raises (a non-zero RPC result, a timeout)."""
+    """send(cmd, params, timeout_ms) -> (status word, reply params, the reply's control) for the card `dev`
+    (tinygrad's NVDevice through TinyGPU): one GSP_RM_CONTROL RPC on dev.subdevice with the iface's root
+    client, as tinygrad's rpc_rm_control sends it (ip.py:582-586, read as the interface), waiting at most
+    timeout_ms for the answer (tinygrad's wait_resp raises after it). tinygrad matches a reply by its RPC
+    function only, so the reply's own control (offset 8) is returned for the caller to check. Raises what
+    tinygrad raises (a non-zero RPC result, a timeout)."""
 
     def send(cmd, params, timeout_ms):
-        """One control; its status word and parameter block."""
+        """One control; its status word, parameter block and the control the reply names."""
         gsp = dev.iface.dev_impl.gsp
         head = struct.pack("<IIIIII", dev.iface.root, dev.subdevice, cmd, 0, len(params), 0)
         gsp.cmd_q.send_rpc(RPC_GSP_RM_CONTROL, head + params)
         res = gsp.stat_q.wait_resp(RPC_GSP_RM_CONTROL, timeout=timeout_ms)
-        (status,) = struct.unpack_from("<I", res, STATUS_OFFSET)
-        return status, bytes(res[CONTROL_HEADER_BYTES : CONTROL_HEADER_BYTES + len(params)])
+        reply_cmd, status = struct.unpack_from("<II", res, CMD_OFFSET)
+        return status, bytes(res[CONTROL_HEADER_BYTES : CONTROL_HEADER_BYTES + len(params)]), reply_cmd
 
     return send
+
+
+def tinygpu_wait(dev):
+    """wait(timeout_ms): one wait for a GSP_RM_CONTROL reply on `dev`'s status queue (to take a late reply off
+    it); raises what tinygrad's wait_resp raises."""
+
+    def wait(timeout_ms):
+        """Waits once."""
+        return dev.iface.dev_impl.gsp.stat_q.wait_resp(RPC_GSP_RM_CONTROL, timeout=timeout_ms)
+
+    return wait
 
 
 class ThermalControl:
     """The on-demand temperature of one open card. read() asks once and returns whole degC, or None once the
     path is off (the first failure turns it off for the run, with one log line through `say`). `timeout_s`
-    bounds each wait for the GSP's answer; `send` replaces tinygpu_send(dev) in tests."""
+    bounds each wait for the GSP's answer; after a timeout the late reply is taken off the queue once
+    (drain(), waiting at most `drain_s`) before any later control. `send` and `wait` replace tinygpu_send(dev)
+    and tinygpu_wait(dev) in tests."""
 
-    def __init__(self, dev, timeout_s, say=None, send=None):
+    def __init__(self, dev, timeout_s, say=None, send=None, drain_s=10.0, wait=None):
         """Nothing is sent until read()."""
         self.send = send or tinygpu_send(dev)
+        self.wait = wait or tinygpu_wait(dev)
         self.timeout_ms = int(round(float(timeout_s) * 1000))
+        self.drain_ms = int(round(float(drain_s) * 1000))
         self.say = say or (lambda text: None)
         self.cmd, self.off, self.why = CMD_PHYSICAL, False, None
+        self.late = False  # a control timed out: its reply may still come, and must not reach a later control
+
+    def drain(self):
+        """After a timed-out control: one bounded wait (drain_ms) that takes its late reply off the GSP's
+        status queue, so tinygrad's next control (the close's P-state, the page's stop, the unload) does not
+        read it as its own; logged. Called between requests, with no RPC of ours outstanding. Never raises."""
+        if not self.late:
+            return
+        self.late = False
+        try:
+            self.wait(self.drain_ms)
+            self.say("card_temp_control: the late reply of the timed-out control was drained")
+        except Exception as e:  # noqa: BLE001 (a failed late reply is taken off the queue too; a timeout is said)
+            if "Timeout" in str(e):
+                self.say(f"card_temp_control: no late reply within {self.drain_ms} ms; none was drained")
+            else:
+                self.say(f"card_temp_control: the late reply was drained ({type(e).__name__}: {e})")
 
     def _ask(self, cmd):
         """One control: the temperature, or ControlFailed (with the NV status when there is one)."""
         try:
-            status, params = self.send(cmd, build_request(), self.timeout_ms)
+            status, params, reply_cmd = self.send(cmd, build_request(), self.timeout_ms)
         except Exception as e:  # noqa: BLE001 (every way the RPC can fail ends here)
             code = rpc_result(e)
             if code is not None:
                 raise ControlFailed(f"{cmd:#x}: the RPC failed: {status_name(code)}", code) from e
             if "Timeout" in str(e):
+                self.late = True
                 raise ControlFailed(f"{cmd:#x}: no answer within {self.timeout_ms} ms") from e
             raise ControlFailed(f"{cmd:#x}: {type(e).__name__}: {e}") from e
+        if reply_cmd != cmd:  # another control's late reply, matched by its RPC function alone
+            raise ControlFailed(f"{cmd:#x}: a reply for control {reply_cmd:#x}, not this one")
         if status:
             raise ControlFailed(f"{cmd:#x}: the control's status word is {status_name(status)}", status)
         return parse_reply(params)
@@ -200,8 +237,13 @@ class TempControlSource:
         """Reads `control`."""
         self.control, self.counter = control, 0
 
+    def drain(self):
+        """The control's late-reply drain (before the close)."""
+        self.control.drain()
+
     def read(self):
-        """One reading."""
+        """One reading (after taking a timed-out control's late reply off the queue, once)."""
+        self.control.drain()
         value = self.control.read()
         if value is None:
             return {}, {}

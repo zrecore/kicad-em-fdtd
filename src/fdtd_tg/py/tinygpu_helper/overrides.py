@@ -746,7 +746,9 @@ def install(
     fw, resident = "gsp_fw_570_190" in names, "gsp_resident_at_exit" in names
     flush, pin, warm = "sysmem_flush_page" in names, "pcie_link_pin" in names, "refuse_warm_open" in names
     power = "card_power_page" in names
-    if ip is None and (fw or resident or flush or pin or power):
+    temp = "card_temp_control" in names
+    bm_name = "card_power_page" if power else None  # the switch whose close turns bus mastering off
+    if ip is None and (fw or resident or flush or pin or power or temp):
         from tinygrad.runtime.support.nv import ip
     if nvdev is None:
         from tinygrad.runtime.support.nv import nvdev
@@ -756,8 +758,8 @@ def install(
         from tinygrad.runtime import ops_nv
     if fw:
         ip.fetch_fw = firmware_fetch(fetch)
-    if fw or resident or flush or power:  # the last two: bus mastering off even after a failed unload
-        failure = "card_power_page" if power else ("sysmem_flush_page" if flush else None)
+    if fw or resident or flush or power or temp:  # bus mastering off even after a failed unload
+        failure = bm_name or ("sysmem_flush_page" if flush else ("card_temp_control" if temp else None))
         nvdev.NV_GSP = gsp_class(
             ip.NV_GSP, ip.nv, heap=fw, resident=resident, say=say, bm_off_on_failure=failure
         )
