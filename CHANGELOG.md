@@ -43,26 +43,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   a resume killed with SIGKILL right after it reads its checkpoint, and another inside a checkpoint write, leave
   one the next resume finishes from, with the uninterrupted S11 byte for byte. Skipped on Windows.
 
-### Changed (TinyGPU quiesce: only NVIDIA's vendor ID lets a register access through, 2026-12-29)
-- After a failed boot, the helper's quiesce reads the card's vendor ID before each register (BAR) access. Before,
-  anything but all ones counted as answering. Now only NVIDIA's 0x10de does: 0x0001, which a card still
-  initializing after a reset may answer (CRS; read in the PCI Express spec and Apple's IOPCIFamily, not measured
-  on our cards), or any other vendor makes the card "not ready" and no register access is made. Each vendor read
-  is logged with its value.
-- A PCI_COMMAND of all ones still gets no write and no register access. A vendor-ID read now says which case it
-  is: the card left, or PCI_COMMAND misread while the vendor still answers.
-- A vendor read that raises (the server refusing it) also counts as not ready, with the reason named: no ID seen,
-  no register access. At the end of the quiesce, whichever path led there, when bus master was not confirmed off
-  and fewer than both falcons were held, one line says so (neither safeguard ran, or only one falcon is held) and
-  to switch the enclosure off (on an Intel Mac, shut the Mac down first). The not-ready and gone lines say "no further register access" (one reset write
-  may already have gone out).
-- Evidence on a real Ada card: the Intel session's recorder logs (RTX 4060 Ti, 2026-12-27 to 29, 14 logs with no
-  overlap in time) hold 7,823,103 two-byte vendor-ID reads at offset 0 through the same tinygrad `read_config`
-  path: 7,823,101 of 0x10de and 2 of 0xffff at the two known card losses, no 0x0001 and no other value; 924 of
-  them with bus mastering off. Not covered: the quiesce's own reads after a failed boot,
-  with a falcon held in reset; that end-to-end run waits for an Ada card on an Apple-silicon Mac (the Intel
-  session judged a forced boot failure on its Mac too risky).
-- From the lessons swap with the femto-gpu-driver session.
+### Changed (TinyGPU eGPU: safer cleanup after a failed start, 2026-12-29)
+- When an eGPU fails to start, the cleanup now touches the card's registers only if the card clearly answers as an
+  NVIDIA card, so a card that is still starting up or has gone away is left alone. If the cleanup could not make
+  the card safe, the log says so and asks you to switch the enclosure off (on an Intel Mac, shut the Mac down
+  first).
 
 ### Changed (the CPU queue's grant caps every thread request, 2026-12-29)
 - With a CPU-queue grant (`EMFDTD_CPU_CORES_GRANTED`, set by `scripts/with_cpu_lock.sh`; the whole budget
