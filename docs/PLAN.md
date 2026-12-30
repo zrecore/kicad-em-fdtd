@@ -697,6 +697,21 @@ Done so far (details in Measured so far): IPC probe and exporter; skeleton, band
     - **Not useful for this:** gpucc (github.com/kklemon/gpucc, MIT, analyzed 2026-12-29). It is a C compiler that
       runs on an NVIDIA GPU and emits x86-64 code: no GPU code, Linux and CUDA only.
 
+20. **To model later (the user, 2026-12-29): antennas that are not copper on the board, and power and heat.** Nothing
+    started; each needs its own plan with the user.
+    - **Antennas with a pigtail** (a short coax lead from a U.FL or similar connector to an external or flex antenna):
+      the cable's shield carries current and radiates, and its position moves the match. This project has already
+      seen cable movement shift a measured resonance by a fraction of a percent on the bench. So a model needs the
+      lead's geometry (route, length, shield) and, ideally, a way to show how sensitive the result is to its position.
+    - **Wire antennas** (a monopole or dipole of bare wire above or beside the board, a whip, a spring): thin wires
+      need a thin-wire treatment or very fine cells, since an FDTD grid resolves a wire much thinner than a cell
+      poorly. Choose a method from the papers (e.g. a thin-wire subcell model), cite it with a verified DOI, and run
+      the patent check first, as for any subcell scheme.
+    - **Power and heat on the board:** current density and IR drop in power copper, and the temperature rise it
+      causes. This is a different physics from the FDTD solve: a DC conduction solve on the copper, then a thermal
+      solve. It would reuse the board import, the stackup and materials (data/fab_profiles.json) and the voxelizer.
+      The window already has a power layer for RF power flow, which is a different quantity from DC heating.
+
 ## nRF52840 + W3008 reference candidate (built 2026-11-22; private, unmeasured)
 **Why.** A known-working nRF52840 design to see how the plugin behaves. `../bomu-hardware` has no such design (its board is the 2 to 3 ft one; the rest are vendor part files and antenna-only boards), so Nordic's reference layout was used. Nordic publishes it for QIAA and CKAA as Altium files only; the download page is behind a bot check, so the user fetched the QIAA 1.3 zip (the PDF's CKAA circuits have schematics but no layout). No license file is in the zip, so everything derived stays git-ignored (`boards/nrf52840-w3008/`, `out/nrf52840-ref/`).
 **What.** KiCad's own Altium importers (PCB through `pcbnew` Python, schematic through the GUI; no headless schematic route was found) give Nordic's config 6 as a 22.55 x 19.55 mm four-layer board with the stack kept (1.6 mm; 0.07, 1.3, 0.07 mm dielectrics). The generator in `boards/nrf52840-w3008/` extends it to the W3008 test-board outline (80 x 37 mm), adds the W3008 at its datasheet position with its all-layer clearance, a pi placeholder (0R series, shunts not fitted) and an unfitted U.FL tap, and links footprints and net names to the schematic. The antenna is the W3008 because it is the only antenna in `../bomu-hardware/3rd-party`; the footprint is this repository's own datasheet-derived one.
