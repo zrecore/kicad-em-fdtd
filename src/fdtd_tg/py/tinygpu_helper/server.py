@@ -11,6 +11,7 @@ import json
 import struct
 import sys
 
+from . import guard as G
 from . import protocol as P
 from . import trace as T
 from . import watchdog as W
@@ -307,18 +308,28 @@ class EngineServer:
             return P.ERROR, [f"unknown opcode {code}".encode()]
         if self.hook and code != P.STEP:  # STEP's hook point is inside step(), mid-kernel
             self.hook.reached(P.NAMES[code])
+        guard = getattr(self.dev, "guard", None)
+        if guard is not None:  # the card guard's refusals (guard.py): a GUARD status with the STOP's words
+            if code == P.INIT and not guard.ready() and not guard.wait_first():
+                return P.GUARD, [guard.first_refusal().words()]
+            if code == P.STEP and guard.refuses_step():  # a STOP delivered, its grace over, emfdtd went on
+                return P.GUARD, [guard.stop.words()]
         try:
             reply = P.OK, getattr(self, name)(payload)
         except RunError as e:
             return P.ERROR, [str(e).encode()]
-        try:  # card_power_page's samples (a host memory read): a sensor never ends a run
-            self.dev.poll_sensors()
+        try:  # the card guard's samples (a host memory read): a failed sample goes stale, and R4 judges it
+            self.dev.poll_sensors(stepping=code == P.STEP)
         except Exception as e:  # noqa: BLE001 (logged; the reply goes out as if nothing happened)
             with contextlib.suppress(OSError):
                 print(
                     f"tinygpu_helper: card sensors: a sample failed ({type(e).__name__}: {e})",
                     file=sys.stderr,
                 )
+        if (
+            code == P.STEP
+        ):  # every STEP reply ends with the guard's words (none when unguarded or all is well)
+            reply = reply[0], list(reply[1]) + [guard.take_words() if guard is not None else G.NONE_WORDS]
         return reply
 
     def serve(self, fd_in, fd_out):

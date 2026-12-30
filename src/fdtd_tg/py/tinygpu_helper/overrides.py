@@ -46,7 +46,8 @@ never fails the run. And card_power_page (any card; on an Intel Mac only with gu
 sysmem_flush_page on and in a test run; not with gsp_resident_at_exit): the
 GSP's shared data page with power, temperature and P-state (power_page.py); the GSP writes it on its own, so
 the close also turns bus mastering off after the unload (flcn_class's bm_off), even with sysmem_flush_page
-off.
+off. And guard_unwatched (any card; never with card_power_page): the person says this card has no sensors, so
+it runs without the card guard (guard.py); without it a card with no sensor source is refused before it opens.
 
 How (our own code; nothing of tinygrad is copied or patched on disk): subclasses of tinygrad's classes put
 where tinygrad looks them up when it builds a device (NV_GSP, NV_FLCN and NV_FLCN_COT in nvdev.py, NVDev in
@@ -78,6 +79,7 @@ OVERRIDES = {
     "guard_card_access": "send nothing more to a card that has left the bus (vendor ID read per BAR request)",
     "card_sensors": "read the card's P-state at the open and before the close (read-only; sensors.py)",
     "card_power_page": "the GSP's shared data page: power, temperature, P-state during runs (power_page.py)",
+    "guard_unwatched": "a card with no sensors: run it without the card guard (guard.py; not with the page)",
 }
 # Which cards each switch may touch, by the PCI device id (known before the card is opened).
 BLACKWELL_ONLY = ("gsp_fw_570_190", "gsp_resident_at_exit")
@@ -689,6 +691,17 @@ def refuse_power_page_where_unsafe(names, host=None, driver_build=None):
         )
 
 
+def refuse_unwatched_with_sensors(names):
+    """Raises OverrideError for guard_unwatched with card_power_page: the opt-in says the card has no
+    sensors, and a card whose sensors are on is always watched (the card guard, guard.py; docs/tinygpu.md
+    "Card guard")."""
+    if "guard_unwatched" in names and "card_power_page" in names:
+        raise OverrideError(
+            "guard_unwatched cannot be used with card_power_page: the card's sensors are on, so the card "
+            "guard watches it; turn guard_unwatched off (setup.sh --card UUID --override guard_unwatched=off)"
+        )
+
+
 def install(
     flags,
     pci_device,
@@ -710,6 +723,7 @@ def install(
     """
     names = enabled(flags)
     require_guard_on_intel_mac(names, host)
+    refuse_unwatched_with_sensors(names)
     refuse_power_page_where_unsafe(names, host)
     if not names:
         return []

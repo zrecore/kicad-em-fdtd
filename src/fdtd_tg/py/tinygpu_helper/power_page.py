@@ -210,6 +210,7 @@ class PowerPage:
         # reads. The link and poll controls return nothing to check (tinygrad raises only for a failed RPC
         # header), so until this is seen nothing says the page is live, and a still page proves nothing.
         self.alive, self.last_stamps = False, None
+        self.stamps = {}  # the watched sections' raw timestamps at the last poll (the card guard's freshness)
 
     def _note(self, stamps):
         """Records the watched timestamps of a read; sets `alive` when one is valid and differs from the read
@@ -257,7 +258,9 @@ class PowerPage:
             return {}
         try:
             reading = sample(self._read)
-            self._note(watched_stamps(self._read))
+            stamps = watched_stamps(self._read)
+            self._note(stamps)
+            self.stamps = dict(zip(WATCHED, stamps))
         except Exception as e:  # noqa: BLE001 (best effort)
             self.say(f"card_power_page: the page could not be read ({type(e).__name__}: {e})")
             return {}

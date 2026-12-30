@@ -90,8 +90,8 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
     Given a fake Ada card set up with card_power_page on, whose page starts
     When the helper opens it
     Then the page was started after tinygrad's early init and the identity check
-    When the server answers 3 requests within 5 seconds and one more 6 seconds later
-    Then the page was sampled 2 times
+    When the server answers 4 requests 0, 0.5, 1 and 6 seconds after the open
+    Then the page was sampled 3 times
     When the run ends with QUIT and the helper finishes serving
     Then the page was sampled, summed up, then stopped with the wait that confirms it, before tinygrad's unload
 
@@ -118,7 +118,7 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
   Scenario: SENSORS gives the run summary one line with the P-state at the open and the page's peaks
     Given a fake Ada card set up with card_sensors and card_power_page on
     When the helper opens it
-    Then its sensor lines are "card sensors: P-state P0 at the open; peak 1.0 W average power (the card firmware's own figures)"
+    Then its sensor lines are "card sensors: P-state P0 at the open; peak 1.0 W average power (the card firmware's own figures)" and the card guard's line
 
   Scenario: With the card sensors off SENSORS gives no line
     Given a fake Ada card set up with no overrides, whose GSP answers the P-state control with 0x1

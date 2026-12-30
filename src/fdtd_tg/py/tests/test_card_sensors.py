@@ -339,10 +339,11 @@ def _g_power(st, monkeypatch, error):
     monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: ["card_power_page"])
 
 
-@when("the server answers 3 requests within 5 seconds and one more 6 seconds later")
+@when("the server answers 4 requests 0, 0.5, 1 and 6 seconds after the open")
 def _w_requests(st):
-    """poll_sensors after each request, as EngineServer.handle calls it."""
-    for dt in (0.0, 1.0, 1.0, 6.0):
+    """poll_sensors after each request, as EngineServer.handle calls it: the card guard samples the page once
+    a second (data/card_guard.json, sample_period_s), so the request 0.5 s after the first takes no sample."""
+    for dt in (0.0, 0.5, 0.5, 5.0):
         st["now"][0] += dt
         st["device"].poll_sensors()
 
@@ -464,6 +465,13 @@ def _g_both(st, monkeypatch):
     FakePowerPage.fail, FakePowerPage.events = None, st["events"]
     monkeypatch.setattr(PP, "PowerPage", FakePowerPage)
     monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: ["card_sensors", "card_power_page"])
+
+
+@then(parsers.parse('its sensor lines are "{line}" and the card guard\'s line'))
+def _t_lines_guard(st, line):
+    """sensor_lines() is that line, then the card guard's (guard.py: watched, its limits, no alarm)."""
+    lines = st["device"].sensor_lines()
+    assert len(lines) == 2 and lines[0] == line and lines[1].startswith("card guard: watched"), lines
 
 
 @then(parsers.parse('its sensor lines are "{line}"'))
