@@ -29,6 +29,8 @@ target_sources(tests_cpu PRIVATE cpu/stdlib_hardening_test.cpp)
 if(FDTD_SANITIZE AND NOT MSVC)
   set_source_files_properties(cpu/stdlib_hardening_test.cpp PROPERTIES COMPILE_DEFINITIONS FDTD_EXPECT_HARDENED_STDLIB=1)
 endif()
+# the card guard's side in the solver: a device's alarm at a quiet point, its exit status and marker line
+target_sources(tests_cpu PRIVATE cpu/card_guard_test.cpp)
 # Test scratch files live in the build tree, not in the system temp folder (which is ephemeral).
 target_link_libraries(tests_cpu PRIVATE vkcore fdtd_solver board sim viz viz_vk viz_ui appcore fdtd_options nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
 # Long numerical scenarios are tagged [slow] and run from the optimised preset (the sanitizer build is ~50x slower).

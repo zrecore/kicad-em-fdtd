@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "sim/engine.hpp"
+
 namespace fdtd_tg {
 
 // A failure of the helper: it could not start, refused a request (its message), timed out or died.
@@ -38,7 +40,17 @@ struct HelperConfig {
   // killed helper leaves the card unopenable for a while, so only a really hung one may be killed (the
   // reasons for 30 s: tinygpu_helper/watchdog.py, DEFAULT_GRACE_SECONDS).
   double orphanGraceSeconds = 30;
+  // The card guard (docs/tinygpu.md, "Card guard"): its data file (data/card_guard.json, found through
+  // core::resourceDir by loadHelperConfig; empty: not given, and the helper then refuses a card it should
+  // watch, rule R0) and the run folder's card_sensors.jsonl the helper writes every sample to (empty: no
+  // file).
+  std::filesystem::path guardData;
+  std::filesystem::path sensorLog;
 };
+
+// The card guard's words (protocol::kGuardWordsBytes at `bytes`) as an alarm; nothing when there are too few
+// bytes, the version is not protocol::kGuardWordsVersion, or the action is "none".
+std::optional<sim::DeviceAlarm> decodeGuardWords(std::span<const std::uint8_t> bytes);
 
 // The configuration: the Python from $EMFDTD_TINYGPU_PYTHON, else from tinygpu.json in the user configuration
 // folder ({"python": ..., "cache": ...}, written by scripts/tinygpu/setup.sh; the farm worker keeps HOME but
@@ -122,7 +134,9 @@ public:
   // Sends one request (opcode and payload parts) with the helper's deadline for it (seconds, 0: none) and
   // returns the reply's payload; sending and the reply are each bounded by the request timeout. Throws
   // HelperError with the helper's message for a refused request, and kills the helper (it cannot be trusted
-  // after) on a device error, a timeout, a missed deadline (named in the message) or a broken pipe.
+  // after) on a device error, a timeout, a missed deadline (named in the message) or a broken pipe. Throws
+  // sim::DeviceStop for a request the card guard refused (protocol::kGuard), and leaves the helper running so
+  // it closes the card normally (never killed for it: docs/hazards.md, H1).
   std::vector<std::uint8_t> call(std::uint32_t opcode, std::span<const std::span<const std::uint8_t>> parts,
                                  double deadlineSeconds = 0);
   // call() for a request without payload, or with one part.

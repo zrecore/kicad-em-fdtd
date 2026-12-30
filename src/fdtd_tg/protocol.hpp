@@ -4,6 +4,7 @@
 // helper stops itself when it has not answered in time, watchdog.py), payload; a reply is u32 length, u32
 // status, payload.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 namespace fdtd_tg::protocol {
@@ -12,7 +13,9 @@ constexpr std::uint32_t kHello = 1; // () -> JSON {backend, name, arch, vram_byt
 // u32 json length, JSON layout, StepParams, mat, tables, palette, port words[, dispersion table][, 6 fields]
 // -> ()
 constexpr std::uint32_t kInit = 2;
-constexpr std::uint32_t kStep = 3;    // u32 steps, port words -> port words
+// u32 steps, port words -> port words, then the card guard's words (kGuardWordsBytes; none from an older
+// helper)
+constexpr std::uint32_t kStep = 3;
 constexpr std::uint32_t kField = 4;   // u32 component -> nodes floats
 constexpr std::uint32_t kAddList = 5; // u32 channels, u32 freqs, channel words -> u32 list id
 constexpr std::uint32_t kAccum = 6;   // u32 list, trig floats -> ()
@@ -25,6 +28,14 @@ constexpr std::uint32_t kSensors = 11;
 
 constexpr std::uint32_t kOk = 0;
 constexpr std::uint32_t kError = 1;
+// The card guard refused the request (tinygpu_helper/guard.py): the payload is the guard's words (a STOP).
+// The helper still serves SAVE, SENSORS and QUIT and is never killed for it (docs/tinygpu.md, "Card guard").
+constexpr std::uint32_t kGuard = 2;
+// The card guard's words: u32 version (1), u32 action (0 none, 1 warn, 2 stop), u32 rule, u32 flags (bit 0:
+// watts present, bit 1: degC present, bit 2: the guard watches temperature only), i32 watts x 10, i32 degC
+// x 10.
+constexpr std::size_t kGuardWordsBytes = 24;
+constexpr std::uint32_t kGuardWordsVersion = 1;
 
 // The name of an opcode, for messages ("request 12" for an unknown one).
 inline const char* opcodeName(std::uint32_t op) {

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "fdtd/device_model.hpp"
@@ -51,6 +52,9 @@ public:
   // and temperature), when they are on; none when they are off, when the helper does not know the request or
   // when it fails (logged on stderr). Never throws.
   std::vector<std::string> deviceNotes() override;
+  // The card guard's alarms the helper's STEP replies carried since the last call (each once;
+  // docs/tinygpu.md, "Card guard").
+  std::vector<sim::DeviceAlarm> takeDeviceAlarms() override { return std::exchange(alarms_, {}); }
   // Whether this run steps with the pole terms (fdtd_e_disp): a solver with dispersive edges.
   bool dispersive() const { return layout_.dispStateFloats > 0; }
   // The device the helper opened.
@@ -88,8 +92,9 @@ private:
   mutable std::array<std::uint64_t, 6> fieldSynced_{~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
   double dt_ = 0;
   std::uint64_t stepsDone_ = 0;
-  HelperConfig config_;           // the deadlines' settings
-  double slowestStepSeconds_ = 0; // the slowest STEP's wall time per step so far (its deadline's base)
+  HelperConfig config_;                  // the deadlines' settings
+  double slowestStepSeconds_ = 0;        // the slowest STEP's wall time per step so far (its deadline's base)
+  std::vector<sim::DeviceAlarm> alarms_; // the card guard's alarms not yet taken
 };
 
 } // namespace fdtd_tg

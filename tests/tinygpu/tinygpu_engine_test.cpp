@@ -14,11 +14,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -26,6 +28,7 @@
 #include "app/port_record.hpp"
 #include "core/bytes.hpp"
 #include "core/units.hpp"
+#include "fdtd_tg/protocol.hpp"
 #include "fdtd_tg/tinygpu_engine.hpp"
 #include "sim/simulation.hpp"
 #include "tinygpu_test_support.hpp"
@@ -614,6 +617,156 @@ SCENARIO("A wideband TinyGPU run that is checkpointed and resumed equals one lef
       THEN("it is refused, naming the dielectric model") {
         REQUIRE_THROWS_WITH(d.restoreState(r), Catch::Matchers::ContainsSubstring("dielectric model"));
       }
+    }
+  }
+}
+
+namespace {
+
+// The helper's fake sensor hook for one scenario (tinygpu_helper/guard.py, EMFDTD_TINYGPU_TEST_SENSORS,
+// accepted only with EMFDTD_TINYGPU_TESTING=1): writes `hook` (JSON) to a file in the build tree and sets
+// both variables, which the helper inherits (helper_process.cpp, helperEnvironment); unsets them when the
+// scenario ends.
+struct SensorHook {
+  // Writes the hook file `name`.json holding `hook` and sets the variables.
+  SensorHook(const std::string& name, const std::string& hook) {
+    const std::filesystem::path dir = std::filesystem::path(FDTD_TEST_TMP) / "tinygpu_card_guard";
+    std::filesystem::create_directories(dir);
+    file = dir / (name + ".json");
+    std::ofstream(file) << hook;
+    log = dir / (name + "-card_sensors.jsonl");
+    std::filesystem::remove(log);
+    setenv("EMFDTD_TINYGPU_TESTING", "1", 1);
+    setenv("EMFDTD_TINYGPU_TEST_SENSORS", file.c_str(), 1);
+  }
+  // Unsets both variables.
+  ~SensorHook() {
+    unsetenv("EMFDTD_TINYGPU_TEST_SENSORS");
+    unsetenv("EMFDTD_TINYGPU_TESTING");
+  }
+  SensorHook(const SensorHook&) = delete;
+  SensorHook& operator=(const SensorHook&) = delete;
+  std::filesystem::path file, log;
+};
+
+// `n` normal readings of the fake page, as JSON array items separated by commas.
+std::string normalSamples(int n) {
+  std::string out;
+  for (int i = 0; i < n; ++i)
+    out += std::string(i ? "," : "") +
+           R"({"power_w": 100.0, "temperature_c": 50.0, "pstate": "P0", "clocks_cut": []})";
+  return out;
+}
+
+} // namespace
+
+SCENARIO("A card guard STOP from the helper ends a TinyGPU run at a quiet point with its checkpoint",
+         "[tinygpu][card_guard]") {
+  auto cfg = testConfig();
+  if (cfg.backend != "reference")
+    SKIP("the fake sensor hook runs on the reference device only");
+  GIVEN("the reference device with a fake RTX 5070 Ti page that reads 90.0 degC at its fifth sample") {
+    // one sample per request: HELLO, INIT, then each STEP (one STEP per 16-step advance here): the fifth is
+    // the third STEP, after step 48
+    const SensorHook hook("stop", R"({"pci_device": "10de:2c05", "overrides": {"card_power_page": true},
+      "tick_s": 1.0, "samples": [)" + normalSamples(4) +
+                                      R"(, {"power_w": 100.0, "temperature_c": 90.0, "pstate": "P0",
+      "clocks_cut": []}]})");
+    cfg.sensorLog = hook.log;
+    const auto model = checkpoint_test::loadModel();
+    sim::RunOptions opt = checkpoint_test::options();
+    sim::Checkpoint saved;
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
+    const sim::EngineFactory factory = [&](fdtd::Solver<float>& s) {
+      return std::make_unique<fdtd_tg::TinyGpuEngine>(cfg, s);
+    };
+    WHEN("the run goes") {
+      const auto r = sim::runOnePort(model, opt, factory);
+      THEN("it stopped by R2 at 90.0 degC after step 48, with a checkpoint of step 48 the helper still "
+           "saved") {
+        REQUIRE(r.deviceStop.has_value());
+        REQUIRE(r.deviceStop->rule == 2);
+        REQUIRE(r.deviceStop->stop);
+        REQUIRE(r.deviceStop->degcX10 == 900);
+        REQUIRE(r.steps == 48);
+        REQUIRE(saved.steps == 48);
+        REQUIRE(r.s.s11.empty());
+      }
+      AND_THEN("the samples went to the run's card_sensors.jsonl, the stop among them") {
+        const std::string text = fileBytes(hook.log);
+        REQUIRE_THAT(text, Catch::Matchers::ContainsSubstring("\"degc\": 90.0"));
+        REQUIRE_THAT(text, Catch::Matchers::ContainsSubstring("\"action\": \"stop\""));
+      }
+    }
+  }
+}
+
+SCENARIO("A TinyGPU helper that refuses the run for the card guard raises sim::DeviceStop, not a failure",
+         "[tinygpu][card_guard]") {
+  auto cfg = testConfig();
+  if (cfg.backend != "reference")
+    SKIP("the fake sensor hook runs on the reference device only");
+  GIVEN("the reference device with a fake page that never fills") {
+    const SensorHook hook("never", R"({"pci_device": "10de:2c05", "overrides": {"card_power_page": true},
+      "tick_s": 1.0, "samples": [], "empty": true})");
+    fdtd::Solver<float> s(fdtd::Grid(gradedEdges(8, 1.0)), 0.95);
+    THEN("building the engine (its INIT) raises sim::DeviceStop by R4") {
+      std::optional<int> rule;
+      try {
+        fdtd_tg::TinyGpuEngine eng(cfg, s);
+      } catch (const sim::DeviceStop& e) {
+        rule = e.alarm.rule;
+      }
+      REQUIRE(rule == 4);
+    }
+  }
+  GIVEN("the reference device standing for a card whose record has no sensor source and no opt-in") {
+    const SensorHook hook("nosource", R"({"pci_device": "10de:2c05", "overrides": {},
+      "tick_s": 1.0, "samples": [)" + normalSamples(2) +
+                                          "]}");
+    fdtd::Solver<float> s(fdtd::Grid(gradedEdges(8, 1.0)), 0.95);
+    THEN("building the engine (its HELLO) raises sim::DeviceStop by R4") {
+      std::optional<int> rule;
+      try {
+        fdtd_tg::TinyGpuEngine eng(cfg, s);
+      } catch (const sim::DeviceStop& e) {
+        rule = e.alarm.rule;
+      }
+      REQUIRE(rule == 4);
+    }
+  }
+}
+
+SCENARIO("The card guard's words decode to an alarm, with absent readings and the temperature-only flag",
+         "[tinygpu][card_guard]") {
+  // the words the helper appends to a STEP reply (tinygpu_helper/guard.py, WORDS): version, action, rule,
+  // flags (1 watts, 2 degC, 4 temperature only), watts x 10, degC x 10
+  const auto words = [](std::uint32_t action, std::uint32_t rule, std::uint32_t flags, std::int32_t w,
+                        std::int32_t d) {
+    std::vector<std::uint8_t> out(fdtd_tg::protocol::kGuardWordsBytes);
+    const std::uint32_t head[4] = {1, action, rule, flags};
+    std::memcpy(out.data(), head, sizeof head);
+    std::memcpy(out.data() + 16, &w, 4);
+    std::memcpy(out.data() + 20, &d, 4);
+    return out;
+  };
+  GIVEN("a temperature-only STOP by R2 at 88.0 degC with no power reading") {
+    const auto a = fdtd_tg::decodeGuardWords(words(2, 2, 2 | 4, 0, 880));
+    THEN("it is a STOP by R2, 880 tenths of a degree, no watts, temperature only") {
+      REQUIRE(a.has_value());
+      REQUIRE(a->stop);
+      REQUIRE(a->rule == 2);
+      REQUIRE(a->degcX10 == 880);
+      REQUIRE_FALSE(a->wattsX10.has_value());
+      REQUIRE(a->temperatureOnly);
+    }
+  }
+  GIVEN("words that say all is well, and words of an unknown version") {
+    auto unknown = words(2, 1, 1, 3412, 0);
+    unknown[0] = 9;
+    THEN("neither is an alarm") {
+      REQUIRE_FALSE(fdtd_tg::decodeGuardWords(words(0, 0, 0, 0, 0)).has_value());
+      REQUIRE_FALSE(fdtd_tg::decodeGuardWords(unknown).has_value());
     }
   }
 }

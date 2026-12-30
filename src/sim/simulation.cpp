@@ -236,6 +236,17 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
       opt.onResumed();
   }
   const double expectedSteps = expectedSeconds(8.0 * tau, 0.5 * (exMin + exMax), opt.decay, span) / r.dt;
+  // The run's state at this quiet point, handed to onCheckpoint (a pause, a periodic checkpoint, a device's
+  // STOP); the engine's part is streamed by the store.
+  const auto handOver = [&] {
+    Checkpoint cp;
+    cp.steps = r.steps;
+    core::ByteWriter hw;
+    saveHost(hw, host);
+    cp.host = std::move(hw.bytes());
+    cp.writeEngine = [&](core::ByteWriter& w) { engine->saveState(w); };
+    opt.onCheckpoint(cp);
+  };
   bool ended = false;    // by itself
   if (!chunkMax.empty()) // resumed, perhaps at the last step there is
     r.level = peak > 0 ? recentMax(chunkMax, windowChunks) / peak : 0;
@@ -270,6 +281,21 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
     r.progress = std::max(r.progress, std::min(estimate, 0.99));
     if (opt.onProgress)
       opt.onProgress(r);
+    // the device's own alarms (the TinyGPU card guard): each passed on; a STOP ends the run here, before the
+    // end checks, so the safe state wins over a result that would come in the same chunk
+    std::optional<DeviceAlarm> stopped;
+    for (const DeviceAlarm& a : engine->takeDeviceAlarms()) {
+      if (opt.onDeviceAlarm)
+        opt.onDeviceAlarm(a);
+      if (a.stop && !stopped)
+        stopped = a;
+    }
+    if (stopped) {
+      if (opt.onCheckpoint) // the job is never dropped: the farm resumes it from here
+        handOver();
+      r.deviceStop = stopped;
+      return r; // no onFinish, no S11: the run is not over
+    }
     if (r.steps > pulseSteps && peak == 0 && opt.decay > 0) { // nothing arrived while the pulse was sent
       r.silent = true;
       ended = true;
@@ -288,13 +314,7 @@ RunResult runOnePort(const board::Model& model, const RunOptions& opt, const Eng
     if (opt.onCheckpoint) { // the run goes on: a quiet point, the GPU idle between advances
       const bool pause = opt.pauseRequested && opt.pauseRequested();
       if (pause || (opt.checkpointDue && opt.checkpointDue(r.steps))) {
-        Checkpoint cp;
-        cp.steps = r.steps;
-        core::ByteWriter hw;
-        saveHost(hw, host);
-        cp.host = std::move(hw.bytes());
-        cp.writeEngine = [&](core::ByteWriter& w) { engine->saveState(w); }; // streamed by the store
-        opt.onCheckpoint(cp);
+        handOver();
         if (pause) {
           r.paused = true;
           return r; // no onFinish, no S11: the run is not over

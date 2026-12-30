@@ -62,6 +62,9 @@ std::vector<std::string> helperEnvironment(const HelperConfig& c) {
   // the identity test hook (the reference device answers as another card), refused the same way without
   // EMFDTD_TINYGPU_TESTING
   keep("EMFDTD_TINYGPU_TEST_IDENTITY");
+  // the card guard's fake sensor hook (the reference device reads a scripted page; tinygpu_helper/guard.py),
+  // refused the same way without EMFDTD_TINYGPU_TESTING
+  keep("EMFDTD_TINYGPU_TEST_SENSORS");
   // the helper's synced phase trace (a file to find where a host froze; docs/tinygpu.md, "Tracing a freeze")
   keep("EMFDTD_TINYGPU_TRACE");
   env.push_back("TMPDIR=" + userTempDir());
@@ -160,7 +163,30 @@ std::optional<HelperConfig> loadHelperConfig() {
   else if (const char* home = std::getenv("HOME"))
     c.cache = std::filesystem::path(home) / "Library" / "Caches" / "emfdtd" / "tinygpu";
   c.package = core::resourceDir("tinygpu", FDTD_TINYGPU_DIR);
+  // the card guard's limits, read-only data like the others (lesson 55: never a bare FDTD_DATA_DIR)
+  c.guardData = std::filesystem::path(core::resourceDir("data", FDTD_DATA_DIR)) / "card_guard.json";
   return c;
+}
+
+// See the header.
+std::optional<sim::DeviceAlarm> decodeGuardWords(std::span<const std::uint8_t> bytes) {
+  if (bytes.size() < protocol::kGuardWordsBytes)
+    return std::nullopt;
+  std::uint32_t head[4];
+  std::int32_t values[2];
+  std::memcpy(head, bytes.data(), sizeof head);
+  std::memcpy(values, bytes.data() + sizeof head, sizeof values);
+  if (head[0] != protocol::kGuardWordsVersion || head[1] == 0)
+    return std::nullopt;
+  sim::DeviceAlarm a;
+  a.stop = head[1] == 2;
+  a.rule = static_cast<int>(head[2]);
+  if (head[3] & 1u)
+    a.wattsX10 = values[0];
+  if (head[3] & 2u)
+    a.degcX10 = values[1];
+  a.temperatureOnly = (head[3] & 4u) != 0;
+  return a;
 }
 
 namespace {
@@ -421,6 +447,14 @@ HelperProcess::HelperProcess(const HelperConfig& config, void (*onWait)(const st
     argv.emplace_back("--card");
     argv.push_back(config.card);
   }
+  if (!config.guardData.empty()) { // the card guard (docs/tinygpu.md, "Card guard")
+    argv.emplace_back("--guard-data");
+    argv.push_back(config.guardData.string());
+  }
+  if (!config.sensorLog.empty()) {
+    argv.emplace_back("--sensor-log");
+    argv.push_back(config.sensorLog.string());
+  }
   try {
     pid_ = spawnHelper(argv, helperEnvironment(config), req[0], rep[1], -1, lockFd_, lifeRead);
   } catch (...) {
@@ -657,6 +691,13 @@ std::vector<std::uint8_t> HelperProcess::call(std::uint32_t opcode,
     const std::uint32_t rlen = getU32(reply), status = getU32(reply + 4);
     std::vector<std::uint8_t> payload(rlen >= 4 ? rlen - 4 : 0);
     readExact(payload.data(), payload.size());
+    if (status == protocol::kGuard) { // the card guard refused: typed, and the helper keeps serving
+      const auto alarm = decodeGuardWords(payload);
+      sim::DeviceAlarm a = alarm.value_or(sim::DeviceAlarm{});
+      a.stop = true;
+      throw sim::DeviceStop(a, std::string("the TinyGPU card guard refused ") + protocol::opcodeName(opcode) +
+                                   " (rule R" + std::to_string(a.rule) + ")");
+    }
     if (status != protocol::kOk) {
       const std::string message(payload.begin(), payload.end());
       if (message.starts_with("device error")) { // the helper gives up after a device error

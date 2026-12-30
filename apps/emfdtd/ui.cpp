@@ -14,6 +14,7 @@
 #include <span>
 #include <sstream>
 
+#include "app/card_guard.hpp"
 #include "app/durable_file.hpp"
 #include "app/open_url.hpp"
 #include "app/phasor_feed.hpp"
@@ -277,6 +278,47 @@ void note(viz::access::Role role, std::string name, std::string value = {}, std:
       (static_cast<unsigned>(ImGui::GetItemFlags()) & static_cast<unsigned>(ImGuiItemFlags_Disabled)) != 0;
   serveRequest(n.id);
   gTree->add(std::move(n));
+}
+
+// The test aid EMFDTD_TEST_CARD_ALARM="RULE,stop|warn,WATTS_X10|-,DEGC_X10|-" (e.g. "2,stop,-,880"): a card
+// guard alarm the window shows from its start, so scripts/ui_card_guard_check.sh can check the alarm's text
+// in the screenshot and the accessibility tree without a card (the window cannot run a TinyGPU card yet; the
+// precedent is EMFDTD_TEST_HOST_RAM). It changes only what is shown, never a run. Nothing when unset or
+// malformed.
+std::optional<sim::DeviceAlarm> testCardAlarm() {
+  const char* text = std::getenv("EMFDTD_TEST_CARD_ALARM");
+  if (!text || !*text)
+    return std::nullopt;
+  std::vector<std::string> parts;
+  std::string cur;
+  for (const char* c = text;; ++c) {
+    if (*c == ',' || *c == '\0') {
+      parts.push_back(cur);
+      cur.clear();
+      if (*c == '\0')
+        break;
+    } else {
+      cur += *c;
+    }
+  }
+  if (parts.size() != 4 || (parts[1] != "stop" && parts[1] != "warn"))
+    return std::nullopt;
+  const auto number = [](const std::string& s) -> std::optional<int> {
+    if (s == "-" || s.empty())
+      return std::nullopt;
+    char* end = nullptr;
+    const long v = std::strtol(s.c_str(), &end, 10);
+    return end && *end == '\0' ? std::optional<int>(static_cast<int>(v)) : std::nullopt;
+  };
+  const auto rule = number(parts[0]);
+  if (!rule)
+    return std::nullopt;
+  sim::DeviceAlarm a;
+  a.rule = *rule;
+  a.stop = parts[1] == "stop";
+  a.wattsX10 = number(parts[2]);
+  a.degcX10 = number(parts[3]);
+  return a;
 }
 
 // Clears a flag when the scope ends, however it ends (a solve thread's "CPU solve running" mark).
@@ -818,7 +860,11 @@ viz::UiFontReport buildFonts(ImGuiIO& io, float size, float density, bool system
 } // namespace
 
 Ui::Ui(Env env) : env_(std::move(env)), snapshot_(env_.snapshot) {
-  shownText_ = env_.snapshotText; // here and not above: it is declared before env_
+  shownText_ = env_.snapshotText;           // here and not above: it is declared before env_
+  if (const auto alarm = testCardAlarm()) { // a test aid only (testCardAlarm)
+    std::scoped_lock lock(mu_);
+    cardAlarms_.push_back(*alarm);
+  }
   ctx_ = ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
   io.IniFilename = nullptr;
@@ -1004,6 +1050,7 @@ void Ui::startAfterGate() {
     runWarning_.clear();
     liveS11_ = {};
     runError_.clear();
+    cardAlarms_.clear();
   }
   jumped_ = false;
   runStart_ = std::chrono::steady_clock::now();
@@ -1318,6 +1365,11 @@ void Ui::runWorker() {
   const ClearOnExit running{cpuSolveRunning_};
   try {
     sim::RunOptions opt = prepared_->options;
+    // the card guard's alarms as they come, shown by drawCardAlarms (a STOP also ends the run: below)
+    opt.onDeviceAlarm = [this](const sim::DeviceAlarm& a) {
+      std::scoped_lock lock(mu_);
+      cardAlarms_.push_back(a);
+    };
     const fdtd::Grid& g = prepared_->model.grid;
     const double impedance = prepared_->plan.portImpedanceOhm;
     // The mode "resonance" solves twice: the far-field accumulator must exist before a solve starts, and its
@@ -1332,7 +1384,10 @@ void Ui::runWorker() {
         progress_ = 0.5 * r.progress; // the first of two
       };
       solves = 2;
-      firstPass = sim::runOnePort(prepared_->model, first, backend_.factory).s;
+      const sim::RunResult firstRun = sim::runOnePort(prepared_->model, first, backend_.factory);
+      if (firstRun.deviceStop) // the card guard stopped the first solve: the second never starts
+        throw sim::DeviceStop(*firstRun.deviceStop, app::cardGuardText(*firstRun.deviceStop));
+      firstPass = firstRun.s;
       const std::scoped_lock lock(mu_);
       if (!stop_)
         rec_.resolveFar(*prepared_, firstPass);
@@ -1387,6 +1442,8 @@ void Ui::runWorker() {
     };
     opt.shouldStop = [&] { return stop_.load(); };
     sim::RunResult r = sim::runOnePort(prepared_->model, opt, backend_.factory);
+    if (r.deviceStop) // the card guard stopped the run: no results are written (the run is not over)
+      throw sim::DeviceStop(*r.deviceStop, app::cardGuardText(*r.deviceStop));
     if ((rec_.ntffAcc || rec_.recording()) &&
         !stop_) { // far field from the box phasors, S11 and the source at the same frequencies
       auto out = rec_.computeFar(r, impedance);
@@ -1443,6 +1500,14 @@ void Ui::runWorker() {
           ph[p].push_back(probeAcc_->phasor(k, p));
       std::ofstream(runDir_ / "probes.csv") << app::probesCsv(probeFreqs_, probes_, ph);
     }
+  } catch (const sim::DeviceStop& e) { // the card guard: its alarm stays on screen (drawCardAlarms)
+    {
+      std::scoped_lock lock(mu_);
+      if (cardAlarms_.empty() || !cardAlarms_.back().stop) // refused where no quiet point was reached
+        cardAlarms_.push_back(e.alarm);
+      runError_ = "the card guard stopped it (the alarm below says what to do)";
+    }
+    rec_.dropRecording();
   } catch (const std::exception& e) {
     runError_ = e.what();
     rec_.dropRecording(); // a run that failed has none
@@ -5414,6 +5479,22 @@ void Ui::drawStatusBar() {
       drawGateWait();
       coloured(ImColor(pal.warn), "Waiting for KiCad's checks of the board.");
     }
+  }
+  drawCardAlarms();
+}
+
+// See the header. Each alarm's text comes from app::cardGuardText, the one the headless run prints, so every
+// path tells the person to switch the enclosure off and check the power plug.
+void Ui::drawCardAlarms() {
+  std::vector<sim::DeviceAlarm> alarms; // a copy: the run thread adds to them under the lock
+  {
+    std::scoped_lock lock(mu_);
+    alarms = cardAlarms_;
+  }
+  for (const auto& a : alarms) {
+    const std::string text = app::cardGuardText(a);
+    coloured(ImColor(a.stop ? pal.bad : pal.warn), text);
+    noteStatus(text, a.stop ? "card guard stop" : "card guard warning", a.stop);
   }
 }
 

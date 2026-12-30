@@ -134,6 +134,11 @@ void TinyGpuEngine::advance(std::uint32_t steps) {
     const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     slowestStepSeconds_ = std::max(slowestStepSeconds_, took / chunk);
     words_ = floatsAt(reply, 0, layout_.portWords);
+    // the card guard's words after the port words (an older helper sends none): a warning or a STOP for the
+    // quiet point after this advance (sim::runOnePort asks takeDeviceAlarms)
+    if (reply.size() >= 4 * layout_.portWords + protocol::kGuardWordsBytes)
+      if (const auto alarm = decodeGuardWords(std::span(reply).subspan(4 * layout_.portWords)))
+        alarms_.push_back(*alarm);
     if (!ports_.empty())
       fdtd_gpu::readPortLog(ports_, chunk, words_, portDl_, portV_);
     for (auto& l : lists_)

@@ -1,0 +1,285 @@
+// BDD scenarios for the card guard's side in the solver (docs/tinygpu.md, "Card guard"): a device's alarm at
+// a quiet point between advances (sim::runOnePort), the exit status and the integer marker line a farm reads
+// (docs/lessons.md 63), and the one text every alarm path shows. The device here is the CPU engine wrapped in
+// a stand-in that raises the alarms a TinyGPU helper would; no card, no helper.
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+#include <memory>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "../checkpoint_model.hpp"
+#include "app/card_guard.hpp"
+#include "app/cli_json.hpp"
+#include "app/exit_codes.hpp"
+#include "sim/simulation.hpp"
+
+using Catch::Matchers::ContainsSubstring;
+using Catch::Matchers::StartsWith;
+
+namespace {
+
+// The CPU engine, raising `alarm` once after the advance that reaches step `atStep` (as the TinyGPU engine
+// does when a STEP reply carries the card guard's words).
+class AlarmingEngine : public sim::Engine {
+public:
+  // Wraps `inner`; raises `alarm` once the engine has advanced to `atStep` steps.
+  AlarmingEngine(std::unique_ptr<sim::Engine> inner, sim::DeviceAlarm alarm, std::size_t atStep)
+      : inner_(std::move(inner)), alarm_(alarm), atStep_(atStep) {}
+  // The inner engine's advance, then the alarm when its step comes.
+  void advance(std::uint32_t steps) override {
+    inner_->advance(steps);
+    done_ += steps;
+    if (!raised_ && done_ >= atStep_) {
+      raised_ = true;
+      pending_.push_back(alarm_);
+    }
+  }
+  // The alarms raised since the last call (each once).
+  std::vector<sim::DeviceAlarm> takeDeviceAlarms() override { return std::exchange(pending_, {}); }
+  const std::vector<double>& edgeVoltage(std::size_t edge) const override {
+    return inner_->edgeVoltage(edge);
+  }
+  std::span<const float> field(fdtd::Kind kind, fdtd::Axis component) const override {
+    return inner_->field(kind, component);
+  }
+  double time() const override { return inner_->time(); }
+  std::size_t addPhasorList(std::vector<fdtd::PhasorChannel> channels,
+                            std::vector<double> frequenciesHz) override {
+    return inner_->addPhasorList(std::move(channels), std::move(frequenciesHz));
+  }
+  void accumulate(std::size_t list, double weight) override { inner_->accumulate(list, weight); }
+  std::complex<double> phasor(std::size_t list, std::size_t frequency, std::size_t channel) const override {
+    return inner_->phasor(list, frequency, channel);
+  }
+  void copyPhasors(std::size_t list, std::span<float> re, std::span<float> im) const override {
+    inner_->copyPhasors(list, re, im);
+  }
+  void saveState(core::ByteWriter& w) const override { inner_->saveState(w); }
+  void restoreState(core::ByteReader& r) override { inner_->restoreState(r); }
+
+private:
+  std::unique_ptr<sim::Engine> inner_;
+  sim::DeviceAlarm alarm_;
+  std::size_t atStep_, done_ = 0;
+  bool raised_ = false;
+  std::vector<sim::DeviceAlarm> pending_;
+};
+
+// A factory for AlarmingEngine around the CPU engine.
+sim::EngineFactory alarming(sim::DeviceAlarm alarm, std::size_t atStep) {
+  return [=](fdtd::Solver<float>& s) -> std::unique_ptr<sim::Engine> {
+    return std::make_unique<AlarmingEngine>(sim::makeCpuEngine(s), alarm, atStep);
+  };
+}
+
+// A STOP by `rule` with the given readings in tenths (absent: not read).
+sim::DeviceAlarm stopAlarm(int rule, std::optional<int> watts, std::optional<int> degc) {
+  sim::DeviceAlarm a;
+  a.rule = rule;
+  a.stop = true;
+  a.wattsX10 = watts;
+  a.degcX10 = degc;
+  return a;
+}
+
+} // namespace
+
+SCENARIO("A card guard STOP writes a checkpoint at the next quiet point and ends the run with no result",
+         "[card_guard]") {
+  GIVEN("a run that writes checkpoints, on a device that raises a STOP (R2, 88.0 degC) after step 48") {
+    const auto model = checkpoint_test::loadModel();
+    sim::RunOptions opt = checkpoint_test::options();
+    sim::Checkpoint saved;
+    bool finished = false;
+    std::vector<sim::DeviceAlarm> seen;
+    opt.onFinish = [&](sim::Engine&) { finished = true; };
+    opt.checkpointDue = [](std::size_t) { return false; };
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
+    opt.onDeviceAlarm = [&](const sim::DeviceAlarm& a) { seen.push_back(a); };
+    WHEN("it runs") {
+      const auto r = sim::runOnePort(model, opt, alarming(stopAlarm(2, std::nullopt, 880), 48));
+      THEN("it stopped at step 48 exactly, with a checkpoint of step 48, the alarm, no S11 and no onFinish") {
+        REQUIRE(r.deviceStop.has_value());
+        REQUIRE(r.deviceStop->rule == 2);
+        REQUIRE(r.deviceStop->degcX10 == 880);
+        REQUIRE(r.steps == 48);
+        REQUIRE(saved.steps == 48);
+        REQUIRE(r.s.s11.empty());
+        REQUIRE_FALSE(r.paused);
+        REQUIRE_FALSE(finished);
+      }
+      AND_THEN("the alarm was passed on once, as it came") {
+        REQUIRE(seen.size() == 1);
+        REQUIRE(seen[0].stop);
+      }
+    }
+  }
+}
+
+SCENARIO("A card guard STOP without a checkpoint folder still ends the run at once, with no result",
+         "[card_guard]") {
+  GIVEN("a run that writes no checkpoints, on a device that raises a STOP (R1) after step 32") {
+    const auto model = checkpoint_test::loadModel();
+    sim::RunOptions opt = checkpoint_test::options();
+    WHEN("it runs") {
+      const auto r = sim::runOnePort(model, opt, alarming(stopAlarm(1, 3412, 671), 32));
+      THEN("it stopped at step 32 with the alarm and no S11") {
+        REQUIRE(r.deviceStop.has_value());
+        REQUIRE(r.deviceStop->rule == 1);
+        REQUIRE(r.steps == 32);
+        REQUIRE(r.s.s11.empty());
+      }
+    }
+  }
+}
+
+SCENARIO(
+    "A card guard STOP in the chunk that ends the run wins: the run stops with its checkpoint, no result",
+    "[card_guard]") {
+  GIVEN("a 640-step run whose device raises a STOP after its last chunk") {
+    const auto model = checkpoint_test::loadModel();
+    sim::RunOptions opt = checkpoint_test::options();
+    sim::Checkpoint saved;
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
+    WHEN("it runs") {
+      const auto r = sim::runOnePort(model, opt, alarming(stopAlarm(4, std::nullopt, std::nullopt), 640));
+      THEN("the stop is reported with a checkpoint of step 640, not a finished run") {
+        REQUIRE(r.deviceStop.has_value());
+        REQUIRE(r.steps == 640);
+        REQUIRE(saved.steps == 640);
+        REQUIRE(r.s.s11.empty());
+        REQUIRE_FALSE(r.atLimit);
+      }
+    }
+  }
+}
+
+SCENARIO("A card guard warning is passed on and the run goes on to its result", "[card_guard]") {
+  GIVEN("a run on a device that raises a warning (R2, 84.0 degC) after step 16") {
+    const auto model = checkpoint_test::loadModel();
+    sim::RunOptions opt = checkpoint_test::options();
+    std::vector<sim::DeviceAlarm> seen;
+    opt.onDeviceAlarm = [&](const sim::DeviceAlarm& a) { seen.push_back(a); };
+    sim::DeviceAlarm warn;
+    warn.rule = 2;
+    warn.degcX10 = 840;
+    WHEN("it runs") {
+      const auto r = sim::runOnePort(model, opt, alarming(warn, 16));
+      THEN("the warning came once and the run finished with its S11 (640 steps)") {
+        REQUIRE(seen.size() == 1);
+        REQUIRE_FALSE(seen[0].stop);
+        REQUIRE_FALSE(r.deviceStop.has_value());
+        REQUIRE(r.steps == 640);
+        REQUIRE_FALSE(r.s.s11.empty());
+      }
+    }
+  }
+}
+
+SCENARIO("A card guard stop is its own exit status and an integer marker line", "[card_guard]") {
+  GIVEN("the card guard's exit status") {
+    THEN("it is 77, distinct from 65 (checkpoint refused), 69 (planned: device unavailable), 73 and 75") {
+      REQUIRE(app::kExitCardGuard == 77);
+      for (int other : {0, 1, 2, 65, 69, 73, 75})
+        REQUIRE(app::kExitCardGuard != other);
+    }
+  }
+  GIVEN("a STOP by R1 at 341.2 W and 67.1 degC") {
+    THEN("the marker is \"emfdtd card-guard: rule=R1 watts_x10=3412 degc_x10=671\", integers only") {
+      REQUIRE(app::cardGuardMarker(stopAlarm(1, 3412, 671)) ==
+              "emfdtd card-guard: rule=R1 watts_x10=3412 degc_x10=671");
+    }
+  }
+  GIVEN("a STOP by R4 (readings stale) with no reading behind it") {
+    THEN("the absent readings are left out of the marker, never written as 0") {
+      REQUIRE(app::cardGuardMarker(stopAlarm(4, std::nullopt, std::nullopt)) == "emfdtd card-guard: rule=R4");
+    }
+  }
+  GIVEN("a warning by R2 at 83.5 degC") {
+    sim::DeviceAlarm warn;
+    warn.rule = 2;
+    warn.degcX10 = 835;
+    THEN("its marker has its own prefix, so a stop and a warning are never confused") {
+      REQUIRE(app::cardGuardMarker(warn) == "emfdtd card-guard-warning: rule=R2 degc_x10=835");
+    }
+  }
+}
+
+SCENARIO("Every card guard alarm tells the person to switch the enclosure off and check the power plug",
+         "[card_guard]") {
+  GIVEN("a STOP and a warning of every rule") {
+    for (int rule = 0; rule <= 5; ++rule)
+      for (bool stop : {true, false}) {
+        sim::DeviceAlarm a;
+        a.rule = rule;
+        a.stop = stop;
+        a.degcX10 = 700;
+        a.wattsX10 = 2000;
+        const std::string text = app::cardGuardText(a);
+        THEN("the text names the rule and says to switch the enclosure OFF and check the power plug") {
+          REQUIRE_THAT(text, ContainsSubstring("(R" + std::to_string(rule) + ")"));
+          REQUIRE_THAT(text, ContainsSubstring("switch the enclosure OFF and check the power plug"));
+          REQUIRE_THAT(text, StartsWith(stop ? "CARD GUARD STOP" : "CARD GUARD WARNING"));
+        }
+        if (stop)
+          AND_THEN("a stop says that it does not remove power from the card") {
+            REQUIRE_THAT(text, ContainsSubstring("does not remove power from the card"));
+          }
+      }
+  }
+}
+
+SCENARIO("A temperature-only card guard alarm says plainly that there is no power reading", "[card_guard]") {
+  GIVEN("a STOP by R2 at 88.0 degC from a guard that watches temperature only (card_temp_control)") {
+    sim::DeviceAlarm a = stopAlarm(2, std::nullopt, 880);
+    a.temperatureOnly = true;
+    THEN("the text says temperature only, no power reading, and still gives the advice") {
+      const std::string text = app::cardGuardText(a);
+      REQUIRE_THAT(text, ContainsSubstring("temperature only, no power reading"));
+      REQUIRE_THAT(text, ContainsSubstring("switch the enclosure OFF and check the power plug"));
+    }
+    AND_THEN("the marker carries it as an integer, temp_only=1") {
+      REQUIRE(app::cardGuardMarker(a) == "emfdtd card-guard: rule=R2 degc_x10=880 temp_only=1");
+    }
+  }
+  GIVEN("the same STOP from a guard that has the power page") {
+    THEN("neither the text nor the marker says temperature only") {
+      REQUIRE_THAT(app::cardGuardText(stopAlarm(2, std::nullopt, 880)),
+                   !ContainsSubstring("temperature only"));
+      REQUIRE(app::cardGuardMarker(stopAlarm(2, std::nullopt, 880)) ==
+              "emfdtd card-guard: rule=R2 degc_x10=880");
+    }
+  }
+}
+
+SCENARIO("A device that refuses the run carries its alarm in the exception", "[card_guard]") {
+  GIVEN("a sim::DeviceStop for R0") {
+    const sim::DeviceStop e(stopAlarm(0, std::nullopt, std::nullopt), "no entry for 10de:ffff");
+    THEN("its alarm and its message are kept") {
+      REQUIRE(e.alarm.rule == 0);
+      REQUIRE(e.alarm.stop);
+      REQUIRE_THAT(e.what(), ContainsSubstring("10de:ffff"));
+    }
+  }
+}
+
+SCENARIO("A card guard stop with --json is one document with the exit status, the rule and the checkpoint",
+         "[card_guard]") {
+  GIVEN("a STOP by R2 at 88.0 degC, at step 48, with a checkpoint folder") {
+    const auto doc = nlohmann::json::parse(
+        app::clijson::cardGuardStopped("0.0.0", "/runs/r1", 48, "/ckpt", stopAlarm(2, std::nullopt, 880)));
+    THEN("it says stopped by the card guard, the rule, the integer readings and exit status 77") {
+      REQUIRE(doc["card_guard"]["rule"] == "R2");
+      REQUIRE(doc["card_guard"]["degc_x10"] == 880);
+      REQUIRE(doc["card_guard"]["watts_x10"].is_null());
+      REQUIRE(doc["checkpoint_step"] == 48);
+      REQUIRE(doc["checkpoint_dir"] == "/ckpt");
+      REQUIRE(doc["exit_status"] == 77);
+      REQUIRE_THAT(doc["card_guard"]["text"].get<std::string>(),
+                   ContainsSubstring("switch the enclosure OFF and check the power plug"));
+    }
+  }
+}

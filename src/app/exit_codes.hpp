@@ -18,11 +18,18 @@ inline constexpr int kExitDiskRefused = 73;
 // A run paused by DIR/stop or SIGTERM after writing its checkpoint (EX_TEMPFAIL): not an error; it continues
 // with --resume (docs/checkpoint.md).
 inline constexpr int kExitPaused = 75;
+// A run the card guard stopped (an eGPU's power or temperature out of bounds, or its readings stale or
+// missing; docs/tinygpu.md, "Card guard"), with the marker line "emfdtd card-guard: rule=R<n> [watts_x10=N]
+// [degc_x10=N]" on stderr and, with --checkpoint-dir, a checkpoint written first. EX_NOPERM: the guard does
+// not permit the run to go on on that card; no sysexits value means "the hardware is unsafe", and 69
+// (EX_UNAVAILABLE) is kept for the planned "device unavailable" status. The card may still be powered: the
+// person must switch the enclosure off (app::kCardGuardAdvice).
+inline constexpr int kExitCardGuard = 77;
 
 // The second line of `emfdtd --build-info`: "exits=" and the statuses above, ascending, comma-separated.
 inline std::string exitsLine() {
   return "exits=" + std::to_string(kExitResumeRefused) + "," + std::to_string(kExitDiskRefused) + "," +
-         std::to_string(kExitPaused);
+         std::to_string(kExitPaused) + "," + std::to_string(kExitCardGuard);
 }
 
 } // namespace app

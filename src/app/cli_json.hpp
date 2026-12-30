@@ -11,6 +11,7 @@
 
 #include "app/prepare.hpp"
 #include "app/settings.hpp"
+#include "sim/engine.hpp"
 
 namespace app::clijson {
 
@@ -115,6 +116,11 @@ std::string run(const std::string& version, const RunFacts& facts, const RunOutc
 // A run that wrote a checkpoint on request and stopped (exit status 75): docs/checkpoint.md.
 std::string paused(const std::string& version, const std::string& runDir, std::size_t checkpointStep,
                    const std::string& checkpointDir);
+// A run the card guard stopped (exit status 77, docs/tinygpu.md "Card guard"): the alarm (its rule, its
+// integer readings, null when not read, and the text every alarm path shows), the step and, when the run
+// writes them (`checkpointDir` not empty), the checkpoint; null otherwise.
+std::string cardGuardStopped(const std::string& version, const std::string& runDir, std::size_t steps,
+                             const std::string& checkpointDir, const sim::DeviceAlarm& alarm);
 
 // `emfdtd --run-info RUNDIR --json`: a saved run folder, no solve. `withTable` adds every S11 point. Throws
 // std::runtime_error (the message goes into {"error": ...}) if the folder has neither a summary nor S11.

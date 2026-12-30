@@ -1,0 +1,68 @@
+#include "app/card_guard.hpp"
+
+#include <cstdio>
+
+namespace app {
+namespace {
+
+// A reading in tenths as "341.2" (the sign kept: a temperature may be below 0).
+std::string tenths(int x10) {
+  char buf[32];
+  std::snprintf(buf, sizeof buf, "%s%d.%d", x10 < 0 ? "-" : "", (x10 < 0 ? -x10 : x10) / 10,
+                (x10 < 0 ? -x10 : x10) % 10);
+  return buf;
+}
+
+// What rule `rule` saw, for people (the helper's own log says it with the limits: guard.py).
+std::string what(const sim::DeviceAlarm& a) {
+  const std::string watts = a.wattsX10 ? tenths(*a.wattsX10) + " W" : std::string("power not read");
+  const std::string degc = a.degcX10 ? tenths(*a.degcX10) + " degC" : std::string("temperature not read");
+  switch (a.rule) {
+  case 0:
+    return "the card guard cannot watch this card (no data for its model, or no data file)";
+  case 1:
+    return "average board power " + watts + ", above the card's power limit";
+  case 2:
+    return "GPU temperature " + degc +
+           (a.stop ? ", at or above the card's maximum" : ", near the card's maximum");
+  case 3:
+    return a.stop ? "the card's firmware has cut its clocks for heat for too long"
+                  : "the card's firmware cut its clocks for heat";
+  case 4:
+    return "the card's power and temperature readings stopped or never came (the card was unwatched)";
+  case 5:
+    return "board power fell to " + watts +
+           " while the solver ran (an enclosure supply sag, or the card leaving "
+           "the bus?)";
+  default:
+    return "rule " + std::to_string(a.rule);
+  }
+}
+
+} // namespace
+
+// See the header.
+std::string cardGuardMarker(const sim::DeviceAlarm& a) {
+  std::string line = std::string(a.stop ? "emfdtd card-guard:" : "emfdtd card-guard-warning:") + " rule=R" +
+                     std::to_string(a.rule);
+  if (a.wattsX10)
+    line += " watts_x10=" + std::to_string(*a.wattsX10);
+  if (a.degcX10)
+    line += " degc_x10=" + std::to_string(*a.degcX10);
+  if (a.temperatureOnly)
+    line += " temp_only=1";
+  return line;
+}
+
+// See the header.
+std::string cardGuardText(const sim::DeviceAlarm& a) {
+  const std::string head = std::string(a.stop ? "CARD GUARD STOP" : "CARD GUARD WARNING") + " (R" +
+                           std::to_string(a.rule) + "): " + what(a) +
+                           (a.temperatureOnly ? " (temperature only, no power reading)" : "") + ". ";
+  if (a.stop)
+    return head + "The run stopped, but a stop does not remove power from the card: " + kCardGuardAdvice +
+           ".";
+  return head + "The run goes on; if this persists, " + kCardGuardAdvice + ".";
+}
+
+} // namespace app

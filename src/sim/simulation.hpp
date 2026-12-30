@@ -70,6 +70,11 @@ struct RunOptions {
   std::function<bool(std::size_t)> checkpointDue;
   std::function<bool()> pauseRequested;
   std::function<void(const Checkpoint&)> onCheckpoint;
+  // Called with each of the device's own alarms as it comes (Engine::takeDeviceAlarms, after every advance):
+  // the TinyGPU card guard's warnings and its STOP. A STOP then ends the run at that quiet point, before the
+  // end checks (a run that ends in the same chunk is not finished): with onCheckpoint the state is handed to
+  // it first, and the run returns with RunResult::deviceStop (no onFinish, no S11).
+  std::function<void(const DeviceAlarm&)> onDeviceAlarm;
   // Called once a resume has restored and checked `resume`'s state: the caller may free its bytes then (the
   // engine and the driver hold their own copies; for the largest PC job they were 6 GB kept for nothing).
   std::function<void()> onResumed;
@@ -97,12 +102,15 @@ struct RunResult {
   // (docs/PLAN.md, the wide-port finding).
   std::vector<std::vector<double>> stripVoltage;
   double stripResistance = 0;
-  double level = 0;                // the signal when the run ended, as a fraction of its peak
-  bool stopped = false;            // ended because it was asked to (a closed window, Stop)
-  std::string limitedBy;           // the setting whose value ended it, if atLimit
-  bool silent = false;             // the port saw no voltage at all: a short, or a port that drives nothing
-  bool atLimit = false;            // ended by maxSteps and not by itself: S11 is cut short
-  bool paused = false;             // ended at a pause request after a checkpoint: s is empty
+  double level = 0;      // the signal when the run ended, as a fraction of its peak
+  bool stopped = false;  // ended because it was asked to (a closed window, Stop)
+  std::string limitedBy; // the setting whose value ended it, if atLimit
+  bool silent = false;   // the port saw no voltage at all: a short, or a port that drives nothing
+  bool atLimit = false;  // ended by maxSteps and not by itself: S11 is cut short
+  bool paused = false;   // ended at a pause request after a checkpoint: s is empty
+  // Ended by the device's own STOP (the TinyGPU card guard), after a checkpoint when the run writes them: s
+  // is empty and the card may still be powered (docs/tinygpu.md, "Card guard").
+  std::optional<DeviceAlarm> deviceStop;
   std::size_t resumedFromStep = 0; // 0: not a resumed run
   // If atLimit: about how many more steps its stop rule needed, from how fast the signal was still falling
   // (sim/ring_down.hpp, stepsMoreToLevel); 0 if that cannot be told, -1 if it was no longer falling.

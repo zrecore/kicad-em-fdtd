@@ -1,0 +1,28 @@
+// The card guard's words for people and its marker line for programs (docs/tinygpu.md, "Card guard"): one
+// function each, used by the headless run's stderr, the --json document and the window, so every path says
+// the same thing. The guard itself runs in the TinyGPU helper (tinygpu_helper/guard.py); its alarms reach the
+// solver as sim::DeviceAlarm.
+#pragma once
+#include <string>
+
+#include "sim/engine.hpp"
+
+namespace app {
+
+// What every alarm tells the person: a stop does not remove power from the card, only the enclosure's switch
+// does, and software cannot see a power connector that is melting (docs/hazards.md, H6).
+inline constexpr const char* kCardGuardAdvice = "switch the enclosure OFF and check the power plug";
+
+// The marker line on stderr, integers only (docs/lessons.md 63): "emfdtd card-guard: rule=R1 watts_x10=3412
+// degc_x10=671" for a STOP, "emfdtd card-guard-warning: ..." for a warning; a reading that was not read is
+// left out, never written as 0; " temp_only=1" ends it when the guard watches temperature only.
+std::string cardGuardMarker(const sim::DeviceAlarm& alarm);
+
+// One line for people: "CARD GUARD STOP (R2): GPU temperature 88.0 degC, at or above the card's maximum. The
+// run stopped, but a stop does not remove power from the card: switch the enclosure OFF and check the power
+// plug." (a warning: "CARD GUARD WARNING (R2): ... The run goes on; if this persists, switch ..."); with
+// "(temperature only, no power reading)" after what it saw when the guard has no power page. Plain ASCII: it
+// goes to logs.
+std::string cardGuardText(const sim::DeviceAlarm& alarm);
+
+} // namespace app

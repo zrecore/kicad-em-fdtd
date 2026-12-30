@@ -3,7 +3,9 @@
 #pragma once
 #include <complex>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -12,6 +14,28 @@
 #include "fdtd/solver.hpp"
 
 namespace sim {
+
+// An alarm from the device itself: the TinyGPU card guard, which watches an eGPU's power and temperature
+// (docs/tinygpu.md, "Card guard"; tinygpu_helper/guard.py). Integers only, as the helper sends them
+// (docs/lessons.md 63): the rule, whether it stops the run, and the readings behind it in tenths.
+struct DeviceAlarm {
+  int rule = 0;      // 0..5: R0 the guard cannot watch the card, R1 power, R2 temperature, R3 thermal clock
+                     // cut, R4 readings stale or missing, R5 power collapse
+  bool stop = false; // true: STOP (the run ends at its next quiet point); false: a warning (the run goes on)
+  std::optional<int> wattsX10,
+      degcX10; // the average power (W x 10) and GPU temperature (degC x 10), when read
+  // The guard watches temperature only (card_temp_control: no power page), so R1, R3 and R5 cannot be judged;
+  // every alarm then says so (app::cardGuardText).
+  bool temperatureOnly = false;
+};
+
+// A device that refuses to go on for its card guard where no quiet point can be reached (building the engine,
+// or a step the helper refused): emfdtd exits with app::kExitCardGuard and the alarm's marker line, never 1.
+struct DeviceStop : std::runtime_error {
+  // The alarm (a STOP) and a message for people.
+  DeviceStop(DeviceAlarm a, const std::string& what) : std::runtime_error(what), alarm(a) {}
+  DeviceAlarm alarm;
+};
 
 class Engine {
 public:
@@ -44,6 +68,9 @@ public:
   // temperature), asked once at the end of a run; none by default. Never throws: a device that cannot say
   // gives no lines.
   virtual std::vector<std::string> deviceNotes() { return {}; }
+  // The device's alarms raised since the last call (each once), asked after every advance at a quiet point:
+  // the TinyGPU card guard's warnings and its STOP; none by default.
+  virtual std::vector<DeviceAlarm> takeDeviceAlarms() { return {}; }
 };
 
 } // namespace sim

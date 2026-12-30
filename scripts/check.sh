@@ -65,6 +65,7 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" $GUARD --stop-only 
   scripts/ui_drc_check.sh # the dialog on the DRC result: what it stops, waits for and writes down (no apostrophe here: this block is quoted)
   scripts/ui_font_check.sh # the same tabs with the system font at 100 % and 150 % text size
   scripts/ui_support_check.sh # the Support this project link: named, and a press records the URL instead of opening a browser
+  scripts/ui_card_guard_check.sh # the card guard alarm in the window: its text, its advice, read out as a status line
 '
 if [ "$GPU" = 1 ]; then
   $GUARD --wait --label "check.sh: GPU tests" -- true

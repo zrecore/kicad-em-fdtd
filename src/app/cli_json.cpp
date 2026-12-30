@@ -1,4 +1,5 @@
 #include "app/cli_json.hpp"
+#include "app/card_guard.hpp"
 #include "app/exit_codes.hpp"
 #include "app/paths.hpp"
 
@@ -354,6 +355,22 @@ std::string paused(const std::string& version, const std::string& runDir, std::s
   j["checkpoint_dir"] = checkpointDir;
   j["results_dir"] = runDir;
   j["exit_status"] = kExitPaused;
+  return j.dump(2);
+}
+
+std::string cardGuardStopped(const std::string& version, const std::string& runDir, std::size_t steps,
+                             const std::string& checkpointDir, const sim::DeviceAlarm& alarm) {
+  Json j = header(version);
+  j["mode"] = "run";
+  j["card_guard"] = {{"rule", "R" + std::to_string(alarm.rule)},
+                     {"watts_x10", alarm.wattsX10 ? Json(*alarm.wattsX10) : Json(nullptr)},
+                     {"degc_x10", alarm.degcX10 ? Json(*alarm.degcX10) : Json(nullptr)},
+                     {"text", cardGuardText(alarm)}};
+  j["steps"] = steps;
+  j["checkpoint_step"] = checkpointDir.empty() ? Json(nullptr) : Json(steps);
+  j["checkpoint_dir"] = checkpointDir.empty() ? Json(nullptr) : Json(checkpointDir);
+  j["results_dir"] = runDir;
+  j["exit_status"] = kExitCardGuard;
   return j.dump(2);
 }
 
