@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Changed (the test builds check standard-library bounds, 2026-12-29)
+- The sanitizer builds (debug, ci, fuzz) now stop at an out-of-range index into a standard container, which the
+  address sanitizer alone can miss, and the test run names the scenario that stopped. Release builds and their
+  results are unchanged.
+
 ### Fixed (farm holds, 2026-12-29)
 - When the farm gave a checkpoint up (a resume refused with exit 65, a hold that ran out, a reconnecting worker
   without it, the owner's `restart`), the job was often offered again at once to the same worker and the discard

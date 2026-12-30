@@ -73,9 +73,20 @@ else()
     # -fno-sanitize-recover: undefined behaviour stops the test with exit 1. By default UBSan prints and goes on, and
     # ctest hides a passing test's output, so a float-to-integer cast of infinity (the x86-only divide by zero of
     # 2026-12-26, docs/lessons.md 60) passed here unseen; the whole fast suite was clean with it made fatal.
-    target_compile_options(fdtd_options INTERFACE -fsanitize=address,undefined -fno-sanitize-recover=undefined
-                                                  -fno-omit-frame-pointer)
+    # Held in variables because tests/CMakeLists.txt gives Catch2 the same compile options and hardening
+    # definitions (see there for why); one list each, so the two cannot drift apart.
+    set(FDTD_SANITIZE_COMPILE_OPTIONS -fsanitize=address,undefined -fno-sanitize-recover=undefined
+                                      -fno-omit-frame-pointer)
+    target_compile_options(fdtd_options INTERFACE ${FDTD_SANITIZE_COMPILE_OPTIONS})
     target_link_options(fdtd_options INTERFACE -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+    # The standard library's own bounds checks, in the sanitizer builds only (debug, ci, fuzz): an out-of-range
+    # operator[], front() on an empty container and the like trap instead of reading on. ASan misses an index past
+    # a std::span's end that stays inside the array behind it; libc++'s fast mode (libc++ 18 and later: Apple's,
+    # the macOS 15 SDK's 19 on CI, Homebrew LLVM's) stops it with one compare. libstdc++ (GCC) reads
+    # _GLIBCXX_ASSERTIONS; each library ignores the other's macro. Never in release: the farm pins release builds
+    # and their numbers must stay bit-identical. tests/cpu/stdlib_hardening_test.cpp fails to build without it.
+    set(FDTD_STDLIB_HARDENING_DEFINITIONS _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST _GLIBCXX_ASSERTIONS)
+    target_compile_definitions(fdtd_options INTERFACE ${FDTD_STDLIB_HARDENING_DEFINITIONS})
   endif()
   # Every threaded path (core::parallelFor, the window's solve thread, the farm client) runs under it in CI
   # (docs/PLAN.md, "CPU and GPU parallelism"); tests/tsan_canary.cpp proves it is really on.

@@ -24,9 +24,9 @@
   ],
   "testPresets": [
     { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true },
-      "environment": { "ASAN_OPTIONS": "detect_leaks=0", "VK_LAYER_PATH": "/usr/local/share/vulkan/explicit_layer.d" } },
+      "environment": { "ASAN_OPTIONS": "detect_leaks=0:handle_sigtrap=1:handle_sigill=1", "VK_LAYER_PATH": "/usr/local/share/vulkan/explicit_layer.d" } },
     { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
     { "name": "ci", "configurePreset": "ci", "output": { "outputOnFailure": true },
-      "environment": { "ASAN_OPTIONS": "detect_leaks=0", "VK_LAYER_PATH": "/usr/local/share/vulkan/explicit_layer.d" } }
+      "environment": { "ASAN_OPTIONS": "detect_leaks=0:handle_sigtrap=1:handle_sigill=1", "VK_LAYER_PATH": "/usr/local/share/vulkan/explicit_layer.d" } }
   ]
 }
