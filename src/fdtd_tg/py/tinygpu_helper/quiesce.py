@@ -161,6 +161,7 @@ class Guard:
         # what showed the card is not ready for a BAR access (a vendor ID neither all ones nor NVIDIA's)
         self.not_ready = None
         self.bm_off = False  # bus master written off and read back clear (step 1 confirmed)
+        self.held = []  # the falcons step 2 held in reset (read back with the reset bit set)
 
     def bind(self, pci, impl=None):
         """Records the card's PCI device object (read_config, write_config_flush) and its NVDev (wreg, rreg),
@@ -274,6 +275,10 @@ class Guard:
                 f"quiesce: the card has left the bus ({self.gone}): no further access to it, no further "
                 "config write or register access"
             )
+        if not self.bm_off and not self.held:  # decided once, whichever path got here
+            self._say(
+                f"quiesce: neither safeguard ran (bus master not confirmed off, no falcon held): {SWITCH_OFF}"
+            )
         try:
             self._forget()
             self._say("quiesce: tinygrad's exit teardown of the card skipped")
@@ -295,7 +300,7 @@ class Guard:
                     self.not_ready = "PCI_COMMAND reads 0xffff while its vendor ID reads 0x10de (a misread)"
                     self._say(
                         "quiesce: bus master not changed: PCI_COMMAND reads 0xffff while its vendor ID reads "
-                        f"0x10de; no write and no register access: neither safeguard ran, {SWITCH_OFF}"
+                        "0x10de; no write and no register access"
                     )
                 else:
                     seen = "unreadable" if vendor is None else f"{vendor:#06x}"
@@ -337,12 +342,7 @@ class Guard:
             self.gone = str(e)
             return False
         except Exception as e:  # noqa: BLE001 (no ID seen: no BAR access; logged)
-            done = (
-                "bus master is off, the falcons are not held"
-                if self.bm_off
-                else f"bus master is not confirmed off either, so neither safeguard ran: {SWITCH_OFF}"
-            )
-            self.not_ready = f"the vendor-ID read before {before} failed ({_words(e)}); {done}"
+            self.not_ready = f"the vendor-ID read before {before} failed ({_words(e)})"
             return False
         vendor &= 0xFFFF
         self._say(f"quiesce: vendor ID {vendor:#06x} before {before}")
@@ -380,7 +380,7 @@ class Guard:
         if self.impl is None or getattr(self.impl, "mmio", None) is None:
             self._say("quiesce: GSP and SEC2 not held in reset: tinygrad never mapped the card's registers")
             return
-        held, backs = [], []
+        held, backs = self.held, []
         for name, addr in (("GSP", GSP_FALCON_ENGINE), ("SEC2", SEC2_FALCON_ENGINE)):
             if not self._card_answers(f"the {name} reset"):
                 if held:

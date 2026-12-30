@@ -111,6 +111,15 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     Then no register was written or read
     And the helper logged that neither safeguard ran and to switch the enclosure off, shutting an Intel Mac down first
 
+  Scenario: A card not ready after the bus-master write failed is told to be switched off
+    Given a fake Ada card whose PCI_COMMAND reads 0x0406
+    And its config writes fail
+    And its vendor ID reads 0x0001 in a 2-byte read
+    And its GSP boot fails with "RPC call 4097 failed with result 101"
+    When the helper opens it as a run does
+    Then no register was written or read
+    And the helper logged that neither safeguard ran and to switch the enclosure off, shutting an Intel Mac down first
+
   Scenario: A card that stops answering between the two falcon resets is said to have had one register write
     Given a fake Ada card whose PCI_COMMAND reads 0x0406
     And its 2-byte vendor-ID reads answer 0x10de, 0x10de, then 0x0001

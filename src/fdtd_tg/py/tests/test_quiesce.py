@@ -1146,12 +1146,13 @@ def _g_vendor16_sequence(st, values):
 
 @then("the helper logged that the card is not ready because its vendor-ID read failed, with bus master off")
 def _t_logged_vendor_read_failed(st):
-    """The not-ready line names the failed read and what did happen: bus master off (written and read back
-    just before), the falcons not held; no switch-off advice, since the main safeguard ran."""
+    """The not-ready line names the failed read; bus master was turned off just before, so there is no
+    switch-off advice (the main safeguard ran)."""
     assert _logged(st, "not ready"), st["log"]
     assert _logged(st, "vendor-ID read before the GSP reset failed"), st["log"]
-    assert _logged(st, "bus master is off, the falcons are not held"), st["log"]
+    assert _logged(st, "bus master off (PCI_COMMAND"), st["log"]
     assert not _logged(st, "switch the enclosure off"), st["log"]
+    assert not _logged(st, "falcons are not held"), st["log"]
     assert _logged(st, "no further register access"), st["log"]
 
 
@@ -1175,8 +1176,11 @@ def _t_gsp_only(st):
 
 @then("the helper logged that only GSP is held in reset and the card gets no further register access")
 def _t_logged_gsp_only(st):
-    """The partial result and the not-ready line, which no longer claims that no register was touched."""
+    """The partial result and the not-ready line, which no longer claims that no register was touched, and no
+    line that contradicts "only GSP held"."""
     assert _logged(st, "only GSP held in reset"), st["log"]
+    assert not _logged(st, "falcons are not held"), st["log"]
+    assert not _logged(st, "neither safeguard ran"), st["log"]
     assert _logged(st, "no further register access"), st["log"]
     assert not _logged(st, "no register read or write"), st["log"]
 

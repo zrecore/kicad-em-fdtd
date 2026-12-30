@@ -52,10 +52,10 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - A PCI_COMMAND of all ones still gets no write and no register access. A vendor-ID read now says which case it
   is: the card left, or PCI_COMMAND misread while the vendor still answers.
 - A vendor read that raises (the server refusing it) also counts as not ready, with the reason named: no ID seen,
-  no register access. The line says what did happen: bus master off with the falcons not held, or, when bus master
-  was not confirmed off either (and for a PCI_COMMAND misread), that neither safeguard ran and to switch the
-  enclosure off (on an Intel Mac, shut the Mac down first). The not-ready and gone lines say "no further register
-  access" (one reset write may already have gone out).
+  no register access. At the end of the quiesce, whichever path led there, when bus master was not confirmed off
+  and no falcon was held, one line says that neither safeguard ran and to switch the enclosure off (on an Intel
+  Mac, shut the Mac down first). The not-ready and gone lines say "no further register access" (one reset write
+  may already have gone out).
 - Evidence on a real Ada card: the Intel session's recorder logs (RTX 4060 Ti, 2026-12-27 to 29, 14 logs with no
   overlap in time) hold 7,823,103 two-byte vendor-ID reads at offset 0 through the same tinygrad `read_config`
   path: 7,823,101 of 0x10de and 2 of 0xffff at the two known card losses, no 0x0001 and no other value; 924 of
