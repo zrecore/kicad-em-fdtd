@@ -283,6 +283,17 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     Then the check "tinygpu" fails saying "driver"
     And the check "tinygpu" has a fix saying "Driver Extensions"
 
+  # The card guard (docs/tinygpu.md) stops a dangerous run with exit 77; a solver whose --build-info does not list
+  # it gets no eGPU offers (features/farm_card_guard.feature), and the doctor says why.
+  Scenario: The doctor fails the eGPU check when the solver has no card guard
+    Given a clean farm home
+    And an agent configured for the stub GPU A and the eGPU
+    And the solver's TinyGPU check passes
+    And the solver names exits 65,73,75 only
+    When the user runs "agent doctor --json"
+    Then the check "tinygpu" fails saying "no card guard"
+    And the check "tinygpu" has a fix saying "card guard"
+
   Scenario: Setup records the eGPU and gives it its own turn
     Given a clean farm home
     And the stub solver lists a TinyGPU eGPU beside its Vulkan GPUs, for setup

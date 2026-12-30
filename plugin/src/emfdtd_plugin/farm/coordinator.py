@@ -411,8 +411,11 @@ class Coordinator:
                 self._dispatch()
                 return {"type": "ok"}
             job = self.sched.jobs.get(msg["job"])  # results
-            if job is None or job.owner != owner or job.state != "done":
+            if job is None or job.owner != owner:
                 return {"type": "refused", "reason": "no finished job of yours with that id"}
+            if job.state != "done":  # its owner hears why there is nothing yet (a pause says how to go on)
+                why = f": {job.reason}" if job.reason else ""
+                return {"type": "refused", "reason": f"that job is {job.state}, not finished{why}"[:400]}
             return {"type": "result_info", "job": job.id, "files": job.files}
         except (jobs.JobError, SchedulerError) as e:
             return {"type": "refused", "reason": str(e)}
@@ -655,8 +658,12 @@ class Coordinator:
             self._confirm_dead(
                 msg["job"], msg["lease"]
             )  # the solver has exited to be paused: the turn can go
-            why = msg.get("why") if msg.get("why") in ("ceiling", "memory") else "stopped"
-            if self.sched.pause(msg["job"], msg["lease"], msg["step"], why, now):
+            # "guard": the card guard stopped it (a person resumes it); an unknown word reads as "stopped",
+            # which holds the job for its worker and resumes it by itself, so every word that must not is
+            # listed here
+            why = msg.get("why") if msg.get("why") in ("ceiling", "memory", "guard") else "stopped"
+            reason = str(msg.get("reason") or "")[:300]
+            if self.sched.pause(msg["job"], msg["lease"], msg["step"], why, now, reason=reason):
                 audit.record(ident, "job_paused", True, msg["job"], f"step {msg['step']} ({why})")
             self._dispatch()
         elif kind == "result":

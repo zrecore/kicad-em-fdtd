@@ -340,9 +340,10 @@ class Scheduler:
         job.ckpt = {"worker": job.worker, "device": job.device, "step": int(step)}
         return True
 
-    def pause(self, job_id, lease, step, why, now):
-        """The solver wrote a checkpoint and left. At the time ceiling the job waits for its owner to resume;
-        when the worker itself stopped (an agent restart) the job waits for that worker to come back."""
+    def pause(self, job_id, lease, step, why, now, reason=""):
+        """The solver wrote a checkpoint and left. At the time ceiling, or when the card guard stopped it
+        ("guard", with the worker's `reason`), the job waits for its owner to resume; when the worker itself
+        stopped (an agent restart) the job waits for that worker to come back."""
         job = self._live(job_id, lease)
         if not job:
             return False
@@ -358,6 +359,15 @@ class Scheduler:
                 f"paused at step {step} (memory pressure on {worker}); it resumes there when the level is "
                 f"normal again, or from step 0 elsewhere after {self.hold_s / 3600:g} h",
             )
+            return True
+        if why == "guard":
+            # never resumed by itself: the card may be unsafe (docs/hazards.md, H6b); the worker stood its
+            # device down, and its owner resumes the job once the card is checked. Not a failed attempt, as at
+            # a ceiling.
+            self._release_device(job)
+            job.state, job.lease, job.device, job.progress = "paused", None, None, ""
+            head = f"paused at step {step} on {worker} (card guard); resume: emfdtd-farm resume {job.id}; "
+            job.reason = (head + (reason or "the card guard stopped the run"))[:300]
             return True
         if why == "ceiling":
             self._release_device(job)

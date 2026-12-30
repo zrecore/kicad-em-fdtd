@@ -1189,7 +1189,23 @@ def _tinygpu_check(cfg, recorded):
             "tinygpu",
             False,
             f"{d['name']} ({d['uuid']}) is stood down: {downs[d['uuid']].get('reason', '')}"[:300],
-            f"switch its enclosure off and on, then: emfdtd-farm agent configure --enable-device {d['uuid']}",
+            "do what the reason says (a failed open or a stuck solver: switch its enclosure off and on; "
+            "a card guard STOP: switch it OFF and check the power plug), then: emfdtd-farm agent "
+            f"configure --enable-device {d['uuid']}",
+        )
+    # an eGPU runs only on a solver with the card guard (exit 77): the worker offers none otherwise
+    code, out = _solver_check(cfg["solver"], "--build-info")
+    exits = solver_rev.parse_exits(out) if code == 0 else frozenset()
+    if solver_rev.EXIT_CARD_GUARD not in exits:
+        said = next((ln for ln in out.splitlines() if ln.startswith("exits=")), "no exits line")
+        said = said if code == 0 else "no build info"
+        detail = f"the solver has no card guard ({said}; no exit 77): the worker offers no eGPU"
+        return _check(
+            "tinygpu",
+            False,
+            detail[:300],
+            "pin a solver built with the card guard (docs/tinygpu.md, Card guard): install the current "
+            "build and run emfdtd-farm agent configure --solver PATH",
         )
     fix = "run scripts/tinygpu/setup.sh on this Mac (docs/tinygpu.md, Setup), then the doctor again"
     try:
@@ -1382,8 +1398,10 @@ def add_parsers(sub):
         action="append",
         default=[],
         metavar="UUID",
-        help="offer again an eGPU the worker stood down after it failed to open twice in a row (switch its "
-        "enclosure off and on first); done on its own, the saved configuration is not changed; repeatable",
+        help="offer again an eGPU the worker stood down (it failed to open twice in a row, a solver of it "
+        "outlived SIGKILL, or the card guard stopped a run: do what its reason says first, for a card guard "
+        "STOP switch the enclosure OFF and check the power plug); done on its own, the saved configuration "
+        "is not changed; repeatable",
     )
     s.add_argument("--show", action="store_true", help="print the saved configuration")
     s.add_argument("--json-in", action="store_true", help="read the new configuration as JSON on stdin")

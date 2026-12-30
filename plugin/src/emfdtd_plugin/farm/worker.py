@@ -98,6 +98,33 @@ STAND_DOWN_FILE = "stood_down.json"
 STAND_DOWN_HOW = (
     "switch its enclosure off and on, then re-enable it: emfdtd-farm agent configure --enable-device {uuid}"
 )
+# The card guard (docs/tinygpu.md, "Card guard"; the solver's src/app/card_guard.cpp): a run it stops ends
+# with exit 77 and, on stderr, the marker line "emfdtd card-guard: rule=R<n> [watts_x10=N] [degc_x10=N]
+# [temp_only=1] [before_open=1]" (integers only, docs/lessons.md 63), then one line for people starting "CARD
+# GUARD ". The worker decides from the exit status and the marker's integers only; the people's line is
+# carried as text (an R0 refusal's cause is in it). A warning's marker starts "emfdtd card-guard-warning:" and
+# changes nothing. Any other report (exit 77 with no well-formed marker, or a marker with another exit status)
+# is a STOP too: the guard fails closed, so the farm does as well.
+EXIT_CARD_GUARD = solver_rev.EXIT_CARD_GUARD
+GUARD_PREFIX = "emfdtd card-guard:"
+GUARD_MARKER = re.compile(r"^emfdtd card-guard: rule=R(\d{1,3})((?: [a-z_][a-z0-9_]{0,31}=-?\d{1,12})*)\s*$")
+GUARD_TEXT_PREFIX = "CARD GUARD "
+GUARD_MARKER_CHARS = 80  # a real marker is at most about 80 characters; a longer line is cut in reasons
+# What a stood-down device needs before a person re-enables it: after a STOP (or a malformed report, taken as
+# one) the card may still be powered, and software cannot see a melting plug (docs/hazards.md, H6a); after a
+# refusal before the card opened, only the cause the solver named.
+GUARD_HOW = (
+    "switch the enclosure OFF and check the power plug, then re-enable it: emfdtd-farm agent configure "
+    "--enable-device {uuid}"
+)
+GUARD_REFUSED_HOW = "fix that, then re-enable it: emfdtd-farm agent configure --enable-device {uuid}"
+# Why a worker whose solver does not name exit 77 on its `--build-info` line offers no eGPU: such a solver has
+# no card guard, so nothing would stop a run on a card that draws too much or overheats (docs/hazards.md,
+# H6b).
+NO_GUARD_WHY = (
+    "the pinned solver has no card guard (its --build-info names no exit 77): this worker offers no eGPU "
+    "until it runs a solver built with the card guard (docs/tinygpu.md, Card guard)"
+)
 
 
 def read_stand_downs(path):
@@ -574,6 +601,9 @@ class Worker:
         self.bundle, self.host, self.port = bundle, host, port
         self.solver = str(solver)
         self.build = ("unknown", False)  # (rev, dirty) of the solver, set by probe_build
+        # The exit statuses the solver names on its `--build-info` line (probe_build); empty until probed, and
+        # for a solver from before 2026-12-29. Without 77 (the card guard's STOP) no eGPU is offered.
+        self.solver_exits = frozenset()
         self.agent = solver_rev.agent_build()  # (rev, dirty) of this agent bundle ("source": a checkout)
         self._solver_stamp = None  # (mtime_ns, size) of the solver file when its settings were last read
         self.work_root = Path(work_root)
@@ -600,6 +630,13 @@ class Worker:
         # device -> (job id, why) while a process of that job is still alive after SIGKILL (_hold_stuck): no
         # other job is started on the device until it exits
         self._stuck_devices = {}
+        # job id -> the GPU of the run whose cleanup is under way (_end_run): from its start until the job's
+        # state is dropped or held (_hold_stuck), the GPU is kept out of hellos and heartbeats. Recorded here,
+        # not read from _job_devices, which run_forever clears when a session ends, long before a slow reap is
+        # over.
+        self._ending = {}
+        # the GPUs a hello or heartbeat sent not ok for that reason: a heartbeat lists them again at its end
+        self._said_ending = set()
         self._jobs = {}  # job id -> its status entry: two GPUs of this machine may each run a job
         self._job_devices = {}  # job id -> the device it runs on (a GPU uuid or "cpu"), for the status file
         self._lock = None  # asyncio objects are created inside the running loop (Python 3.9 binds them early)
@@ -865,6 +902,23 @@ class Worker:
                     return device_backend(d)
         return "vulkan"
 
+    def _recorded_egpus(self):
+        """The uuids of the recorded TinyGPU devices (eGPUs), from devices.json (empty when it cannot be
+        read)."""
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+            rows = json.loads(self._devices_file().read_text())
+            return {
+                d["uuid"]
+                for d in rows
+                if isinstance(d, dict) and "uuid" in d and device_backend(d) == "tinygpu"
+            }
+        return set()
+
+    def _no_card_guard(self, device):
+        """True for an eGPU while the solver does not name exit 77 on its --build-info line (NO_GUARD_WHY):
+        such a device is sent not ok in hellos and heartbeats and refused if offered."""
+        return EXIT_CARD_GUARD not in self.solver_exits and self.recorded_backend(device) == "tinygpu"
+
     def _devices_file(self):
         return self.work_root / "devices.json"
 
@@ -925,6 +979,9 @@ class Worker:
         code, text = await self._capture("--build-info")
         rev, dirty = solver_rev.parse_build_info(text) if code == 0 else (None, None)
         self.build = (rev or "unknown", bool(dirty))
+        self.solver_exits = solver_rev.parse_exits(text) if code == 0 else frozenset()
+        if EXIT_CARD_GUARD not in self.solver_exits and self._recorded_egpus():
+            self._status(last_error=NO_GUARD_WHY)
 
     def _stat_solver(self):
         try:
@@ -1021,13 +1078,27 @@ class Worker:
             }
             if jobs.is_cpu_device(d["uuid"]):
                 wire["queue_wait_s"] = self.cpu_wait_s if self.cpu_lock_command else 0.0
-            u = d["uuid"]
-            # a GPU with a process still alive after SIGKILL is out as well (_hold_stuck): a reconnect during
-            # the hold must not offer it, whose refusal would cost each job offered an attempt
-            if self._stood_down(u) or self._wedge_left(u) > 0 or u in self._stuck_devices:
+            if self._kept_out(d["uuid"]):
                 wire["ok"] = False
+                if d["uuid"] in self._ending.values():
+                    self._said_ending.add(d["uuid"])
             out.append(wire)
         return out
+
+    def _kept_out(self, uuid_):
+        """Whether the device is kept out of the farm whatever the last live check found, so hellos and
+        heartbeats send it not ok (one rule for both: a heartbeat that said ok would undo the hello): an eGPU
+        stood down, waiting after a failed open, or with a solver that has no card guard (_no_card_guard); a
+        GPU with a process still alive after SIGKILL (_hold_stuck), or whose run's cleanup is still under way
+        (_ending: a reconnect inside a dropped run's reap must not offer it, since the coordinator places jobs
+        right after a hello; the review of PR #32)."""
+        return (
+            self._stood_down(uuid_)
+            or self._wedge_left(uuid_) > 0
+            or uuid_ in self._stuck_devices
+            or uuid_ in self._ending.values()
+            or self._no_card_guard(uuid_)
+        )
 
     # --- connection ---------------------------------------------------------------------------
 
@@ -1373,14 +1444,14 @@ class Worker:
         if timer is not None:
             timer.cancel()
 
-    def _stand_down(self, device, why):
+    def _stand_down(self, device, why, how=STAND_DOWN_HOW):
         """Stands `device` down until a person re-enables it, recorded in stood_down.json as after a second
-        failed open (_wedge_check), with `why` and how to re-enable it as the reason."""
+        failed open (_wedge_check), with `why` and `how` (a format with {uuid}: what to do, then the re-enable
+        command) as the reason. The record is written before this returns, so a worker or agent restarted
+        right after keeps the device out."""
         self._reload_stand_downs()
         entry = self._stand_downs.setdefault(device, {"failures": 0})
-        entry.update(
-            stood_down=True, since=time.time(), reason=f"{why}; " + STAND_DOWN_HOW.format(uuid=device)
-        )
+        entry.update(stood_down=True, since=time.time(), reason=f"{why}; " + how.format(uuid=device))
         self._save_stand_downs()
         self.bad_devices.add(device)
 
@@ -1467,10 +1538,24 @@ class Worker:
         nothing else would list them (a device back in service after a stuck process exited)."""
         back = self._reload_stand_downs() | self._expire_wedged()
         down = {u for u in self._stand_downs if self._stood_down(u)}
-        known = set(self._speed) | self.bad_devices | back | down | set(also)
+        # an eGPU kept out for want of a card guard, and a GPU whose run is still ending, are listed even when
+        # nothing else names them
+        guardless = self._recorded_egpus() if EXIT_CARD_GUARD not in self.solver_exits else set()
+        known = (
+            set(self._speed)
+            | self.bad_devices
+            | back
+            | down
+            | set(also)
+            | guardless
+            | set(self._ending.values())
+        )
         payload = []
         for u in known:
-            d = {"uuid": u, "ok": u not in self.bad_devices, "mcells_per_s": self._speed.get(u, 0.0)}
+            ok = u not in self.bad_devices and not self._kept_out(u)
+            if u in self._ending.values():
+                self._said_ending.add(u)
+            d = {"uuid": u, "ok": ok, "mcells_per_s": self._speed.get(u, 0.0)}
             if u in down:
                 d["stood_down"] = self._stand_downs[u].get("reason") or "stood down"
             payload.append(d)
@@ -1808,6 +1893,12 @@ class Worker:
                 await self._refuse_device(
                     ctl, device, "the eGPU is stood down: " + STAND_DOWN_HOW.format(uuid=device)
                 )
+            if not cpu and self._no_card_guard(device):  # never open an eGPU that nothing would stop
+                # not marked bad (that outlives a switch to a solver with the guard): the heartbeat names it
+                # not ok by _kept_out
+                with contextlib.suppress(Exception):
+                    await self._send(ctl, self._heartbeat_message(also=[device]))
+                raise DeviceGone(NO_GUARD_WHY)
             if not cpu and self._wedge_left(device) > 0:  # an older coordinator ignores ok false in a hello
                 await self._refuse_device(
                     ctl,
@@ -1880,11 +1971,39 @@ class Worker:
         own task entry, and says "stopped" if a cancel reached it (no process of its lease ever started)."""
         early = me in self._early_cancels
         self._early_cancels.discard(me)
-        stuck = []
         if self._owners.get(job) is me:
-            # this attempt has ended: its cancel's kill timer must not hit a later one
-            self._cancel_gentle(job)
-            stuck = await self._reap(job)
+            ending = bool(device) and not jobs.is_cpu_device(device)
+            if ending:  # its GPU stays out of hellos and heartbeats until this cleanup is over (_kept_out)
+                self._ending[job] = device
+            try:
+                await self._end_held_run(job, lease, ctl, work, me, keep, device, early)
+            finally:
+                if ending and self._ending.get(job) == device:
+                    del self._ending[job]
+                    if device in self._said_ending and device not in self._ending.values():
+                        self._said_ending.discard(device)
+                        await self._offer_again_after_cleanup(device)
+            return
+        if early:
+            with contextlib.suppress(Exception):
+                await self._send(ctl, {"type": "stopped", "job": job, "lease": lease})
+        self._drop_task(job, me)
+
+    async def _offer_again_after_cleanup(self, device):
+        """The cleanup that kept `device` out is over: a heartbeat lists it (a device with no speed recorded
+        is otherwise never named again), ok unless something else keeps it out (a process held after SIGKILL,
+        a stand-down, a stopping worker). Sent to the session of the moment (a failed send is left to the next
+        heartbeat, which lists the device too while it has a speed)."""
+        with contextlib.suppress(Exception):
+            await self._send(self._ctl_writer, self._heartbeat_message(also=[device]))
+
+    async def _end_held_run(self, job, lease, ctl, work, me, keep, device, early):
+        """_end_run for a run that held the job when its cleanup began: reaps its processes, then, if it still
+        holds the job, holds it on (_hold_stuck) or drops it as _end_run says (`early`: a cancel reached it
+        before it held the job)."""
+        # this attempt has ended: its cancel's kill timer must not hit a later one
+        self._cancel_gentle(job)
+        stuck = await self._reap(job)
         if self._owners.get(job) is me:
             # (a cancel that came during the reap may have armed the kill timer again: it acts only while this
             # run holds the job, _gentle_kill)
@@ -2137,11 +2256,13 @@ class Worker:
         self._note_solver(running)
         loop = asyncio.get_running_loop()
         state = {"last": 0.0, "speed": None, "seconds": None, "ckpt_step": None, "differs": None}
+        state.update(guard=None, guard_text=None)  # the card guard's STOP marker and its line for people
         resumed = bool(ckpt and ckpt["resume"])
         stop_file = work / "ckpt" / "stop"
 
         def on_line(line):
             self._watch_model(check, state, running, line)
+            self._watch_guard(state, line, job, device, ctl)
             c = CKPT_LINE.match(line)
             if c:
                 state["ckpt_step"] = int(c.group(1))
@@ -2178,6 +2299,11 @@ class Worker:
         )
         if await self._turn_never_came(running, ctl, job, lease, marker, code, last):
             return
+        if code == EXIT_CARD_GUARD or state["guard"] is not None:
+            # the card guard stopped the run, or something looks like it did: before a cancel, a pause, a
+            # kill, a time limit or a result (the solver itself lets a STOP win over a pause, and a STOP in
+            # the run's last chunk over its result)
+            return await self._guard_end(job, lease, ctl, work, device, code, state)
         if (
             job in self.cancelled
         ):  # stopped gently for a cancel (_stop_gently): "stopped" is sent, not "paused"
@@ -2281,6 +2407,114 @@ class Worker:
         )
         self._status(last_error=reason[:300])
         return True
+
+    def _watch_guard(self, state, line, job, device, ctl):
+        """Feeds one line of a run to the card guard watch: the first STOP marker line (GUARD_PREFIX: a
+        warning's does not match) goes in state["guard"] and stands the device down at once, before the solver
+        has exited (it may still be writing its checkpoint), so a worker or agent restarted meanwhile keeps it
+        out; the first line for people after it goes in state["guard_text"]. The stand-down is rewritten with
+        the final verdict when the run has ended (_guard_end)."""
+        if state["guard"] is None and line.startswith(GUARD_PREFIX):
+            state["guard"] = line[:500]
+            if device and not jobs.is_cpu_device(device):
+                v = self._guard_verdict(EXIT_CARD_GUARD, state, job, device)
+                self._stand_down(device, v["why"], v["how"])
+                asyncio.ensure_future(self._send_quietly(ctl, self._heartbeat_message()))
+        elif (
+            state["guard"] is not None and state["guard_text"] is None and line.startswith(GUARD_TEXT_PREFIX)
+        ):
+            state["guard_text"] = line[:500]
+
+    async def _send_quietly(self, writer, message):
+        """Sends `message`, ignoring a failure (a closed session: the next heartbeat says the same)."""
+        with contextlib.suppress(Exception):
+            await self._send(writer, message)
+
+    def _guard_verdict(self, code, state, job, device):
+        """What a run's card guard report says, from the exit status `code` and the marker in state["guard"]:
+        {"kind": "stop" | "refused" (before the card was opened) | "malformed", "why" (for the stand-down
+        record), "how" (its format with {uuid}), "job" (the job's reason, with the re-enable command before
+        the details, so a 300-character cut keeps it)}. Only exit 77 with a well-formed marker is a "stop" or
+        a "refused"; anything else is "malformed", handled as a STOP (fail closed)."""
+        line = state["guard"] or ""
+        m = GUARD_MARKER.match(line) if code == EXIT_CARD_GUARD else None
+        fields = {}
+        if m:
+            for token in m.group(2).split():
+                key, _, value = token.partition("=")
+                fields[key] = int(value)
+        marker = line[:GUARD_MARKER_CHARS]
+        down = bool(device) and not jobs.is_cpu_device(device)
+        enable = f"emfdtd-farm agent configure --enable-device {device}"
+        if m and fields.get("before_open") == 1:
+            rule = f"R{int(m.group(1))}"
+            text = state["guard_text"] or ""
+            cause = text.split(": ", 1)[1] if text.startswith(GUARD_TEXT_PREFIX) and ": " in text else text
+            cause = cause or "the solver named no cause (see the job's run.log)"
+            head = f"card guard refused {rule} before the card was opened"
+            held = f"; stood down (fix the cause, then {enable})" if down else ""
+            return {
+                "kind": "refused", "why": f"{head} (job {job[:8]}): {cause[:160]}", "how": GUARD_REFUSED_HOW,
+                "job": f"{head}{held}: {cause}",
+            }  # fmt: skip
+        held = f"stood down (switch the enclosure OFF, check the power plug; then {enable}); " if down else ""
+        if m:
+            rule = f"R{int(m.group(1))}"
+            return {
+                "kind": "stop", "why": f"card guard STOP {rule} in job {job[:8]}: {marker}", "how": GUARD_HOW,
+                "job": f"{held}{marker}",
+            }  # fmt: skip
+        if not line:
+            what = f"exit {code} with no marker line"
+        elif code != EXIT_CARD_GUARD:
+            what = f"a STOP marker with exit {code}: {marker}"
+        else:
+            what = f"exit 77 with a marker not in the expected form: {marker}"
+        return {
+            "kind": "malformed", "how": GUARD_HOW,
+            "why": f"card guard report malformed in job {job[:8]} ({what}), treated as a STOP",
+            "job": f"malformed card guard report, treated as a STOP; {held}{what}",
+        }  # fmt: skip
+
+    def _sidecar_step(self, work, job):
+        """The step of the checkpoint the job's folder holds (its checkpoint.json, written at each checkpoint
+        line and kept from an earlier run of a resumed job), or None when there is none to pause at."""
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+            data = json.loads((work / "checkpoint.json").read_text())
+            step = data.get("step")
+            if data.get("job") == job and isinstance(step, int) and not isinstance(step, bool) and step >= 0:
+                return step
+        return None
+
+    async def _guard_end(self, job, lease, ctl, work, device, code, state):
+        """The end of a run the card guard stopped (exit 77 and its marker), or whose report looks like one
+        but is not well formed (exit 77 without the marker, or the marker with another exit status: handled as
+        a STOP). The device (a GPU: the CPU slot has no card) is stood down as after a second failed open, the
+        record written before anything is sent, then a heartbeat says it is not ok. A cancelled job gets its
+        "stopped" from the cleanup. Otherwise, with a checkpoint to pause at (the STOP's own, or the earlier
+        one a refusal before the card opened leaves), the job is reported paused "guard" with the reason, and
+        waits for its owner (`emfdtd-farm resume`), never resumed by itself; with none it fails without a
+        retry (a paused job needs its checkpoint: a resume asks for one, and a hello without it fails the
+        job). Returns "paused" (the folder is kept) or None."""
+        v = self._guard_verdict(code, state, job, device)
+        if device and not jobs.is_cpu_device(device):
+            self._stand_down(device, v["why"], v["how"])
+            await self._send_quietly(ctl, self._heartbeat_message())
+        self._status(last_error=v["why"][:300])
+        self._memory_paused.discard(job)
+        self._memory_killed.discard(job)
+        if job in self.cancelled:
+            return None
+        step = self._sidecar_step(work, job)
+        if step is not None:
+            msg = {"type": "paused", "job": job, "lease": lease, "step": step, "why": "guard"}
+            await self._send(ctl, {**msg, "reason": v["job"][:300]})
+            return "paused"
+        # a refusal's reason already says what to fix; after a STOP a run was lost, with no checkpoint
+        lost = "card guard: no checkpoint to pause at, so the job fails (resubmit once the card is checked); "
+        reason = (v["job"] if v["kind"] == "refused" else lost + v["job"])[:300]
+        await self._send(ctl, {"type": "fail", "job": job, "lease": lease, "retry": False, "reason": reason})
+        return None
 
     def _wrap(self, job, device, argv):
         """(command, start marker or None) for a solver run on `device`. A GPU run goes behind the GPU's lock

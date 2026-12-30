@@ -107,6 +107,9 @@ if args[:1] == ["--build-info"]:
             fake = f"rev={head.stdout.strip() or 'unknown'} dirty=0"
         except OSError:
             fake = "rev=unknown dirty=0"
+        # a current solver's second line (docs/cli-json.md): the exit statuses a worker may act on, 77 the card
+        # guard's STOP (the worker offers an eGPU only to a solver that lists it)
+        fake += "\nexits=65,73,75,77"
     print(fake)
     sys.exit(0)
 if args[:1] == ["--version"]:
@@ -228,6 +231,23 @@ if LIFE_LOG:
 
     life("start")
     atexit.register(life, "end")
+# The card guard's refusal before the card opened (docs/tinygpu.md, "Card guard"): "guard_before_open" is the
+# rule (0: no data for the card; 4: no sensor switch); "guard_on_resume" refuses only a --resume. The real
+# solver's words: its error line, the marker with before_open=1, the cause for people, where the saved state is,
+# then exit 77; nothing is solved and no checkpoint is written.
+if stub.get("guard_before_open") is not None and ("--resume" in opts or not stub.get("guard_on_resume")):
+    rule = int(stub["guard_before_open"])
+    cause = {
+        0: "add the card's model to data/card_guard.json (its board power and maximum temperature from "
+        "NVIDIA's spec page), then run again; the card guard has no data for it.",
+        4: "run scripts/tinygpu/setup.sh --card 746710de28030000 --override card_power_page=on (the full "
+        "guard: power and temperature), then run again; its record has no power or temperature sensor switch.",
+    }[rule]
+    print("emfdtd: the card guard refused the run before the card was opened", file=sys.stderr, flush=True)
+    print(f"emfdtd card-guard: rule=R{rule} before_open=1", file=sys.stderr, flush=True)
+    print(f"CARD GUARD REFUSED (R{rule}) before the card was opened: {cause}", file=sys.stderr, flush=True)
+    print("card guard: the run stopped before a quiet point; its saved state is kept", flush=True)
+    sys.exit(77)
 print("backend: CPU reference" if "--cpu" in opts else "backend: GPU (Stub)", flush=True)
 # The real solver's preamble (apps/emfdtd/main.cpp): the grid line, then the mesh report in the run folder, then
 # "results: DIR", then the solve. stub "grid": [nx, ny, nz] and "dt_ps" set the grid line ("no_grid": none),
@@ -342,8 +362,56 @@ if stub.get("term_wait") is not None:
         sys.exit(75)
 
     signal.signal(signal.SIGTERM, on_term)
+# The card guard's STOP at line "guard_at" (docs/tinygpu.md, "Card guard"), as the real solver ends such a run:
+# the checkpoint first (its "checkpoint: step N written" line), then on stderr the marker line and the alarm's
+# text, then where the state is, and exit 77. "guard_marker" replaces the marker ("" leaves it out),
+# "guard_code" the exit status, "guard_exit_wait" s pass between the marker and the exit, "guard_results" writes
+# s11.s1p first (a solver that also finished). "guard_warn_at" prints a warning there and the run goes on.
+GUARD_AT = stub.get("guard_at")
+GUARD_RULE = int(stub.get("guard_rule", 2))
+
+
+def guard_stop(step):
+    """Ends the run as a card guard STOP at `step` (see above); with "guard_ckpt_fails" its checkpoint cannot
+    be written (a full disk), as the real solver then says."""
+    saved = bool(ckdir) and not stub.get("guard_ckpt_fails")
+    if saved:
+        write_checkpoint(step)
+        print(f"checkpoint: step {step} written (0 MB, 0.0 s)", flush=True)
+    if stub.get("guard_results"):
+        open(os.path.join(run, "s11.s1p"), "w").write("# Hz S RI R 50\n2.4e9 -0.1 0.0\n")
+    marker = stub.get("guard_marker", f"emfdtd card-guard: rule=R{GUARD_RULE} degc_x10=881")
+    if marker:
+        print(marker, file=sys.stderr, flush=True)
+    print(
+        f"CARD GUARD STOP (R{GUARD_RULE}): GPU temperature 88.1 degC, at or above the card's maximum. The run "
+        "stopped, but a stop does not remove power from the card: switch the enclosure OFF and check the power "
+        "plug.",
+        file=sys.stderr,
+        flush=True,
+    )
+    if saved:
+        print(f"card guard: the run stopped at step {step}; its state is saved in {ckdir}", flush=True)
+    elif ckdir:
+        print(f"card guard: the run stopped at step {step}; checkpoint failed: disk full", flush=True)
+    else:
+        print("card guard: the run stopped, with no saved state (no --checkpoint-dir)", flush=True)
+    time.sleep(float(stub.get("guard_exit_wait", 0.0)))
+    sys.exit(int(stub.get("guard_code", 77)))
+
+
 for n in range(start, int(stub.get("lines", 2))):
     current = n
+    if GUARD_AT is not None and n == int(GUARD_AT) and resumed_at is None:  # a resumed run goes past it
+        guard_stop(n)
+    if stub.get("guard_warn_at") is not None and n == int(stub["guard_warn_at"]):
+        print("emfdtd card-guard-warning: rule=R2 degc_x10=851", file=sys.stderr, flush=True)
+        print(
+            "CARD GUARD WARNING (R2): GPU temperature 85.1 degC, near the card's maximum. The run goes on; if "
+            "this persists, switch the enclosure OFF and check the power plug.",
+            file=sys.stderr,
+            flush=True,
+        )
     if ckdir and os.path.exists(os.path.join(ckdir, "stop")):
         write_checkpoint(n)
         if stub.get("stop_marker"):  # a scenario can tell a run that stopped by itself from a killed one

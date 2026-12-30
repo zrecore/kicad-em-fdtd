@@ -331,6 +331,7 @@ def _direct_worker(tmp_path, monkeypatch, d):
     registers a fake solver (the first one slow to exit) and waits to be stopped. Every message it sends is
     kept in d["sent"], every input fetch's lease in d["fetched"]."""
     w = worker.Worker(None, "127.0.0.1", 1, "solver", tmp_path / "work", ["x"], no_lock=True, cpu_slot=True)
+    w.solver_exits = frozenset({65, 73, 75, 77})  # as probed from a current solver (one with the card guard)
     d.update(w=w, job="e" * 32, runs={}, sent=[], fetched=[])
 
     async def send(_writer, msg):
@@ -750,6 +751,24 @@ def _t_hello_not_ok(direct, name):
     row = {"uuid": device, "name": "stub", "driver": "stub", "memory_bytes": 1 << 30}
     wire = _run(direct, lambda: direct["w"]._wire_devices([row]))
     assert wire[0].get("ok") is False, wire
+
+
+@then(parsers.parse("a hello now offers the {name} as ok"))
+def _t_hello_ok(direct, name):
+    """A reconnect's hello offers the device: no "ok" false in its row."""
+    device = {"GPU": GPU, "eGPU": EGPU}[name]
+    row = {"uuid": device, "name": "stub", "driver": "stub", "memory_bytes": 1 << 30}
+    wire = _run(direct, lambda: direct["w"]._wire_devices([row]))
+    assert wire[0].get("ok") is not False, wire
+
+
+@then(parsers.parse("a heartbeat now sends the {name} not ok"))
+def _t_heartbeat_not_ok(direct, name):
+    """The heartbeat the worker would send now lists the device as not ok."""
+    device = {"GPU": GPU, "eGPU": EGPU}[name]
+    msg = _run(direct, lambda: direct["w"]._heartbeat_message())
+    row = next((x for x in msg["devices"] if x["uuid"] == device), None)
+    assert row is not None and row["ok"] is False, msg
 
 
 @then(parsers.parse("the {name} is still out"))

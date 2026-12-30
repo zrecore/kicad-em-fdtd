@@ -1076,6 +1076,13 @@ def _g_check_ok(monkeypatch):
     monkeypatch.setattr(procs, "ENV_KEEP_EXACT", procs.ENV_KEEP_EXACT | {"STUB_TINYGPU_CHECK"})
 
 
+@given("the solver names exits 65,73,75 only")
+def _g_old_exits(monkeypatch):
+    """The stub's --build-info says a build from before the card guard: its second line has no 77."""
+    monkeypatch.setenv("STUB_BUILD_INFO", "rev=0123456789ab dirty=0\nexits=65,73,75")
+    monkeypatch.setattr(procs, "ENV_KEEP_EXACT", procs.ENV_KEEP_EXACT | {"STUB_BUILD_INFO"})
+
+
 @given("the solver's TinyGPU check passes on an Intel Mac")
 def _g_check_intel(monkeypatch):
     """The stub's document passes and ends with the intel_mac row."""

@@ -208,3 +208,21 @@ Feature: Two runs of the same job never overlap on one worker
     And the earlier run's solver exits
     Then the worker holds nothing of the job any more
     And the GPU is still out
+
+  # The reap window (the review of PR #32): a session's end cancels a run, whose cleanup then waits up to 10 s (plus
+  # an eGPU's grace) for its solver to exit before that process is declared stuck. A reconnect inside that wait
+  # must not offer the device as ok: the coordinator places jobs right after a hello. Nor may the heartbeats that
+  # follow. Once the cleanup is over, the device is offered again.
+  Scenario Outline: A reconnect while a dropped run's cleanup still waits for its solver sends that run's device not ok until the cleanup ends
+    Given a worker with <what> whose first run of a job is ending, its solver slow to exit
+    Then a hello now sends the <name> not ok
+    And a heartbeat now sends the <name> not ok
+    When the earlier run's solver exits
+    Then the worker holds nothing of the job any more
+    And the <name> is reported ok again
+    And a hello now offers the <name> as ok
+
+    Examples:
+      | what    | name |
+      | a GPU   | GPU  |
+      | an eGPU | eGPU |
