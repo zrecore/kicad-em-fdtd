@@ -232,6 +232,62 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     And after the GSP's fini the card saw PCI_COMMAND written 0x0402 and read back, and no register written
     And the helper logged "bus_master_off_at_exit: bus master off at close (PCI_COMMAND 0x0406 -> 0x0402, reads back 0x0402, PCI Status 0x0010)"
 
+  Scenario: The resident close with bus_master_off_at_exit logs the read-back's two bits and traces them
+    Given the helper's trace is on for the boot overrides
+    And a fake Blackwell card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
+    When the card boots with gsp_resident_at_exit and bus_master_off_at_exit on
+    And tinygrad closes the card at exit with its GSP left resident
+    Then the helper logged "bus_master_off_at_exit: command at close: bus_master=0 memory=1 (PCI_COMMAND 0x0402)"
+    And the trace has a bm_off_at_exit_close line with command 0x0402, bus_master 0 and memory 1
+
+  Scenario: A bus_master_off_at_exit write that raises is reported loudly, in the log and the trace
+    Given the helper's trace is on for the boot overrides
+    And a fake Blackwell card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
+    And its PCI_COMMAND write raises
+    When the card boots with gsp_resident_at_exit and bus_master_off_at_exit on
+    And tinygrad closes the card at exit with its GSP left resident
+    Then the helper logged a line starting "bus_master_off_at_exit: FAILED at close: bus mastering NOT confirmed off"
+    And the trace has a bm_off_at_exit_failed line
+
+  Scenario: A bus_master_off_at_exit read-back that still has bus mastering on is reported loudly
+    Given the helper's trace is on for the boot overrides
+    And a fake Blackwell card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
+    And its PCI_COMMAND ignores writes
+    When the card boots with gsp_resident_at_exit and bus_master_off_at_exit on
+    And tinygrad closes the card at exit with its GSP left resident
+    Then the helper logged "bus_master_off_at_exit: FAILED at close: bus mastering NOT confirmed off (command at close: bus_master=1 memory=1, PCI_COMMAND 0x0406)"
+    And the trace has a bm_off_at_exit_failed line
+
+  Scenario: bus_master_off_at_exit writes nothing at the close of a chip that does not read as GB20x
+    Given the helper's trace is on for the boot overrides
+    And a fake Blackwell card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
+    When the card boots with gsp_resident_at_exit and bus_master_off_at_exit on
+    And the chip reads AD106 at the close
+    And tinygrad closes the card at exit with its GSP left resident
+    Then after the GSP's fini the card saw no config or register write
+    And the helper logged "bus_master_off_at_exit: FAILED at close: not applied, the chip reads AD106, not GB20x; bus mastering left as it is"
+    And the trace has a bm_off_at_exit_failed line
+
+  Scenario: bus_master_off_at_exit replaces only NV_FLCN_COT among tinygrad's classes
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    When bus_master_off_at_exit is installed for PCI device 2c05
+    Then only NV_FLCN_COT is replaced, and NV_FLCN, NV_GSP and ops_nv's NVDev are tinygrad's own
+
+  Scenario: bus_master_off_at_exit logs the first PCI_COMMAND the open reads, without a request of its own
+    Given the helper's trace is on for the boot overrides
+    And a stand-in for tinygrad's system module whose PCI_COMMAND reads 0x0402
+    When bus_master_off_at_exit is installed for PCI device 2c05 with that system module
+    And tinygrad's open reads PCI_COMMAND twice and the vendor ID once
+    Then the helper logged "bus_master_off_at_exit: command at open: bus_master=0 memory=1 (PCI_COMMAND 0x0402)" once
+    And the system module answered exactly the three reads tinygrad made
+    And the trace has a bm_off_at_exit_open line with command 0x0402, bus_master 0 and memory 1
+
+  Scenario: Without bus_master_off_at_exit tinygrad's system module is not touched
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    And a stand-in for tinygrad's system module whose PCI_COMMAND reads 0x0402
+    When gsp_resident_at_exit is installed for PCI device 2c05 with that system module
+    Then the system module's read_config is tinygrad's own
+
   Scenario: With gsp_resident_at_exit alone, a Blackwell card's close leaves bus mastering on, as before
     Given a fake Blackwell card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
     When the card boots with gsp_resident_at_exit on

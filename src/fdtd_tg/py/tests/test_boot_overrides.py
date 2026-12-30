@@ -63,6 +63,7 @@ class FakeCard:
             LNKCTL2: lnkctl2,
         }
         self.flush_ignores = self.lnkctl2_ignores = self.retrain = False
+        self.command_write_raises = self.command_ignores = False  # PCI_COMMAND (bus_master_off_at_exit)
         self.pages = []
 
     # config space (tinygrad's PCI device object)
@@ -81,7 +82,11 @@ class FakeCard:
     def write_config_flush(self, offset, value, size):
         """A config write (then a read back, as tinygrad's PCIDevice does)."""
         self.events.append(("config write", offset, value, size))
+        if offset == 0x04 and self.command_write_raises:
+            raise OSError("the TinyGPU server did not answer the config write")
         if offset == LNKCTL2 and self.lnkctl2_ignores:
+            return
+        if offset == 0x04 and self.command_ignores:
             return
         self.config[offset] = value
         if offset == LNKCTL2 and self.retrain:
@@ -207,6 +212,7 @@ def _install(st, flags, device, files_ok=True):
             fetch=lambda *a, **k: pytest.fail("no download for these switches"),
             files_ok=files_ok,
             say=st["log"].append,
+            system=st.get("system") or guard_system(),  # never tinygrad's own system module
         )
     except O.OverrideError as e:
         st["applied"], st["error"] = None, e
@@ -996,3 +1002,121 @@ def _t_real_gsp(st):
     """Checked in _t_real's process (sysmem_flush_page on arms the failed-unload step); said here so the
     scenario names it."""
     assert st["real"]["gsp"], st["real"]
+
+
+# ---- bus_master_off_at_exit: the read-back, loud failures, the chip check, the open's first read ----------
+@given("its PCI_COMMAND write raises")
+def _g_command_raises(st):
+    """A config write of PCI_COMMAND raises (a server that stopped answering)."""
+    st["card"].command_write_raises = True
+
+
+@given("its PCI_COMMAND ignores writes")
+def _g_command_ignores(st):
+    """PCI_COMMAND keeps reading 0x0406 (bus mastering on) after the write."""
+    st["card"].command_ignores = True
+
+
+@when("the chip reads AD106 at the close")
+def _w_chip_ada(st):
+    """tinygrad's chip name, read from the card, is not GB20x when the close comes (the layer behind the PCI
+    id check at install)."""
+    st["dev"].chip_name = "AD106"
+
+
+@then(parsers.parse('the helper logged a line starting "{text}"'))
+def _t_logged_start(st, text):
+    """A line that begins with `text`."""
+    assert any(line.startswith(text) for line in st["log"]), st["log"]
+
+
+@then(parsers.parse('the helper logged "{text}" once'))
+def _t_logged_once(st, text):
+    """That exact line, once."""
+    assert st["log"].count(text) == 1, st["log"]
+
+
+@then(
+    parsers.parse("the trace has a {phase} line with command {command}, bus_master {bm:d} and memory {mem:d}")
+)
+def _t_trace_bits(st, phase, command, bm, mem):
+    """The phase's line names the command and its two bits."""
+    T.stop()
+    row = next(r for r in _trace(st) if r["phase"] == phase)
+    assert (row["command"], row["bus_master"], row["memory"]) == (command, bm, mem), row
+
+
+@then(parsers.re(r"the trace has a (?P<phase>\w+) line$"))
+def _t_trace_phase(st, phase):
+    """At least one line of that phase."""
+    T.stop()
+    assert any(r["phase"] == phase for r in _trace(st)), _trace(st)
+
+
+@then("only NV_FLCN_COT is replaced, and NV_FLCN, NV_GSP and ops_nv's NVDev are tinygrad's own")
+def _t_only_cot(st):
+    """The Ada falcon class, the GSP class and the device class are untouched."""
+    assert st["error"] is None, st["error"]
+    fetch, gsp, flcn, cot, nvdev = _seams(st)
+    b_fetch, b_gsp, b_flcn, b_cot, b_nvdev = st["before"]
+    assert (fetch, gsp, flcn, nvdev) == (b_fetch, b_gsp, b_flcn, b_nvdev)
+    assert cot is not b_cot and issubclass(cot, b_cot)
+
+
+def command_system(command):
+    """A stand-in for tinygrad's system module whose RemotePCIDevice answers config reads (PCI_COMMAND reads
+    `command`, the vendor ID 0x10de); returns it, the list that counts every request, and its read_config."""
+    requests = []
+
+    def read_config(dev, offset, size):
+        """A config read, counted."""
+        requests.append(("config read", offset, size))
+        return {0x04: command, 0x00: 0x10DE}.get(offset, 0)
+
+    def request(*args, **kwargs):
+        """Any other request (never made here)."""
+        requests.append(("other",))
+
+    names = ("write_config", "reset", "_bulk_read", "_bulk_write")
+    remote = type("RemotePCIDevice", (), {"read_config": read_config, **dict.fromkeys(names, request)})
+    cmd = types.SimpleNamespace(MMIO_READ=6, MMIO_WRITE=7)
+    return types.SimpleNamespace(RemotePCIDevice=remote, RemoteCmd=cmd), requests, read_config
+
+
+@given(parsers.parse("a stand-in for tinygrad's system module whose PCI_COMMAND reads {value}"))
+def _g_system(st, value):
+    """The system module install() is given (and fresh stand-ins for the other modules when none yet)."""
+    if "ip" not in st:
+        st["card"] = FakeCard()
+        st["ip"], st["nvdev"], st["ops_nv"] = fake_modules(st["card"])
+        st["before"] = _seams(st)
+    st["system"], st["requests"], st["tinygrad_read_config"] = command_system(int(value, 16))
+
+
+@when(parsers.parse("{name} is installed for PCI device {dev} with that system module"))
+def _w_install_system(st, name, dev):
+    """One switch on, with the scenario's system module."""
+    _install(st, {name: True}, dev)
+    assert st["error"] is None, st["error"]
+
+
+@when("tinygrad's open reads PCI_COMMAND twice and the vendor ID once")
+def _w_open_reads(st):
+    """nvdev.py:105-111 as far as config reads go: PCI_COMMAND (before its write), the vendor ID, then
+    PCI_COMMAND again."""
+    dev = st["system"].RemotePCIDevice()
+    st["read_back"] = [dev.read_config(0x04, 2), dev.read_config(0x00, 2), dev.read_config(0x04, 2)]
+
+
+@then("the system module answered exactly the three reads tinygrad made")
+def _t_three_reads(st):
+    """The open's log line made no request of its own, and the values went back unchanged."""
+    assert st["requests"] == [("config read", 0x04, 2), ("config read", 0x00, 2), ("config read", 0x04, 2)]
+    assert st["read_back"] == [0x0402, 0x10DE, 0x0402]
+
+
+@then("the system module's read_config is tinygrad's own")
+def _t_system_untouched(st):
+    """Not wrapped."""
+    assert st["error"] is None, st["error"]
+    assert st["system"].RemotePCIDevice.read_config is st["tinygrad_read_config"]
