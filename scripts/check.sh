@@ -119,6 +119,9 @@ scripts/with_cpu_lock.sh -l "check.sh: doc_check" python3 scripts/doc_check.py
 python3 scripts/a11y_lint.py # every control the window draws is told to a screen reader (cheap)
 python3 scripts/thread_lint.py # threads start only through core::parallelFor (cheap)
 python3 scripts/bdd_check.py # BDD conformance: every scenario has a Then, no new bare tests (ratchet)
+# two lines, not `a && b`: under set -e a failing `a` in an && list does not stop the script (lessons 64)
+python3 scripts/catch2_loop_lint.py --selftest # the lint's own examples and gates (cheap)
+python3 scripts/catch2_loop_lint.py # a section in a loop names the loop's value (cheap; docs/lessons.md 64)
 python3 scripts/antenna/selftest.py >/dev/null # closed-form checks of the antenna helper scripts
 python3 scripts/gerber/selftest.py >/dev/null # Gerber and Excellon tools (skipped without numpy)
 python3 scripts/gerber/fab_check_selftest.py >/dev/null # the fab files against the model (skipped without numpy)

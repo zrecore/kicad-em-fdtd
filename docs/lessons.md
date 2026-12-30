@@ -535,3 +535,36 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     exit statuses a solver raises named on `--build-info`'s second line (`exits=`, `cli_json_check.sh`); the
     farm_checkpoint scenarios (a disk refusal naming a work folder called "checkpoint", a lost device on a resume:
     neither is a refusal); `checkpoint_check.sh` checks the refusal's own words with the paths dropped.
+
+64. **A Catch2 section in a loop skipped one of its three values, and the test still passed (2026-12-29).** A peer
+    project measured the bug class: Catch2 tells sections apart by name and line, so a section met again with the same
+    name is the one already run and is skipped; a fixed `THEN` inside a loop checks the first value only, and a
+    varying name on an inner section does not help when the outer one is fixed (a Catch2 3.16.1 demo showed both,
+    out/catch2-loops-20261229/mechanism). Of the outermost sections under a loop here (29; the lint's summary
+    counts 52 because it includes the sections nested inside them), the 26 in tests/cpu were measured (Catch2's
+    XML report lists every section entered) and the 3 in tests/gpu were read, not run; each names
+    its loop's value, and every measured pass ran except in one scenario whose value went through `std::to_string`:
+    `mesh_limits_test.cpp` asked for cells of 1e-12, 0 and -1e-4 m, and `std::to_string` prints both 1e-12 and 0 as
+    `0.000000`, so the 0 case never ran (the scenario's 6 assertions became 8 with the value streamed; the 0 case
+    passes). The guard's first version had a gate bug of its own, found in review: check.sh ran it as
+    `selftest >/dev/null && lint` under `set -eu`, and a failing command that is not the last of an `&&` list does
+    not stop a `set -e` script, so a broken selftest printed "check: ok" and skipped the lint. *Rule:* the outermost
+    section inside a loop names the loop's value, streamed (`WHEN("cell " << c)`), never through `std::to_string`
+    of a floating-point number (6 fixed decimals); streaming still collides at the 7th significant digit
+    (1.0000001 and 1.0000002 both print 1). In a `set -e` script, two checks go on separate lines (or in a
+    subshell), never in a top-level `a && b`. *Enforced:* `scripts/catch2_loop_lint.py` (check.sh runs its
+    `--selftest` and the tree on separate lines; CI the same) fails when the outermost in-loop section names no loop
+    name: a variable the header declares or changes, one the body changes, or a body value whose initializer uses a
+    loop name (a constant like `kMax` in `k < kMax`, or a body value from a fixed initializer, does not count); a
+    loop with no such name fails unless suppressed; `std::to_string` of a floating-point loop value fails, and so do
+    two literals of a range-for list that print alike in the name (%f for `std::to_string`, %g for `<<` of a
+    floating value, exact for integers into an integer variable). The CATCH_-prefixed macros are read too, and
+    a `#define` whose body names a section macro is a finding (its uses cannot be followed). It is never silent:
+    a section it did not reach, a bracket with no partner or a ')' that closes nothing is a finding, a run that
+    read no file or (the default run) no section under a loop fails, and a clean run prints its counts. A
+    suppression is
+    `// catch2-loop-lint: ok <reason>` in a comment, with the reason required and every one counted. It cannot see a
+    computed value that repeats, or a helper or lambda with a section called twice (`--list-unchecked` lists
+    sections in helper functions and lambdas: none today); those stay review rules. The `set -e` rule is enforced
+    by this entry and review only: on 2026-12-29 check.sh's other `&&` lists are an `if` condition, inside a
+    `$( )` with its own fallback, or inside a `( )` subshell, whose failure still stops the script.

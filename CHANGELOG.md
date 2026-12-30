@@ -5,6 +5,10 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (tests that ran once inside a loop, 2026-12-29)
+- One test case had never run: two of its values got the same name, so it was skipped. It runs now, and passes.
+  A new check in `scripts/check.sh` stops a test inside a loop from silently checking only its first value.
+
 ### Changed (the test builds check standard-library bounds, 2026-12-29)
 - The sanitizer builds (debug, ci, fuzz) now stop at an out-of-range index into a standard container, which the
   address sanitizer alone can miss, and the test run names the scenario that stopped. Release builds and their
