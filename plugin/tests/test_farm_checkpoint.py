@@ -1,10 +1,14 @@
+import asyncio
 import time
 from pathlib import Path
 
+import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
 from conftest import spec
 from emfdtd_plugin.farm import client, store
+from emfdtd_plugin.farm.worker import Worker
+from farm_stub.paths import STUB
 
 scenarios("features/farm_checkpoint.feature")
 
@@ -216,6 +220,65 @@ def _reason(farm, text):
     reason = farm.paused["reason"]
     assert text in reason and f"emfdtd-farm resume {farm.jobs[0]} [--max-minutes N]" in reason, reason
     assert reason.startswith(f"paused at step {farm.paused['checkpoint_step']} on w1"), reason
+
+
+@then("the job is paused again with a checkpoint step, after a fresh run")
+def _paused_again_fresh(farm):
+    """The refused resume restarts the job from step 0 on w1 (the only worker), and that run pauses at the
+    ceiling too; the step waits until the worker's run of the job has ended, so its cleanup (which would apply
+    a discard that came during the run) is over before the folder is looked at."""
+    farm.paused = farm.wait_state(farm.who, farm.jobs[0], ("paused",))
+    assert farm.paused["checkpoint_step"] and farm.paused["checkpoint_step"] > 0, farm.paused
+    w = farm.workers["w1"]
+    wait(lambda: farm.jobs[0] not in w.tasks and farm.jobs[0] not in w.running, what="the run's cleanup")
+
+
+@pytest.fixture
+def ending():
+    """The worker and job of the "still ending" scenario."""
+    return {}
+
+
+@given("a worker on which a run of a job is still ending")
+def _run_ending(tmp_path, ending):
+    """A worker (never connected) whose earlier run of a job is still registered as a task."""
+    w = Worker({}, "127.0.0.1", 1, STUB, tmp_path / "work-ending", ["stub gpu a"], no_lock=True)
+    job = "c" * 32
+    w.tasks[job] = object()  # the earlier run, not yet through its cleanup
+    ending["w"], ending["job"] = w, job
+
+
+@when("the coordinator's discard of that job's checkpoint arrives")
+def _discard_arrives(ending):
+    """The discard is held for the run's cleanup, as for any discard during a run."""
+    w, job = ending["w"], ending["job"]
+    w._discard(job)
+    assert job in w._discarded
+
+
+@when("a new offer of the same job starts on the worker")
+def _new_offer_starts(monkeypatch, ending):
+    """The session starts the offer's run (the run itself is replaced by one that does nothing)."""
+    w, job = ending["w"], ending["job"]
+
+    async def run(msg, writer):
+        """Stands in for _run_offer."""
+
+    monkeypatch.setattr(w, "_run_offer", run)
+
+    async def start():
+        """Starts the offer on a running loop, as the session does, and lets the stand-in finish."""
+        w._start_offer({"type": "offer", "job": job}, None)
+        await w.tasks[job]
+
+    asyncio.run(start())
+
+
+@then("no discard is pending for the job")
+def _no_pending_discard(ending):
+    """The pending discard was the earlier run's; the new run's cleanup will not see it (that cleanup
+    itself is not run here)."""
+    assert ending["job"] not in ending["w"]._discarded
 
 
 @then("the worker still holds the checkpoint folder")

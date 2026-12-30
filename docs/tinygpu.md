@@ -169,7 +169,8 @@ A Mac worker offers its eGPU as a device of its own beside its Apple GPU, with i
   without a checkpoint folder cleanly on SIGTERM (exit 143). If emfdtd dies anyway, the watcher's 30 s grace
   lets the helper exit by itself (below).
 - **A card that will not open** (the next section): the run fails with "No interface for NV:0 is available"; the
-  worker takes the eGPU offline for 15 minutes and puts the job back in the queue. **If it fails to open again** (the
+  worker takes the eGPU offline for 15 minutes and puts the job back in the queue (the time is kept in `wedged.json`
+  in its work folder, so a reconnect or an agent restart inside it does not offer the card: docs/farm.md). **If it fails to open again** (the
   next open after those 15 minutes, with no run in between that got past opening it), the worker **stands it down**:
   no timer brings it back, because every failed open leaves one more TinyGPU driver process behind and a Blackwell
   card that cannot reopen was reported to recover only by a power cycle of its enclosure. `queue` prints `STOOD DOWN:`

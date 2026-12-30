@@ -80,7 +80,7 @@ def _mac_worker(farm, name, allow, **kw):
     kw.setdefault("checkpoint_wait_s", 1.0)
 
     async def make():
-        w = Worker(bundle, "127.0.0.1", farm.coord.port, STUB, work, allow, heartbeat=0.3, **kw)
+        w = Worker(bundle, "127.0.0.1", farm.coord.port, STUB, work, allow, **{"heartbeat": 0.3, **kw})
         farm.workers[name] = w
         farm.worker_tasks[name] = asyncio.ensure_future(w.run_forever())
         await asyncio.wait_for(w.connected.wait(), 15)
@@ -452,6 +452,265 @@ def _w_reenable(farm):
     """The card opens again; the person's re-enable drops the record (worker.enable_device)."""
     farm.wedged.unlink()
     assert worker_mod.enable_device(farm.workers["mac"].work_root, EGPU)
+
+
+WEDGE_RECORD = "wedged.json"  # the work folder's record of each eGPU's wait after a failed open (worker.py)
+MAC_ALLOW = ["stub gpu a", "7467"]
+
+
+@given(
+    'a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose eGPU is offered again 15 seconds '
+    "after a failed open"
+)
+def _g_mac_wedge_15(farm):
+    """A wait long enough for the failed open's detection, an agent restart and a 2 s watch to fall inside it
+    on a loaded machine, short enough for the scenario to see it end."""
+    w = _mac_worker(farm, "mac", MAC_ALLOW, no_lock=True, device_locks={"7467": []})
+    w.wedge_retry_s = 15.0
+
+
+@given("a farm with a coordinator from before devices could be sent not ok in a hello")
+def _g_old_coordinator(farm, monkeypatch):
+    """The coordinator takes every device of a hello as ok, as it did before 2026-12-29 (so it offers a job to
+    a device the worker said was not ok, until the worker's first heartbeat)."""
+    clean = Coordinator._clean_devices
+
+    def as_before(raw, agent=(None, None)):
+        """The devices as this coordinator keeps them, each forced ok."""
+        return [dict(d, ok=True) for d in clean(raw, agent)]
+
+    monkeypatch.setattr(Coordinator, "_clean_devices", staticmethod(as_before))
+
+
+@when('the agent of "mac" is restarted on the same work folder')
+def _w_restart_agent(farm):
+    """The worker process ends (its memory goes with it) and a new one starts on the same folder, as `agent
+    stop` and `agent start` do; the scenario's clock starts at its hello."""
+    farm.kill_worker("mac")
+    _mac_worker(farm, "mac", MAC_ALLOW, no_lock=True, device_locks={"7467": []})
+    farm.hello_at = time.time()
+
+
+@when('the agent of "mac" is restarted on the same work folder, with its heartbeats 30 seconds apart')
+def _w_restart_agent_slow_beats(farm):
+    """As the restart above, but the new worker's heartbeats are 30 s apart: within the scenario only the
+    worker's own refusal can tell the coordinator the eGPU is not ok."""
+    farm.kill_worker("mac")
+    _mac_worker(farm, "mac", MAC_ALLOW, no_lock=True, device_locks={"7467": []}, heartbeat=30.0)
+    farm.hello_at = time.time()
+
+
+@then("for 2 more seconds the newest job is never failed, its card opened only once in all")
+def _t_waiting_job_kept(farm):
+    """The worker's refusal of the first job told the coordinator the eGPU is not ok before the failure,
+    so the older coordinator does not offer the waiting job to it at once (which would burn both its
+    attempts)."""
+    end = time.time() + 2
+    while time.time() < end:
+        info = farm.job_info("alice", farm.jobs[-1])
+        seen = (info["state"], info.get("attempts") or 0, _opens(farm))
+        assert info["state"] != "failed" and _opens(farm) == 1, seen
+        time.sleep(0.05)
+
+
+def _opens(farm):
+    """How many times the stub tried to open the card that will not open."""
+    return farm.wedged.read_text().count("open failed")
+
+
+@then(
+    parsers.parse(
+        'for {n:d} seconds after the new worker\'s hello the eGPU of "{worker}" stays not ok, the job stays '
+        "queued and the card is not opened again"
+    )
+)
+def _t_kept_out(farm, n, worker):
+    """Polled for `n` seconds: the coordinator's row for the eGPU is never ok, the job is never offered (one
+    attempt, the failed open) and the stub saw a single open."""
+    end = farm.hello_at + n
+    while time.time() < end:
+        dev, st = _egpu_row(farm, worker)
+        job = next(j for j in st["jobs"] if j["job"] == farm.jobs[0])
+        seen = (dev.get("ok"), job["state"], job.get("attempts"), _opens(farm))
+        assert seen == (False, "queued", 1, 1), seen
+        time.sleep(0.05)
+
+
+@when("the card is power-cycled")
+def _w_power_cycle(farm):
+    """The card opens again (the stub fails only while its file exists)."""
+    farm.wedged.unlink()
+
+
+@then(
+    parsers.parse(
+        "within {n:d} seconds the job has been offered again and refused by the worker, the card opened only "
+        "once"
+    )
+)
+def _t_refused_by_worker(farm, n):
+    """The older coordinator offers it (a second attempt); the worker refuses before any open: the job's
+    reason says the eGPU is waiting after a failed open, and the stub saw a single open."""
+    end, seen = time.time() + n, None
+    while time.time() < end:
+        job = farm.job_info("alice", farm.jobs[0])
+        seen = (job["state"], job.get("attempts"), job.get("reason"), _opens(farm))
+        if (
+            job.get("attempts") == 2
+            and job["state"] != "running"
+            and "after a failed open" in (job["reason"] or "")
+        ):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError(seen)
+    assert _opens(farm) == 1, seen
+
+
+@given("a work folder whose record says the eGPU's wait after a failed open ended a minute ago")
+def _g_wedge_ended(farm):
+    """The record as a worker stopped during the wait leaves it, read after the wait is over."""
+    work = _work(farm.tmp, "mac")
+    (work / WEDGE_RECORD).write_text(json.dumps({EGPU: time.time() - 60}))
+    farm.record = work / WEDGE_RECORD
+
+
+DAMAGED_RECORDS = {
+    "not JSON": '{"746710de2803',  # cut short (a full disk, a crash in the middle of a write by hand)
+    "a time that is a 400-digit whole number": '{"' + EGPU + '": ' + "9" * 400 + "}",  # float() overflows
+    "JSON nested 100000 levels deep": "[" * 100000 + "]" * 100000,  # json raises RecursionError
+}
+
+
+@given(parsers.parse("a work folder whose record of the eGPU's wait after a failed open is {damage}"))
+def _g_wedge_damaged(farm, damage):
+    """A record the worker cannot use (DAMAGED_RECORDS)."""
+    work = _work(farm.tmp, "mac")
+    (work / WEDGE_RECORD).write_text(DAMAGED_RECORDS[damage])
+    farm.record = work / WEDGE_RECORD
+
+
+@when('a worker "mac" offering the stub Vulkan GPU A and the eGPU starts on that folder')
+def _w_start_on_folder(farm, capsys):
+    """A worker started on the folder connects; what it printed while starting is kept, and so is any
+    error that stopped it from connecting (a start that raises would leave launchd restarting the agent in a
+    loop)."""
+    farm.start_error = None
+    try:
+        _mac_worker(farm, "mac", MAC_ALLOW, no_lock=True, device_locks={"7467": []})
+    except Exception as e:  # asserted in the Then: the scenario says what went wrong, not a timeout here
+        task = farm.worker_tasks.get("mac")
+        farm.start_error = (task.exception() if task is not None and task.done() else None) or e
+    farm.started_out = capsys.readouterr().out
+
+
+@then("its hello and its first heartbeat offer the eGPU as ok")
+def _t_offered_ok(farm):
+    """The worker started without an error; right after the hello the coordinator's row is ok, and still ok
+    after a few heartbeats (0.3 s each)."""
+    assert farm.start_error is None, repr(farm.start_error)[:300]
+    dev, _ = _egpu_row(farm)
+    assert dev.get("ok") is True, dev
+    time.sleep(1.0)
+    dev, _ = _egpu_row(farm)
+    assert dev.get("ok") is True, dev
+
+
+@then("the record no longer lists the eGPU")
+def _t_record_dropped(farm):
+    """The ended wait is gone from the file (or the file is gone)."""
+    data = json.loads(farm.record.read_text()) if farm.record.exists() else {}
+    assert EGPU not in data, data
+
+
+@then("the worker's log names the damaged record")
+def _t_log_names_record(farm):
+    """One line in the worker's output names the record and says it was ignored."""
+    lines = [ln for ln in farm.started_out.splitlines() if WEDGE_RECORD in ln]
+    assert lines and "ignored" in lines[0], farm.started_out
+
+
+@when('"alice" submits another job pinned to the eGPU, which waits for it')
+def _w_another_waits(farm):
+    """A second job pinned to the stood-down eGPU (whose card still will not open); it stays queued."""
+    _submit(farm, "mac:7467", open_fail_file=str(farm.wedged))
+    time.sleep(0.5)
+    info = farm.job_info("alice", farm.jobs[-1])
+    assert info["state"] == "queued" and not info.get("attempts"), info
+
+
+@then(
+    parsers.parse(
+        'for {n:d} seconds after the new worker\'s hello the eGPU of "{worker}" stays not ok, the newest job '
+        "is never offered and the card was opened twice in all"
+    )
+)
+def _t_stood_down_kept_out(farm, n, worker):
+    """Polled for `n` seconds from the restarted worker's hello: the row is never ok, the waiting job
+    never gets an attempt (an offer would cost one, refused as stood down), and the stub saw the two failed
+    opens."""
+    end = farm.hello_at + n
+    while time.time() < end:
+        dev, st = _egpu_row(farm, worker)
+        job = next(j for j in st["jobs"] if j["job"] == farm.jobs[-1])
+        seen = (dev.get("ok"), job["state"], job.get("attempts") or 0, _opens(farm))
+        assert seen == (False, "queued", 0, 2), seen
+        time.sleep(0.05)
+
+
+class _SetBackClock:
+    """The time module as the worker sees it, with time() a fixed offset behind the real clock."""
+
+    def __init__(self, behind_s):
+        """`behind_s` seconds behind."""
+        self.behind_s = behind_s
+
+    def time(self):
+        """The set-back wall clock (seconds since the epoch)."""
+        return time.time() - self.behind_s
+
+    def __getattr__(self, name):
+        """Everything else is the real time module's."""
+        return getattr(time, name)
+
+
+@given(parsers.parse("a worker whose eGPU waits {m:d} minutes after a failed open"))
+def _g_worker_waiting(tg, tmp_path, m):
+    """A worker on a folder with the eGPU recorded, whose wait after a failed open ends in `m` minutes (as
+    _wedge_check leaves it)."""
+    work = _work(tmp_path, "clock")
+    _record(work, MAC_ALLOW)
+    w = Worker({}, "", 0, STUB, work, MAC_ALLOW, no_lock=True)
+    w.wedge_retry_s = m * 60.0
+    w._wedged[EGPU] = time.time() + w.wedge_retry_s
+    w.bad_devices.add(EGPU)
+    w._save_wedged()
+    tg["w"], tg["wait_s"] = w, m * 60.0
+
+
+@when("the wall clock is set back by a day")
+def _w_clock_back(tg, monkeypatch):
+    """time.time() as the worker module reads it is now 24 h behind."""
+    monkeypatch.setattr(worker_mod, "time", _SetBackClock(86400.0))
+    tg["clock"] = worker_mod.time
+
+
+@then("its next heartbeat keeps the eGPU out at most 15 minutes from the new time, and the record says so")
+def _t_clamped(tg):
+    """The heartbeat still says not ok, and the wait in memory and in the record ends no later than the wait's
+    length after the set-back clock (it would otherwise last a day and 15 minutes)."""
+    w = tg["w"]
+
+    async def beat():
+        """One heartbeat, on a running loop as the worker builds them."""
+        return w._heartbeat_message()
+
+    msg = asyncio.run(beat())
+    assert next(d for d in msg["devices"] if d["uuid"] == EGPU)["ok"] is False, msg
+    limit = tg["clock"].time() + tg["wait_s"] + 1
+    assert w._wedged[EGPU] <= limit, (w._wedged, limit)
+    saved = json.loads((w.work_root / WEDGE_RECORD).read_text())
+    assert saved[EGPU] <= limit, saved
 
 
 @given("the agent's worker has stood the eGPU down")

@@ -39,6 +39,9 @@ if args[:1] == ["--list-devices"] and "--json" in args:
     if backend != "tinygpu":
         print("[mvk-info] a Vulkan driver's line on stderr", file=sys.stderr)
     rows = [r for r in ROWS if not backend or r["backend"] == backend]
+    # a file "stub-hide" in the working folder names uuids the live listing leaves out (a GPU unplugged)
+    hidden = open("stub-hide").read().split() if os.path.isfile("stub-hide") else []
+    rows = [r for r in rows if r["uuid"] not in hidden]
     print(json.dumps({"schema": 1, "tool": "emfdtd", "version": "0.0.0", "devices": rows}, indent=2))
     sys.exit(0)
 if args[:1] == ["--tinygpu-check"]:

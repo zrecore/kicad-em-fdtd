@@ -76,6 +76,12 @@ EXIT_PAUSED = 75  # the solver's exit status after it wrote a checkpoint at a pa
 # covers both with room.
 WEDGE_MARKERS = ("No interface for NV",)
 WEDGE_RETRY_S = 15 * 60.0
+# That wait is kept in the work folder ({device uuid: epoch seconds when it is offered again}), beside
+# STAND_DOWN_FILE: a worker that reconnects or an agent that restarts inside it would otherwise offer the card
+# at once (its hello listed every recorded device as ok and the coordinator places jobs right after a hello),
+# and a second failed open stands the card down, which then needs a power cycle
+# (out/resource-audit-20261228/pr-c/DISK-GATING-DESIGN.md, D15).
+WEDGE_FILE = "wedged.json"
 # The second failed open in a row stands the device down until a person re-enables it (STAND_DOWN_HOW), with
 # no timer: every failed open leaves one more TinyGPU driver process behind, and a Blackwell card left unable
 # to reopen did not recover by waiting, only by a power cycle of its enclosure (reported: tinygrad PR 18199
@@ -100,10 +106,46 @@ def read_stand_downs(path):
 
 def write_stand_downs(path, data):
     """Writes the record atomically (a worker and `agent configure --enable-device` may both write it)."""
+    write_record(path, data)
+
+
+def write_record(path, data):
+    """Writes `data` as JSON to `path` atomically (a temporary file renamed over it): a reader never sees half
+    a file. Raises OSError."""
     path = Path(path)
     tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
-    os.replace(str(tmp), str(path))
+    try:
+        with open(str(tmp), "w") as f:
+            f.write(json.dumps(data, indent=1, sort_keys=True))
+            f.flush()
+            _sync(f.fileno())  # the data reaches the disk before the name points at it
+        os.replace(str(tmp), str(path))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()  # a failed write leaves no stray temporary file beside the record
+        raise
+    # the rename itself, where a folder can be opened (not on Windows, whose os.open refuses a folder)
+    with contextlib.suppress(OSError, AttributeError):
+        fd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _sync(fd):
+    """Asks the system to put the open file's data on the disk. On macOS fsync() only hands it to the drive,
+    whose cache can still lose it in a power cut; F_FULLFSYNC asks the drive to write it out (fcntl(2)). Where
+    there is no such call (Linux, Windows) it is fsync()."""
+    try:
+        import fcntl  # not on Windows
+
+        if hasattr(fcntl, "F_FULLFSYNC"):
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            return
+    except (ImportError, OSError):
+        pass  # a file system without F_FULLFSYNC: fsync below
+    os.fsync(fd)
 
 
 def enable_device(work_root, uuid_):
@@ -518,7 +560,7 @@ class Worker:
         }  # fmt: skip
         self.caps = {**policy.DEFAULT_LIMITS, **(caps or {})}
         self.bad_devices = set()  # devices the last pre-job check did not find
-        self._wedged = {}  # eGPU uuid -> loop time when it is offered again (WEDGE_MARKERS)
+        self._wedged = {}  # eGPU uuid -> epoch seconds when it is offered again (WEDGE_MARKERS, WEDGE_FILE)
         self._stand_downs = {}  # eGPU uuid -> its failed opens in a row, and whether it is stood down
         self._stand_down_stamp = None  # (mtime_ns, size) of stood_down.json when last read
         self._gentle_timers = {}  # job id -> the SIGKILL timer of a cancel that asked an eGPU solve to stop
@@ -932,7 +974,11 @@ class Worker:
 
     def _wire_devices(self, devs):
         """The devices as the hello sends them. The CPU slot also says how long a job may wait in this
-        machine's CPU queue (`queue_wait_s`), so the coordinator holds the farm's cpu lock that long too."""
+        machine's CPU queue (`queue_wait_s`), so the coordinator holds the farm's cpu lock that long too. An
+        eGPU waiting after a failed open, or stood down, is sent with ok false (absent for every other
+        device): the coordinator places jobs right after a hello, before the first heartbeat could say so. A
+        device the last pre-job check did not find is sent as it is recorded: a connect makes no device call,
+        and the next job's live check is how such a device comes back without an agent restart."""
         out = []
         for d in devs:
             wire = {
@@ -950,6 +996,9 @@ class Worker:
             }
             if jobs.is_cpu_device(d["uuid"]):
                 wire["queue_wait_s"] = self.cpu_wait_s if self.cpu_lock_command else 0.0
+            u = d["uuid"]
+            if self._stood_down(u) or self._wedge_left(u) > 0:
+                wire["ok"] = False
             out.append(wire)
         return out
 
@@ -974,6 +1023,7 @@ class Worker:
         self.watch_memory(asyncio.get_running_loop())
         self._load_speed()
         self._reload_stand_downs()  # a device stood down before a restart stays down
+        self._load_wedged()  # and one waiting after a failed open waits out the rest of its time
         self._carry_speed_to_new_uuids()
         self._jobs.clear()
         self._job_devices.clear()
@@ -1182,6 +1232,10 @@ class Worker:
             await self.probe_checkpoint()
             await self.probe_build()
             devs = await self.devices_for_hello()
+            # what the hello says about each device is current: a stand-down or re-enable recorded since the
+            # last heartbeat, a wait after a failed open that ended (a reconnect in the same process)
+            self._reload_stand_downs()
+            self._expire_wedged()
             self.sweep_jobs()  # before the hello lists what is held: nothing past its retention is reported
             await self._send(writer, self.hello(devs, data_hash, solver_version))
             # after the hello: a large tree's removal must not hold it past the coordinator's 30 s wait
@@ -1198,7 +1252,7 @@ class Worker:
                 self._heard = asyncio.get_running_loop().time()
                 kind = msg["type"]
                 if kind == "offer":
-                    self.tasks[msg["job"]] = asyncio.ensure_future(self._run_offer(msg, writer))
+                    self._start_offer(msg, writer)
                 elif kind == "cancel":
                     self._cancel(msg["job"])
                 elif kind == "discard":
@@ -1216,6 +1270,13 @@ class Worker:
                 t.cancel()
             with contextlib.suppress(Exception):
                 writer.close()
+
+    def _start_offer(self, msg, writer):
+        """Starts the run of an offer as a task. A discard still pending for the job was meant for an earlier
+        run's folder (it came while that run was ending): the new run starts from what the offer says, and its
+        own pause must keep its folder."""
+        self._discarded.discard(msg["job"])
+        self.tasks[msg["job"]] = asyncio.ensure_future(self._run_offer(msg, writer))
 
     def hello(self, devs, data_hash="", solver_version=""):
         """The hello this worker sends when it connects. A worker with task jobs on also says "task" in its
@@ -1286,13 +1347,7 @@ class Worker:
     def _heartbeat_message(self):
         """A heartbeat: each known device's health and speed (and, for a stood-down device, why and how to
         re-enable it), and this machine's RAM and memory pressure."""
-        now = asyncio.get_running_loop().time()
-        back = self._reload_stand_downs()
-        for uuid_, until in list(self._wedged.items()):  # a wedged eGPU is offered again after its wait
-            if now >= until and not self._stood_down(uuid_):
-                del self._wedged[uuid_]
-                self.bad_devices.discard(uuid_)
-                back.add(uuid_)  # said ok once, even with no speed measured yet
+        back = self._reload_stand_downs() | self._expire_wedged()
         down = {u for u in self._stand_downs if self._stood_down(u)}
         known = set(self._speed) | self.bad_devices | back | down
         payload = []
@@ -1302,6 +1357,25 @@ class Worker:
                 d["stood_down"] = self._stand_downs[u].get("reason") or "stood down"
             payload.append(d)
         return {"type": "heartbeat", "devices": payload, "host": hostmem.available()}
+
+    def _expire_wedged(self):
+        """Ends the waits after a failed open whose time is up (the device is offered again, unless it is
+        stood down) and cuts a wait that ends further ahead than wedge_retry_s to that (a wall clock set back
+        while it waited); the record is rewritten when anything changed. Returns the uuids offered again."""
+        now = time.time()
+        back, changed = set(), False
+        for uuid_, until in list(self._wedged.items()):
+            if now >= until and not self._stood_down(uuid_):
+                del self._wedged[uuid_]
+                self.bad_devices.discard(uuid_)
+                back.add(uuid_)  # said ok once, even with no speed measured yet
+                changed = True
+            elif until > now + self.wedge_retry_s:
+                self._wedged[uuid_] = now + self.wedge_retry_s
+                changed = True
+        if changed:
+            self._save_wedged()
+        return back
 
     def _stand_down_file(self):
         """The work folder's record of failed opens and stand-downs (STAND_DOWN_FILE)."""
@@ -1330,8 +1404,57 @@ class Worker:
         back = old - now
         for u in back:
             self.bad_devices.discard(u)
-            self._wedged.pop(u, None)
+            if self._wedged.pop(u, None) is not None:
+                self._save_wedged()
         return back
+
+    def _wedge_file(self):
+        """The work folder's record of each eGPU's wait after a failed open (WEDGE_FILE)."""
+        return self.work_root / WEDGE_FILE
+
+    def _wedge_left(self, uuid_):
+        """Seconds until a device that failed to open is offered again (0: it is not waiting)."""
+        return max(0.0, self._wedged.get(uuid_, 0.0) - time.time())
+
+    def _load_wedged(self):
+        """Reads WEDGE_FILE at start: each device still inside its wait is kept out (bad_devices, and not ok
+        in the hello) until its time; an ended wait is dropped. A time further ahead than wedge_retry_s (a
+        clock set back, a file edited by hand) is cut to that, so nothing keeps a card out for ever. A damaged
+        file is ignored with a line in the worker's log, and rewritten without what could not be used."""
+        path = self._wedge_file()
+        try:
+            data = json.loads(path.read_text())
+            if not isinstance(data, dict):
+                raise ValueError("not a JSON object")
+        except FileNotFoundError:
+            return
+        except Exception as e:  # any damage (deep nesting raises RecursionError): never stop the start
+            print(f"worker: {path} ignored (the eGPU wait it records cannot be read: {e!r:.200})", flush=True)
+            data = None
+        now = time.time()
+        kept = {}
+        for uuid_, until in (data or {}).items():
+            try:
+                if isinstance(until, bool) or not isinstance(until, (int, float)):
+                    raise TypeError(f"{type(until).__name__}, not a time")
+                until = float(until)  # a huge whole number raises OverflowError
+            except Exception as e:
+                print(f"worker: {path}: the entry for {str(uuid_)[:40]!r} ignored ({e!r:.200})", flush=True)
+                continue
+            if until > now:
+                kept[str(uuid_)] = min(until, now + self.wedge_retry_s)
+        self._wedged = kept
+        self.bad_devices.update(kept)
+        if kept != data:
+            self._save_wedged()
+
+    def _save_wedged(self):
+        """Writes WEDGE_FILE (errors are reported in the status file, not raised: the wait in memory still
+        holds for this process)."""
+        try:
+            write_record(self._wedge_file(), self._wedged)
+        except OSError as e:
+            self._status(last_error=f"could not record the eGPU's wait after a failed open: {e}"[:300])
 
     def _save_stand_downs(self):
         """Writes the failure counts and stand-downs (errors are reported in the status file, not raised)."""
@@ -1523,6 +1646,16 @@ class Worker:
                 return
             if not cpu and self._stood_down(device):  # offered before the coordinator heard: never open it
                 raise DeviceGone("the eGPU is stood down: " + STAND_DOWN_HOW.format(uuid=device))
+            if not cpu and self._wedge_left(device) > 0:  # an older coordinator ignores ok false in a hello
+                # the heartbeat goes first, as in _wedge_check: told only of the failure, an older coordinator
+                # would offer the next job waiting for this card at once, and each refusal costs an attempt
+                self.bad_devices.add(device)
+                with contextlib.suppress(Exception):
+                    await self._send(ctl, self._heartbeat_message())
+                raise DeviceGone(
+                    f"the eGPU waits {self._wedge_left(device) / 60:.1f} more min after a failed open "
+                    "(docs/tinygpu.md, recovering a card); it is offered again then"
+                )
             if not cpu:  # a live check, inside this device's turn; the CPU slot needs none
                 await self._phase(ctl, job, lease, "checking that the GPU is present")
                 # only this device's kind: an eGPU's check makes no Vulkan call (the Apple GPU is another
@@ -1840,13 +1973,15 @@ class Worker:
                 ),
             )
             self._wedged.pop(device, None)
+            self._save_wedged()
             reason = (
                 f"the eGPU would not open again; this worker STANDS IT DOWN (no more attempts): "
                 f"{STAND_DOWN_HOW.format(uuid=device)}; the job goes back to the queue if it has an attempt "
                 "left (after two, it fails and its checkpoint is dropped)"
             )
         else:
-            self._wedged[device] = asyncio.get_running_loop().time() + self.wedge_retry_s
+            self._wedged[device] = time.time() + self.wedge_retry_s
+            self._save_wedged()
             minutes = self.wedge_retry_s / 60
             reason = (
                 f"the eGPU would not open (TinyGPU: {said}); this worker offers it again in "

@@ -126,6 +126,66 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     And "alice" submits a job pinned to the eGPU
     Then the newest job finishes within 20 seconds on the eGPU
 
+  Scenario: An agent restarted inside an eGPU's wait after a failed open does not offer the card until the wait is over
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose eGPU is offered again 15 seconds after a failed open
+    When "alice" submits a job pinned to the eGPU whose card will not open until it is power-cycled
+    Then within 5 seconds the coordinator shows the eGPU of "mac" not ok and the job queued again
+    When the agent of "mac" is restarted on the same work folder
+    Then for 2 seconds after the new worker's hello the eGPU of "mac" stays not ok, the job stays queued and the card is not opened again
+    When the card is power-cycled
+    Then the newest job finishes within 30 seconds on the eGPU
+
+  Scenario: An older coordinator that offers the waiting eGPU after a restart does not get the card opened
+    Given a farm with a coordinator from before devices could be sent not ok in a hello
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose eGPU is offered again 15 seconds after a failed open
+    When "alice" submits a job pinned to the eGPU whose card will not open until it is power-cycled
+    Then within 5 seconds the coordinator shows the eGPU of "mac" not ok and the job queued again
+    When "alice" submits another job pinned to the eGPU, which waits for it
+    And the agent of "mac" is restarted on the same work folder, with its heartbeats 30 seconds apart
+    Then within 5 seconds the job has been offered again and refused by the worker, the card opened only once
+    And for 2 more seconds the newest job is never failed, its card opened only once in all
+
+  Scenario: A wait after a failed open that ended while the agent was stopped does not keep the eGPU out
+    Given a farm with a coordinator
+    And a client "alice"
+    And a work folder whose record says the eGPU's wait after a failed open ended a minute ago
+    When a worker "mac" offering the stub Vulkan GPU A and the eGPU starts on that folder
+    Then its hello and its first heartbeat offer the eGPU as ok
+    And the record no longer lists the eGPU
+
+  Scenario Outline: A damaged record of the eGPU's wait is ignored, with a line in the worker's log
+    Given a farm with a coordinator
+    And a client "alice"
+    And a work folder whose record of the eGPU's wait after a failed open is <damage>
+    When a worker "mac" offering the stub Vulkan GPU A and the eGPU starts on that folder
+    Then its hello and its first heartbeat offer the eGPU as ok
+    And the worker's log names the damaged record
+    And the record no longer lists the eGPU
+
+    Examples:
+      | damage                                  |
+      | not JSON                                |
+      | a time that is a 400-digit whole number |
+      | JSON nested 100000 levels deep          |
+
+  Scenario: An agent restarted after its eGPU was stood down sends it not ok from its hello
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose eGPU is offered again 1 second after a failed open
+    When "alice" submits a job pinned to the eGPU whose card will not open until it is power-cycled
+    Then within 15 seconds the coordinator shows the eGPU of "mac" stood down, saying how to re-enable it
+    When "alice" submits another job pinned to the eGPU, which waits for it
+    And the agent of "mac" is restarted on the same work folder
+    Then for 2 seconds after the new worker's hello the eGPU of "mac" stays not ok, the newest job is never offered and the card was opened twice in all
+
+  Scenario: A wall clock set back while an eGPU waits does not stretch the wait past its length
+    Given a worker whose eGPU waits 15 minutes after a failed open
+    When the wall clock is set back by a day
+    Then its next heartbeat keeps the eGPU out at most 15 minutes from the new time, and the record says so
+
   Scenario: Re-enabling a stood-down eGPU is "agent configure --enable-device", which refuses a device that is not stood down
     Given a clean farm home
     And an agent configured for the stub GPU A and the eGPU

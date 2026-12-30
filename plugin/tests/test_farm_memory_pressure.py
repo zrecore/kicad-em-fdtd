@@ -361,6 +361,68 @@ def _hold_passes(ctx):
     assert ctx["offers"] == []
 
 
+def _tick_at(ctx, t):
+    """Moves the clock to `t`; box, when online, says it is alive (at normal pressure, its GPU as busy as it
+    is); then one expire pass."""
+    s = ctx["s"]
+    ctx["now"] = t
+    if (s.workers.get("box") or {}).get("online"):
+        _beat(ctx, "normal")
+    s.expire(t)
+
+
+def _beat(ctx, level):
+    """box says it is alive at `level`, its GPU ok unless the scenario made it unavailable."""
+    host = {"available_bytes": 20 * GIB, "total_bytes": 32 * GIB, "pressure": level}
+    ctx["s"].heartbeat("box", [dict(DEV, ok=ctx.get("dev_ok", True))], ctx["now"], host=host)
+
+
+@then(
+    parsers.parse(
+        "the job is still held on box with its checkpoint at step {step:d} just before the hold time passes "
+        "again"
+    )
+)
+def _held_before_bound(ctx, step):
+    """One second before the hold time has passed since the pressure stopped protecting the hold (a blip or
+    the level falling): still held for box, its checkpoint kept and no discard sent. When bob's job runs,
+    it still has the GPU (so the held job could not have resumed in the meantime)."""
+    s, job = ctx["s"], ctx["job"]
+    _tick_at(ctx, ctx["since"] + s.hold_s - 1)
+    if "other" in ctx:
+        assert ctx["other"].state == "running"
+        assert s.workers["box"]["devices"]["g1"]["busy"] == ctx["other"].id
+    assert job.state == "queued" and job.hold_worker == "box" and job.resume, job.reason
+    assert job.ckpt and job.ckpt["step"] == step, job.ckpt
+    assert ("box", job.id) not in s.take_discards()
+
+
+@when(parsers.parse("the worker comes back at memory pressure normal with its checkpoint at step {step:d}"))
+def _worker_back(ctx, step):
+    """box connects again, normal pressure, listing the job's checkpoint; then a placement pass."""
+    s = ctx["s"]
+    ctx["now"] += 1
+    host = {"available_bytes": 20 * GIB, "total_bytes": 32 * GIB, "pressure": "normal"}
+    held = [{"job": ctx["job"].id, "step": step, "device": "g1"}]
+    s.worker_hello(
+        "box", [dict(DEV)], ctx["now"], max_minutes=45, features=("checkpoint",), checkpoints=held, host=host
+    )
+    ctx["offers"] = s.next_offers(ctx["now"])
+
+
+@when("the coordinator restarts and its first check runs before the worker reconnects")
+def _coordinator_restart(ctx):
+    """The queue goes through snapshot() and restore() into a new scheduler (as jobs.json does), which knows
+    no worker yet; its first expire() pass runs at once."""
+    rows = ctx["s"].snapshot()
+    ctx["now"] += 5
+    again = Scheduler()
+    again.restore(rows, ctx["now"])
+    ctx["s"], ctx["job"] = again, again.jobs[ctx["job"].id]
+    again.expire(ctx["now"])
+    ctx["since"] = ctx["now"]
+
+
 @when("the macOS memory event arrives with the flags of warn and critical together")
 def _coalesced(ctx):
     seen = []

@@ -60,6 +60,26 @@ Feature: A job that reaches its time ceiling pauses at a checkpoint and can be r
     Then the job finishes
     And the summary does not say the run was resumed
 
+  # The refusal discards the old checkpoint, and the job is offered fresh to the same worker. The discard used to
+  # be sent after that offer, so it reached the worker during the fresh run, which then removed the folder of
+  # its own pause (the worker applies a discard that comes during a run when the run ends).
+  Scenario: The checkpoint of a fresh run after a refused resume survives the old checkpoint's discard
+    When "alice" submits a job that needs two runs
+    And the job is paused with a checkpoint step
+    And the checkpoint files on the worker are damaged
+    And "alice" resumes it
+    Then the job is paused again with a checkpoint step, after a fresh run
+    And the worker still holds the checkpoint folder
+    When "alice" resumes it
+    Then the job finishes
+    And the summary says the run was resumed at the checkpoint step
+
+  Scenario: A discard that came while a job's earlier run was ending is no longer pending once a new offer starts
+    Given a worker on which a run of a job is still ending
+    When the coordinator's discard of that job's checkpoint arrives
+    And a new offer of the same job starts on the worker
+    Then no discard is pending for the job
+
   # The solver refuses a checkpoint with exit status 65 and an "emfdtd: checkpoint refused:" line (2026-12-29);
   # before, the worker read the word "checkpoint" in the last lines, which a disk refusal also has.
   Scenario: A failure after a resume that is not a refusal of the checkpoint fails the job with its reason
