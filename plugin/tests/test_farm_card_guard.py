@@ -433,6 +433,26 @@ def _t_stays_queued(farm, n):
         time.sleep(0.1)
 
 
+@given(parsers.parse('the early card guard reports of "{name}" {fate}'))
+def _g_early_report(farm, name, fate):
+    """`fate` "reach the coordinator": as sent. "never reach the coordinator": the worker's progress line with
+    the guard's reason (sent when the marker appears) is dropped, as a session that hiccups would lose it;
+    the worker's own report at the run's end and the hello's checkpoint mark are then what decide."""
+    if fate == "reach the coordinator":
+        return
+    assert fate == "never reach the coordinator", fate
+    w = farm.workers[name]
+    real = w._send_quietly
+
+    async def drop_guard(writer, message):
+        """Sends everything but the early guard report."""
+        if isinstance(message, dict) and message.get("guard"):
+            return
+        await real(writer, message)
+
+    w._send_quietly = drop_guard
+
+
 @given(parsers.parse("the coordinator holds a lost worker's job for its checkpoint for {n:d} seconds"))
 def _g_hold(farm, n):
     """The coordinator's hold time (serve --hold-minutes; 0: a lost worker's job is not held)."""

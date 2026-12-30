@@ -38,16 +38,44 @@ Feature: A card guard STOP pauses the job and stands its eGPU down until a perso
   # The worker's report can be lost: its agent restarts, or the session drops, between the marker and the report.
   # The coordinator then only sees a lost worker and holds the job for its checkpoint; the job's checkpoint carries
   # the card guard's mark, so the restarted worker's hello turns that hold into the guard's pause.
-  Scenario: An agent restarted between the STOP marker and the worker's report leaves the job paused, not resumed
+  # Either the worker's early report reaches the coordinator (it then pauses the job when the worker is lost), or
+  # it does not and the hello's checkpoint mark is the backstop.
+  Scenario Outline: An agent restarted between the STOP marker and the worker's report leaves the job paused, not resumed
     Given a farm with a coordinator
     And a client "alice"
     And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    And the early card guard reports of "mac" <fate>
     When "alice" submits an eGPU job whose card guard stops it with R1 at step 10 and whose solver then takes 5 seconds to exit
     And the work folder's stand-down record names the card guard within 4 seconds
     And the agent of "mac" is restarted on the same work folder before the solver exits
     Then within 15 seconds the job is paused at step 10, its reason naming "card guard" and "rule=R1"
     When the eGPU is re-enabled as "agent configure --enable-device" does
     Then for 2 seconds the job stays paused and its solver is not started again
+
+    Examples:
+      | fate                          |
+      | reach the coordinator         |
+      | never reach the coordinator   |
+
+  # Without the early report the worker's own report decides: its "guard" pause, and its failure without a retry.
+  Scenario: A STOP whose early report never reached the coordinator is still paused by the worker's report
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    And the early card guard reports of "mac" never reach the coordinator
+    When "alice" submits an eGPU job whose card guard stops it with R2 at step 20
+    Then within 15 seconds the job is paused at step 20, its reason naming "rule=R2" and "--enable-device 746710de28030000"
+    When the eGPU is re-enabled as "agent configure --enable-device" does
+    Then for 2 seconds the job stays paused and its solver is not started again
+
+  Scenario: An R0 refusal whose early report never reached the coordinator fails the job without a retry
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    And the early card guard reports of "mac" never reach the coordinator
+    When "alice" submits an eGPU job whose card guard refuses it with R0 before the card opens
+    Then within 15 seconds the job fails without a retry, its reason naming "R0" and "data/card_guard.json"
+    And the job's solver ran once
 
   # The worker tells the coordinator about the STOP as soon as the marker appears (a progress line with the
   # guard's reason, under the job's lease), and the coordinator keeps it on the job: a worker that is lost
