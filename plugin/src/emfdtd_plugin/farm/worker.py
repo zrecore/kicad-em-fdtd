@@ -1866,18 +1866,18 @@ class Worker:
             # cancel inside the reap (CancelledError passes contextlib.suppress(Exception)) ended this task
             # with the job's state left, and the next run, seeing no earlier one, started beside the solver.
             # Only a cancel of the cleanup itself (the loop shutting down) ends it early.
-            end = asyncio.ensure_future(self._end_run(job, lease, ctl, work, me, keep))
+            end = asyncio.ensure_future(self._end_run(job, lease, ctl, work, me, keep, device))
             while not end.done():
                 with contextlib.suppress(asyncio.CancelledError):
                     await asyncio.shield(end)
 
-    async def _end_run(self, job, lease, ctl, work, me, keep):
-        """The cleanup of run `me` of `job` (_run_offer's last step): it removes only what it still holds. A
-        run that held the job reaps its processes first; if it still holds the job then (the take-over guard
-        lets no other run take it meanwhile) it says "stopped" for a cancel and drops the job's entries,
-        status and, unless `keep`, its folder; if a process outlived SIGKILL, the job stays held instead
-        (_hold_stuck). A run that ended while it waited for an earlier one holds nothing but its own task
-        entry, and says "stopped" if a cancel reached it (no process of its lease ever started)."""
+    async def _end_run(self, job, lease, ctl, work, me, keep, device):
+        """The cleanup of run `me` of `job` on `device` (_run_offer's last step): it removes only what it
+        still holds. A run that held the job reaps its processes first; if it still holds the job then (the
+        take-over guard lets no other run take it meanwhile) it says "stopped" for a cancel and drops the
+        job's entries, status and, unless `keep`, its folder; if a process outlived SIGKILL, the job stays
+        held instead (_hold_stuck). A run that ended while it waited for an earlier one holds nothing but its
+        own task entry, and says "stopped" if a cancel reached it (no process of its lease ever started)."""
         early = me in self._early_cancels
         self._early_cancels.discard(me)
         stuck = []
@@ -1889,7 +1889,7 @@ class Worker:
             # (a cancel that came during the reap may have armed the kill timer again: it acts only while this
             # run holds the job, _gentle_kill)
             if stuck:
-                await self._hold_stuck(job, me, work, keep, stuck, lease)
+                await self._hold_stuck(job, me, work, keep, stuck, lease, device)
                 return
             if job in self.cancelled:
                 self.cancelled.discard(job)
@@ -1903,16 +1903,16 @@ class Worker:
                 await self._send(ctl, {"type": "stopped", "job": job, "lease": lease})
         self._drop_task(job, me)
 
-    async def _hold_stuck(self, job, me, work, keep, stuck, lease):
+    async def _hold_stuck(self, job, me, work, keep, stuck, lease, device):
         """A process of run `me` of `job` (`stuck`) is still alive after SIGKILL: a process stuck in the
         kernel, as on a wedged card (docs/hazards.md H1). The job stays held, by a task that waits for those
         processes to exit (_release_when_gone), with its solver entry and its folder (which the process may
         still write): no later run of the job starts meanwhile (_blockers), and nothing says "stopped" until
-        they have exited (it frees the device). Its device is kept out (a GPU's: not ok, a heartbeat first, no
-        other job on it, not ok in a hello either; an eGPU is stood down as after a second failed open, so a
-        person re-enables it); a CPU slot's job is only held. A cancel of run `me` (lease `lease`) gets its
-        "stopped" when the processes have exited."""
-        device = self._job_devices.get(job)
+        they have exited (it frees the device). Its device (`device`, the offer's: not read from the status
+        maps, which run_forever clears when a session ends, before a slow reap is over) is kept out (a
+        GPU's: not ok, a heartbeat first, no other job on it, not ok in a hello either; an eGPU is stood down
+        as after a second failed open, so a person re-enables it); a CPU slot's job is only held. A cancel of
+        run `me` (lease `lease`) gets its "stopped" when the processes have exited."""
         pids = ", ".join(str(r.proc.pid) for r in stuck)
         why = f"a process of job {job[:8]} (pid {pids}) was still alive {REAP_WAIT_S:g} s after it was killed"
         stopped_for = lease if job in self.cancelled else None

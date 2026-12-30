@@ -384,18 +384,43 @@ def _g_reap_short(monkeypatch, s):
     monkeypatch.setattr(worker, "REAP_WAIT_S", s)
 
 
-@given(parsers.parse("a worker with {what} whose first run of a job is ending, its solver slow to exit"))
-def _g_first_ending(tmp_path, monkeypatch, direct, what):
-    """Run 1 on `what` (DEVICES), started as the session starts an offer, reaches its solve; then its session
-    ends (its task is cancelled) and its cleanup waits for the slow solver."""
-    d = direct
+def _end_session(w, tasks_):
+    """What the end of a session does to the worker: _session's finally cancels the tasks, and run_forever
+    then clears the status maps at once (_jobs, _job_devices), long before a slow solver's reap is over."""
+    for t in tasks_:
+        t.cancel()
+    w._jobs.clear()
+    w._job_devices.clear()
+
+
+def _first_run_ending(tmp_path, monkeypatch, d, what, session_ends):
+    """Run 1 on `what` (DEVICES), started as the session starts an offer, reaches its solve; then its task is
+    cancelled (with the session's end, when `session_ends`) and its cleanup waits for the slow solver."""
     d["device"] = DEVICES[what]
     w = _direct_worker(tmp_path, monkeypatch, d)
     _run(d, lambda: w._start_offer(_offer(d["job"], L1, d["device"]), None))
     d["t1"] = w.tasks[d["job"]]
     _spin(d, lambda: L1 in d["runs"], "run 1 reached its solve")
-    _run(d, d["t1"].cancel)
+    _run(d, (lambda: _end_session(w, [d["t1"]])) if session_ends else d["t1"].cancel)
     _spin(d, lambda: d["runs"][L1].killed, "run 1's cleanup stopped its solver")
+
+
+@given(parsers.parse("a worker with {what} whose first run of a job is ending, its solver slow to exit"))
+def _g_first_ending(tmp_path, monkeypatch, direct, what):
+    """Run 1's session ends (its task is cancelled, the status maps cleared) and its cleanup waits for the
+    slow solver."""
+    _first_run_ending(tmp_path, monkeypatch, direct, what, session_ends=True)
+
+
+@given(
+    parsers.parse(
+        "a worker with {what} whose first run of a job is ending within its session, its solver slow to exit"
+    )
+)
+def _g_first_ending_in_session(tmp_path, monkeypatch, direct, what):
+    """Run 1's task is cancelled while its session goes on (as when its solver ended at its ceiling and is
+    slow to exit): the status maps keep its entry, and its cleanup waits for the slow solver."""
+    _first_run_ending(tmp_path, monkeypatch, direct, what, session_ends=False)
 
 
 @given(parsers.parse("the worker waits at most {s:f} seconds for an earlier run"))
@@ -434,15 +459,15 @@ def _w_cancel_again(direct):
     in `tasks`, which names run 1 (no later run, or a later run that handed the entry back)."""
     d = direct
     assert d["w"].tasks.get(d["job"]) is d["t1"], d["w"].tasks
-    _run(d, lambda: [t.cancel() for t in list(d["w"].tasks.values())])
+    _run(d, lambda: _end_session(d["w"], list(d["w"].tasks.values())))
     _pause(d, 0.2)
 
 
 @when("the later run's session ends")
 def _w_session_ends(direct):
-    """Run 2's task is cancelled, as at the end of its session."""
+    """Run 2's task is cancelled, as at the end of its session (the status maps cleared too)."""
     d = direct
-    _run(d, d["t2"].cancel)
+    _run(d, lambda: _end_session(d["w"], [d["t2"]]))
     _spin(d, d["t2"].done, "run 2 ended")
 
 

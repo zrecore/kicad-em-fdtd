@@ -101,7 +101,7 @@ Feature: Two runs of the same job never overlap on one worker
     Then the worker holds nothing of the job any more
 
   Scenario: A cancel that reaches a run during its cleanup does not stop the next run of the job later
-    Given a worker with an eGPU whose first run of a job is ending, its solver slow to exit
+    Given a worker with an eGPU whose first run of a job is ending within its session, its solver slow to exit
     And the worker's checkpoint grace is 0.3 seconds
     When the coordinator cancels the job
     And the earlier run's solver exits
@@ -119,7 +119,7 @@ Feature: Two runs of the same job never overlap on one worker
     When the earlier run's solver exits
     Then the worker holds nothing of the job any more
 
-  Scenario: A GPU whose solver outlives SIGKILL is reported not ok and refuses another job until the solver exits
+  Scenario: A GPU whose solver outlives SIGKILL after its session ended is reported not ok and refuses another job until the solver exits
     Given killed solvers get 0.2 seconds to exit
     And a worker with a GPU whose first run of a job is ending, its solver slow to exit
     When the earlier run's cleanup gives up on its solver
@@ -131,9 +131,33 @@ Feature: Two runs of the same job never overlap on one worker
     Then the worker holds nothing of the job any more
     And the GPU is reported ok again
 
-  Scenario: An eGPU whose solver outlives SIGKILL is stood down until a person re-enables it, the reason naming the process
+  Scenario: A GPU whose solver outlives SIGKILL within its session is reported not ok and refuses another job until the solver exits
+    Given killed solvers get 0.2 seconds to exit
+    And a worker with a GPU whose first run of a job is ending within its session, its solver slow to exit
+    When the earlier run's cleanup gives up on its solver
+    Then the GPU is reported not ok, and the earlier run's solver and folder are still the job's
+    And a hello now sends the GPU not ok
+    When another job is offered for a GPU
+    Then that job is refused with retry before it starts, naming the process that would not exit, after a heartbeat saying the device is not ok
+    When the earlier run's solver exits
+    Then the worker holds nothing of the job any more
+    And the GPU is reported ok again
+
+  Scenario: An eGPU whose solver outlives SIGKILL after its session ended is stood down until a person re-enables it, the reason naming the process
     Given killed solvers get 0.2 seconds to exit
     And a worker with an eGPU whose first run of a job is ending, its solver slow to exit
+    When the earlier run's cleanup gives up on its solver
+    Then the eGPU is stood down, the reason naming the solver's process
+    And the eGPU is reported not ok, and the earlier run's solver and folder are still the job's
+    When another job is offered for an eGPU
+    Then that job is refused with retry before it starts, naming the process that would not exit, after a heartbeat saying the device is not ok
+    When the earlier run's solver exits
+    Then the worker holds nothing of the job any more
+    And the eGPU is still stood down
+
+  Scenario: An eGPU whose solver outlives SIGKILL within its session is stood down until a person re-enables it, the reason naming the process
+    Given killed solvers get 0.2 seconds to exit
+    And a worker with an eGPU whose first run of a job is ending within its session, its solver slow to exit
     When the earlier run's cleanup gives up on its solver
     Then the eGPU is stood down, the reason naming the solver's process
     And the eGPU is reported not ok, and the earlier run's solver and folder are still the job's
@@ -156,7 +180,7 @@ Feature: Two runs of the same job never overlap on one worker
     Then within 4 seconds the later run has failed with retry under its own lease without starting
 
   Scenario: A gentle stop's kill timer that fires while a later run waits stops the earlier run, not the later one
-    Given a worker with an eGPU whose first run of a job is ending, its solver slow to exit
+    Given a worker with an eGPU whose first run of a job is ending within its session, its solver slow to exit
     And the worker's checkpoint grace is 0.3 seconds
     When the coordinator cancels the job
     And the job is offered again
@@ -168,7 +192,7 @@ Feature: Two runs of the same job never overlap on one worker
 
   Scenario: A cancel of a job whose solver outlives SIGKILL says "stopped" only once the solver has exited
     Given killed solvers get 0.2 seconds to exit
-    And a worker with a GPU whose first run of a job is ending, its solver slow to exit
+    And a worker with a GPU whose first run of a job is ending within its session, its solver slow to exit
     When the coordinator cancels the job
     And the earlier run's cleanup gives up on its solver
     Then the earlier run has not said "stopped"
