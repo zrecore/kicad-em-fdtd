@@ -380,6 +380,38 @@ if stub.get("term_wait") is not None:
 # text, then where the state is, and exit 77. "guard_marker" replaces the marker ("" leaves it out),
 # "guard_code" the exit status, "guard_exit_wait" s pass between the marker and the exit, "guard_results" writes
 # s11.s1p first (a solver that also finished). "guard_warn_at" prints a warning there and the run goes on.
+# A card lost mid-run (docs/farm.md, "An eGPU lost while open"): "progress_every" k prints the real solver's
+# progress line ("progress: N steps, about P%, S s", apps/emfdtd/main.cpp) every k steps, which a real run prints
+# only once its engine is stepping, so after the card opened; "die_at" n ends the first run (not a resume, unless
+# "die_on_resume") at step n: "die_lines" go to stderr, then the exit status "die_code" (default 1; "kill": the
+# solver is SIGKILLed, as by another process). "term_exit" CODE answers a SIGTERM with "die_lines" and that
+# status, as a solver whose card has gone cannot write its checkpoint.
+PROGRESS_EVERY = int(stub.get("progress_every", 0))
+DIE_AT = stub.get("die_at")
+
+
+def die():
+    """Ends the run as a card lost while it was open would (see above)."""
+    for text in stub.get("die_lines", []):
+        print(text, file=sys.stderr, flush=True)
+    code = stub.get("die_code", 1)
+    if code == "kill":
+        import signal as _signal
+
+        os.kill(os.getpid(), _signal.SIGKILL)
+        time.sleep(5)
+    sys.exit(int(code))
+
+
+if stub.get("term_exit") is not None:
+    import signal as _signal_t
+
+    def on_term_exit(signum, frame):
+        """A SIGTERM on a run whose card has gone: no checkpoint, the helper's error, a failed exit."""
+        stub["die_code"] = int(stub["term_exit"])
+        die()
+
+    _signal_t.signal(_signal_t.SIGTERM, on_term_exit)
 GUARD_AT = stub.get("guard_at")
 GUARD_RULE = int(stub.get("guard_rule", 2))
 
@@ -417,6 +449,8 @@ for n in range(start, int(stub.get("lines", 2))):
     current = n
     if GUARD_AT is not None and n == int(GUARD_AT) and resumed_at is None:  # a resumed run goes past it
         guard_stop(n)
+    if DIE_AT is not None and n == int(DIE_AT) and (resumed_at is None or stub.get("die_on_resume")):
+        die()
     if stub.get("guard_warn_at") is not None and n == int(stub["guard_warn_at"]):
         print("emfdtd card-guard-warning: rule=R2 degc_x10=851", file=sys.stderr, flush=True)
         print(
@@ -432,6 +466,8 @@ for n in range(start, int(stub.get("lines", 2))):
         print(f"paused: checkpoint at step {n}", flush=True)
         sys.exit(75)
     print(f"step {n}", flush=True)
+    if PROGRESS_EVERY and (n + 1) % PROGRESS_EVERY == 0:
+        print(f"progress: {n + 1} steps, about {min(99, n + 1)}%, 0 s", flush=True)
     time.sleep(float(stub.get("sleep", 0.0)))
     if ckdir and every and (n + 1) % every == 0:
         write_checkpoint(n + 1)

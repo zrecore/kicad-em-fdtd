@@ -1,0 +1,561 @@
+"""Steps for features/farm_card_lost.feature: an eGPU lost while a run had it open (a power cut, a brownout,
+the enclosure switched off, a card that stopped answering) is stood down until a person re-enables it, and its
+job is paused at its checkpoint or, with none, requeued elsewhere (failed when nothing else fits). Every
+solver here is the stub (tests/farm_stub): no card is opened, and the eGPU's uuid is the stub's synthetic
+one."""
+
+import asyncio
+import time
+
+import pytest
+from pytest_bdd import given, parsers, scenarios, then, when
+
+from emfdtd_plugin.farm import client
+from emfdtd_plugin.farm import worker as worker_mod
+from emfdtd_plugin.farm.worker import Worker
+from farm_stub.paths import STUB
+from test_farm_card_guard import _egpu_row, _life, _records, _solves
+from test_farm_card_guard import _g_mac as _guard_g_mac
+from test_farm_card_guard import _g_mac_ceiling as _guard_g_mac_ceiling
+from test_farm_card_guard import _t_failed as _guard_t_failed
+from test_farm_card_guard import _t_farm_wait as _guard_t_farm_wait
+from test_farm_card_guard import _t_not_stood_down as _guard_t_not_stood_down
+from test_farm_card_guard import _t_once as _guard_t_once
+from test_farm_card_guard import _t_paused_at as _guard_t_paused_at
+from test_farm_card_guard import _t_resumed as _guard_t_resumed
+from test_farm_card_guard import _t_stays_paused as _guard_t_stays_paused
+from test_farm_card_guard import _w_reenable as _guard_w_reenable
+from test_farm_card_guard import _w_resume as _guard_w_resume
+from test_farm_tinygpu import EGPU, GPU_A, MAC_ALLOW, _mac_worker, _submit
+
+scenarios("features/farm_card_lost.feature")
+
+LOST = "lost or failed while a run had it open"  # the stand-down record's words (worker.LOST_WHY)
+# about 4 s of steps; a progress line every 2 steps (the real solver's, printed once its engine steps)
+STEPS = {"lines": 200, "sleep": 0.02, "progress_every": 2}
+HOW = {  # the stub's end for each Examples row: its stderr lines and its exit status
+    "exits with 1 after a TinyGPU helper error": (
+        ["emfdtd: TinyGPU helper: STEP: the eGPU is not answering (a timeout)"], 1,
+    ),
+    "is killed by SIGKILL": ([], "kill"),
+    "exits with 1 after the card has left the bus": (
+        [
+            "tinygpu_helper: guard_card_access: the card has left the bus (its vendor ID reads 0xffff after "
+            "a STEP gave 0xffffffff): no further request is sent to it",
+            "emfdtd: TinyGPU helper: guard_card_access: STEP not sent: the card has left the bus",
+        ],
+        1,
+    ),
+    "exits with 3 after config reads of all ones": (
+        ["tinygpu_helper: pcie_link_pin: the card does not answer config reads (status reads 0xffff)"], 3,
+    ),
+}  # fmt: skip
+
+
+def _job(farm, pin, how, at, checkpoints=True, opened=True, **extra):
+    """Alice submits a job pinned to `pin` whose stub solve ends at step `at` as the HOW row says, with a
+    checkpoint every 5 steps (or none) and progress lines (or none: the card never opened)."""
+    lines, code = HOW[how]
+    stub = dict(
+        STEPS, die_at=at, die_lines=lines, die_code=code, life_log=str(farm.tmp / "life.log"), **extra
+    )
+    if checkpoints:
+        stub["checkpoint_lines"] = 5
+    if not opened:
+        stub.pop("progress_every")
+    _submit(farm, pin, **stub)
+
+
+# --- steps shared with farm_card_guard.feature (pytest-bdd finds a step only in the module that defines it)
+# ------------
+
+
+@given('a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU')
+def _g_mac(farm):
+    """The eGPU's turn is emfdtd's own TinyGPU lock (device_locks "7467" none); GPU A needs none here."""
+    _guard_g_mac(farm)
+
+
+@given(
+    parsers.parse(
+        'a worker "mac" offering the eGPU with a ceiling of {m:f} minutes, with its own turn for the eGPU'
+    )
+)
+def _g_mac_ceiling(farm, m):
+    """An eGPU-only worker whose runs pause at a short ceiling."""
+    _guard_g_mac_ceiling(farm, m)
+
+
+@when('the eGPU is re-enabled as "agent configure --enable-device" does')
+def _w_reenable(farm):
+    """The person's re-enable drops the record (worker.enable_device)."""
+    _guard_w_reenable(farm)
+
+
+@when('"alice" resumes the job')
+def _w_resume(farm):
+    """emfdtd-farm resume JOB."""
+    _guard_w_resume(farm)
+
+
+@then(
+    parsers.parse(
+        'within {n:d} seconds the job is paused at step {step:d}, its reason naming "{a}" and "{b}"'
+    )
+)
+def _t_paused_at(farm, n, step, a, b):
+    """Paused (never failed or queued again) at that checkpoint step, its reason naming both texts."""
+    _guard_t_paused_at(farm, n, step, a, b)
+
+
+@then(parsers.parse('within {n:d} seconds the job fails without a retry, its reason naming "{a}" and "{b}"'))
+def _t_failed(farm, n, a, b):
+    """Failed after its one attempt (not queued again), its reason naming both texts."""
+    _guard_t_failed(farm, n, a, b)
+
+
+@then("the job's solver ran once")
+def _t_once(farm):
+    """One solve in the life log, and none starts in the next half second."""
+    _guard_t_once(farm)
+
+
+@then("a wait on the job with farm_wait.py ends with status 3")
+def _t_farm_wait(farm):
+    """farm_wait.wait on the coordinator's own audit log returns 3 (a pause) for the job."""
+    _guard_t_farm_wait(farm)
+
+
+@then(parsers.parse('the eGPU of "{worker}" is not stood down'))
+def _t_not_stood_down(farm, worker):
+    """The coordinator's row is ok with no stand-down, and the work folder has no record of it."""
+    _guard_t_not_stood_down(farm, worker)
+
+
+@then(parsers.parse("for {n:d} seconds the job stays paused and its solver is not started again"))
+def _t_stays_paused(farm, n):
+    """Re-enabling the device does not resume the job: it waits for its owner."""
+    _guard_t_stays_paused(farm, n)
+
+
+@then(parsers.parse("the job finishes within {n:d} seconds, resumed at step {step:d}"))
+def _t_resumed(farm, n, step):
+    """Done; its summary says it resumed at that step."""
+    _guard_t_resumed(farm, n, step)
+
+
+# --- submissions
+# ------------------------------------------------------------------------------------------------
+
+
+@when(
+    parsers.parse(
+        '"alice" submits an eGPU job with checkpoints whose solver {how} at step {n:d}, after the card opened'
+    )
+)
+def _w_lost(farm, how, n):
+    """A loss after the open: progress lines, checkpoints every 5 steps, then the stub's end at step n."""
+    _job(farm, "mac:7467", how, n)
+
+
+@when(
+    parsers.parse(
+        '"alice" submits an eGPU job without checkpoints whose solver {how} at step {n:d}, '
+        "after the card opened"
+    )
+)
+def _w_lost_no_ckpt(farm, how, n):
+    """As above, with no checkpoint line (the job's folder holds none: the solver writes none)."""
+    _job(farm, "mac:7467", how, n, checkpoints=False)
+
+
+@when(
+    parsers.parse(
+        '"alice" submits an eGPU job with checkpoints whose solver {how} at step {n:d}, '
+        "before any progress line"
+    )
+)
+def _w_before_open(farm, how, n):
+    """A failure whose run printed no line of a stepping engine: the card never opened, as far as the worker
+    can tell (checkpoint lines are left out too: one would say it had)."""
+    _job(farm, "mac:7467", how, n, checkpoints=False, opened=False)
+
+
+@when(
+    parsers.parse(
+        '"alice" submits a GPU A job with checkpoints whose solver {how} at step {n:d}, after the card opened'
+    )
+)
+def _w_vulkan(farm, how, n):
+    """The same end on the Vulkan GPU A."""
+    _job(farm, "mac:aaaa", how, n)
+
+
+@when(parsers.parse('"alice" submits an eGPU job with checkpoints that {ends} after the card opened'))
+def _w_clean(farm, ends):
+    """A clean end after progress lines: a short run that finishes (exit 0), or a long one that pauses at the
+    worker's ceiling (exit 75)."""
+    lines = 30 if ends == "finishes" else 200
+    _submit(
+        farm, "mac:7467", lines=lines, sleep=0.02, progress_every=2, checkpoint_lines=5,
+        life_log=str(farm.tmp / "life.log"),
+    )  # fmt: skip
+
+
+@when(
+    '"alice" submits an eGPU job with checkpoints whose solver answers a SIGTERM with exit 1, after the card '
+    "opened"
+)
+def _w_term_dirty(farm):
+    """A long run with progress lines whose answer to SIGTERM is the helper's error and exit 1 (a solver whose
+    card has gone cannot write its checkpoint)."""
+    _submit(
+        farm, "mac:7467", lines=2000, sleep=0.02, progress_every=2, checkpoint_lines=5, term_exit=1,
+        die_lines=["emfdtd: TinyGPU helper: the eGPU is not answering"], life_log=str(farm.tmp / "life.log"),
+    )  # fmt: skip
+
+
+@when("the job is running with the card open")
+def _w_running_open(farm):
+    """Running, its run log past a progress line (the worker's progress messages carry only a sample)."""
+    farm.wait_state("alice", farm.jobs[0], ("running",), timeout=15)
+    log = farm.workers["mac"].work_root / "jobs" / farm.jobs[0] / "run.log"
+    end = time.time() + 10
+    while time.time() < end:
+        if log.exists() and "progress:" in log.read_text():
+            return
+        time.sleep(0.05)
+    raise AssertionError((farm.job_info("alice", farm.jobs[0]), log))
+
+
+# --- lost reports
+# -----------------------------------------------------------------------------------------------
+
+
+@given(parsers.parse('the reports of "{name}" after a card loss never reach the coordinator'))
+def _g_drop_reports(farm, name):
+    """The worker's "paused" and "fail" messages are dropped, as a session that dropped at that moment would
+    lose them; everything else (heartbeats) goes."""
+    w = farm.workers[name]
+    real = w._send
+
+    async def drop_report(writer, message):
+        """Sends everything but a run's end report."""
+        if isinstance(message, dict) and message.get("type") in ("paused", "fail"):
+            return
+        await real(writer, message)
+
+    w._send = drop_report
+
+
+@when(parsers.parse('the work folder\'s stand-down record names "{text}" within {n:d} seconds'))
+def _w_record_appears(farm, text, n):
+    """Waits for stood_down.json to stand the eGPU down with `text` in its reason."""
+    end = time.time() + n
+    while time.time() < end:
+        entry = _records(farm).get(EGPU) or {}
+        if entry.get("stood_down") and text in entry.get("reason", ""):
+            return
+        time.sleep(0.05)
+    raise AssertionError(_records(farm))
+
+
+@when(parsers.parse('the agent of "{name}" is restarted on the same work folder'))
+def _w_restart(farm, name):
+    """The worker process ends and a new one starts on the same folder, as `agent stop` and `agent start`
+    do."""
+    farm.kill_worker(name)
+    _mac_worker(farm, name, MAC_ALLOW, no_lock=True, device_locks={"7467": []})
+
+
+@when(parsers.parse('the session of "{name}" drops and it reconnects'))
+def _w_session_drops(farm, name):
+    """The worker's connection to the coordinator closes; the same worker reconnects by itself."""
+    w = farm.workers[name]
+    w.connected.clear()
+
+    async def drop():
+        """Closes the session's connection."""
+        w._ctl_writer.close()
+
+    farm.run(drop())
+    end = time.time() + 15
+    while time.time() < end and not w.connected.is_set():
+        time.sleep(0.05)
+    assert w.connected.is_set(), "the worker did not reconnect"
+
+
+# --- outcomes
+# ---------------------------------------------------------------------------------------------------
+
+
+@then(parsers.parse('the job\'s reason names "{text}"'))
+def _t_reason_names(farm, text):
+    """The job's reason has `text`."""
+    info = farm.job_info("alice", farm.jobs[0])
+    assert text in info["reason"], info
+
+
+@then(
+    parsers.parse(
+        'the coordinator shows the eGPU of "{worker}" stood down as lost while open, '
+        "saying how to re-enable it"
+    )
+)
+def _t_stood_down_lost(farm, worker):
+    """The coordinator's row: not ok, its stand-down naming the loss, the enclosure and the re-enable."""
+    end, row = time.time() + 5, None
+    while time.time() < end:
+        row = _egpu_row(farm, worker)
+        why = row.get("stood_down") or ""
+        if row.get("ok") is False and LOST in why and "enclosure" in why and "--enable-device " + EGPU in why:
+            return
+        time.sleep(0.05)
+    raise AssertionError(row)
+
+
+@then(parsers.parse('the work folder\'s stand-down record names "{text}"'))
+def _t_record(farm, text):
+    """stood_down.json: the eGPU stood down, the reason naming `text` and that a solver fault does it too."""
+    entry = _records(farm).get(EGPU) or {}
+    assert entry.get("stood_down") and text in entry["reason"], entry
+    assert "fail closed" in entry["reason"], entry
+
+
+@then(parsers.parse('within {n:d} seconds the work folder\'s stand-down record names "{text}"'))
+def _t_record_within(farm, n, text):
+    """As the step above, waiting up to `n` seconds."""
+    _w_record_appears(farm, text, n)
+
+
+@then(parsers.parse('for {n:d} seconds the eGPU of "{worker}" stays out of the farm'))
+def _t_stays_out(farm, n, worker):
+    """The coordinator's row stays not ok through several heartbeats."""
+    end = time.time() + n
+    while time.time() < end:
+        row = _egpu_row(farm, worker)
+        assert row.get("ok") is False and row.get("stood_down"), row
+        time.sleep(0.1)
+
+
+@then(parsers.parse('the eGPU of "{worker}" is offered again within {n:d} seconds'))
+def _t_back(farm, worker, n):
+    """After the re-enable, the coordinator's row is ok with no stand-down."""
+    end, row = time.time() + n, None
+    while time.time() < end:
+        row = _egpu_row(farm, worker)
+        if row.get("ok") is not False and not row.get("stood_down"):
+            return
+        time.sleep(0.05)
+    raise AssertionError(row)
+
+
+@then(
+    "a worker started again on the same folder sends the eGPU not ok, stood down as lost, in its hello and "
+    "its first heartbeat"
+)
+def _t_restart_keeps(farm):
+    """A new Worker on the folder (as an agent restart makes) reads the record and sends the eGPU not ok in
+    its hello and as stood down by the loss in its first heartbeat; GPU A stays ok."""
+    w0 = farm.workers["mac"]
+    w = Worker({}, "", 0, STUB, w0.work_root, MAC_ALLOW, no_lock=True, device_locks={"7467": []})
+
+    async def connect():
+        """What run_forever and _session do before the hello, then the hello and the first heartbeat."""
+        await w.probe_build()
+        w._reload_stand_downs()
+        return w.hello(w.recorded_devices()), w._heartbeat_message()
+
+    hello, beat = asyncio.run(connect())
+    rows = {d["uuid"]: d for d in hello["devices"]}
+    assert rows[EGPU].get("ok") is False and rows[GPU_A].get("ok") is not False, hello
+    row = next(d for d in beat["devices"] if d["uuid"] == EGPU)
+    assert row["ok"] is False and LOST in row.get("stood_down", ""), beat
+
+
+@then(parsers.parse('GPU A of "{worker}" is ok and nothing is stood down'))
+def _t_vulkan_ok(farm, worker):
+    """GPU A's row is ok with no stand-down, and the work folder has no stand-down record."""
+    time.sleep(0.7)  # past two heartbeats
+    st = farm.call(client.status, "alice")
+    row = next(d for d in st["devices"] if d["worker"] == worker and d["uuid"] == GPU_A)
+    assert row.get("ok") is not False and not row.get("stood_down"), row
+    assert not _records(farm), _records(farm)
+
+
+@then(parsers.parse("within {n:d} seconds the job has {state}"))
+def _t_state(farm, n, state):
+    """ "finished", or "paused at its ceiling" (paused, its reason naming the ceiling)."""
+    info = farm.wait_state("alice", farm.jobs[0], ("done", "failed", "paused"), timeout=n)
+    if state == "finished":
+        assert info["state"] == "done", info
+    else:
+        assert info["state"] == "paused" and "ceiling" in info["reason"], info
+
+
+@then(parsers.parse("for {n:d} seconds the job is not running and its solver is not started again"))
+def _t_not_again(farm, n):
+    """The job is never offered to the stood-down eGPU: no second solve, and never running."""
+    end = time.time() + n
+    while time.time() < end:
+        info = farm.job_info("alice", farm.jobs[0])
+        assert info["state"] != "running" and _solves(farm) == 1, (info, _life(farm))
+        time.sleep(0.1)
+
+
+# --- the scheduler alone
+# -----------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def sched_ctx():
+    """The direct scheduler scenario's state."""
+    return {}
+
+
+def _devices():
+    """The worker's eGPU (faster, so a job goes there first) and GPU A."""
+    egpu = {"uuid": EGPU, "name": "NVIDIA AD106 (TinyGPU)", "driver": "tinygrad", "mcells_per_s": 3000.0,
+            "ok": True, "backend": "tinygpu"}  # fmt: skip
+    gpu_a = {"uuid": GPU_A, "name": "Stub GPU A", "driver": "Stub 1.0", "mcells_per_s": 1000.0, "ok": True}
+    return [egpu, gpu_a]
+
+
+def _sched_on_egpu(sched_ctx, name, pin):
+    """A scheduler with one worker offering the eGPU and GPU A, and a job (no checkpoint) running on the
+    eGPU."""
+    from emfdtd_plugin.farm.scheduler import Scheduler
+
+    s, now = Scheduler(), 1000.0
+    s.worker_hello(name, _devices(), now, features=["checkpoint"])
+    spec = {"pin": pin} if pin else {}
+    job = s.submit("client:alice", spec, "0" * 64, 10, "t", now)
+    s.input_received(job.id)
+    offers = s.next_offers(now)
+    assert len(offers) == 1 and offers[0][0] is job and job.device == EGPU, (offers, job.device)
+    sched_ctx.update(s=s, job=job, lease=job.lease, now=now, name=name)
+
+
+@given(
+    parsers.parse(
+        'a scheduler whose job without a checkpoint runs on the eGPU of worker "{name}", which also has GPU A'
+    )
+)
+def _g_sched(sched_ctx, name):
+    """An unpinned job, placed on the faster eGPU."""
+    _sched_on_egpu(sched_ctx, name, None)
+
+
+@given(
+    parsers.parse(
+        "a scheduler whose job without a checkpoint, pinned to the eGPU, runs on the eGPU of worker "
+        '"{name}", which also has GPU A'
+    )
+)
+def _g_sched_pinned(sched_ctx, name):
+    """A job pinned to that worker's eGPU."""
+    _sched_on_egpu(sched_ctx, name, f"{name}:7467")
+
+
+@when("the worker reports that the job lost its eGPU, with a retry")
+def _w_sched_lost(sched_ctx):
+    """The worker's failure of the run, with a retry and the card-lost mark (it stood the eGPU down)."""
+    c = sched_ctx
+    reason = (
+        "eGPU lost while open (exit 1); stood down (...); emfdtd: TinyGPU helper: the eGPU is not answering"
+    )
+    assert c["s"].fail(c["job"].id, c["lease"], reason, c["now"], retry=True, card_lost=True)
+
+
+@then(parsers.parse('the scheduler has the job queued with its reason naming "{text}"'))
+def _t_sched_queued(sched_ctx, text):
+    """Queued again (not failed), its reason naming `text`."""
+    job = sched_ctx["job"]
+    assert job.state == "queued" and text in job.reason, (job.state, job.reason)
+
+
+@then(parsers.parse('its next offer is for GPU A of "{name}"'))
+def _t_next_offer(sched_ctx, name):
+    """The next offer of the job goes to GPU A, not the eGPU."""
+    c = sched_ctx
+    offers = c["s"].next_offers(c["now"] + 1)
+    assert len(offers) == 1 and offers[0][0] is c["job"], offers
+    assert (c["job"].worker, c["job"].device) == (name, GPU_A), (c["job"].worker, c["job"].device)
+    c["lease"] = c["job"].lease
+
+
+@then("a second job is not offered to the eGPU before the worker's next heartbeat")
+def _t_second_job(sched_ctx):
+    """The scheduler marked the lost card not ok itself (in case the worker's heartbeat saying so was lost): a
+    second job, with GPU A busy with the first, gets no offer for the eGPU."""
+    c = sched_ctx
+    s = c["s"]
+    other = s.submit("client:alice", {}, "1" * 64, 10, "t2", c["now"] + 1)
+    s.input_received(other.id)
+    offers = s.next_offers(c["now"] + 1.5)
+    assert not offers and other.state == "queued", (offers, other.device)
+    s.cancel(other.id, "client:alice", c["now"] + 1.6)
+
+
+@then(
+    "a job folder whose checkpoint carries a lost card's mark keeps it when the worker records a later "
+    "checkpoint"
+)
+def _t_mark_kept(tmp_path):
+    """_write_sidecar after _mark_lost: the new step is recorded, and the mark stays (a hello lists it)."""
+    import json
+
+    work, job = tmp_path / "job", "c" * 32
+    work.mkdir()
+    Worker._write_sidecar(work, job, 10, EGPU)
+    Worker._mark_lost(work, job, "eGPU lost (exit 1); stood down, ...")
+    Worker._write_sidecar(work, job, 15, EGPU)
+    data = json.loads((work / "checkpoint.json").read_text())
+    assert data["step"] == 15 and "eGPU lost" in data.get("lost", ""), data
+
+
+@then("when the eGPU is ok again and GPU A is busy, the job is not offered to the eGPU")
+def _t_not_back(sched_ctx):
+    """Its run on GPU A is given back (the turn never came) while the eGPU is ok again (a person re-enabled
+    it) and GPU A is busy with another job: the lost card is never this job's again."""
+    c = sched_ctx
+    s, job = c["s"], c["job"]
+    assert s.unoffer(job.id, c["lease"])
+    s.heartbeat(c["name"], [dict(d, ok=True) for d in _devices()], c["now"] + 2)
+    s.workers[c["name"]]["devices"][GPU_A]["busy"] = "f" * 32
+    offers = s.next_offers(c["now"] + 3)
+    assert not offers and job.state == "queued", (offers, job.state, job.device)
+
+
+@then(parsers.parse('the scheduler has the job failed without a retry, its reason naming "{text}"'))
+def _t_sched_failed(sched_ctx, text):
+    """Failed after its one attempt, its reason naming `text`."""
+    job = sched_ctx["job"]
+    assert job.state == "failed" and job.attempts == 1 and text in job.reason, (job.state, job.reason)
+
+
+@then(
+    parsers.parse(
+        'a loss with a long helper line, paused at step {step:d} on a worker named "{name}", keeps '
+        '"{enable}" and "{resume}" in its reason'
+    )
+)
+def _t_long_reason(step, name, enable, resume, tmp_path):
+    """The worker's reason for a loss whose last line is long, through the scheduler's pause head, still holds
+    the re-enable command and the resume command within the coordinator's 300 characters."""
+    from emfdtd_plugin.farm.scheduler import Scheduler
+
+    device = enable.split()[-1]
+    w = Worker(None, "127.0.0.1", 1, STUB, tmp_path / "work", ["x"], no_lock=True)
+    last = ["emfdtd: TinyGPU helper: " + "a very long helper error " * 20]
+    v = w._lost_verdict(-9, last, "a" * 32, device)
+
+    class Job:
+        """What the reason needs of a job: its id."""
+
+        id = "b" * 32
+
+    reason = Scheduler._lost_reason(Job, name, step, v["job"][:300])
+    assert len(reason) <= 300 and enable in reason and "signal 9" in reason, reason
+    assert f"{resume} {Job.id}" in reason and f"step {step}" in reason, reason
+    assert worker_mod.LOST_WHY in v["why"], v

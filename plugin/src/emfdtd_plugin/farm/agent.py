@@ -1213,7 +1213,8 @@ def _tinygpu_check(cfg, recorded):
             False,
             f"{d['name']} ({d['uuid']}) is stood down: {downs[d['uuid']].get('reason', '')}"[:300],
             "do what the reason says (a failed open or a stuck solver: switch its enclosure off and on; "
-            "a card guard STOP: switch it OFF and check the power plug), then: emfdtd-farm agent "
+            "a card guard STOP: switch it OFF and check the power plug; a card lost while a run had it "
+            "open: check the enclosure's power and cable), then: emfdtd-farm agent "
             f"configure --enable-device {d['uuid']}",
         )
         check["blocks_start"] = False
@@ -1454,9 +1455,9 @@ def add_parsers(sub):
         default=[],
         metavar="UUID",
         help="offer again an eGPU the worker stood down (it failed to open twice in a row, a solver of it "
-        "outlived SIGKILL, or the card guard stopped a run: do what its reason says first, for a card guard "
-        "STOP switch the enclosure OFF and check the power plug); done on its own, the saved configuration "
-        "is not changed; repeatable",
+        "outlived SIGKILL, the card guard stopped a run, or the card was lost while a run had it open: do "
+        "what its reason says first, for a card guard STOP switch the enclosure OFF and check the power "
+        "plug); done on its own, the saved configuration is not changed; repeatable",
     )
     s.add_argument("--show", action="store_true", help="print the saved configuration")
     s.add_argument("--json-in", action="store_true", help="read the new configuration as JSON on stdin")

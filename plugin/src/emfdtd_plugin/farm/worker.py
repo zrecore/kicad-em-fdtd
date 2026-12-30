@@ -14,6 +14,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import ssl
 import stat
 import statistics
@@ -128,6 +129,39 @@ NO_GUARD_WHY = (
     "the pinned solver has no card guard (its --build-info names no exit 77): this worker offers no eGPU "
     "until it runs a solver built with the card guard (docs/tinygpu.md, Card guard)"
 )
+# An eGPU lost while a run had it open (the user's decision, 2026-12-30; docs/farm.md, "An eGPU lost while
+# open"): a power cut, a brownout, the enclosure switched off or a card that stopped answering. A run has the
+# card open once the solver prints a line only a stepping engine prints, in the solver's own format: its
+# progress line (every 5 s of stepping, apps/emfdtd/main.cpp), a checkpoint line, the TinyGPU wideband kernel
+# line (printed once the engine is built) or a card guard warning (the helper sampled the open card). The
+# solver prints nothing at the moment the card opens (`backend: TinyGPU` comes before it), so a loss in the
+# first seconds, before the first such line, is judged as a failed open (_wedge_check), as before.
+OPENED_LINES = (
+    PROGRESS_PERCENT,
+    CKPT_LINE,
+    re.compile(r"^GPU step kernel: fdtd_e_disp "),
+    re.compile(r"^emfdtd card-guard-warning: "),
+)
+# The ends that are not a loss once the card is open: finished, paused (a checkpoint), a refused checkpoint,
+# no disk room, the card guard (its own path), and 143, the solver's answer to a SIGTERM with no checkpoint
+# folder once its helper has closed the card (docs/tinygpu.md, "The eGPU on the farm"). Any other end (a
+# failed exit, a signal, a solver that vanished) is the card lost or failed while open: the decision is the
+# exit status only, never words in the output (docs/lessons.md 63), whose last lines only name the cause.
+EXIT_CHECKPOINT_REFUSED = 65  # RESUME_REFUSED_EXIT below
+EXIT_NO_DISK_ROOM = 73
+EXIT_SIGTERM_ANSWERED = 143
+CLEAN_OPEN_EXITS = (
+    0, EXIT_PAUSED, EXIT_CHECKPOINT_REFUSED, EXIT_NO_DISK_ROOM, EXIT_CARD_GUARD, EXIT_SIGTERM_ANSWERED,
+)  # fmt: skip
+# The stand-down record's words; false positives (a solver bug on the eGPU) are accepted: fail closed, and a
+# person re-enables the card
+LOST_WHY = "lost or failed while a run had it open"
+LOST_HOW = (
+    "check the enclosure's power and its cable (a power cut, a brownout or the enclosure switched off loses "
+    "the card), then re-enable it: emfdtd-farm agent configure --enable-device {uuid}"
+)
+# Lines that name the cause best, newest first (the helper's and the TinyGPU engine's words): reason only
+LOST_CAUSE_HINTS = ("left the bus", "0xffff", "TinyGPU", "tinygpu_helper")
 
 
 def read_stand_downs(path):
@@ -716,6 +750,10 @@ class Worker:
         self._ending = {}
         # the GPUs a hello or heartbeat sent not ok for that reason: a heartbeat lists them again at its end
         self._said_ending = set()
+        # job id -> its solve's {"running", "state", "device", "work", "judged"} (_solve): a solve cut short
+        # by this worker (a session end, a cancel) is judged for a lost eGPU once its solver has exited, in
+        # its cleanup (_judge_unwound); "judged" once _solve itself has read the exit status
+        self._solves = {}
         self._jobs = {}  # job id -> its status entry: two GPUs of this machine may each run a job
         self._job_devices = {}  # job id -> the device it runs on (a GPU uuid or "cpu"), for the status file
         self._lock = None  # asyncio objects are created inside the running loop (Python 3.9 binds them early)
@@ -1322,13 +1360,15 @@ class Worker:
     @staticmethod
     def _write_sidecar(work, job, step, device):
         """What `hello` reports: the newest checkpoint of this job (the solver's own files are binary). The
-        card guard's mark of the job's earlier record (`guard`, _mark_guard) is kept: a checkpoint line after
-        the STOP marker must not erase it (an owner's resume clears it on purpose)."""
+        card guard's mark of the job's earlier record (`guard`, _mark_guard) and a lost card's (`lost`,
+        _mark_lost) are kept: a checkpoint line after them must not erase them (an owner's resume clears them
+        on purpose)."""
         record = {"job": job, "step": int(step), "device": device, "written": time.time()}
         with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
             old = json.loads((work / "checkpoint.json").read_text())
-            if old.get("job") == job and isinstance(old.get("guard"), str) and old["guard"]:
-                record["guard"] = old["guard"]
+            for key in ("guard", "lost"):
+                if old.get("job") == job and isinstance(old.get(key), str) and old[key]:
+                    record[key] = old[key]
         with contextlib.suppress(OSError):
             tmp = work / "checkpoint.tmp"
             tmp.write_text(json.dumps(record))
@@ -1342,23 +1382,37 @@ class Worker:
         dropped, the worker or agent restarted between the marker and the report) is paused by the coordinator
         instead of resumed by itself (Scheduler._reconcile_checkpoints). Written atomically; errors are
         ignored (the stand-down still keeps the device out)."""
+        Worker._mark_checkpoint(work, job, "guard", reason)
+
+    @staticmethod
+    def _mark_lost(work, job, reason):
+        """As _mark_guard, for a run that lost its eGPU while it had it open (key "lost"): a hello after a
+        lost report turns the coordinator's hold for the checkpoint into the same pause for its owner."""
+        Worker._mark_checkpoint(work, job, "lost", reason)
+
+    @staticmethod
+    def _mark_checkpoint(work, job, key, reason):
+        """Sets `key` to `reason` (cut at 300 characters) in the job's checkpoint.json, or drops it when
+        `reason` is None; nothing when the folder holds no checkpoint of the job. Written atomically; errors
+        are ignored."""
         path = work / "checkpoint.json"
         with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
             data = json.loads(path.read_text())
             if data.get("job") != job:
                 return
             if reason is None:
-                if data.pop("guard", None) is None:
+                if data.pop(key, None) is None:
                     return
             else:
-                data["guard"] = str(reason)[:300]
+                data[key] = str(reason)[:300]
             tmp = work / "checkpoint.tmp"
             tmp.write_text(json.dumps(data))
             os.replace(str(tmp), str(path))
 
     def held_checkpoints(self):
         """[{"job", "step", "device"}] for the job folders that hold a checkpoint (validated, capped); with
-        "guard" (the job's reason) for one the card guard stopped (_mark_guard)."""
+        "guard" (the job's reason) for one the card guard stopped (_mark_guard), "lost" for one whose run lost
+        its eGPU while it had it open (_mark_lost)."""
         out = []
         for side in sorted((self.work_root / "jobs").glob("*/checkpoint.json")):
             try:
@@ -1376,8 +1430,9 @@ class Worker:
             except (OSError, ValueError, KeyError, TypeError):
                 continue
             entry = {"job": job, "step": step, "device": dev if isinstance(dev, str) else None}
-            if isinstance(data.get("guard"), str) and data["guard"]:
-                entry["guard"] = data["guard"][:300]
+            for key in ("guard", "lost"):
+                if isinstance(data.get(key), str) and data[key]:
+                    entry[key] = data[key][:300]
             out.append(entry)
         return out[:MAX_CHECKPOINTS_IN_HELLO]
 
@@ -1556,6 +1611,7 @@ class Worker:
         self.running.pop(job, None)
         self._children.pop(job, None)
         self._ckpt_dirs.pop(job, None)
+        self._solves.pop(job, None)
         self._owners.pop(job, None)
         self._ending.pop(job, None)  # its GPU is no longer kept out for this job's cleanup
         self._job_done(job)
@@ -2077,6 +2133,7 @@ class Worker:
                 self._mark_guard(
                     work, job, None
                 )  # its owner resumed it: the card guard's mark has done its job
+                self._mark_lost(work, job, None)  # and so has a lost card's
             else:
                 shutil.rmtree(str(work), ignore_errors=True)
                 (work / "in").mkdir(parents=True)
@@ -2210,6 +2267,8 @@ class Worker:
         # this attempt has ended: its cancel's kill timer must not hit a later one
         self._cancel_gentle(job)
         stuck = await self._reap(job)
+        if not stuck and self._owners.get(job) is me:  # (a process past SIGKILL: _hold_stuck stands it down)
+            await self._judge_unwound(job)
         if self._owners.get(job) is me:
             # (a cancel that came during the reap may have armed the kill timer again: it acts only while this
             # run holds the job, _gentle_kill)
@@ -2463,12 +2522,20 @@ class Worker:
         loop = asyncio.get_running_loop()
         state = {"last": 0.0, "speed": None, "seconds": None, "ckpt_step": None, "differs": None}
         state.update(guard=None, guard_text=None)  # the card guard's STOP marker and its line for people
+        # past opening the card (OPENED_LINES); the last lines, for a lost card's cause
+        state.update(opened=False, tail=[])
+        self._solves[job] = {"running": running, "state": state, "device": device, "work": work}
+        self._solves[job]["judged"] = False
         resumed = bool(ckpt and ckpt["resume"])
         stop_file = work / "ckpt" / "stop"
 
         def on_line(line):
             self._watch_model(check, state, running, line)
             self._watch_guard(state, line, job, device, ctl, lease)
+            if not state["opened"] and any(p.match(line) for p in OPENED_LINES):
+                state["opened"] = True
+            state["tail"].append(line)
+            del state["tail"][:-20]
             c = CKPT_LINE.match(line)
             if c:
                 state["ckpt_step"] = int(c.group(1))
@@ -2503,6 +2570,7 @@ class Worker:
             soft_wait=self.checkpoint_wait_s,
             **self._turn_args(marker, ctl, job, lease, "starting the solver (preparing the model, solving)"),
         )
+        self._solves[job]["judged"] = True  # the exit status is read here, not in the cleanup
         if await self._turn_never_came(running, ctl, job, lease, marker, code, last):
             return
         if code == EXIT_CARD_GUARD or state["guard"] is not None:
@@ -2510,6 +2578,10 @@ class Worker:
             # kill, a time limit or a result (the solver itself lets a STOP win over a pause, and a STOP in
             # the run's last chunk over its result)
             return await self._guard_end(job, lease, ctl, work, device, code, state)
+        # an eGPU lost while open: stood down (and the checkpoint marked) before anything is sent, whoever
+        # ended the run; the job's own report comes below, unless this worker stopped it (a cancel, memory, a
+        # time limit: their reports stay theirs)
+        lost = await self._note_card_lost(job, ctl, work, device, code, state, last)
         if (
             job in self.cancelled
         ):  # stopped gently for a cancel (_stop_gently): "stopped" is sent, not "paused"
@@ -2548,6 +2620,8 @@ class Worker:
                 ctl, {**fail, "reason": f"over the time limit of {limits['max_minutes']} minutes"}
             )
             return
+        if lost is not None:
+            return await self._lost_end(job, lease, ctl, work, device, lost)
         if code != 0:
             refusal = resume_refusal(code, last) if ckpt and ckpt["resume"] else None
             if refusal:
@@ -2729,6 +2803,92 @@ class Worker:
         reason = (v["job"] if v["kind"] == "refused" else lost + v["job"])[:300]
         await self._send(ctl, {"type": "fail", "job": job, "lease": lease, "retry": False, "reason": reason})
         return None
+
+    def _card_lost(self, device, code, state):
+        """Whether a solve on `device` that ended with exit status `code` (None: no status, a solver that
+        vanished) lost its eGPU while it had it open: a TinyGPU device, a run past opening the card
+        (state["opened"], OPENED_LINES), and an end not in CLEAN_OPEN_EXITS. Vulkan GPUs and the CPU slot
+        never; a failure before the card opened is _wedge_check's (unchanged)."""
+        return (
+            bool(device)
+            and not jobs.is_cpu_device(device)
+            and self.recorded_backend(device) == "tinygpu"
+            and bool(state.get("opened"))
+            and code not in CLEAN_OPEN_EXITS
+        )
+
+    @staticmethod
+    def _lost_verdict(code, last, job, device):
+        """What a lost card's end says, from the exit status `code` (negative: the signal that killed the
+        solver; None: no status) and the run's last lines `last` (only for the cause: the line naming the
+        helper or the card, newest first, else the last line): {"why" (the stand-down record's, with
+        LOST_WHY), "job" (the job's reason: the stand-down and its re-enable command before the cause, so a
+        300-character cut keeps them)}."""
+        if code is None:
+            what = "the solver vanished, no exit status"
+        elif code < 0:
+            name = next((s.name for s in signal.Signals if s.value == -code), "")
+            what = f"killed by signal {-code}" + (f" ({name})" if name else "")
+        else:
+            what = f"exit {code}"
+        hinted = [x for x in reversed(last) if any(h in x for h in LOST_CAUSE_HINTS)]
+        cause = (hinted[0] if hinted else last_words(last, 1)) or "no output"
+        enable = f"emfdtd-farm agent configure --enable-device {device}"
+        why = (
+            f"{LOST_WHY} (job {job[:8]}, {what}): {cause[:120]}; a solver fault on the eGPU stands it "
+            "down too (fail closed)"
+        )
+        reason = f"eGPU lost ({what}); stood down, check its power, then: {enable}; {cause}"
+        return {"why": why, "job": reason[:300]}
+
+    async def _note_card_lost(self, job, ctl, work, device, code, state, last):
+        """For a solve that lost its eGPU while it had it open (_card_lost): stands the card down
+        (stood_down.json written before this returns, so a worker or agent restarted right after keeps it
+        out), marks the job's checkpoint (_mark_lost: a hello after a lost report then leaves the job paused,
+        not resumed by itself; not for a cancelled job, whose folder goes), then says in a heartbeat that the
+        card is not ok. Returns the verdict (_lost_verdict) or None when the card was not lost."""
+        if not self._card_lost(device, code, state):
+            return None
+        v = self._lost_verdict(code, last, job, device)
+        self._stand_down(device, v["why"], LOST_HOW)
+        self._wedged.pop(device, None)  # a person's re-enable offers it again at once, as after a stand-down
+        if job not in self.cancelled:
+            self._mark_lost(work, job, v["job"])
+        self._status(last_error=v["why"][:300])
+        await self._send_quietly(ctl, self._heartbeat_message())
+        return v
+
+    async def _lost_end(self, job, lease, ctl, work, device, v):
+        """The job's report after its run lost the eGPU while it had it open (the card already stood down:
+        _note_card_lost). With a checkpoint in its folder (this run's, or the earlier one a resumed run
+        started from), it is paused "card_lost" for its owner (never resumed by itself; the checkpoint resumes
+        only on that card). With none, it fails with a retry and the card named (`card_lost`): the
+        coordinator queues it for another device that fits and never for that card, or fails it when nothing
+        else fits (Scheduler._fail_card_lost). Returns "paused" (the folder is kept) or None."""
+        step = self._sidecar_step(work, job)
+        if step is not None:
+            msg = {"type": "paused", "job": job, "lease": lease, "step": step, "why": "card_lost"}
+            await self._send(ctl, {**msg, "reason": v["job"]})
+            return "paused"
+        msg = {"type": "fail", "job": job, "lease": lease, "retry": True, "card_lost": device}
+        await self._send(ctl, {**msg, "reason": v["job"]})
+        return None
+
+    async def _judge_unwound(self, job):
+        """A solve this worker cut short (its session ended, a cancel), judged in the run's cleanup once its
+        solver has exited: _solve never read the exit status (its pump was cancelled), so a solver that could
+        not answer the SIGTERM cleanly on a card it had open (a failed exit, a kill after the grace) stands
+        the card down here (_note_card_lost; its heartbeat goes to the session of the moment). There is nobody
+        to report the job to: the coordinator holds it for this worker, and the card stays out."""
+        run = self._solves.get(job)
+        if not run or run["judged"]:
+            return
+        run["judged"] = True
+        code = run["running"].proc.returncode
+        tail = list(run["state"].get("tail") or [])
+        await self._note_card_lost(
+            job, self._ctl_writer, run["work"], run["device"], code, run["state"], tail
+        )
 
     def _wrap(self, job, device, argv):
         """(command, start marker or None) for a solver run on `device`. A GPU run goes behind the GPU's lock
