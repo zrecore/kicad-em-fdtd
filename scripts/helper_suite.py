@@ -1,0 +1,133 @@
+"""Runs the TinyGPU helper's pytest suite (src/fdtd_tg/py/tests: the card guard, the quiesce, the overrides,
+all against fakes and the reference device; no card is ever opened) for scripts/check.sh, which ran it on CI
+only until the 2026-12-30 review (so none of the card guard's revert checks ran locally).
+
+The suite needs pytest, pytest-bdd and numpy. The interpreter, first that works:
+  1. $EMFDTD_HELPER_PYTHON, which must have all three (an explicit choice fails loudly when it cannot run);
+  2. ROOT/.venv/bin/python when it has all three;
+  3. ROOT/plugin/.venv/bin/python (pytest, pytest-bdd) with ROOT/.venv's site-packages appended for numpy,
+     when both are the same Python minor version (a package built for another version would not load);
+where ROOT is $EMFDTD_HELPER_VENV_ROOT (a checkout whose venvs to borrow, e.g. the main checkout from a
+worktree, which has none) or this checkout. With none of them it prints a loud SKIPPED line and exits 0, so a
+skipped suite is never read as a passed one.
+
+Hermetic: a fresh HOME and pytest's temporary folder in build/ (never /tmp), every EMFDTD_TINYGPU_* and
+EMFDTD_CARD_GUARD_* variable removed (no test hook, no card test opt-in, no TEST data file). Exit status:
+pytest's, 0 when skipped, 2 when $EMFDTD_HELPER_PYTHON cannot run the suite.
+"""
+
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent.parent
+SUITE = HERE / "src" / "fdtd_tg" / "py"
+NEEDS = ("pytest", "pytest_bdd", "numpy")
+
+
+def has_modules(python, names, extra_site=None):
+    """Whether `python` imports every module in `names` (with `extra_site` appended to its path)."""
+    code = "import site, sys\n"
+    if extra_site:
+        code += f"site.addsitedir({str(extra_site)!r})\n"
+    code += "".join(f"import {n}\n" for n in names)
+    try:
+        return (
+            subprocess.run([str(python), "-I", "-c", code], capture_output=True, timeout=60).returncode == 0
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def minor_version(python):
+    """`python`'s "3.12" (major.minor), or None when it does not run."""
+    try:
+        r = subprocess.run(
+            [str(python), "-I", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def site_packages(python):
+    """`python`'s purelib site-packages folder, or None."""
+    try:
+        r = subprocess.run(
+            [str(python), "-I", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def choose(environ):
+    """(python, extra site folder or None, how it was chosen), or (None, None, why none) by the order in the
+    module docstring; raises SystemExit(2) when $EMFDTD_HELPER_PYTHON is set but cannot run the suite."""
+    explicit = environ.get("EMFDTD_HELPER_PYTHON")
+    if explicit:
+        if not has_modules(explicit, NEEDS):
+            print(
+                f"helper_suite: EMFDTD_HELPER_PYTHON={explicit} lacks one of {', '.join(NEEDS)}",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+        return explicit, None, "EMFDTD_HELPER_PYTHON"
+    root = pathlib.Path(environ.get("EMFDTD_HELPER_VENV_ROOT") or HERE)
+    full, plugin = root / ".venv" / "bin" / "python", root / "plugin" / ".venv" / "bin" / "python"
+    if full.exists() and has_modules(full, NEEDS):
+        return str(full), None, f"{full}"
+    if plugin.exists() and full.exists() and has_modules(plugin, ("pytest", "pytest_bdd")):
+        site = site_packages(full)
+        if minor_version(plugin) == minor_version(full) and site and has_modules(plugin, NEEDS, site):
+            return str(plugin), site, f"{plugin} with numpy from {site}"
+    return (
+        None,
+        None,
+        f"no Python with {', '.join(NEEDS)} under {root} (.venv, or plugin/.venv with .venv's numpy)",
+    )
+
+
+def clean_environment(environ, home):
+    """`environ` without any EMFDTD_TINYGPU_* or EMFDTD_CARD_GUARD_* variable, with HOME set to `home`."""
+    env = {
+        k: v
+        for k, v in environ.items()
+        if not k.startswith(("EMFDTD_TINYGPU_", "EMFDTD_CARD_GUARD_", "PYTHON"))
+    }
+    env["HOME"] = str(home)
+    return env
+
+
+def main():
+    """Chooses the interpreter, runs the suite hermetically, returns pytest's status (0 when skipped)."""
+    python, extra_site, how = choose(os.environ)
+    if python is None:
+        print(f"check.sh: the TinyGPU helper suite (pytest) is SKIPPED: {how}")
+        return 0
+    work = HERE / "build" / "helper-suite"
+    shutil.rmtree(work, ignore_errors=True)  # a fixed folder of this script's own, made fresh each run
+    (work / "home").mkdir(parents=True)
+    args = ["-q", "-p", "no:cacheprovider", "--basetemp", str(work / "pytest")]
+    if extra_site:  # numpy from the other venv, appended after the interpreter's own packages
+        code = (
+            f"import site, sys; site.addsitedir({extra_site!r}); "
+            f"import pytest; sys.exit(pytest.main({args!r}))"
+        )
+        cmd = [python, "-c", code]
+    else:
+        cmd = [python, "-m", "pytest", *args]
+    print(f"check.sh: the TinyGPU helper suite runs on {how}", flush=True)
+    return subprocess.run(cmd, cwd=SUITE, env=clean_environment(os.environ, work / "home")).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

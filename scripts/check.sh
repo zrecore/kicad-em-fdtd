@@ -111,9 +111,13 @@ if [ -x plugin/.venv/bin/pytest ]; then
   CLEAN_HOME="$PWD/out/cleanhome"; mkdir -p "$CLEAN_HOME"
   (cd plugin && .venv/bin/ruff check . && .venv/bin/ruff format --check . && HOME="$CLEAN_HOME" env -u EMFDTD_FARM_HOME .venv/bin/pytest -q --cov=emfdtd_plugin --cov-fail-under=72)
   # the TinyGPU helper lints as the plugin (Python 3.9), from its own folder as CI does (import sorting depends on
-  # the folder ruff runs in); its scenarios need numpy and run on CI (docs/tinygpu.md)
+  # the folder ruff runs in)
   (cd src/fdtd_tg/py && ../../../plugin/.venv/bin/ruff check --config ../../../plugin/pyproject.toml . && ../../../plugin/.venv/bin/ruff format --config ../../../plugin/pyproject.toml --check .)
 fi
+# The TinyGPU helper's scenarios (the card guard's revert checks among them; fakes and the reference device, no
+# card), hermetic, in a slot of the CPU queue: scripts/helper_suite.py says which Python it found, or a loud
+# SKIPPED line (EMFDTD_HELPER_VENV_ROOT borrows another checkout's venvs, e.g. from a worktree)
+scripts/with_cpu_lock.sh -l "check.sh: TinyGPU helper suite" python3 -I scripts/helper_suite.py
 # Every function has a comment (ratchet). After the build: it needs build/ci/compile_commands.json. Parsing every
 # file takes about 75 s of CPU time, so it is in --fast too.
 scripts/with_cpu_lock.sh -l "check.sh: doc_check" python3 scripts/doc_check.py
