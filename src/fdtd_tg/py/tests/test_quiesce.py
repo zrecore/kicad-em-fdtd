@@ -47,7 +47,9 @@ class FakePci:
     at 0x04), write_config_flush (writes, then reads back, as tinygrad's PCIDevice does) and close() for the
     end of the connection. Every access lands in the shared ordered list."""
 
-    def __init__(self, events, command, device_id, config_fails=False, gone=False, leaves_on_write=False):
+    def __init__(
+        self, events, command, device_id, config_fails=False, gone=False, leaves_on_write=False, vendor16=None
+    ):
         """`command` is what PCI_COMMAND reads, `device_id` the PCI device id the card answers with;
         `config_fails` makes every config write raise (a server that refuses it); `gone` makes every config
         read return all ones (the card has left the bus), and `leaves_on_write` sets it when PCI_COMMAND is
@@ -55,6 +57,8 @@ class FakePci:
         self.events, self.command, self.device_id = events, command, device_id
         self.config_fails, self.gone, self.leaves_on_write = config_fails, gone, leaves_on_write
         self.status = 0x0010  # PCI Status: capability list only
+        # what a 2-byte vendor-ID read returns, when set (CRS: 0x0001); the 4-byte identity read is unchanged
+        self.vendor16 = vendor16
 
     def read_config(self, offset, size):
         """The register at `offset`; all ones from a card that has left the bus (recorded as such)."""
@@ -62,6 +66,12 @@ class FakePci:
             self.events.append(("config read", offset, size, "all ones"))
             return (1 << (8 * size)) - 1
         self.events.append(("config read", offset, size))
+        if offset == 0x00 and size == 2:
+            if isinstance(self.vendor16, Exception):  # a server that refuses the read
+                raise self.vendor16
+            if isinstance(self.vendor16, list):  # one value per read, the last one repeated
+                return self.vendor16.pop(0) if len(self.vendor16) > 1 else self.vendor16[0]
+            return 0x10DE if self.vendor16 is None else self.vendor16
         if offset == 0x00:
             return (self.device_id << 16) | 0x10DE
         if offset == 0x2C:
@@ -273,7 +283,13 @@ def _make_pci(st):
     """The fake card of the scenario."""
     device_id = st["answer_id"] or int(st["uuid"][8:12], 16)
     st["pci"] = FakePci(
-        st["events"], st["command"], device_id, st["config_fails"], st["gone"], st["leaves_on_write"]
+        st["events"],
+        st["command"],
+        device_id,
+        st["config_fails"],
+        st["gone"],
+        st["leaves_on_write"],
+        vendor16=st.get("vendor16"),
     )
     st["pci"].status = st.get("status", 0x0010)
     return st["pci"]
@@ -755,10 +771,15 @@ def _t_logged_blackwell(st):
 
 @then("after the first all-ones config read the card saw nothing but its close")
 def _t_nothing_after_gone(st):
-    """Not one access, read or write, config or register, after the read that came back all ones."""
+    """No write and no register access after the read that came back all ones: at most one more vendor-ID
+    config read (it only names the case in the log; a read of a card that left is answered with all ones,
+    about 50 ms on a lost Thunderbolt card, measured on the Intel Mac), then the close."""
     ev = st["events"]
     first = next(i for i, e in enumerate(ev) if e[-1] == "all ones")
-    assert ev[first + 1 :] == [("close",)], ev[first:]
+    after = ev[first + 1 :]
+    if after and after[0][:3] == ("config read", Q.PCI_VENDOR_ID, 2):
+        after = after[1:]
+    assert after == [("close",)], ev[first:]
 
 
 @then("the helper logged that the card has left the bus and is not touched again")
@@ -1097,3 +1118,107 @@ def _t_reference_refused(st, monkeypatch):
     assert hook.action == "fail" and hook.opcode == "BOOT"
     with pytest.raises(RuntimeError, match="needs --backend tinygpu"):
         M.apply_test_hook(hook, "reference", ip=_fake_ip())
+
+
+@given(parsers.re(r"its vendor ID reads (?P<value>0x[0-9a-f]+) in a 2-byte read"))
+def _g_vendor16(st, value):
+    """A 2-byte vendor-ID config read returns `value`: 0x0001 is what a card still initializing after a reset
+    answers (CRS, read in the PCI Express spec, not measured here), any other value is not NVIDIA's."""
+    st["vendor16"] = int(value, 16)
+
+
+@given(parsers.parse('its 2-byte vendor-ID read fails with "{text}"'))
+def _g_vendor16_fails(st, text):
+    """Each 2-byte vendor-ID read raises `text` (the server refusing it, not the card leaving)."""
+    st["vendor16"] = RuntimeError(text)
+
+
+@given(
+    parsers.re(
+        r"its 2-byte vendor-ID reads answer "
+        r"(?P<values>0x[0-9a-f]+(?:, 0x[0-9a-f]+)*, then 0x[0-9a-f]+)"
+    )
+)
+def _g_vendor16_sequence(st, values):
+    """The 2-byte vendor-ID reads answer these values in order, the last one from then on."""
+    st["vendor16"] = [int(v, 16) for v in values.replace(", then", ",").split(", ")]
+
+
+@then("the helper logged that the card is not ready because its vendor-ID read failed, with bus master off")
+def _t_logged_vendor_read_failed(st):
+    """The not-ready line names the failed read; bus master was turned off just before, so there is no
+    switch-off advice (the main safeguard ran)."""
+    assert _logged(st, "not ready"), st["log"]
+    assert _logged(st, "vendor-ID read before the GSP reset failed"), st["log"]
+    assert _logged(st, "bus master off (PCI_COMMAND"), st["log"]
+    assert not _logged(st, "switch the enclosure off"), st["log"]
+    assert not _logged(st, "falcons are not held"), st["log"]
+    assert _logged(st, "no further register access"), st["log"]
+
+
+@then(
+    "the helper logged that neither safeguard ran and to switch the enclosure off, shutting an Intel Mac "
+    "down first"
+)
+def _t_logged_switch_off(st):
+    """Bus master not confirmed off and no falcon held: the line says so and gives the person's step."""
+    assert _logged(st, "neither safeguard ran"), st["log"]
+    assert _logged(st, "switch the enclosure off (on an Intel Mac, shut the Mac down first)"), st["log"]
+
+
+@then("the helper logged that bus master was not confirmed off with only GSP held, and to switch off")
+def _t_logged_partial_switch_off(st):
+    """One falcon held is not enough when bus master may still be on: SEC2 could still reach host memory."""
+    assert _logged(st, "bus master not confirmed off and only GSP held"), st["log"]
+    assert _logged(st, "switch the enclosure off (on an Intel Mac, shut the Mac down first)"), st["log"]
+
+
+@then("the GSP reset was written and read back, and the SEC2 reset was not written")
+def _t_gsp_only(st):
+    """One register write and its read-back, both at the GSP's ENGINE register; nothing at the SEC2's."""
+    bar = [e for e in st["events"] if e[0] in ("register write", "register read")]
+    assert [e[0] for e in bar] == ["register write", "register read"], st["events"]
+    assert all(e[1] == Q.GSP_FALCON_ENGINE for e in bar), st["events"]
+
+
+@then("the helper logged that only GSP is held in reset and the card gets no further register access")
+def _t_logged_gsp_only(st):
+    """The partial result and the not-ready line, which no longer claims that no register was touched, and no
+    line that contradicts "only GSP held"."""
+    assert _logged(st, "only GSP held in reset"), st["log"]
+    assert not _logged(st, "falcons are not held"), st["log"]
+    assert not _logged(st, "neither safeguard ran"), st["log"]
+    assert _logged(st, "no further register access"), st["log"]
+    assert not _logged(st, "no register read or write"), st["log"]
+
+
+@then("no register was written or read")
+def _t_no_bar(st):
+    """Not one BAR access."""
+    assert not [e for e in st["events"] if e[0] in ("register write", "register read")], st["events"]
+
+
+@then(
+    parsers.re(
+        r"the helper logged that the card is not ready and is not touched again, naming "
+        r"(?P<value>0x[0-9a-f]+)"
+    )
+)
+def _t_logged_not_ready(st, value):
+    """The not-ready line names the vendor value read and says nothing more touches the card."""
+    assert _logged(st, f"vendor ID reads {value}"), st["log"]
+    assert _logged(st, "not ready"), st["log"]
+    assert _logged(st, "no further register access"), st["log"]
+
+
+@then("the helper logged that PCI_COMMAND read all ones while the vendor ID read 0x10de")
+def _t_logged_misread(st):
+    """The message tells the misread apart from a card that left: the vendor value is named."""
+    assert _logged(st, "PCI_COMMAND reads 0xffff while its vendor ID reads 0x10de"), st["log"]
+
+
+@then("the helper logged the vendor ID 0x10de before each of the four register accesses")
+def _t_logged_vendor_each(st):
+    """Each vendor read before a BAR access is logged with its value (four: two writes, two read-backs)."""
+    lines = [line for line in st["log"] if "vendor ID 0x10de before" in line]
+    assert len(lines) == 4, st["log"]

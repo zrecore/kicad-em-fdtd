@@ -43,6 +43,12 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   a resume killed with SIGKILL right after it reads its checkpoint, and another inside a checkpoint write, leave
   one the next resume finishes from, with the uninterrupted S11 byte for byte. Skipped on Windows.
 
+### Changed (TinyGPU eGPU: safer cleanup after a failed start, 2026-12-29)
+- When an eGPU fails to start, the cleanup now touches the card's registers only if the card clearly answers as an
+  NVIDIA card, so a card that is still starting up or has gone away is left alone. If the cleanup could not make
+  the card safe, the log says so and asks you to switch the enclosure off (on an Intel Mac, shut the Mac down
+  first).
+
 ### Changed (the CPU queue's grant caps every thread request, 2026-12-29)
 - With a CPU-queue grant (`EMFDTD_CPU_CORES_GRANTED`, set by `scripts/with_cpu_lock.sh`; the whole budget
   without `-c`) the solver now uses min(asked, grant) threads whatever the source: `--threads`,
