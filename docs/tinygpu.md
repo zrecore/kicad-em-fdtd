@@ -464,6 +464,16 @@ And **a stop does not remove power**: the card may stay powered and clocked afte
 it probably does). Only switching the enclosure off removes power, so every alarm says: *switch the enclosure OFF and
 check the power plug.*
 
+**Our two cards, plainly:**
+- **RTX 5070 Ti (GB20x): the guard is temperature only.** It needs `gsp_resident_at_exit` to reopen, which refuses the
+  power page, so it is watched through `card_temp_control`: no power reading, so no R1 (power over the rating), R3
+  (thermal clock cuts) or R5 (power collapse). A melting connector would not show in any case.
+- **RTX 4060 Ti (Ada): the full guard,** power and temperature, through `card_power_page` (allowed on Ada and measured
+  there, on the M1 and on the Intel Mac, where it also needs `guard_card_access`, `sysmem_flush_page` and the
+  self-built driver at build 4).
+- A refusal for want of a sensor switch names the right one: `card_power_page=on` for an Ada record,
+  `card_temp_control=on` for a GB20x record.
+
 **Where the readings come from** (per card, in its record):
 - `card_power_page` (Card sensors, above): average and instant power, temperature, P-state, power limit, clock-cut
   reasons. The full guard.

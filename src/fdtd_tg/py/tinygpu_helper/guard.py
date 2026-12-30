@@ -41,6 +41,7 @@ import statistics
 import struct
 import time
 
+from . import iokit
 from . import power_page as PP
 from . import trace as T
 
@@ -55,6 +56,9 @@ FLAG_TEMP_ONLY = 0x4
 # The guard refused the card before it was opened (R0, R4 at the open): emfdtd then says what to set up, not
 # to switch the enclosure off (the card was never opened).
 FLAG_BEFORE_OPEN = 0x8
+# With FLAG_BEFORE_OPEN: the card's sensor switch is card_power_page (an Ada or Ampere card, where the page is
+# allowed); without it, card_temp_control (a GB20x card, whose resident GSP refuses the page).
+FLAG_PAGE_HINT = 0x10
 TEMP_ONLY_RULES = [
     "R1",
     "R3",
@@ -170,6 +174,7 @@ class Alarm:
         self.rule, self.action, self.watts, self.degc, self.text = rule, action, watts, degc, text
         self.temperature_only = False
         self.before_open = False
+        self.page_hint = False
 
     @property
     def watts_x10(self):
@@ -186,6 +191,7 @@ class Alarm:
         flags = (FLAG_WATTS if self.watts is not None else 0) | (FLAG_DEGC if self.degc is not None else 0)
         flags |= FLAG_TEMP_ONLY if self.temperature_only else 0
         flags |= FLAG_BEFORE_OPEN if self.before_open else 0
+        flags |= FLAG_PAGE_HINT if self.page_hint else 0
         return WORDS.pack(
             WORDS_VERSION, self.action, self.rule, flags, self.watts_x10 or 0, self.degc_x10 or 0
         )
@@ -260,7 +266,7 @@ def rules(data):
     return {n: data["rules"][n]["value"] for n in RULE_NAMES}
 
 
-def refusal(rule, text, todo=""):
+def refusal(rule, text, todo="", page_hint=False):
     """A GuardRefusal by `rule` before the card is opened (its words carry FLAG_BEFORE_OPEN): the message is
     "<todo>: the card guard refused this card before opening it (R<rule>): <text>", what to do first, since a
     farm keeps only a failed job's last 200 characters."""
@@ -268,11 +274,22 @@ def refusal(rule, text, todo=""):
     alarm = Alarm(
         rule, STOP, text=f"{head}the card guard refused this card before opening it (R{rule}): {text}"
     )
-    alarm.before_open = True
+    alarm.before_open, alarm.page_hint = True, page_hint
     return GuardRefusal(alarm)
 
 
-SETUP_TEMP = "scripts/tinygpu/setup.sh --card UUID --override card_temp_control=on"
+def is_blackwell(pci):
+    """Whether the card model `pci` ("10de:2c05") is a GB20x card (iokit.BLACKWELL)."""
+    try:
+        return iokit.matches(int(str(pci).split(":")[-1], 16), iokit.BLACKWELL)
+    except ValueError:
+        return False
+
+
+def sensor_switch(pci):
+    """The sensor switch to set up for the card model `pci`: card_temp_control on a GB20x card (its resident
+    GSP refuses the page), card_power_page on any other (Ada: the full guard, power and temperature)."""
+    return "card_temp_control" if is_blackwell(pci) else "card_power_page"
 
 
 def card_figures(data, pci):
@@ -304,12 +321,18 @@ def arm(flags, pci, data_path, say=None):
         say("card guard: OFF for this card (guard_unwatched: no power or temperature readings)")
         return None
     if not (page or control):
+        switch = sensor_switch(pci)
+        why = (
+            "card_temp_control, temperature only: this card's resident GSP refuses the power page"
+            if switch == "card_temp_control"
+            else "card_power_page, the full guard: power and temperature"
+        )
         raise refusal(
             4,
-            "its record has no power or temperature sensor switch (card_temp_control, which works with "
-            "gsp_resident_at_exit, or card_power_page); only for a card with no sensors at all, "
-            "--override guard_unwatched=on is the last resort",
-            todo=f"{SETUP_TEMP}, then run again",
+            f"its record has no power or temperature sensor switch ({why}); only for a card with no sensors "
+            "at all, --override guard_unwatched=on is the last resort",
+            todo=f"scripts/tinygpu/setup.sh --card UUID --override {switch}=on, then run again",
+            page_hint=switch == "card_power_page",
         )
     if data_path is None:
         raise refusal(0, "no card guard data was given (emfdtd passes --guard-data)", todo="reinstall emfdtd")

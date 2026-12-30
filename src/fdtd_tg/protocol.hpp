@@ -33,7 +33,7 @@ constexpr std::uint32_t kError = 1;
 constexpr std::uint32_t kGuard = 2;
 // The card guard's words: u32 version (1), u32 action (0 none, 1 warn, 2 stop), u32 rule, u32 flags (bit 0:
 // watts present, bit 1: degC present, bit 2: the guard watches temperature only, bit 3: refused before
-// the card was opened), i32 watts x 10, i32 degC x 10.
+// the card was opened, bit 4: with bit 3, its switch is card_power_page), i32 watts x 10, i32 degC x 10.
 constexpr std::size_t kGuardWordsBytes = 24;
 constexpr std::uint32_t kGuardWordsVersion = 1;
 

@@ -30,6 +30,9 @@ struct DeviceAlarm {
   // A refusal before the card was opened (R0: no data for its model; R4: its record has no sensor switch):
   // the person must set the card up, and there is no card to switch off (app::cardGuardText).
   bool beforeOpen = false;
+  // With beforeOpen: the card's sensor switch to set up is card_power_page (an Ada card: the full guard), not
+  // card_temp_control (a GB20x card, whose resident GSP refuses the page).
+  bool pageHint = false;
 };
 
 // A device that refuses to go on for its card guard where no quiet point can be reached (building the engine,

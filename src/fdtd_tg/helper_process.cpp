@@ -187,6 +187,7 @@ std::optional<sim::DeviceAlarm> decodeGuardWords(std::span<const std::uint8_t> b
     a.degcX10 = values[1];
   a.temperatureOnly = (head[3] & 4u) != 0;
   a.beforeOpen = (head[3] & 8u) != 0;
+  a.pageHint = (head[3] & 16u) != 0;
   return a;
 }
 

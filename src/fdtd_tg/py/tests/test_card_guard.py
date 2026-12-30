@@ -957,3 +957,44 @@ def _g_ref_unwatched(st, kernel_cache, card):
     """A record that opts out of the guard."""
     st["card"], st["cache"] = card, kernel_cache
     _hook(st, _normal(3), overrides={"guard_unwatched": True})
+
+
+@then("the refusal's words carry the page hint")
+def _t_page_hint(st):
+    """FLAG_PAGE_HINT: emfdtd's text names card_power_page (an Ada card)."""
+    assert G.decode(st["refusal"].alarm.words())["flags"] & G.FLAG_PAGE_HINT
+
+
+@then("the refusal's words carry no page hint")
+def _t_no_page_hint(st):
+    """No FLAG_PAGE_HINT: emfdtd's text names card_temp_control (a GB20x card)."""
+    assert not G.decode(st["refusal"].alarm.words())["flags"] & G.FLAG_PAGE_HINT
+
+
+@then(parsers.parse("the guard watches it through the page, with the card's {w:d} W and {d:d} degC"))
+def _t_page_armed(st, w, d):
+    """Armed through the page with the data file's figures."""
+    data, watts, degc, kind = st["armed"]
+    assert kind == "page" and (watts, degc) == (w, d), st["armed"]
+
+
+@then(
+    parsers.parse(
+        "a guard on that page stops by R1 on {w:g} W, its words and summary not marked temperature only"
+    )
+)
+def _t_page_full(st, w):
+    """The full guard: R1 judges power (above 1.10 x 165 W), and nothing says temperature only."""
+    data, watts, degc, _ = st["armed"]
+    source, st["now"] = FakeSource(), 0.0
+    guard = G.Guard(
+        source, data, st["pci"], say=st["log"].append, clock=lambda: st["now"], rated=(watts, degc)
+    )
+    assert "temperature only" not in guard.summary_lines()[0], guard.summary_lines()
+    for t in (1.0, 2.0, 3.0):
+        source.reading["power_w"] = w
+        st["now"] = t
+        guard.tick(stepping=True)
+    words = G.decode(guard.take_words())
+    assert words["action"] == G.STOP and words["rule"] == 1 and not words["flags"] & G.FLAG_TEMP_ONLY, words
+    assert "temperature only" not in guard.summary_lines()[0], guard.summary_lines()

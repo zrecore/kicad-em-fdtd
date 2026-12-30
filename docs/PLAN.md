@@ -1945,7 +1945,11 @@ in the sysexits range away from 65, 69, 73 and 75; to be reconciled with the pla
 integer marker line, after a checkpoint, never a word in a message (lesson 63), and never a kill of the helper (H1); a
 card with no sensor source and no explicit `guard_unwatched` is refused (an unwatched card on an unattended farm is
 the hazard). Temperature can be asked of the GSP on demand (`card_temp_control`, which works with the resident GSP
-the RTX 5070 Ti needs); board power exists only on the shared page, which is refused with the resident GSP. Not built: the farm worker's side (exit 77 to a paused job and a
+the RTX 5070 Ti needs); board power exists only on the shared page, which is refused with the resident GSP, so on the
+RTX 5070 Ti the guard is temperature only, and the RTX 4060 Ti (Ada, where the page is allowed and measured) gets the
+full guard through `card_power_page`. The two experiments planned beside it (the page with a resident GSP behind a
+test-only gate, and bus mastering off at a resident close) were parked on the local branch
+`wip/card-guard-experiments-ab` (the user, 2026-12-29: "I don't care to advance TinyGPU more than we need to"). Not built: the farm worker's side (exit 77 to a paused job and a
 stood-down card, after PR E). Not shown on a card: everything (trust.md, Open).
 
 ### Card identity and the RTX 50 preparations (built 2026-12-26, late; the user approved the overrides and the uuid change the same day)

@@ -202,6 +202,17 @@ SCENARIO(
       REQUIRE(app::cardGuardMarker(a) == "emfdtd card-guard: rule=R4 before_open=1");
     }
   }
+  GIVEN("an R4 refusal of an Ada card (the page hint: its sensor switch is card_power_page)") {
+    sim::DeviceAlarm a = stopAlarm(4, std::nullopt, std::nullopt);
+    a.beforeOpen = true;
+    a.pageHint = true;
+    THEN("the setup command names card_power_page, the full guard on that card") {
+      REQUIRE_THAT(
+          app::cardGuardText(a, "746710de2803dddd"),
+          StartsWith("CARD GUARD REFUSED (R4) before the card was opened: run scripts/tinygpu/setup.sh "
+                     "--card 746710de2803dddd --override card_power_page=on"));
+    }
+  }
   GIVEN("an R0 refusal before the card was opened (no data for its model)") {
     sim::DeviceAlarm a = stopAlarm(0, std::nullopt, std::nullopt);
     a.beforeOpen = true;

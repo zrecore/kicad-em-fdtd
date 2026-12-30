@@ -251,6 +251,19 @@ Feature: The card guard: the eGPU's power and temperature watched during a run, 
     Then the refusal's words say it was refused before the card was opened
     And the refusal's message starts with "scripts/tinygpu/setup.sh --card UUID --override card_temp_control=on"
     And the refusal's message names guard_unwatched only as the last resort
+    And the refusal's words carry no page hint
+
+  Scenario: The refusal of an Ada card with no sensor switch points to card_power_page, the full guard there
+    Given a card record with no switches for the PCI device "10de:2803"
+    When the guard is armed for it
+    Then the refusal's message starts with "scripts/tinygpu/setup.sh --card UUID --override card_power_page=on"
+    And the refusal's words carry the page hint
+
+  Scenario: An Ada card record with card_power_page arms the full guard, power and temperature, never "temperature only"
+    Given a card record with card_power_page on for the PCI device "10de:2803"
+    When the guard is armed for it
+    Then the guard watches it through the page, with the card's 165 W and 90 degC
+    And a guard on that page stops by R1 on 200 W, its words and summary not marked temperature only
 
   Scenario: A card that runs unwatched says so in its summary line
     Given the reference helper with a fake card "10de:2c05" whose record says guard_unwatched
