@@ -263,11 +263,11 @@ class Guard:
             self._hold_falcons()
         T.phase("quiesce_done", why=why, gone=self.gone, not_ready=self.not_ready)
         if self.gone is None and self.not_ready is not None:
-            self._say(f"quiesce: the card is not ready ({self.not_ready}): no register read or write")
+            self._say(f"quiesce: the card is not ready ({self.not_ready}): no further register access")
         if self.gone is not None:
             self._say(
-                f"quiesce: the card has left the bus ({self.gone}): no further access to it, no config "
-                "write, no register read or write"
+                f"quiesce: the card has left the bus ({self.gone}): no further access to it, no further "
+                "config write or register access"
             )
         try:
             self._forget()
@@ -322,17 +322,20 @@ class Guard:
     def _card_answers(self, before):
         """A vendor-ID config read before a BAR0 access (`before` names it), logged with its value: True only
         for NVIDIA's 0x10de; False, with the card recorded as gone, for all ones; False, with it recorded
-        as not ready, for anything else (0x0001: CRS). A read that raises is logged and
-        counts as answering (best-effort: the server refusing a request is not the card leaving the bus),
-        except CardGone (guard_card_access: the card has left, and nothing was sent)."""
+        as not ready, for anything else (0x0001: CRS) and for a read that raises: no ID seen means no BAR
+        access (the server refusing a config read is not the card leaving the bus, so it is "not ready",
+        not "gone"); CardGone (guard_card_access: the card has left, and nothing was sent) is "gone"."""
         try:
             vendor = int(self.pci.read_config(PCI_VENDOR_ID, 2))
         except CardGone as e:
             self.gone = str(e)
             return False
-        except Exception as e:  # noqa: BLE001 (best-effort, logged)
-            self._say(f"quiesce: the vendor-ID read before {before} failed ({_words(e)}); going on")
-            return True
+        except Exception as e:  # noqa: BLE001 (no ID seen: no BAR access; logged)
+            self.not_ready = (
+                f"the vendor-ID read before {before} failed ({_words(e)}); when config reads fail the bus "
+                "master write probably did too, so switch the enclosure off"
+            )
+            return False
         vendor &= 0xFFFF
         self._say(f"quiesce: vendor ID {vendor:#06x} before {before}")
         if all_ones(vendor, 2):

@@ -67,6 +67,10 @@ class FakePci:
             return (1 << (8 * size)) - 1
         self.events.append(("config read", offset, size))
         if offset == 0x00 and size == 2:
+            if isinstance(self.vendor16, Exception):  # a server that refuses the read
+                raise self.vendor16
+            if isinstance(self.vendor16, list):  # one value per read, the last one repeated
+                return self.vendor16.pop(0) if len(self.vendor16) > 1 else self.vendor16[0]
             return 0x10DE if self.vendor16 is None else self.vendor16
         if offset == 0x00:
             return (self.device_id << 16) | 0x10DE
@@ -1123,6 +1127,52 @@ def _g_vendor16(st, value):
     st["vendor16"] = int(value, 16)
 
 
+@given(parsers.parse('its 2-byte vendor-ID read fails with "{text}"'))
+def _g_vendor16_fails(st, text):
+    """Each 2-byte vendor-ID read raises `text` (the server refusing it, not the card leaving)."""
+    st["vendor16"] = RuntimeError(text)
+
+
+@given(
+    parsers.re(
+        r"its 2-byte vendor-ID reads answer "
+        r"(?P<values>0x[0-9a-f]+(?:, 0x[0-9a-f]+)*, then 0x[0-9a-f]+)"
+    )
+)
+def _g_vendor16_sequence(st, values):
+    """The 2-byte vendor-ID reads answer these values in order, the last one from then on."""
+    st["vendor16"] = [int(v, 16) for v in values.replace(", then", ",").split(", ")]
+
+
+@then(
+    "the helper logged that the card is not ready because its vendor-ID read failed, and to switch the "
+    "enclosure off"
+)
+def _t_logged_vendor_read_failed(st):
+    """The not-ready line names the failed read, and says to switch the enclosure off: when config reads fail,
+    the bus-master write probably failed too, so neither safeguard ran."""
+    assert _logged(st, "not ready"), st["log"]
+    assert _logged(st, "vendor-ID read before the GSP reset failed"), st["log"]
+    assert _logged(st, "switch the enclosure off"), st["log"]
+    assert _logged(st, "no further register access"), st["log"]
+
+
+@then("the GSP reset was written and read back, and the SEC2 reset was not written")
+def _t_gsp_only(st):
+    """One register write and its read-back, both at the GSP's ENGINE register; nothing at the SEC2's."""
+    bar = [e for e in st["events"] if e[0] in ("register write", "register read")]
+    assert [e[0] for e in bar] == ["register write", "register read"], st["events"]
+    assert all(e[1] == Q.GSP_FALCON_ENGINE for e in bar), st["events"]
+
+
+@then("the helper logged that only GSP is held in reset and the card gets no further register access")
+def _t_logged_gsp_only(st):
+    """The partial result and the not-ready line, which no longer claims that no register was touched."""
+    assert _logged(st, "only GSP held in reset"), st["log"]
+    assert _logged(st, "no further register access"), st["log"]
+    assert not _logged(st, "no register read or write"), st["log"]
+
+
 @then("no register was written or read")
 def _t_no_bar(st):
     """Not one BAR access."""
@@ -1139,7 +1189,7 @@ def _t_logged_not_ready(st, value):
     """The not-ready line names the vendor value read and says nothing more touches the card."""
     assert _logged(st, f"vendor ID reads {value}"), st["log"]
     assert _logged(st, "not ready"), st["log"]
-    assert _logged(st, "no register read or write"), st["log"]
+    assert _logged(st, "no further register access"), st["log"]
 
 
 @then("the helper logged that PCI_COMMAND read all ones while the vendor ID read 0x10de")
