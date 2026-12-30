@@ -1166,6 +1166,13 @@ def _t_logged_switch_off(st):
     assert _logged(st, "switch the enclosure off (on an Intel Mac, shut the Mac down first)"), st["log"]
 
 
+@then("the helper logged that bus master was not confirmed off with only GSP held, and to switch off")
+def _t_logged_partial_switch_off(st):
+    """One falcon held is not enough when bus master may still be on: SEC2 could still reach host memory."""
+    assert _logged(st, "bus master not confirmed off and only GSP held"), st["log"]
+    assert _logged(st, "switch the enclosure off (on an Intel Mac, shut the Mac down first)"), st["log"]
+
+
 @then("the GSP reset was written and read back, and the SEC2 reset was not written")
 def _t_gsp_only(st):
     """One register write and its read-back, both at the GSP's ENGINE register; nothing at the SEC2's."""

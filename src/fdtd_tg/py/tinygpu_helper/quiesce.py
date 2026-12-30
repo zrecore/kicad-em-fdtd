@@ -275,10 +275,14 @@ class Guard:
                 f"quiesce: the card has left the bus ({self.gone}): no further access to it, no further "
                 "config write or register access"
             )
-        if not self.bm_off and not self.held:  # decided once, whichever path got here
-            self._say(
-                f"quiesce: neither safeguard ran (bus master not confirmed off, no falcon held): {SWITCH_OFF}"
-            )
+        if not self.bm_off and len(self.held) < 2:  # decided once, whichever path got here
+            if self.held:  # the other falcon may still reach host memory with bus mastering on
+                self._say(f"quiesce: bus master not confirmed off and only {self.held[0]} held: {SWITCH_OFF}")
+            else:
+                self._say(
+                    "quiesce: neither safeguard ran (bus master not confirmed off, no falcon held): "
+                    + SWITCH_OFF
+                )
         try:
             self._forget()
             self._say("quiesce: tinygrad's exit teardown of the card skipped")
