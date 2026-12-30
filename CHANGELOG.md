@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (farm holds, 2026-12-29)
+- A coordinator restart could discard a held checkpoint whose hold time had passed while memory pressure kept it:
+  the first check ran before the worker reconnected. A restart now gives every timed hold the hold time from the
+  restart.
+
 ### Changed (no disk room is its own exit status, 2026-12-29)
 - A run refused before its solver is built for lack of free disk space now exits 73 (it was 1, as any failure),
   also a resume and a `--sweep` (refused once, before its first point). One line per volume short of room goes

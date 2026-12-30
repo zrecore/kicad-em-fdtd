@@ -1252,6 +1252,10 @@ class Scheduler:
                 job.hold_worker = hw if isinstance(hw, str) and job.ckpt else None
                 hu = row.get("hold_until")
                 job.hold_until = hu if isinstance(hu, (int, float)) and not isinstance(hu, bool) else None
+                if job.state == "queued" and job.hold_worker and job.hold_until is not None:
+                    # a restart is the coordinator's absence, not the worker's: a timed hold gets hold_s from
+                    # now (its worker has not reconnected yet), so a restart never costs a checkpoint
+                    job.hold_until = max(job.hold_until, now + self.hold_s)
                 job.resume = bool(row.get("resume")) and job.ckpt is not None
                 rl = row.get("run_limit")
                 job.run_limit = (

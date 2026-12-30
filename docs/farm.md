@@ -814,7 +814,8 @@ from the last one it acted on, so a missed event costs at most one heartbeat the
   held on that worker, does not count as a failed attempt, and resumes there by itself once the worker reports
   normal again: `paused at step 5000 (memory pressure on mac-m1); it resumes there when the level is normal again,
   or from step 0 elsewhere after 1 h` (`serve --hold-minutes`; the hold does not run out while that worker is
-  online and still under pressure). A solver with no checkpoint to pause at, one that does not leave in time, and
+  online and still under pressure. A coordinator restart gives every timed hold the hour again from the
+  restart: the workers have not reconnected yet, and a restart never costs a checkpoint). A solver with no checkpoint to pause at, one that does not leave in time, and
   one that starts while the worker is already at critical are killed and their jobs queued again
   (`stopped at critical memory pressure on this worker (no checkpoint to pause at); queued again`); none of these
   counts as a failed attempt. A worker under pressure is never offered a job, a resume included.

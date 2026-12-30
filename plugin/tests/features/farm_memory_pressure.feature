@@ -101,6 +101,18 @@ Feature: The farm protects a machine from memory pressure
     When the worker's heartbeat says memory pressure normal
     Then the job is offered to the GPU to resume from step 5000
 
+  Scenario: A coordinator restart after more than the hold time of pressure keeps the hold for the hold time
+    Given a worker with a GPU and 20 GiB of RAM available at memory pressure normal
+    When a job is submitted
+    And the job is running on the worker
+    And the worker pauses it at step 5000 for memory pressure
+    And the worker's heartbeat says memory pressure critical
+    And the hold time passes while the worker keeps reporting critical
+    And the coordinator restarts and its first check runs before the worker reconnects
+    Then the job is still held on box with its checkpoint at step 5000 just before the hold time passes again
+    When the worker comes back at memory pressure normal with its checkpoint at step 5000
+    Then the job is offered to the GPU to resume from step 5000
+
   Scenario: A memory event that carries several levels at once reports its highest level, once if it lasts
     Given the guard reads memory pressure critical with 8 GiB available
     When the macOS memory event arrives with the flags of warn and critical together
