@@ -81,8 +81,11 @@ Run the tool as `python3 plugin/tools/emfdtd_farm.py ...` (in a packaged build:
    **In every mode the worker makes no Vulkan call to connect.** It offers the devices you recorded once with
    `devices --save` (under a free lock, a turn you hold, or with `--no-lock`), so a GPU that someone else is
    using for the next hour (a long run holding the shared lock) never stops the worker from joining the farm; the
-   live check that the GPU is still there happens before each job, inside the turn. Without a recorded list the
-   worker refuses to start and says which command to run.
+   live check that the GPU is still there happens before each job, inside the turn. A GPU that check does not
+   find is reported not ok in a heartbeat sent before the job is refused (since 2026-12-29; before, the
+   coordinator could offer the GPU another job, or the same one, before the next periodic heartbeat, and two
+   refusals in a row failed a job after both its attempts). Without a recorded list the worker refuses to start
+   and says which command to run.
 
    ```
    emfdtd-farm devices --solver C:\emfdtd\emfdtd.exe --save --device "RTX 4060 Ti" --lock-command /path/to/with_gpu_lock.sh
@@ -291,7 +294,10 @@ job to it like any device (`submit --device WORKER:7467`).
   reconnect or an agent restart inside them does not offer the card: the hello sends it with `ok: false` and the
   heartbeats keep saying so until the time is up. A stood-down eGPU is also sent with `ok: false` in the hello (since
   2026-12-29; before, it was offered between the hello and the first heartbeat and refused, which cost the job an
-  attempt). When the worker refuses an offer for a waiting card, it says the card is not ok before the failure. A wait that ends further ahead than 15 minutes (a wall
+  attempt). When the worker refuses an offer for a waiting or stood-down card (the stood-down one since
+  2026-12-29 too), it says the card is not ok in a heartbeat before the failure, so the coordinator does not
+  offer it the next job at once (an older coordinator that took the hello as ok then loses one attempt of one
+  job, not two). A wait that ends further ahead than 15 minutes (a wall
   clock set back) is cut to 15 minutes (a coordinator older than this change takes every device of a hello as ok
   and offers a job at once; the worker then refuses it without opening the card, but that refusal costs the job an
   attempt, and a job that already lost one to the failed open has none left (two in all): it fails and its checkpoint is
@@ -301,7 +307,9 @@ job to it like any device (`submit --device WORKER:7467`).
   <uuid>` under its row, the Farm tab shows the same line, and `agent doctor` fails its `tinygpu` check with that fix. The
   record is `stood_down.json` in the worker's work folder (an agent restart keeps it); a run that gets past opening the card
   (finished or paused) clears its count. The field reaches `queue` and the Farm tab through the coordinator, so a coordinator
-  older than this change shows the device only as not ok: restart it after updating.
+  older than this change shows the device only as not ok: restart it after updating. A solve whose process is still alive
+  10 s after its SIGKILL (stuck in the kernel) stands the eGPU down the same way, the reason naming its pid (since
+  2026-12-29; "A job offered again while its run is ending" under "Pausing and resuming").
 - **One card per Mac, each by its own uuid.** Since 2026-12-26 a TinyGPU uuid is `7467` + vendor + device + 4 hex digits of
   its enclosure (docs/tinygpu.md, "Which card is which"), so two cards of one model on two Macs, or one after the other on
   one Mac, are told apart. `--tinygpu-check` (and so the doctor) fails while more than one TinyGPU card is attached to one
@@ -796,6 +804,32 @@ paused at step 91200 on mac-m1 (ceiling reached); resume with: emfdtd-farm resum
 - **After a lost connection, a restart of the coordinator or of the agent** a job that has a checkpoint is not sent to another worker. It waits for the worker that holds it (`waiting for mac-m1 to come back (it holds the checkpoint at step 91200); starts again from step 0 on any worker after 60 min`) and continues automatically when that worker is back, because the worker lists its checkpoints at every connect. If the worker does not return within the waiting time (`serve --hold-minutes N`, default 60; 0 = never wait) or comes back without the checkpoint, the job starts again from step 0 on any worker (`gave up waiting for mac-m1's checkpoint after 60 min; starting from step 0`). A job that never wrote a checkpoint is requeued at once, as before.
 - **`agent stop` signals only its own solver (2026-12-29).** A solver a killed worker left behind is stopped only while it is still that process: the worker records each solver's start time beside its pid in the status file (`solver_starts`), and `agent stop` compares it first, so a pid the system has given to another program since is left alone. A status file from an older worker has no times; then the process's command line must name the work folder. A listed solver it leaves alone is named, with why (`solver pid N was not stopped: its start time could not be read ...; check it by hand`), in the text, in `solvers_left` with `--json` and in the window; the stop itself still exits 0 (the agent is gone). `agent stop` looks only at the status file of the worker its own agent started (its token): with no agent of its own running, or a status file a worker started by hand in a terminal wrote last, it touches neither the file nor any solver listed there.
 - **`agent stop` and a worker's SIGTERM** are polite: the worker first tells the coordinator its GPUs are out (so the paused job is not offered back to it), asks the solver for a checkpoint and waits for it (up to 75 s; a second signal kills at once). The job shows `paused at step N (the worker stopped); it resumes when WORKER is back` and continues when the agent starts again. This does not count as a failed attempt. `agent stop` now waits up to 90 s by default for that.
+- **A job offered again while its run is ending (2026-12-29).** Two runs of one job never overlap on a worker. A
+  run can still be ending when the same job is offered again: an eGPU solve whose session dropped gets its grace
+  (`checkpoint_wait_s`, 60 s) to write its checkpoint and close the card, the worker reconnects after about a
+  second, and its hello leaves the job out (it is still running), so the coordinator offers it afresh, often to
+  the same worker. The new run accepts the offer, shows `waiting for an earlier run of this job on this worker to
+  end` and starts only when that run's cleanup is over; it waits at most 10 s plus the grace plus 15 s (85 s by
+  default). It does not refuse instead: a refusal costs the job one of its two attempts, and the coordinator would
+  offer the job straight back to the same device. A run takes a job only when no earlier run of it is ending, no
+  run or hold still holds it, and no process of it is alive. If that is still not so at the bound, the new run
+  fails with retry and the job loses that attempt. A cancel that comes while the new run waits ends it as soon as
+  the earlier run has ended, and only then says "stopped". A run's cleanup removes only what it still holds (the
+  job's solver, checkpoint folder, status entry, cancel mark and folder), and it finishes even if the run is
+  cancelled again meanwhile (a second session end or coordinator restart); a gentle stop's kill timer acts only
+  on the run it was armed for. A worker that begins to stop while a run waits does not start it.
+  **A process that outlives SIGKILL** (still alive 10 s after the kill, plus the eGPU's grace: stuck in the
+  kernel, as on a wedged card) keeps its job held: its folder is kept, nothing says "stopped", no later run of
+  the job starts (each offer waits to the bound and fails with retry, so a job offered twice meanwhile fails),
+  and its device is kept out. A GPU is reported not ok (a heartbeat first) and refuses other jobs, naming the
+  process, until it exits; an eGPU is also stood down as after a second failed open (`STOOD DOWN: a process of
+  job ... (pid N) was still alive ...`), so a person re-enables it with `agent configure --enable-device`. A CPU
+  slot's job is only held. A reconnect's hello sends such a GPU not ok too. When the process exits, the hold drops
+  the job's folder and state as the cleanup would have, says "stopped" if the job was cancelled (so the
+  coordinator frees the device), and a GPU is offered again, unless the worker is stopping. Before 2026-12-29 the new run started at once: it emptied the job folder while
+  the old solver was writing its checkpoint, the two solvers ran together, and the old run's cleanup then dropped
+  the new run's entries and, with nothing to keep, its folder, so a cancel, the watchdog and a graceful stop could
+  no longer reach the new solver (`plugin/tests/features/farm_job_overlap.feature`).
 - The GPU turn of a paused job is given back exactly like the turn of a finished job (the coordinator-held turn after the worker confirms the solver is gone; the lock command ends with the solver).
 - **Disk.** `agent doctor` now wants 2 GiB free for work plus 2 GiB for a job's checkpoint (2 x 1 GiB, because the size of the biggest job is not known). `queue --json` shows `checkpoint_step` for a job that has one; a paused job's reason says how to resume it. Since 2026-12-29 `agent doctor`'s `workdir` figure is 2 GiB plus the worker's own input limit, its result limit and 2 GiB for a checkpoint (4.31 GiB with the defaults). The worker does not check its disk before a job (planned separately; out/resource-audit-20261228/pr-c/DISK-GATING-DESIGN.md): the solver's own check (`disk_space_check`, docs/checkpoint.md) refuses a run its disk cannot hold, and the job fails with that reason. Since 2026-12-29 that refusal is exit status 73 with a marker line per volume (`emfdtd disk-refused: need_bytes=N free_bytes=M`, docs/cli-json.md, "disk"), but today's worker treats 73 like any exit 1 (holding the job until the disk has room is planned separately, in the design above). The 7-day retention of a paused job's folder is unchanged: the folder is what a resume needs, so the worker never removes it for space; `restart` or `cancel` frees it.
 - **A refused checkpoint (2026-12-29).** The solver refuses a checkpoint it cannot use (`docs/checkpoint.md`) with exit status 65 and a line `emfdtd: checkpoint refused: ...`; only that makes the job start again from step 0. Only a checkpoint that does not fit the run is refused (its format, version, grid, ports, CPML, precision or length): a device fault while the state goes back in (a lost GPU, `VK_ERROR_DEVICE_LOST`; a TinyGPU helper that timed out or would not open) is exit 1 with its own words, never a restart from step 0: an eGPU that would not open goes through the wedge check, back to the queue held for that worker, which keeps the job's folder and so its checkpoint for the next try, only while the job has an attempt left (MAX_ATTEMPTS, 2): after a lost worker its held resume is already the second attempt, and a second failed open in a row (the stand-down) is too, so either fails the job and drops its checkpoint; any other failure of a resumed run (a lost GPU, exit 1; a full disk, exit 73 since 2026-12-29, which today's worker treats like exit 1) fails the job and drops its checkpoint, as before (keeping it needs a farm outcome that does not exist yet, planned separately). Before, the worker took any failure whose last three lines held the word "checkpoint" for a refusal, which the solver's own `resuming from the checkpoint` line and a disk refusal (`checkpoints 3 x ...`) both did. A solver built before this refuses with exit 1: the worker still recognises its `no checkpoint can be resumed in` line; its refusals from inside the restore (another grid, CPML or format) then fail the job, and `restart JOB` starts it again. The coordinator tells a worker to delete a checkpoint it gave up (a refused one, a hold that ran out, one a reconnecting worker no longer lists, the owner's `restart`) before it offers the job again (since 2026-12-29): the job is often offered at once to the same worker, which applies a discard that arrives during a run when that run ends, so a discard sent after the offer deleted the checkpoint of the new run's own pause; a worker also drops a discard still pending for a job when a new offer of it starts.

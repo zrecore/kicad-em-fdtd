@@ -14,6 +14,14 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   address sanitizer alone can miss, and the test run names the scenario that stopped. Release builds and their
   results are unchanged.
 
+### Fixed (overlapping runs and refusals on a worker, 2026-12-29)
+- A job offered again to a worker while its earlier run there was still stopping (an eGPU job after a dropped
+  connection) could run twice at once, lose its folder and ignore a cancel; the new run now waits for the old one
+  to finish. A solver that will not die even when killed now keeps its device out of use until it exits (an eGPU
+  is stood down until you re-enable it). A GPU missing at its pre-job check, or a stood-down eGPU offered by an
+  older coordinator, could fail a job after two quick refusals; the worker now reports the device unavailable
+  first, so the job waits.
+
 ### Fixed (farm holds, 2026-12-29)
 - When the farm gave a checkpoint up (a resume refused with exit 65, a hold that ran out, a reconnecting worker
   without it, the owner's `restart`), the job was often offered again at once to the same worker and the discard

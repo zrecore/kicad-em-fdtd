@@ -181,6 +181,17 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     And the agent of "mac" is restarted on the same work folder
     Then for 2 seconds after the new worker's hello the eGPU of "mac" stays not ok, the newest job is never offered and the card was opened twice in all
 
+  Scenario: An older coordinator that offers a stood-down eGPU after a restart costs the waiting jobs one attempt in all
+    Given a farm with a coordinator from before devices could be sent not ok in a hello
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose eGPU is offered again 1 second after a failed open
+    When "alice" submits a job pinned to the eGPU whose card will not open until it is power-cycled
+    Then within 15 seconds the coordinator shows the eGPU of "mac" stood down, saying how to re-enable it
+    When "alice" submits two more jobs pinned to the eGPU, which wait for it
+    And the agent of "mac" is restarted on the same work folder, with its heartbeats 30 seconds apart
+    Then within 5 seconds one of the waiting jobs has been offered and refused, the card not opened
+    And for 2 more seconds no waiting job is failed, one attempt was made in all and the card was opened twice in all
+
   Scenario: A wall clock set back while an eGPU waits does not stretch the wait past its length
     Given a worker whose eGPU waits 15 minutes after a failed open
     When the wall clock is set back by a day
