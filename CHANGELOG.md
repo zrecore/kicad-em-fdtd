@@ -9,6 +9,15 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - A coordinator restart could discard a held checkpoint whose hold time had passed while memory pressure kept it:
   the first check ran before the worker reconnected. A restart now gives every timed hold the hold time from the
   restart.
+- An eGPU that failed to open was kept out for 15 minutes only in the worker's memory: a reconnect or an agent
+  restart inside them offered it again at once (the hello listed it as ok), and a second failed open stood it
+  down, which needs a power cycle. The wait is now kept in `wedged.json` in the work folder, the hello sends the
+  device with `ok: false` (the coordinator now honours that; restart it before the workers), and the worker
+  refuses an offer for it before opening the card (an older coordinator's offer: the job loses that attempt, and
+  fails if it was its last). A stood-down eGPU and a device the last pre-job check did not find are also sent with
+  `ok: false` in the hello. A damaged record (not JSON, nesting too deep, a time too large) is ignored with a log
+  line and never stops the worker from starting; a wait longer than 15 minutes (a wall clock set back) is cut to
+  15 minutes; `wedged.json` and `stood_down.json` are synced to disk before they replace the old file.
 
 ### Changed (no disk room is its own exit status, 2026-12-29)
 - A run refused before its solver is built for lack of free disk space now exits 73 (it was 1, as any failure),

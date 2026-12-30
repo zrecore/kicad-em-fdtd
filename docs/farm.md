@@ -287,7 +287,15 @@ job to it like any device (`submit --device WORKER:7467`).
   minutes (docs/tinygpu.md, "Recovering a card that will not open").
 - **A card that will not open.** The device check (an IOKit scan) cannot see it; the run fails at once with "No interface for
   NV:0 is available". The worker then reports the eGPU not ok, offers it again after 15 minutes, and puts the job back in the
-  queue (its attempt counts). **A second failed open in a row stands it down** until a person re-enables it: no timer, since
+  queue (its attempt counts). The 15 minutes are kept in `wedged.json` in the worker's work folder (since 2026-12-29), so a
+  reconnect or an agent restart inside them does not offer the card: the hello sends it with `ok: false` and the
+  heartbeats keep saying so until the time is up. A stood-down eGPU, and a device the last pre-job check did not find,
+  are also sent with `ok: false` in the hello (since 2026-12-29; before, they were offered between the hello and the
+  first heartbeat and refused, which cost the job an attempt). A wait that ends further ahead than 15 minutes (a wall
+  clock set back) is cut to 15 minutes (a coordinator older than this change takes every device of a hello as ok
+  and offers a job at once; the worker then refuses it without opening the card, but that refusal costs the job an
+  attempt, and a job that already lost one to the failed open has none left (two in all): it fails and its checkpoint is
+  dropped. So restart the coordinator before the workers when updating). A damaged `wedged.json` is ignored with a line in the worker's log. **A second failed open in a row stands it down** until a person re-enables it: no timer, since
   every failed open leaves a TinyGPU driver process behind and a Blackwell card that cannot reopen was reported to need a
   power cycle of its enclosure (docs/tinygpu.md). `queue` prints `STOOD DOWN: <why>; ... agent configure --enable-device
   <uuid>` under its row, the Farm tab shows the same line, and `agent doctor` fails its `tinygpu` check with that fix. The
