@@ -70,6 +70,9 @@ endfunction()
 
 fdtd_sh_test(cli_json cpu ${CMAKE_SOURCE_DIR}/scripts/cli_json_check.sh $<TARGET_FILE:emfdtd>
              ${CMAKE_BINARY_DIR}/test-tmp/cli_json_e2e)
+# check.sh's environment cleaning (scripts/check_env.sh): planted card selectors, test opt-ins and sanitizer
+# options are removed or forced safe, the CPU queue's variables kept (env only, well under a second)
+fdtd_sh_test(check_env cpu ${CMAKE_SOURCE_DIR}/scripts/check_env_selftest.sh)
 # the host memory refusal, warning and override end to end (one 100-step run of a 10 mm board, one window shot)
 fdtd_sh_test(host_memory_cli cpu ${CMAKE_SOURCE_DIR}/scripts/host_memory_check.sh $<TARGET_FILE:emfdtd>
              ${CMAKE_BINARY_DIR}/test-tmp/host_memory_e2e)
@@ -153,7 +156,9 @@ if(APPLE)
   set_tests_properties(tg_card_watchdog PROPERTIES LABELS tg_card TIMEOUT 900 SKIP_RETURN_CODE 4
                        ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=tinygpu")
   # Label tg_cross: the TinyGPU engine against the Vulkan one (tag cross): needs this Mac's GPU, so run it under
-  # the GPU lock; the TinyGPU side runs on EMFDTD_TINYGPU_BACKEND's device (reference by default, tinygpu = card).
+  # the GPU lock; the TinyGPU side runs on EMFDTD_TINYGPU_BACKEND's device (reference by default, tinygpu = card,
+  # attended only). No ENVIRONMENT here, so a hand run can name the card; check.sh forces reference itself
+  # (scripts/check_env.sh and its ctest line: docs/lessons.md 65).
   add_test(NAME tg_cross COMMAND tests_tinygpu "[cross]")
   set_tests_properties(tg_cross PROPERTIES LABELS tg_cross TIMEOUT 900)
   # How emfdtd chooses a TinyGPU card (docs/tinygpu.md, "Which card is which"), against a stand-in for the helper
