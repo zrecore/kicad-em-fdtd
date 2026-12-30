@@ -331,6 +331,7 @@ def _direct_worker(tmp_path, monkeypatch, d):
     registers a fake solver (the first one slow to exit) and waits to be stopped. Every message it sends is
     kept in d["sent"], every input fetch's lease in d["fetched"]."""
     w = worker.Worker(None, "127.0.0.1", 1, "solver", tmp_path / "work", ["x"], no_lock=True, cpu_slot=True)
+    w.solver_exits = frozenset({65, 73, 75, 77})  # as probed from a current solver (one with the card guard)
     d.update(w=w, job="e" * 32, runs={}, sent=[], fetched=[])
 
     async def send(_writer, msg):
@@ -750,6 +751,81 @@ def _t_hello_not_ok(direct, name):
     row = {"uuid": device, "name": "stub", "driver": "stub", "memory_bytes": 1 << 30}
     wire = _run(direct, lambda: direct["w"]._wire_devices([row]))
     assert wire[0].get("ok") is False, wire
+
+
+@given(parsers.parse("a worker with {what} whose run's solve takes 2 seconds to unwind after a cancel"))
+def _g_slow_unwind(tmp_path, monkeypatch, direct, what):
+    """Run 1 on `what` reaches its solve, whose cancel takes 2 s to finish (as procs.pump waits for the
+    solver's output to close while an eGPU solver writes its checkpoint); its solver dies at once when
+    killed."""
+    d = direct
+    d["device"] = DEVICES[what]
+    w = _direct_worker(tmp_path, monkeypatch, d)
+
+    async def solve(job_, lease, argv, work, *_a, **_k):
+        """Registers a fake solver and waits; a cancel unwinds only after 2 s."""
+        run = _FakeRun(4241)
+        d["runs"][lease] = run
+        w._track(job_, run)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(2.0)
+            raise
+
+    monkeypatch.setattr(w, "_solve", solve)
+    _run(d, lambda: w._start_offer(_offer(d["job"], L1, d["device"]), None))
+    d["t1"] = w.tasks[d["job"]]
+    _spin(d, lambda: L1 in d["runs"], "run 1 reached its solve")
+
+
+@when("the session ends as the worker ends it")
+def _w_session_end_real(direct):
+    """_session's own end (_on_session_end: solvers killed, tasks cancelled), then run_forever's clearing of
+    the status maps."""
+    w = direct["w"]
+
+    def end():
+        """The session's end, then run_forever's."""
+        w._on_session_end()
+        w._jobs.clear()
+        w._job_devices.clear()
+
+    _run(direct, end)
+
+
+@then(parsers.parse("a hello while the solve unwinds sends the {name} not ok"))
+def _t_hello_unwinding(direct, name):
+    """Half a second after the session's end (the solve still unwinding: its run has not ended), a hello has
+    the device not ok."""
+    _pause(direct, 0.5)
+    assert not direct["t1"].done(), "the run ended before the check"
+    _t_hello_not_ok(direct, name)
+
+
+@when("the run has ended")
+def _w_run_ended(direct):
+    """Run 1's task ends (its solve unwound and its cleanup finished)."""
+    _spin(direct, direct["t1"].done, "run 1 ended", seconds=6.0)
+    _pause(direct, 0.05)
+
+
+@then(parsers.parse("a hello now offers the {name} as ok"))
+def _t_hello_ok(direct, name):
+    """A reconnect's hello offers the device: no "ok" false in its row."""
+    device = {"GPU": GPU, "eGPU": EGPU}[name]
+    row = {"uuid": device, "name": "stub", "driver": "stub", "memory_bytes": 1 << 30}
+    wire = _run(direct, lambda: direct["w"]._wire_devices([row]))
+    assert wire[0].get("ok") is not False, wire
+
+
+@then(parsers.parse("a heartbeat now sends the {name} not ok"))
+def _t_heartbeat_not_ok(direct, name):
+    """The heartbeat the worker would send now lists the device as not ok."""
+    device = {"GPU": GPU, "eGPU": EGPU}[name]
+    msg = _run(direct, lambda: direct["w"]._heartbeat_message())
+    row = next((x for x in msg["devices"] if x["uuid"] == device), None)
+    assert row is not None and row["ok"] is False, msg
 
 
 @then(parsers.parse("the {name} is still out"))

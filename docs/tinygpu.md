@@ -594,8 +594,9 @@ temperature control its late reply is taken off the GSP's queue once, between re
 (`temp_control_drain_s`, 10 s), because tinygrad matches replies by their RPC function only; the control's own reply
 is checked to name its control; and `card_temp_control` turns bus mastering off after a failed GSP unload, as the page
 does. Not shown: whether GB203 firmware fills the page or answers
-the temperature control; the RTX 5070 Ti's real baselines (the planned attended session); the farm's side (it will
-map exit 77 to a paused job and a stood-down card; another change).
+the temperature control; the RTX 5070 Ti's real baselines (the planned attended session). The farm's side
+(exit 77 pauses the job at its checkpoint and stands the eGPU down; a solver without exit 77 gets no eGPU offers)
+is in docs/farm.md, "A card guard stop", built against stand-in solvers.
 
 ## Tracing a freeze (built 2026-12-27; opt-in; used on the card in the 2026-12-27 sessions)
 

@@ -50,6 +50,19 @@ def parse_build_info(text):
     return m.group(1), m.group(2) == "1"
 
 
+# The second line of `--build-info` since 2026-12-29 (src/app/exit_codes.hpp): the exit statuses beyond 0, 1
+# and 2 a caller may act on, ascending, comma-separated ("exits=65,73,75,77"; 77 is the card guard's STOP).
+EXITS_LINE = re.compile(r"^exits=(\d{1,3}(?:,\d{1,3})*)\s*$", re.MULTILINE)
+EXIT_CARD_GUARD = 77
+
+
+def parse_exits(text):
+    """The exit statuses the solver names on its `exits=` line, as a frozenset of ints; an empty set when the
+    output has no such line (a solver from before 2026-12-29, or one that does not know --build-info)."""
+    m = EXITS_LINE.search(text or "")
+    return frozenset(int(x) for x in m.group(1).split(",")) if m else frozenset()
+
+
 def run_git(argv, cwd=None):
     try:
         r = subprocess.run(["git", *argv], cwd=cwd, capture_output=True, text=True, timeout=30, check=False)

@@ -176,6 +176,7 @@ class Coordinator:
         while True:
             await asyncio.sleep(self.check_every)
             lost = self.sched.expire(self.clock())
+            self._audit_guard_settled(("coordinator", "main"), lost)
             for name, w in self.sched.workers.items():
                 if not w["online"] and name in self.sessions:
                     self.sessions.pop(name).close()
@@ -411,8 +412,11 @@ class Coordinator:
                 self._dispatch()
                 return {"type": "ok"}
             job = self.sched.jobs.get(msg["job"])  # results
-            if job is None or job.owner != owner or job.state != "done":
+            if job is None or job.owner != owner:
                 return {"type": "refused", "reason": "no finished job of yours with that id"}
+            if job.state != "done":  # its owner hears why there is nothing yet (a pause says how to go on)
+                why = f": {job.reason}" if job.reason else ""
+                return {"type": "refused", "reason": f"that job is {job.state}, not finished{why}"[:400]}
             return {"type": "result_info", "job": job.id, "files": job.files}
         except (jobs.JobError, SchedulerError) as e:
             return {"type": "refused", "reason": str(e)}
@@ -529,7 +533,7 @@ class Coordinator:
             if self.sessions.get(name) is sess:
                 del self.sessions[name]
                 if not self._stopping:  # a stopping coordinator closed it: the job is not lost (see stop)
-                    self.sched.worker_lost(name, self.clock())
+                    self._audit_guard_settled(ident, self.sched.worker_lost(name, self.clock()))
                     audit.record(ident, "worker_gone", True)
             sess.close()
             if not self._stopping:
@@ -537,7 +541,8 @@ class Coordinator:
 
     @staticmethod
     def _clean_checkpoints(raw):
-        """What a worker says it holds: [{"job", "step", "device"}], validated and capped."""
+        """What a worker says it holds: [{"job", "step", "device"}], validated and capped; "guard" (text, at
+        most 300 characters) kept for a checkpoint the card guard's stop left (worker._mark_guard)."""
         out = []
         for c in (raw or [])[:64] if isinstance(raw, list) else []:
             if (
@@ -551,6 +556,8 @@ class Coordinator:
                 continue
             dev = c.get("device")
             out.append({"job": c["job"], "step": step, "device": dev if isinstance(dev, str) else None})
+            if isinstance(c.get("guard"), str) and c["guard"]:
+                out[-1]["guard"] = c["guard"][:300]
         return out
 
     @staticmethod
@@ -644,6 +651,13 @@ class Coordinator:
             self._dispatch()
         elif kind == "progress":
             self.sched.progress(msg["job"], msg["lease"], str(msg["line"]))
+            # the card guard's STOP marker, reported before the solver has exited (an older coordinator
+            # ignores the field): kept on the job, so a worker lost before its report never sends it back to
+            # the queue
+            guard = msg.get("guard")
+            if isinstance(guard, str) and guard and self.sched.guard(msg["job"], msg["lease"], guard):
+                audit.record(ident, "card_guard", True, msg["job"], guard[:200])
+                self._persist()
         elif kind == "stopped":
             self._confirm_dead(msg["job"], msg["lease"])
             self.sched.stopped(msg["job"], name)  # a cancelled job's device is free once its solver is gone
@@ -655,8 +669,12 @@ class Coordinator:
             self._confirm_dead(
                 msg["job"], msg["lease"]
             )  # the solver has exited to be paused: the turn can go
-            why = msg.get("why") if msg.get("why") in ("ceiling", "memory") else "stopped"
-            if self.sched.pause(msg["job"], msg["lease"], msg["step"], why, now):
+            # "guard": the card guard stopped it (a person resumes it); an unknown word reads as "stopped",
+            # which holds the job for its worker and resumes it by itself, so every word that must not is
+            # listed here
+            why = msg.get("why") if msg.get("why") in ("ceiling", "memory", "guard") else "stopped"
+            reason = str(msg.get("reason") or "")[:300]
+            if self.sched.pause(msg["job"], msg["lease"], msg["step"], why, now, reason=reason):
                 audit.record(ident, "job_paused", True, msg["job"], f"step {msg['step']} ({why})")
             self._dispatch()
         elif kind == "result":
@@ -914,6 +932,16 @@ class Coordinator:
             if isinstance(cpu_cap, (int, float)) and cpu_cap > 0:
                 cpu_known.append(cpu_cap)
             self.sched.set_ceiling(name, min(c for c in known if c), min(c for c in cpu_known if c))
+
+    def _audit_guard_settled(self, ident, job_ids):
+        """An audit line for each of `job_ids` (jobs of a lost worker) that the card guard had stopped and
+        that is now paused or failed instead of queued again (Scheduler._settle_guard): `job_paused` or
+        `job_failed`, the lines scripts/farm_wait.py wakes on."""
+        for job_id in job_ids or []:
+            job = self.sched.jobs.get(job_id)
+            if job is not None and job.guard and job.state in ("paused", "failed"):
+                action = "job_paused" if job.state == "paused" else "job_failed"
+                audit.record(ident, action, True, job_id, job.reason[:200])
 
     def _dispatch_offers(self):
         for job, worker, device in self.sched.next_offers(self.clock()):

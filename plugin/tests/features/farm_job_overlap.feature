@@ -208,3 +208,38 @@ Feature: Two runs of the same job never overlap on one worker
     And the earlier run's solver exits
     Then the worker holds nothing of the job any more
     And the GPU is still out
+
+  # The reap window (the review of PR #32): a session's end cancels a run, whose cleanup then waits up to 10 s (plus
+  # an eGPU's grace) for its solver to exit before that process is declared stuck. A reconnect inside that wait
+  # must not offer the device as ok: the coordinator places jobs right after a hello. Nor may the heartbeats that
+  # follow. Once the cleanup is over, the device is offered again.
+  Scenario Outline: A reconnect while a dropped run's cleanup still waits for its solver sends that run's device not ok until the cleanup ends
+    Given a worker with <what> whose first run of a job is ending, its solver slow to exit
+    Then a hello now sends the <name> not ok
+    And a heartbeat now sends the <name> not ok
+    When the earlier run's solver exits
+    Then the worker holds nothing of the job any more
+    And the <name> is reported ok again
+    And a hello now offers the <name> as ok
+
+    Examples:
+      | what    | name |
+      | a GPU   | GPU  |
+      | an eGPU | eGPU |
+
+  # The run's cleanup starts only once its solve has unwound, and procs.pump holds the cancel until the solver's
+  # output closes: an eGPU solver given SIGTERM is still writing its checkpoint and closing the card, seconds
+  # after the session ended. The device is kept out from the session's end, not from the cleanup's start (the
+  # review of 1c024da: a hello 1 s after the end said ok).
+  Scenario Outline: A reconnect while a dropped run's solve is still unwinding sends that run's device not ok
+    Given a worker with <what> whose run's solve takes 2 seconds to unwind after a cancel
+    When the session ends as the worker ends it
+    Then a hello while the solve unwinds sends the <name> not ok
+    When the run has ended
+    Then the <name> is reported ok again
+    And a hello now offers the <name> as ok
+
+    Examples:
+      | what    | name |
+      | a GPU   | GPU  |
+      | an eGPU | eGPU |
