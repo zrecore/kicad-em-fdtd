@@ -262,17 +262,29 @@ TinyGPU dext; logs in git-ignored out/):**
   the helper's bit-identical card scenarios (3 of 3), four short runs with byte-identical S11 (one after 12 minutes
   idle), and `ctest -L tg_card` (13 cases, 1660 assertions, 36 opens and closes in a row with no reopen failure).
   The reset after a resident exit gave back a usable card each time, with no config-space restore.
-- **This Mac's IOMMU ignores the resident GSP's reads:** the kernel logs DART "PTE invalid exception on read of DVA
-  0x80041000 ... Ignored". Seen: one burst of about six about 2.7 minutes after the last close with no helper
-  running, one in 13 minutes idle, and a few around opens and closes. No panic, no effect on results. Until this is
-  better understood, switch the enclosure off between sessions rather than leaving the card idle with its GSP
-  running.
+- **This Mac's IOMMU ignores the resident GSP's reads, but they never stop while the enclosure is on:** the kernel
+  logs DART "PTE invalid exception on read of DVA 0x80041000 ... Ignored", each with a PCIe "Read Response Error"
+  whose link state reads `ltssm 0x11` (L0, link up). Measured 2026-12-29, one session:
+  - with the cold card powered and nothing opened, 0 faults in 2 minutes;
+  - after one open and close, about 2.5 a second with no helper running (101 in the first 10 s, then 19 to 32 per
+    10 s), 530 in 3 minutes, still going when the capture ended.
+
+  The bring-up's "one in 13 minutes idle" used a different log filter and is not comparable. No panic, and no effect
+  on results (S11 byte-identical throughout); the same reads panicked an M3 Ultra with an Ada card (docs/hazards.md
+  H4). `log show` afterwards returned none of these lines, so only a live `/usr/bin/log stream` records them.
+  Switch the enclosure off between sessions; an idle card with its GSP resident is not a safe state.
 - **Speed:** a 10.2 M-cell run (patch_2g45 at `mesh_preset=fine`, 20 000 steps) ran at 6007 Mcells/s. One run on a
   busy Mac, not compared with the RTX 4060 Ti on the same Mac (the farm's 2529 Mcells/s for that card was measured on
   another Mac), so only roughly "about 2.4 times".
-- **Not run yet:** `tg_card_watchdog` (it kills and hangs helpers on the card; on a Blackwell card under the resident
-  rule a reset of a card left in a bad state was reported to hang it for over an hour), and the `fail:BOOT` quiesce
-  run. Both wait for a session with a person at the box.
+- **The attended runs (2026-12-29, the user at the box):**
+  - `tg_card_watchdog` passed on the card: 372 assertions in 6 test cases, 71.6 s, with the card opening normally
+    afterwards.
+  - The `fail:BOOT` quiesce from the vendor-allow-list branch: bus master off (PCI_COMMAND `0x0007 -> 0x0003`, reads
+    back `0x0003`), and the falcon reset skipped on purpose (a GB20x card boots through its FSP). The normal run right
+    after opened with no power cycle, with S11 byte-identical.
+  - The 2-byte vendor-ID read that the branch adds guards only the falcon step, so it does not run on GB20x: its merge
+    still waits for an Ada card.
+  - `card_sensors` (the P-state control) answered with the GSP resident: P0 at the open and at the close.
 - **First connection:** newer macOS asks "Allow accessory to connect?" for a new Thunderbolt enclosure. The card
   is not reachable until a person presses Allow.
 
