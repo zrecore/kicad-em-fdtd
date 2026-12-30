@@ -320,6 +320,7 @@ std::string run(const std::string& version, const RunFacts& f, const RunOutcome&
   j["exit_status"] = o.exitStatus;
   j["s11_check"] = o.s11Check.empty() ? Json(nullptr) : Json(o.s11Check); // never in `notes` (their contract)
   j["device_notes"] = o.deviceNotes;
+  j["card_guard_test_data"] = o.cardGuardTestData.empty() ? Json(nullptr) : Json(o.cardGuardTestData);
   j["complete"] = o.warning.empty();
   if (!o.warning.empty())
     j["notes"].push_back(o.warning);
@@ -361,7 +362,8 @@ std::string paused(const std::string& version, const std::string& runDir, std::s
 
 std::string cardGuardStopped(const std::string& version, const std::string& runDir, std::size_t steps,
                              const std::string& checkpointDir, const std::string& checkpointState,
-                             const sim::DeviceAlarm& alarm, const std::string& card) {
+                             const sim::DeviceAlarm& alarm, const std::string& card,
+                             const std::string& testData) {
   Json j = header(version);
   j["mode"] = "run";
   j["card_guard"] = {{"rule", "R" + std::to_string(alarm.rule)},
@@ -371,6 +373,7 @@ std::string cardGuardStopped(const std::string& version, const std::string& runD
                      {"text", cardGuardText(alarm, card)}};
   j["steps"] = steps;
   j["checkpoint_state"] = checkpointState;
+  j["test_data_file"] = testData.empty() ? Json(nullptr) : Json(testData);
   j["checkpoint_step"] = checkpointState == "written" ? Json(steps) : Json(nullptr);
   j["checkpoint_dir"] = checkpointDir.empty() ? Json(nullptr) : Json(checkpointDir);
   j["results_dir"] = runDir;

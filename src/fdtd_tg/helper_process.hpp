@@ -46,11 +46,16 @@ struct HelperConfig {
   // file).
   std::filesystem::path guardData;
   std::filesystem::path sensorLog;
+  // guardData is a TEST copy (app::kGuardTestDataVar with EMFDTD_TINYGPU_TESTING=1): every output names it
+  bool guardTestData = false;
 };
 
 // The card guard's words (protocol::kGuardWordsBytes at `bytes`) as an alarm; nothing when there are too few
-// bytes, the version is not protocol::kGuardWordsVersion, or the action is "none".
-std::optional<sim::DeviceAlarm> decodeGuardWords(std::span<const std::uint8_t> bytes);
+// bytes, the version is not protocol::kGuardWordsVersion, or the action is "none". Any action but a warning
+// (1) is a STOP (fail closed). The before-open, page-hint and R0-cause flags are read only with
+// `beforeOpenAllowed` (a GUARD reply to HELLO or INIT), never for a mid-run STOP.
+std::optional<sim::DeviceAlarm> decodeGuardWords(std::span<const std::uint8_t> bytes,
+                                                 bool beforeOpenAllowed = false);
 
 // The configuration: the Python from $EMFDTD_TINYGPU_PYTHON, else from tinygpu.json in the user configuration
 // folder ({"python": ..., "cache": ...}, written by scripts/tinygpu/setup.sh; the farm worker keeps HOME but

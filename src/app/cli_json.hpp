@@ -113,6 +113,8 @@ struct RunOutcome {
   // the device's own lines (sim::RunResult::deviceNotes: the TinyGPU card sensors and card guard, e.g. "card
   // guard: OFF (guard_unwatched) ..."), as in summary.txt
   std::vector<std::string> deviceNotes;
+  // the card guard's TEST data file (app::kGuardTestDataVar), "" for a normal run (the document has null)
+  std::string cardGuardTestData;
 };
 // `emfdtd SNAPSHOT --json` after a headless run.
 std::string run(const std::string& version, const RunFacts& facts, const RunOutcome& outcome);
@@ -126,7 +128,8 @@ std::string paused(const std::string& version, const std::string& runDir, std::s
 // point), "failed: <reason>" or "none".
 std::string cardGuardStopped(const std::string& version, const std::string& runDir, std::size_t steps,
                              const std::string& checkpointDir, const std::string& checkpointState,
-                             const sim::DeviceAlarm& alarm, const std::string& card = "");
+                             const sim::DeviceAlarm& alarm, const std::string& card = "",
+                             const std::string& testData = "");
 
 // `emfdtd --run-info RUNDIR --json`: a saved run folder, no solve. `withTable` adds every S11 point. Throws
 // std::runtime_error (the message goes into {"error": ...}) if the folder has neither a summary nor S11.

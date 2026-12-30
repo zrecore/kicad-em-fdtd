@@ -998,3 +998,97 @@ def _t_page_full(st, w):
     words = G.decode(guard.take_words())
     assert words["action"] == G.STOP and words["rule"] == 1 and not words["flags"] & G.FLAG_TEMP_ONLY, words
     assert "temperature only" not in guard.summary_lines()[0], guard.summary_lines()
+
+
+# ---- re-review fixes ---------------------------------------------------------------------------------------
+@given("the helper's log notes whether each alarm was already queued, then raises RuntimeError")
+def _g_log_notes_queue(st):
+    """A log that records, for each alarm line, whether the guard had already queued a STOP, then fails with
+    an error of no particular kind (the log must never cost an alarm)."""
+    st["queued_when_logged"] = []
+
+    def noting(text):
+        """Records the queue's state at an alarm line, then raises."""
+        if "STOP" in text:
+            st["queued_when_logged"].append(any(a.action == G.STOP for a in st["guard"].pending))
+        raise RuntimeError("a broken log")
+
+    st["say"] = noting
+
+
+@then("the STOP was already queued when its line was logged")
+def _t_queued_first(st):
+    """Queued, then logged."""
+    assert st["queued_when_logged"] == [True], st["queued_when_logged"]
+
+
+@given("a server on a guarded device whose page stops changing right after INIT")
+def _g_server_dead_after_init(st):
+    """A real EngineServer on a device with the scenario's guard; each request's poll moves the fake clock one
+    second and ticks the guard; its INIT and FIELD handlers stand in for a run (no buffers)."""
+    guard = _guard(st)
+
+    class Device:
+        """A device whose guard samples the scenario's page."""
+
+        def __init__(self):
+            """The scenario's guard."""
+            self.guard = guard
+
+        def poll_sensors(self, stepping=False):
+            """One fake second, then the guard's tick."""
+            st["now"] += 1.0
+            self.guard.tick(stepping=stepping)
+
+        def sensor_lines(self):
+            """No card sensor lines."""
+            return []
+
+    server = SV.EngineServer(Device())
+    server.init = lambda payload: []
+    server.field = lambda payload: [b"field"]
+    st["server"] = server
+
+
+@when("INIT is answered, then only FIELD requests for 6 seconds")
+def _w_init_then_fields(st):
+    """INIT (the run starts), the page goes still, then six FIELD requests (one fake second each)."""
+    status, _ = st["server"].handle(P.INIT, b"")
+    assert status == P.OK
+    st["source"].live = False
+    for _ in range(6):
+        assert st["server"].handle(P.FIELD, b"")[0] == P.OK
+
+
+@then(parsers.parse("the SENSORS reply carries the guard's STOP by rule {rule:d}"))
+def _t_server_sensors_stop(st, rule):
+    """The STOP as integers in SENSORS' JSON."""
+    status, parts = st["server"].handle(P.SENSORS, b"")
+    guard = json.loads(parts[0]).get("guard")
+    assert status == P.OK and guard and guard["action"] == G.STOP and guard["rule"] == rule, parts
+
+
+@when("the guard is armed for it with the project's data")
+def _w_arm_project(st):
+    """Armed with the project's data file."""
+    _arm(st, DATA)
+
+
+@when("the guard is armed for it with a broken data file")
+def _w_arm_broken(st):
+    """Armed with a copy whose stale_stop_s is null."""
+    raw = json.loads(DATA.read_text())
+    raw["rules"]["stale_stop_s"]["value"] = None
+    path = st["tmp"] / "broken.json"
+    path.write_text(json.dumps(raw))
+    _arm(st, path)
+
+
+@then(parsers.parse('the refusal\'s words carry the cause "{cause}"'))
+def _t_r0_cause(st, cause):
+    """R0, with FLAG_R0_REINSTALL, FLAG_R0_FIX_DATA or neither (the card model missing from the data)."""
+    w = G.decode(st["refusal"].alarm.words())
+    assert w["rule"] == 0, w
+    reinstall, fix = bool(w["flags"] & G.FLAG_R0_REINSTALL), bool(w["flags"] & G.FLAG_R0_FIX_DATA)
+    want = {"model missing": (False, False), "reinstall emfdtd": (True, False), "fix the data": (False, True)}
+    assert (reinstall, fix) == want[cause], w

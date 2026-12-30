@@ -59,6 +59,10 @@ FLAG_BEFORE_OPEN = 0x8
 # With FLAG_BEFORE_OPEN: the card's sensor switch is card_power_page (an Ada or Ampere card, where the page is
 # allowed); without it, card_temp_control (a GB20x card, whose resident GSP refuses the page).
 FLAG_PAGE_HINT = 0x10
+# With FLAG_BEFORE_OPEN and rule R0: the data file failed its validation ("fix data/card_guard.json"), or none
+# was given ("reinstall emfdtd"); neither: the card's model has no entry. emfdtd's last line, the one a farm
+# keeps, says the real cause.
+FLAG_R0_FIX_DATA, FLAG_R0_REINSTALL = 0x20, 0x40
 TEMP_ONLY_RULES = [
     "R1",
     "R3",
@@ -175,6 +179,7 @@ class Alarm:
         self.temperature_only = False
         self.before_open = False
         self.page_hint = False
+        self.cause_flags = 0  # FLAG_R0_FIX_DATA or FLAG_R0_REINSTALL for an R0 refusal with that cause
 
     @property
     def watts_x10(self):
@@ -192,6 +197,7 @@ class Alarm:
         flags |= FLAG_TEMP_ONLY if self.temperature_only else 0
         flags |= FLAG_BEFORE_OPEN if self.before_open else 0
         flags |= FLAG_PAGE_HINT if self.page_hint else 0
+        flags |= self.cause_flags
         return WORDS.pack(
             WORDS_VERSION, self.action, self.rule, flags, self.watts_x10 or 0, self.degc_x10 or 0
         )
@@ -266,7 +272,7 @@ def rules(data):
     return {n: data["rules"][n]["value"] for n in RULE_NAMES}
 
 
-def refusal(rule, text, todo="", page_hint=False):
+def refusal(rule, text, todo="", page_hint=False, cause_flags=0):
     """A GuardRefusal by `rule` before the card is opened (its words carry FLAG_BEFORE_OPEN): the message is
     "<todo>: the card guard refused this card before opening it (R<rule>): <text>", what to do first, since a
     farm keeps only a failed job's last 200 characters."""
@@ -274,7 +280,7 @@ def refusal(rule, text, todo="", page_hint=False):
     alarm = Alarm(
         rule, STOP, text=f"{head}the card guard refused this card before opening it (R{rule}): {text}"
     )
-    alarm.before_open, alarm.page_hint = True, page_hint
+    alarm.before_open, alarm.page_hint, alarm.cause_flags = True, page_hint, cause_flags
     return GuardRefusal(alarm)
 
 
@@ -335,11 +341,16 @@ def arm(flags, pci, data_path, say=None):
             page_hint=switch == "card_power_page",
         )
     if data_path is None:
-        raise refusal(0, "no card guard data was given (emfdtd passes --guard-data)", todo="reinstall emfdtd")
+        raise refusal(
+            0,
+            "no card guard data was given (emfdtd passes --guard-data)",
+            todo="reinstall emfdtd",
+            cause_flags=FLAG_R0_REINSTALL,
+        )
     try:
         data = load_data(data_path)
     except GuardDataError as e:
-        raise refusal(0, str(e), todo="fix data/card_guard.json") from e
+        raise refusal(0, str(e), todo="fix data/card_guard.json", cause_flags=FLAG_R0_FIX_DATA) from e
     watts, degc = card_figures(data, pci)
     if page and control:
         say("card guard: card_power_page and card_temp_control are both on: the page is used (it has power)")
@@ -423,8 +434,9 @@ class Guard:
         raw_say = say or (lambda text: None)
 
         def safe_say(text):
-            """The log, never raising: a closed stderr (EPIPE) or a full disk must not lose an alarm."""
-            with contextlib.suppress(OSError, ValueError):
+            """The log, never raising: a closed stderr (EPIPE), a full disk or any other failure of the log
+            must not lose an alarm."""
+            with contextlib.suppress(Exception):
                 raw_say(text)
 
         self.say = safe_say

@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "app/card_guard.hpp"
 #include "app/paths.hpp"
 #include "core/resources.hpp"
 #include "fdtd_tg/protocol.hpp"
@@ -164,12 +165,19 @@ std::optional<HelperConfig> loadHelperConfig() {
     c.cache = std::filesystem::path(home) / "Library" / "Caches" / "emfdtd" / "tinygpu";
   c.package = core::resourceDir("tinygpu", FDTD_TINYGPU_DIR);
   // the card guard's limits, read-only data like the others (lesson 55: never a bare FDTD_DATA_DIR)
-  c.guardData = std::filesystem::path(core::resourceDir("data", FDTD_DATA_DIR)) / "card_guard.json";
+  const auto choice = app::chooseGuardData(
+      std::filesystem::path(core::resourceDir("data", FDTD_DATA_DIR)) / "card_guard.json",
+      std::getenv(app::kGuardTestDataVar), std::getenv("EMFDTD_TINYGPU_TESTING"));
+  c.guardData = choice.path;
+  c.guardTestData = choice.test;
+  if (!choice.note.empty() && !choice.test) // a test file is named by the run itself (main.cpp)
+    std::fprintf(stderr, "emfdtd: %s\n", choice.note.c_str());
   return c;
 }
 
 // See the header.
-std::optional<sim::DeviceAlarm> decodeGuardWords(std::span<const std::uint8_t> bytes) {
+std::optional<sim::DeviceAlarm> decodeGuardWords(std::span<const std::uint8_t> bytes,
+                                                 bool beforeOpenAllowed) {
   if (bytes.size() < protocol::kGuardWordsBytes)
     return std::nullopt;
   std::uint32_t head[4];
@@ -179,15 +187,19 @@ std::optional<sim::DeviceAlarm> decodeGuardWords(std::span<const std::uint8_t> b
   if (head[0] != protocol::kGuardWordsVersion || head[1] == 0)
     return std::nullopt;
   sim::DeviceAlarm a;
-  a.stop = head[1] == 2;
+  a.stop = head[1] != 1; // fail closed: only a warning (1) lets the run go on; an unknown action stops it
   a.rule = static_cast<int>(head[2]);
   if (head[3] & 1u)
     a.wattsX10 = values[0];
   if (head[3] & 2u)
     a.degcX10 = values[1];
   a.temperatureOnly = (head[3] & 4u) != 0;
-  a.beforeOpen = (head[3] & 8u) != 0;
-  a.pageHint = (head[3] & 16u) != 0;
+  if (beforeOpenAllowed) { // a refusal of HELLO or INIT only: a mid-run STOP is never a set-up question
+    a.beforeOpen = (head[3] & 8u) != 0;
+    a.pageHint = a.beforeOpen && (head[3] & 16u) != 0;
+    a.fixData = a.beforeOpen && (head[3] & 32u) != 0;
+    a.reinstall = a.beforeOpen && (head[3] & 64u) != 0;
+  }
   return a;
 }
 
@@ -694,7 +706,8 @@ std::vector<std::uint8_t> HelperProcess::call(std::uint32_t opcode,
     std::vector<std::uint8_t> payload(rlen >= 4 ? rlen - 4 : 0);
     readExact(payload.data(), payload.size());
     if (status == protocol::kGuard) { // the card guard refused: typed, and the helper keeps serving
-      const auto alarm = decodeGuardWords(payload);
+      const auto alarm =
+          decodeGuardWords(payload, opcode == protocol::kHello || opcode == protocol::kInit); // set-up only
       sim::DeviceAlarm a = alarm.value_or(sim::DeviceAlarm{});
       a.stop = true;
       throw sim::DeviceStop(a, std::string("the TinyGPU card guard refused ") + protocol::opcodeName(opcode) +

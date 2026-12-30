@@ -4,6 +4,7 @@
 // a stand-in that raises the alarms a TinyGPU helper would; no card, no helper.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <filesystem>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -217,8 +218,29 @@ SCENARIO(
     sim::DeviceAlarm a = stopAlarm(0, std::nullopt, std::nullopt);
     a.beforeOpen = true;
     THEN("it says to add the model to data/card_guard.json") {
-      REQUIRE_THAT(app::cardGuardText(a, ""), ContainsSubstring("data/card_guard.json"));
+      REQUIRE_THAT(app::cardGuardText(a, ""),
+                   ContainsSubstring("add the card's model to data/card_guard.json"));
       REQUIRE_THAT(app::cardGuardText(a, ""), !ContainsSubstring("switch the enclosure OFF"));
+    }
+  }
+  GIVEN("an R0 refusal because the data file failed its validation") {
+    sim::DeviceAlarm a = stopAlarm(0, std::nullopt, std::nullopt);
+    a.beforeOpen = true;
+    a.fixData = true;
+    THEN("it says to fix data/card_guard.json, first, and not to add a model") {
+      REQUIRE_THAT(
+          app::cardGuardText(a, ""),
+          StartsWith("CARD GUARD REFUSED (R0) before the card was opened: fix data/card_guard.json"));
+      REQUIRE_THAT(app::cardGuardText(a, ""), !ContainsSubstring("add the card's model"));
+    }
+  }
+  GIVEN("an R0 refusal because no data file was given") {
+    sim::DeviceAlarm a = stopAlarm(0, std::nullopt, std::nullopt);
+    a.beforeOpen = true;
+    a.reinstall = true;
+    THEN("it says to reinstall emfdtd, first") {
+      REQUIRE_THAT(app::cardGuardText(a, ""),
+                   StartsWith("CARD GUARD REFUSED (R0) before the card was opened: reinstall emfdtd"));
     }
   }
 }
@@ -398,6 +420,53 @@ SCENARIO("A card guard stop with --json is one document with the exit status, th
       REQUIRE(doc["checkpoint_state"] == "written");
       REQUIRE_THAT(doc["card_guard"]["text"].get<std::string>(),
                    ContainsSubstring("switch the enclosure OFF and check the power plug"));
+    }
+  }
+}
+
+SCENARIO("A card guard TEST data file is used only with the explicit test opt-in, and is always named",
+         "[card_guard]") {
+  const std::filesystem::path normal = "/opt/emfdtd/share/emfdtd/data/card_guard.json";
+  GIVEN("EMFDTD_CARD_GUARD_TEST_DATA set without EMFDTD_TINYGPU_TESTING=1") {
+    const auto c = app::chooseGuardData(normal, "/runs/low.json", nullptr);
+    THEN("it is ignored, and the note says so and what it needs") {
+      REQUIRE(c.path == normal);
+      REQUIRE_FALSE(c.test);
+      REQUIRE_THAT(c.note, ContainsSubstring("ignored"));
+      REQUIRE_THAT(c.note, ContainsSubstring("EMFDTD_TINYGPU_TESTING=1"));
+    }
+  }
+  GIVEN("EMFDTD_CARD_GUARD_TEST_DATA set with EMFDTD_TINYGPU_TESTING=1") {
+    const auto c = app::chooseGuardData(normal, "/runs/low.json", "1");
+    THEN("the test file is used and named as a TEST data file") {
+      REQUIRE(c.path == std::filesystem::path("/runs/low.json"));
+      REQUIRE(c.test);
+      REQUIRE_THAT(c.note, ContainsSubstring("TEST data file: /runs/low.json"));
+    }
+  }
+  GIVEN("no test file asked for") {
+    const auto c = app::chooseGuardData(normal, nullptr, "1");
+    THEN("the installed data file, and nothing to say") {
+      REQUIRE(c.path == normal);
+      REQUIRE_FALSE(c.test);
+      REQUIRE(c.note.empty());
+    }
+  }
+}
+
+SCENARIO("A card guard stop with a TEST data file says so in its --json document", "[card_guard]") {
+  GIVEN("a STOP by R2 from a run with a TEST data file") {
+    const auto doc = nlohmann::json::parse(app::clijson::cardGuardStopped(
+        "0.0.0", "/runs/r1", 48, "/ckpt", "written", stopAlarm(2, std::nullopt, 450), "", "/runs/low.json"));
+    THEN("test_data_file names it") {
+      REQUIRE(doc["test_data_file"] == "/runs/low.json");
+    }
+  }
+  GIVEN("a STOP from a normal run") {
+    const auto doc = nlohmann::json::parse(app::clijson::cardGuardStopped(
+        "0.0.0", "/runs/r1", 48, "/ckpt", "written", stopAlarm(2, std::nullopt, 900)));
+    THEN("test_data_file is null") {
+      REQUIRE(doc["test_data_file"].is_null());
     }
   }
 }

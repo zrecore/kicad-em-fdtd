@@ -33,6 +33,9 @@ struct DeviceAlarm {
   // With beforeOpen: the card's sensor switch to set up is card_power_page (an Ada card: the full guard), not
   // card_temp_control (a GB20x card, whose resident GSP refuses the page).
   bool pageHint = false;
+  // With beforeOpen and rule R0, the cause: the data file failed its validation (fix it), or none was given
+  // (reinstall emfdtd); neither: the card's model has no entry.
+  bool fixData = false, reinstall = false;
 };
 
 // A device that refuses to go on for its card guard where no quiet point can be reached (building the engine,

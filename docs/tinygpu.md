@@ -539,6 +539,15 @@ folder's earlier state as kept. The `--json` document's `checkpoint_state` is `w
 the window cannot run a TinyGPU card yet. A `--sweep` gets the stop and the exit status but writes no
 `card_sensors.jsonl` and prints no warnings (its runs do not pass the run folder to the helper).
 
+**A forced STOP for an attended session.** `EMFDTD_CARD_GUARD_TEST_DATA=<file>` names a copy of
+`data/card_guard.json`, for example with the card's `max_gpu_temp_c` lowered to 40 (the lowest the validation accepts),
+so R2 stops the run on an ordinary warm-up through the normal close (checkpoint, exit 77, QUIT; the helper is never
+killed). It is honoured only with `EMFDTD_TINYGPU_TESTING=1` as well; without it the variable is ignored, with a line on
+stderr saying so. The file goes through the same full validation (an invalid one is refused before the card opens,
+R0), and a run made with it says `card guard: TEST data file: <path>` on stderr at the start and before the stop's
+marker, in `summary.txt`, and in the `--json` documents (`card_guard_test_data`, `test_data_file`), so its result
+never passes for a normal run.
+
 **Where the readings go.** Every sample is one JSON line in the run folder's `card_sensors.jsonl` (appended, so a
 resumed run keeps the first part's), with `t_s`, `unix_s`, `source` (`page` or `control`), `avg_w`, `inst_w`, `degc`,
 `pstate`, `limit_w` and `limit_source` (`page`, `clamped` or `data`), `clocks_cut`, `stepping`, `degc_per_s` and, temperature

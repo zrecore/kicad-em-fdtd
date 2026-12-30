@@ -42,6 +42,26 @@ std::string what(const sim::DeviceAlarm& a) {
 } // namespace
 
 // See the header.
+GuardDataChoice chooseGuardData(const std::filesystem::path& normal, const char* testData,
+                                const char* testing) {
+  GuardDataChoice c;
+  c.path = normal;
+  if (!testData || !*testData)
+    return c;
+  if (!testing || std::string(testing) != "1") {
+    c.note = std::string(kGuardTestDataVar) +
+             " is ignored: a TEST data file needs EMFDTD_TINYGPU_TESTING=1 too (the card guard uses " +
+             normal.string() + ")";
+    return c;
+  }
+  c.path = testData;
+  c.test = true;
+  c.note = std::string("card guard: TEST data file: ") + testData +
+           " (a test run: its limits are not the card's; never a normal result)";
+  return c;
+}
+
+// See the header.
 std::string cardGuardMarker(const sim::DeviceAlarm& a) {
   std::string line = std::string(a.stop ? "emfdtd card-guard:" : "emfdtd card-guard-warning:") + " rule=R" +
                      std::to_string(a.rule);
@@ -62,6 +82,13 @@ std::string cardGuardText(const sim::DeviceAlarm& a, const std::string& card) {
     const std::string uuid = card.empty() ? std::string("UUID") : card;
     const std::string head =
         "CARD GUARD REFUSED (R" + std::to_string(a.rule) + ") before the card was opened: ";
+    if (a.rule == 0 && a.reinstall)
+      return head +
+             "reinstall emfdtd, then run again; the card guard's data file was not given to the helper.";
+    if (a.rule == 0 && a.fixData)
+      return head +
+             "fix data/card_guard.json, then run again; a value in it failed the card guard's validation "
+             "(the helper's line above names it).";
     if (a.rule == 0)
       return head + "add the card's model to data/card_guard.json (its board power and maximum temperature "
                     "from NVIDIA's spec page), then run again; the card guard has no data for it.";

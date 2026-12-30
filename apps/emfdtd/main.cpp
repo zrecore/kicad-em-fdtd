@@ -403,7 +403,10 @@ void emitJson(const std::string& document) {
 // before the first). The card may still be powered: the text says to switch the enclosure off.
 int cardGuardExit(const sim::DeviceAlarm& a, std::size_t steps, const std::string& runDir,
                   const std::string& checkpointDir, const std::string& state, const std::string& card,
-                  bool json) {
+                  bool json, const std::string& testData) {
+  if (!testData.empty()) // the marker's context: a stop from a TEST data file never passes for a real one
+    std::fprintf(stderr, "card guard: TEST data file: %s (its limits are not the card's)\n",
+                 testData.c_str());
   std::fprintf(stderr, "%s\n%s\n", app::cardGuardMarker(a).c_str(), app::cardGuardText(a, card).c_str());
   if (state == "written")
     std::printf(
@@ -421,7 +424,8 @@ int cardGuardExit(const sim::DeviceAlarm& a, std::size_t steps, const std::strin
   else
     std::printf("card guard: the run stopped, with no saved state (no --checkpoint-dir)\n");
   if (json)
-    emitJson(app::clijson::cardGuardStopped(FDTD_VERSION, runDir, steps, checkpointDir, state, a, card));
+    emitJson(
+        app::clijson::cardGuardStopped(FDTD_VERSION, runDir, steps, checkpointDir, state, a, card, testData));
   return app::kExitCardGuard;
 }
 
@@ -501,7 +505,8 @@ int main(int argc, char** argv) {
     return code;
   };
   // what the catch of a card guard refusal reports: the card and the checkpoint folder, set once known
-  std::string guardCard, guardCheckpointDir;
+  // and the card guard's TEST data file ("" for a normal run: app::chooseGuardData)
+  std::string guardCard, guardCheckpointDir, guardTestData;
   try {
     if (argc < 2) {
       usage();
@@ -1350,6 +1355,13 @@ int main(int argc, char** argv) {
                                  tgCard->uuid + ")");
       tgConfig->card = tgCard->uuid; // the helper checks it got this card (before and after opening)
       guardCard = tgCard->uuid;
+      if (tgConfig->guardTestData) { // said first, and again in every output of the run
+        guardTestData = tgConfig->guardData.string();
+        std::fprintf(stderr,
+                     "card guard: TEST data file: %s (a test run: its limits are not the card's; never a "
+                     "normal result)\n",
+                     guardTestData.c_str());
+      }
     }
     const bool tinygpu = tgCard.has_value();
 #else
@@ -1675,7 +1687,7 @@ int main(int argc, char** argv) {
         const sim::RunResult firstRun = sim::runOnePort(model, first, factory);
         if (firstRun.deviceStop) // the card guard stopped the first solve: the second never opens the card
           return cardGuardExit(*firstRun.deviceStop, firstRun.steps, runDir.string(), "", "none", guardCard,
-                               jsonMode);
+                               jsonMode, guardTestData);
         firstPass = firstRun.s;
         recorder.resolveFar(prepared, firstPass);
         for (double f : recorder.ntffFreqs)
@@ -1798,7 +1810,7 @@ int main(int argc, char** argv) {
                            !store                                ? std::string("none")
                            : r.deviceStopCheckpointError.empty() ? std::string("written")
                                                                  : "failed: " + r.deviceStopCheckpointError,
-                           guardCard, jsonMode);
+                           guardCard, jsonMode, guardTestData);
     if (r.paused) {
       std::printf("paused: checkpoint at step %zu\n", r.steps);
       if (jsonMode)
@@ -1870,6 +1882,9 @@ int main(int argc, char** argv) {
                             r); // the device's own lines (the TinyGPU card sensors), as writeResults does
       for (const auto& n : r.deviceNotes)
         std::printf("%s\n", n.c_str());
+      if (!guardTestData.empty()) // a result made with a TEST data file never passes for a normal one
+        sum << "card guard: TEST data file: " << guardTestData
+            << " (a test run: its limits are not the card's)\n";
     }
     // After the S11 and the summary, so a record that cannot be written costs only itself; it holds the whole
     // history after a resume too (the checkpoint carries it: sim::saveHost).
@@ -1978,6 +1993,7 @@ int main(int argc, char** argv) {
       outcome.warning = app::limitWarning(r);
       outcome.s11Check = app::resonanceCheck(r.s);
       outcome.deviceNotes = r.deviceNotes;
+      outcome.cardGuardTestData = guardTestData;
       if (!r.s.s11.empty()) {
         outcome.bestHz = r.s.frequenciesHz[best];
         outcome.bestDb = 20 * std::log10(std::abs(r.s.s11[best]));
@@ -2002,7 +2018,7 @@ int main(int argc, char** argv) {
   } catch (const sim::DeviceStop& e) { // the card guard refused the run where no quiet point was reached
     std::fprintf(stderr, "emfdtd: %s\n", e.what());
     return cardGuardExit(e.alarm, 0, "", guardCheckpointDir, std::string(savedStateIn(guardCheckpointDir)),
-                         guardCard, jsonMode);
+                         guardCard, jsonMode, guardTestData);
 #ifdef FDTD_HAVE_TINYGPU
   } catch (const fdtd_tg::CardSelectionError& e) { // --device names no single TinyGPU card: a usage error
     return fail(2, e.what());

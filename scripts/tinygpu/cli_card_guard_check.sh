@@ -102,4 +102,52 @@ run off "$SCRATCH/off.json" --json
 OFFDIR=$(sed -n 's/^results: //p' "$SCRATCH/off.err")
 grep -q "card guard: OFF (guard_unwatched)" "$OFFDIR/summary.txt" || fail "summary.txt does not say the card ran unwatched"
 grep -q "card guard: OFF (guard_unwatched)" "$SCRATCH/off.out" || fail "the --json document does not say it: $(cat "$SCRATCH/off.out")"
+# 6. a TEST data file (EMFDTD_CARD_GUARD_TEST_DATA, honoured only with EMFDTD_TINYGPU_TESTING=1): a forced STOP on
+#    an ordinary warm-up for the attended sessions, always named so its result never passes for a normal run
+DATA="$HERE/../../data/card_guard.json"
+testdata() { # file max_degc [rule value]: a copy of the data file with the RTX 5070 Ti's maximum lowered
+  "$PY" -I - "$DATA" "$1" "$2" "${3:-}" "${4:-}" <<'PYEOF'
+import json, sys
+src, dst, top, rule, value = sys.argv[1:6]
+d = json.load(open(src))
+d["cards"]["10de:2c05"]["max_gpu_temp_c"]["value"] = float(top)
+if rule:
+    d["rules"][rule]["value"] = json.loads(value)
+json.dump(d, open(dst, "w"))
+PYEOF
+}
+cool='{"power_w": 100.0, "temperature_c": 30.0, "pstate": "P0", "clocks_cut": []}'
+warm='{"power_w": 100.0, "temperature_c": 45.0, "pstate": "P0", "clocks_cut": []}'
+# 6a. a STOP from the test file: R2 at 45.0 degC over its 40 degC, exit 77 with a checkpoint, the file named
+testdata "$SCRATCH/low.json" 40
+hook "$SCRATCH/warmup.json" '{"card_power_page": true}' "$cool, $cool, $cool, $cool, $warm"
+EMFDTD_CARD_GUARD_TEST_DATA="$SCRATCH/low.json" run teststop "$SCRATCH/warmup.json" --checkpoint-dir "$SCRATCH/ckpt3"
+[ "$(cat "$SCRATCH/teststop.code")" = 77 ] || fail "the test-file STOP exited $(cat "$SCRATCH/teststop.code"): $(tail -5 "$SCRATCH/teststop.err")"
+grep -q "^emfdtd card-guard: rule=R2 watts_x10=1000 degc_x10=450$" "$SCRATCH/teststop.err" || fail "no R2 marker: $(cat "$SCRATCH/teststop.err")"
+grep -q "TEST data file: $SCRATCH/low.json" "$SCRATCH/teststop.err" || fail "the stop does not name the TEST data file"
+ls "$SCRATCH/ckpt3"/ckpt.[ab] > /dev/null 2>&1 || fail "no checkpoint after the test-file STOP"
+# 6b. honoured with the opt-in and named in the summary and the --json document (a normal run with a copy)
+testdata "$SCRATCH/same.json" 88
+EMFDTD_CARD_GUARD_TEST_DATA="$SCRATCH/same.json" run testok "$SCRATCH/ok.json" --json
+[ "$(cat "$SCRATCH/testok.code")" = 0 ] || fail "a run with a valid test file exited $(cat "$SCRATCH/testok.code")"
+TESTDIR=$(sed -n 's/^results: //p' "$SCRATCH/testok.err")
+grep -q "card guard: TEST data file: $SCRATCH/same.json" "$TESTDIR/summary.txt" || fail "summary.txt does not name the TEST data file"
+grep -q "\"card_guard_test_data\": \"$SCRATCH/same.json\"" "$SCRATCH/testok.out" || fail "the --json document does not name it"
+# 6c. an invalid test file goes through the same validation: refused before the card opens (R0)
+testdata "$SCRATCH/bad.json" 40 stale_stop_s null
+EMFDTD_CARD_GUARD_TEST_DATA="$SCRATCH/bad.json" run testbad "$SCRATCH/ok.json"
+[ "$(cat "$SCRATCH/testbad.code")" = 77 ] || fail "an invalid test file exited $(cat "$SCRATCH/testbad.code")"
+grep -q "^emfdtd card-guard: rule=R0 before_open=1$" "$SCRATCH/testbad.err" || fail "no R0 refusal: $(cat "$SCRATCH/testbad.err")"
+grep -q "^CARD GUARD REFUSED (R0) before the card was opened: fix data/card_guard.json" "$SCRATCH/testbad.err" ||
+  fail "the R0 text does not say to fix the data file: $(cat "$SCRATCH/testbad.err")"
+# 6d. without the opt-in the variable is ignored, and said (no fake page either: the reference device unwatched)
+set +e
+env -u EMFDTD_TINYGPU_TESTING -u EMFDTD_TINYGPU_TEST_SENSORS EMFDTD_CARD_GUARD_TEST_DATA="$SCRATCH/low.json" "$EMFDTD" \
+  "$BOARD" --gpu --device 746710de2c05cccc --project-dir "$SCRATCH/project" --set mesh_preset=coarse \
+  --set max_steps=200 > "$SCRATCH/testoff.out" 2> "$SCRATCH/testoff.err"
+code=$?
+set -e
+[ "$code" = 0 ] || fail "the run without the opt-in exited $code: $(tail -5 "$SCRATCH/testoff.err")"
+grep -q "EMFDTD_CARD_GUARD_TEST_DATA is ignored" "$SCRATCH/testoff.err" || fail "the ignored variable is not said"
+! grep -q "TEST data file:" "$SCRATCH/testoff.err" || fail "an ignored test file is named as used"
 echo "cli_card_guard_check: ok"

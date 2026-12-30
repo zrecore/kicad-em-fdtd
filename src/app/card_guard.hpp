@@ -3,6 +3,7 @@
 // the same thing. The guard itself runs in the TinyGPU helper (tinygpu_helper/guard.py); its alarms reach the
 // solver as sim::DeviceAlarm.
 #pragma once
+#include <filesystem>
 #include <string>
 
 #include "sim/engine.hpp"
@@ -28,5 +29,21 @@ std::string cardGuardMarker(const sim::DeviceAlarm& alarm);
 // scripts/tinygpu/setup.sh --card <card> --override card_temp_control=on ...", and nothing about switching
 // the enclosure off (the card was never opened). `card` is the card's uuid ("UUID" when empty).
 std::string cardGuardText(const sim::DeviceAlarm& alarm, const std::string& card = "");
+
+// The variable naming a TEST copy of the card guard's data file, for an attended forced STOP (a lowered
+// maximum temperature makes R2 stop on an ordinary warm-up); honoured only with EMFDTD_TINYGPU_TESTING=1.
+inline constexpr const char* kGuardTestDataVar = "EMFDTD_CARD_GUARD_TEST_DATA";
+
+// Which data file the card guard reads, and what to say about it.
+struct GuardDataChoice {
+  std::filesystem::path path; // the file the helper loads (and validates in full)
+  bool test = false;          // a TEST data file: every output of the run names it
+  std::string note;           // one line for stderr ("" when there is nothing to say)
+};
+// `normal` (the installed data/card_guard.json) unless `testData` (kGuardTestDataVar's value, may be null) is
+// set and `testing` (EMFDTD_TINYGPU_TESTING's value, may be null) is "1": then the test file, with the note
+// "card guard: TEST data file: <path> ...". Set without the opt-in it is ignored, with a note saying so.
+GuardDataChoice chooseGuardData(const std::filesystem::path& normal, const char* testData,
+                                const char* testing);
 
 } // namespace app

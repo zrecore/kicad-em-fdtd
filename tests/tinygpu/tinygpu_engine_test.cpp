@@ -761,6 +761,23 @@ SCENARIO("The card guard's words decode to an alarm, with absent readings and th
       REQUIRE(a->temperatureOnly);
     }
   }
+  GIVEN("a mid-run STOP whose words carry the before-open and cause flags") {
+    const auto a = fdtd_tg::decodeGuardWords(words(2, 4, 8 | 16 | 32, 0, 0), false);
+    THEN("a mid-run reply never counts as a refusal before the open: the flags are ignored") {
+      REQUIRE(a.has_value());
+      REQUIRE(a->stop);
+      REQUIRE_FALSE(a->beforeOpen);
+      REQUIRE_FALSE(a->pageHint);
+      REQUIRE_FALSE(a->fixData);
+    }
+  }
+  GIVEN("words with an action the solver does not know (3)") {
+    const auto a = fdtd_tg::decodeGuardWords(words(3, 2, 2, 0, 900), false);
+    THEN("it counts as a STOP, never as a warning") {
+      REQUIRE(a.has_value());
+      REQUIRE(a->stop);
+    }
+  }
   GIVEN("words that say all is well, and words of an unknown version") {
     auto unknown = words(2, 1, 1, 3412, 0);
     unknown[0] = 9;

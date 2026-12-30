@@ -194,6 +194,29 @@ Feature: The card guard: the eGPU's power and temperature watched during a run, 
     When a STEP is answered
     Then its guard words are a STOP by rule 4
 
+  Scenario: An alarm is queued before its line is logged, and a log that raises any error loses nothing
+    Given a guard for the card "10de:2c05" writing its stream to a file
+    And the helper's log notes whether each alarm was already queued, then raises RuntimeError
+    When the page reads 95.0 degC at 1.0 s
+    Then the STOP was already queued when its line was logged
+    And the next STEP words are a STOP by rule 2
+
+  Scenario: After INIT, R4 judges the samples of requests that are not steps, and the SENSORS reply carries the STOP
+    Given a server on a guarded device whose page stops changing right after INIT
+    When INIT is answered, then only FIELD requests for 6 seconds
+    Then the SENSORS reply carries the guard's STOP by rule 4
+
+  Scenario Outline: An R0 refusal's words say its cause, so emfdtd's last line says what to do
+    Given <record>
+    When the guard is armed for it <how>
+    Then the refusal's words carry the cause "<cause>"
+
+    Examples:
+      | record                                                                  | how                     | cause            |
+      | a card record with card_power_page on for the PCI device "10de:ffff"    | with the project's data | model missing    |
+      | a card record with card_power_page on for the PCI device "10de:2c05"    | with no data file       | reinstall emfdtd |
+      | a card record with card_power_page on for the PCI device "10de:2c05"    | with a broken data file | fix the data     |
+
   # ---- review fixes: readings that cannot be right ------------------------------------------------------------
 
   Scenario: A page of zeros whose timestamps move is not a reading: R4 stops the run

@@ -588,3 +588,36 @@ def _t_sensors_reply(st, lines):
 
     status, payload = st["reply"]
     assert status == P.OK and json.loads(payload.decode())["lines"] == json.loads(lines)
+
+
+@given("a fake Blackwell card set up with card_temp_control and card_sensors on")
+def _g_temp_and_sensors(st, monkeypatch):
+    """A GB203 card with the temperature control and the P-state readings on; the P-state read is recorded in
+    the card's events (nothing of tinygrad is replaced for either switch)."""
+    st["uuid"] = TQ.BLACKWELL_UUID
+    st["overrides"] = {"card_temp_control": True, "card_sensors": True}
+    monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: ["card_sensors", "card_temp_control"])
+
+    def fake_read(dev):
+        """Records the reading; answers P0."""
+        st["events"].append(("pstate read",))
+        return "P0"
+
+    monkeypatch.setattr(S, "read_pstate", fake_read)
+
+
+@when("its temperature control has a late reply waiting")
+def _w_late_waiting(st):
+    """A control timed out earlier (its late reply may come); the drain's wait is recorded in the events."""
+    control = st["device"].guard.source.control
+    control.late = True
+    control.wait = lambda timeout_ms: st["events"].append(("late reply drained",))
+
+
+@then("the late reply was drained before the close's P-state reading")
+def _t_drained_first(st):
+    """The drain comes before the last P-state reading (the close's)."""
+    ev = [e[0] for e in st["events"]]
+    assert "late reply drained" in ev, ev
+    last_read = len(ev) - 1 - ev[::-1].index("pstate read")
+    assert ev.index("late reply drained") < last_read, ev

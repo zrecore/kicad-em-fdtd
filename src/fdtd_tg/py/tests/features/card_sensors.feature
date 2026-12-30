@@ -114,6 +114,13 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
     When the helper tries to open it
     Then the open was refused by the card guard (R4) before the card was opened
 
+  Scenario: Before the close a timed-out temperature control's late reply is drained, before any other control
+    Given a fake Blackwell card set up with card_temp_control and card_sensors on
+    When the helper opens it
+    And its temperature control has a late reply waiting
+    And the run ends with QUIT and the helper finishes serving
+    Then the late reply was drained before the close's P-state reading
+
   Scenario: A card with card_temp_control on is watched through the temperature control, temperature only
     Given a fake Blackwell card set up with card_temp_control on
     When the helper opens it
