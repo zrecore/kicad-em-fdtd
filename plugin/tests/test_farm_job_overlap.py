@@ -696,6 +696,16 @@ def _t_failed_unstarted(direct, n):
     _later_failed_unstarted(direct, n)
 
 
+@then("1 second later the later run is still waiting and the earlier run is still in its cleanup")
+def _t_still_waiting(direct):
+    """A second on (past the 0.3 s kill timer of run 1's gentle stop), run 2 has not ended or solved, and
+    run 1's task has not ended: the timer acted on run 1, which holds the job."""
+    d = direct
+    _pause(d, 1.0)
+    seen = (d["t2"].done(), L2 in d["runs"], d["t1"].done(), d["w"]._owners.get(d["job"]) is d["t1"])
+    assert seen == (False, False, False, True), seen
+
+
 @given("the job is held by a run that has already ended")
 def _g_stale_holder(direct):
     """A leftover: the job's holder is a task that has ended (no path leaves one)."""

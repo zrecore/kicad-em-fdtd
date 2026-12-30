@@ -153,3 +153,14 @@ Feature: Two runs of the same job never overlap on one worker
     And the worker waits at most 0.5 seconds for an earlier run
     When the job is offered again
     Then within 4 seconds the later run has failed with retry under its own lease without starting
+
+  Scenario: A gentle stop's kill timer that fires while a later run waits stops the earlier run, not the later one
+    Given a worker with an eGPU whose first run of a job is ending, its solver slow to exit
+    And the worker's checkpoint grace is 0.3 seconds
+    When the coordinator cancels the job
+    And the job is offered again
+    Then 1 second later the later run is still waiting and the earlier run is still in its cleanup
+    When the earlier run's solver exits, and the later run reaches its solve
+    And the coordinator cancels the job
+    Then within 5 seconds the later run has ended
+    And the worker holds nothing of the job any more
