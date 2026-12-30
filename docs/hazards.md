@@ -1,0 +1,61 @@
+# Hazards: the eGPU card and the farm
+
+One table of what can go wrong with the TinyGPU eGPU and the GPU farm, the safeguard against each, and how far
+each safeguard is trusted. Written 2026-12-29; it gathers what docs/tinygpu.md, docs/farm.md and docs/lessons.md
+already say, and links to them instead of restating them. Status:
+- **built** means merged and covered by a scenario;
+- **measured** means seen on our hardware;
+- **read** means taken from documentation or source;
+- **inferred** means reasoned, not shown;
+- **open** means the safeguard is not merged yet (a branch or a design note).
+
+A card session or farm change that accepts a hazard names its ID. "Accepted by" quotes only what the user said;
+this table adds no new gate.
+
+## Safe states
+
+- **Card:** no emfdtd holds the TinyGPU lock, no helper is running, and the enclosure is switched off.
+  - Check that nothing is running: `pgrep -f tinygpu_helper` prints nothing.
+  - Check that the box is off: `emfdtd --list-devices --backend tinygpu` lists no card.
+  - Idle with a resident GSP (the Blackwell switch) is NOT the safe state: see H4.
+- **Farm:** no job is running, paused or held, no lock is held, and the coordinator was stopped with SIGTERM. A
+  SIGTERM gives back any GPU turn it holds (docs/farm.md, "Restarting the coordinator").
+  - Check: `emfdtd_farm.py queue` shows no running or held job and every lock "held by nobody".
+
+## The card (TinyGPU)
+
+| ID | Hazard | Safeguard | Status | Where |
+|---|---|---|---|---|
+| H1 | A helper killed with the card open leaves the card unopenable: 4 to 40 min on Ada; a reset of a Blackwell card left in a bad state was reported to hang for over an hour | never kill a helper with the card open; every farm stop is SIGTERM, then the grace period, then SIGKILL; the watcher's 30 s grace | built; Ada measured, Blackwell read | tinygpu.md "Recovering a card that will not open", "When the helper hangs" |
+| H2 | Retrying a failed open piles up driver processes, and the card recovers only by a power cycle | no retry on a timer; the farm stands a card down after its second failed open in a row, until a person re-enables it | built | tinygpu.md "The eGPU on the farm"; farm.md "An eGPU on a Mac" |
+| H3 | A boot that did not complete leaves bus mastering on, and the card can DMA into host memory the server frees | the quiesce (bus master off, falcons held in reset) | built; passed once on the RTX 4060 Ti | tinygpu.md "The quiesce" |
+| H3a | The quiesce trusts a vendor ID other than NVIDIA's before a register access (0x0001 from a card still initializing) | only 0x10de counts as answering | open (branch fix/quiesce-vendor-allowlist; waits for an attended fail:BOOT run) | CHANGELOG |
+| H4 | With `gsp_resident_at_exit` on, the resident GSP reads host memory the exited helper no longer maps: it panicked an M3 Ultra with an Ada card (read); this M1 Pro logs the faults and ignores them (measured, one session) | the switch only for GB20x, never for Ada; switch the enclosure off between sessions | built; M1 measured once | tinygpu.md "Blackwell overrides" |
+| H5 | The card leaves the bus during a run (enclosure power loss, a pulled Thunderbolt cable); a register read to a missing card stopped the Intel Mac hard (CATERR, measured there) | `guard_card_access` (off in the RTX 5070 Ti's record); the quiesce's vendor read before each register access | inferred on the M1; unmeasured | tinygpu.md "Boot overrides", "Intel Mac (experimental)" |
+| H6 | TinyGPU applies no power limit, so the card can draw its full rated power | the native 16-pin cable from the enclosure, no adapter, fully seated; a hard, non-flammable surface; a smoke detector | read; practice, not code | tinygpu.md "What you need" |
+| H7 | Inducing a real device loss on the shared M1 to test a recovery path can trigger WindowServer's watchdog, which logs the user out (lesson 53) | not done without the user's yes; test seams instead | rule | lessons.md 53 |
+| H8 | Power loss or a storm during a card session: the enclosure has no battery, and a card lost mid-run on the M1 is unmeasured | no card session while a wind or thunderstorm warning is active (the advisor's verdict, 2026-12-29) | rule | this file |
+| H9 | Two cards attached: the single-device TinyGPU.app opens the first, whichever was asked for | one card per Mac; the helper refuses more than one attached card before opening | built | tinygpu.md "Which card is which" |
+| H10 | A run touching both GPUs deadlocks on emfdtd's own TinyGPU lock (lesson 57) | eGPU-only work runs with no wrapper; commands touching both take the shared lock | built | lessons.md 57; CLAUDE.md |
+
+## The farm
+
+| ID | Hazard | Safeguard | Status | Where |
+|---|---|---|---|---|
+| F1 | A refused checkpoint misread from words in the output restarts a job from step 0 (lesson 63) | exit 65 plus its own line, raised only where the refusal is decided | built | lessons.md 63; checkpoint.md |
+| F2 | A resumed run that fails for a passing reason (device lost, disk refusal, worker error) drops its checkpoint | the "never drop" design: a checkpoint is dropped only for a refusal, the owner's cancel or restart, or retention | open (design) | out/ design note, not public yet |
+| F3 | A memory hold, a held resume or a wedged eGPU's wait is lost across a blip or a restart | the hold-fix branch (re-arm, unoffer restores the hold, wedged.json) | open (branch fix/farm-hold-fixes) | farm.md "Memory pressure" |
+| F4 | Heavy jobs squeeze this Mac until WindowServer is killed (lesson 53) | the memory guard: warn at warning pressure, checkpoint-pause at critical; heavy work in the CPU queue | built | farm.md "Memory pressure"; lessons.md 53 |
+| F5 | A disk fills mid-run or mid-checkpoint | the solver refuses before the solve (exit 73 with exact figures); results written whole; the coordinator's receive floor and store cap | built; farm-side gating open | cli-json.md "disk"; checkpoint.md |
+| F6 | The coordinator does not restart itself after a power loss (it is started by hand with nohup) | the restart steps in farm.md; a recovery note kept by the operator | rule | farm.md "Restarting the coordinator" |
+| F7 | A stale pinned solver runs jobs on old code | `solver_rev_check.py --agent` in check.sh; re-pin after every solver commit; the farm reads the solver's rev from `--build-info` | built | farm.md "Is the solver the right build?" |
+| F8 | `agent stop` signals a process that is not ours (a reused pid, or a hand-run worker) | the recorded start time must match; only our own agent's status file is read | built | farm.md |
+| F9 | A size read from untrusted input allocates without bound (four test servers once squeezed this Mac with 2^40-byte buffers) | hard caps before allocating; fuzzing of the readers | built | CLAUDE.md; fuzzing.md |
+| F10 | A real hardware ID reaches the public repository (lesson 62) | synthetic IDs in examples; every commit grepped against a private pattern list before a push | rule plus check | lessons.md 62 |
+
+## Accepted by
+
+- **The RTX 5070 Ti bring-up** (H1, H2, H4, H6; 2026-12-29). The user said: "no need to ask for permission, you have
+  my yes, no need to ask again". This covers opens, the card tests and the Blackwell switches.
+- **Attended only:** power cycles of the enclosure; `tg_card_watchdog` and the fail:BOOT quiesce run (H1, H3) with
+  a person at the box.
