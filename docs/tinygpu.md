@@ -474,11 +474,18 @@ check the power plug.*
   only, no power reading**: rules R1, R3 and R5 are written as not available, never as passing. Both failure places
   are checked (the RPC result and the control's own status word); any failure, a sensor 0 that is not the GPU or no
   answer within `temp_control_timeout_s` turns it off for the run with one log line, and R4 then stops the run.
-- `guard_unwatched`: this card has no sensors; it runs without the guard, and the log says so. Refused together with
-  either sensor switch. **A card with no sensor switch and no `guard_unwatched` is refused before it is opened** (R4),
-  so every existing record needs one of the three (deployment note: the RTX 5070 Ti's record, with the page refused
-  next to `gsp_resident_at_exit`, needs `card_temp_control` or `guard_unwatched`).
-- A card model with no entry in `data/card_guard.json` is refused before it is opened (R0), never run unwatched.
+- `guard_unwatched`: the last resort for a card with no sensors at all; it runs without the guard, and its summary
+  and `--json` document say `card guard: OFF (guard_unwatched)`. Refused, at the setup command already, together
+  with either sensor switch. **A card with no sensor switch and no `guard_unwatched` is refused before it is opened**
+  (R4), so every existing record needs one of the three (deployment note: the RTX 5070 Ti's record, with the page
+  refused next to `gsp_resident_at_exit`, needs `card_temp_control`). The refusal leads with what to do, within the
+  farm's last 200 characters: `CARD GUARD REFUSED (R4) before the card was opened: run scripts/tinygpu/setup.sh
+  --card <uuid> --override card_temp_control=on ...`, and says nothing about switching the enclosure off (the card
+  was never opened).
+- A card model with no entry in `data/card_guard.json`, or a data file whose values are of the wrong type or out of
+  range (every rule value and card figure is checked), is refused before it is opened (R0), never run unwatched.
+- With both sensor switches on, the page is used (it has power) and the control is not asked: comparing the page's
+  temperature with the control's (the attended session's plan) takes two runs, one with each switch.
 
 **The rules** (limits in `data/card_guard.json`: per card model the board power and maximum temperature from NVIDIA's
 spec page, each with its source; the page's own live power limit wins over the data file; every multiplier and window
@@ -494,8 +501,17 @@ there is provisional, for the advisor and then the user):
 | R6 | temperature rise, °C/s | recorded only |
 | R0 | no data file or no entry for the card model | the run does not start |
 
-R4 is judged on the firmware's own timestamps, so a long request (a checkpoint write) is not a stale page; the guard
-is blind for the length of one request (it samples between requests).
+R4 is judged on the firmware's own timestamps, on every sample once the run has started (a checkpoint's save as well
+as a step), so a long request is not a stale page; the guard is blind for the length of one request (it samples
+between requests). A reading that cannot be right is not taken as one, and R4 then decides: a temperature outside
+`temperature_plausible_c` (-40..150 °C), a power below 0 or above the rating times `power_plausible_factor` (2), and
+exactly 0 W while the solver steps (an idle open card draws about 25 W). The page's live power limit is used up to
+the rating times `limit_clamp_factor` (1.2), and clamped and logged above it (a limit of 1e6 W would switch R1 off).
+R3 needs the page's clock-cut section: a card that never fills it gets no R3 at all (the samples have no
+`clocks_cut`). R5's median is a bounded window of the latest `collapse_window_samples` (600) stepping samples. The
+guard never fails open: an alarm is queued before it is logged and the log never raises (a closed stderr or a full
+disk), any error in its own sampling during a run is an R4 STOP, and a sample its rules cannot judge leads to R4 once
+none has been judged for 5 s.
 
 **What a stop does.** The helper puts integer words after the port words of every STEP reply (rule, action, watts x
 10, °C x 10, flags; docs/lessons.md 63); a refused request gets the protocol's GUARD status with the same words. emfdtd
@@ -504,12 +520,18 @@ stops at the next quiet point, writes a checkpoint when `--checkpoint-dir` is gi
 never 0) and the alarm's text, and **exits 77**. The helper still serves the checkpoint and QUIT and closes the card
 normally; it is never killed for a stop (H1). If emfdtd does not act, the helper refuses further STEPs itself after
 `stop_grace_s`. A warning prints `emfdtd card-guard-warning: ...` and the run goes on. A STOP in the chunk where the
-run would have finished wins (no result; the resumed job finishes it). The window shows each alarm in its run pane,
-read out by a screen reader (a stop at once), with the same text; the window cannot run a TinyGPU card yet.
+run would have finished wins (no result; the resumed job finishes it), and so does one found after the last STEP (it
+rides on the SENSORS reply at the end of the run); a STOP at the first readings refuses INIT. If the STOP's checkpoint
+cannot be written (a full disk), the run still ends with the marker, the alarm and exit 77, and says `checkpoint
+failed: <reason>`; a refusal where no quiet point was reached (INIT, or a STEP after the grace) names the checkpoint
+folder's earlier state as kept. The `--json` document's `checkpoint_state` is `written`, `kept`, `failed: ...` or
+`none`. The window shows each alarm in its run pane, read out by a screen reader (a stop at once), with the same text;
+the window cannot run a TinyGPU card yet. A `--sweep` gets the stop and the exit status but writes no
+`card_sensors.jsonl` and prints no warnings (its runs do not pass the run folder to the helper).
 
 **Where the readings go.** Every sample is one JSON line in the run folder's `card_sensors.jsonl` (appended, so a
 resumed run keeps the first part's), with `t_s`, `unix_s`, `source` (`page` or `control`), `avg_w`, `inst_w`, `degc`,
-`pstate`, `limit_w` and `limit_source` (`page` or `data`), `clocks_cut`, `stepping`, `degc_per_s` and, temperature
+`pstate`, `limit_w` and `limit_source` (`page`, `clamped` or `data`), `clocks_cut`, `stepping`, `degc_per_s` and, temperature
 only, `not_available`; a section the firmware has not written is left out, never 0. Alarms are lines there too. With
 `EMFDTD_TINYGPU_TRACE` set each sample is also a synced trace line (`card_sample`, `card_alarm`). The run summary's
 card sensors line is followed by the guard's (`card guard: watched (...), N samples, no alarm`).
@@ -521,9 +543,11 @@ scenarios in `tests/tinygpu/` (the reference device with a scripted page through
 (ctest `tg_cli_card_guard`: emfdtd itself with a stand-in Python that runs the real helper on its reference device;
 exit 77, the marker, the checkpoint, the samples file, the `--json` document, the R4 refusal, the resume) and
 `scripts/ui_card_guard_check.sh` (the window, with the test aid `EMFDTD_TEST_CARD_ALARM`). If the guard's own rules
-fail on a sample, it fails closed: R4 stops the run once no sample has been judged for 5 s. Risk for the attended
-session: after the temperature control's 2 s wait a late reply may stay queued, and tinygrad matches replies by their
-function number only, so a later control (the close's P-state, the page's stop, the unload) could read it. Not shown: whether GB203 firmware fills the page or answers
+fail on a sample, it fails closed: R4 stops the run once no sample has been judged for 5 s. After a timed-out
+temperature control its late reply is taken off the GSP's queue once, between requests and before the close
+(`temp_control_drain_s`, 10 s), because tinygrad matches replies by their RPC function only; the control's own reply
+is checked to name its control; and `card_temp_control` turns bus mastering off after a failed GSP unload, as the page
+does. Not shown: whether GB203 firmware fills the page or answers
 the temperature control; the RTX 5070 Ti's real baselines (the planned attended session); the farm's side (it will
 map exit 77 to a paused job and a stood-down card; another change).
 

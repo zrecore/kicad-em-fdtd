@@ -51,11 +51,25 @@ std::string cardGuardMarker(const sim::DeviceAlarm& a) {
     line += " degc_x10=" + std::to_string(*a.degcX10);
   if (a.temperatureOnly)
     line += " temp_only=1";
+  if (a.beforeOpen)
+    line += " before_open=1";
   return line;
 }
 
 // See the header.
-std::string cardGuardText(const sim::DeviceAlarm& a) {
+std::string cardGuardText(const sim::DeviceAlarm& a, const std::string& card) {
+  if (a.beforeOpen) {
+    const std::string uuid = card.empty() ? std::string("UUID") : card;
+    const std::string head =
+        "CARD GUARD REFUSED (R" + std::to_string(a.rule) + ") before the card was opened: ";
+    if (a.rule == 0)
+      return head + "add the card's model to data/card_guard.json (its board power and maximum temperature "
+                    "from NVIDIA's spec page), then run again; the card guard has no data for it.";
+    return head + "run scripts/tinygpu/setup.sh --card " + uuid +
+           " --override card_temp_control=on (or card_power_page=on), then run again; its record has no "
+           "power or temperature sensor switch. Only for a card with no sensors at all: --override "
+           "guard_unwatched=on, the last resort.";
+  }
   const std::string head = std::string(a.stop ? "CARD GUARD STOP" : "CARD GUARD WARNING") + " (R" +
                            std::to_string(a.rule) + "): " + what(a) +
                            (a.temperatureOnly ? " (temperature only, no power reading)" : "") + ". ";

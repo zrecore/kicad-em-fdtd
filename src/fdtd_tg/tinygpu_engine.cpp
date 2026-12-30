@@ -286,6 +286,20 @@ std::vector<std::string> TinyGpuEngine::deviceNotes() {
     for (const auto& line : j.value("lines", nlohmann::json::array()))
       if (line.is_string())
         lines.push_back(line.get<std::string>());
+    // a STOP the guard found after the last STEP, as integers (tinygpu_helper/server.py, sensors): taken at
+    // the run's end like any other alarm (sim::runOnePort asks takeDeviceAlarms after these notes)
+    if (const auto g = j.find("guard"); g != j.end() && g->is_object() && g->value("action", 0) == 2) {
+      sim::DeviceAlarm a;
+      a.stop = true;
+      a.rule = g->value("rule", 4);
+      const int flags = g->value("flags", 0);
+      if (g->contains("watts_x10") && (*g)["watts_x10"].is_number_integer())
+        a.wattsX10 = (*g)["watts_x10"].get<int>();
+      if (g->contains("degc_x10") && (*g)["degc_x10"].is_number_integer())
+        a.degcX10 = (*g)["degc_x10"].get<int>();
+      a.temperatureOnly = (flags & 4) != 0;
+      alarms_.push_back(a);
+    }
   } catch (const std::exception& e) {
     std::fprintf(stderr, "TinyGPU: no card sensor line for the summary (%s)\n", e.what());
     lines.clear();

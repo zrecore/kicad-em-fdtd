@@ -111,6 +111,9 @@ struct RunResult {
   // Ended by the device's own STOP (the TinyGPU card guard), after a checkpoint when the run writes them: s
   // is empty and the card may still be powered (docs/tinygpu.md, "Card guard").
   std::optional<DeviceAlarm> deviceStop;
+  // With deviceStop and a run that writes checkpoints: why the STOP's checkpoint could not be written (empty
+  // when it was); the run still ends with the alarm.
+  std::string deviceStopCheckpointError;
   std::size_t resumedFromStep = 0; // 0: not a resumed run
   // If atLimit: about how many more steps its stop rule needed, from how fast the signal was still falling
   // (sim/ring_down.hpp, stepsMoreToLevel); 0 if that cannot be told, -1 if it was no longer falling.

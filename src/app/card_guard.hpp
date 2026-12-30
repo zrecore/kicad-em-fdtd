@@ -23,6 +23,10 @@ std::string cardGuardMarker(const sim::DeviceAlarm& alarm);
 // plug." (a warning: "CARD GUARD WARNING (R2): ... The run goes on; if this persists, switch ..."); with
 // "(temperature only, no power reading)" after what it saw when the guard has no power page. Plain ASCII: it
 // goes to logs.
-std::string cardGuardText(const sim::DeviceAlarm& alarm);
+// A refusal before the card was opened (alarm.beforeOpen) says instead what to set up, first (a farm keeps a
+// failed job's last 200 characters): "CARD GUARD REFUSED (R4) before the card was opened: run
+// scripts/tinygpu/setup.sh --card <card> --override card_temp_control=on ...", and nothing about switching
+// the enclosure off (the card was never opened). `card` is the card's uuid ("UUID" when empty).
+std::string cardGuardText(const sim::DeviceAlarm& alarm, const std::string& card = "");
 
 } // namespace app

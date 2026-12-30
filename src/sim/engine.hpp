@@ -27,6 +27,9 @@ struct DeviceAlarm {
   // The guard watches temperature only (card_temp_control: no power page), so R1, R3 and R5 cannot be judged;
   // every alarm then says so (app::cardGuardText).
   bool temperatureOnly = false;
+  // A refusal before the card was opened (R0: no data for its model; R4: its record has no sensor switch):
+  // the person must set the card up, and there is no card to switch off (app::cardGuardText).
+  bool beforeOpen = false;
 };
 
 // A device that refuses to go on for its card guard where no quiet point can be reached (building the engine,

@@ -402,19 +402,37 @@ void emitJson(const std::string& document) {
 // code). `checkpointDir` is empty when no checkpoint was written; `steps` the step the run stopped at (0
 // before the first). The card may still be powered: the text says to switch the enclosure off.
 int cardGuardExit(const sim::DeviceAlarm& a, std::size_t steps, const std::string& runDir,
-                  const std::string& checkpointDir, bool json) {
-  std::fprintf(stderr, "%s\n%s\n", app::cardGuardMarker(a).c_str(), app::cardGuardText(a).c_str());
-  if (checkpointDir.empty())
-    std::printf("card guard: the run stopped at step %zu, with no saved state (no --checkpoint-dir)\n",
-                steps);
-  else
+                  const std::string& checkpointDir, const std::string& state, const std::string& card,
+                  bool json) {
+  std::fprintf(stderr, "%s\n%s\n", app::cardGuardMarker(a).c_str(), app::cardGuardText(a, card).c_str());
+  if (state == "written")
     std::printf(
         "card guard: the run stopped at step %zu; its state is saved in %s (--resume once the card is "
         "checked)\n",
         steps, checkpointDir.c_str());
+  else if (state == "kept")
+    std::printf(
+        "card guard: the run stopped before a quiet point; its saved state in %s is kept (--resume once "
+        "the card is checked)\n",
+        checkpointDir.c_str());
+  else if (state.starts_with("failed: "))
+    std::printf("card guard: the run stopped at step %zu; checkpoint failed: %s (nothing new was saved)\n",
+                steps, state.substr(8).c_str());
+  else
+    std::printf("card guard: the run stopped, with no saved state (no --checkpoint-dir)\n");
   if (json)
-    emitJson(app::clijson::cardGuardStopped(FDTD_VERSION, runDir, steps, checkpointDir, a));
+    emitJson(app::clijson::cardGuardStopped(FDTD_VERSION, runDir, steps, checkpointDir, state, a, card));
   return app::kExitCardGuard;
+}
+
+// What the catch of a card guard refusal can say of the saved state: "kept" when the checkpoint folder holds
+// a checkpoint (a resume refused at its start leaves it as it was), else "none".
+std::string savedStateIn(const std::string& checkpointDir) {
+  std::error_code ec;
+  if (!checkpointDir.empty() && (fs::exists(fs::path(checkpointDir) / "ckpt.a", ec) ||
+                                 fs::exists(fs::path(checkpointDir) / "ckpt.b", ec)))
+    return "kept";
+  return "none";
 }
 
 app::clijson::DeviceRow deviceRow(const vkcore::DeviceInfo& d, std::optional<int> index) {
@@ -482,6 +500,8 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "emfdtd: %s\n", message.c_str());
     return code;
   };
+  // what the catch of a card guard refusal reports: the card and the checkpoint folder, set once known
+  std::string guardCard, guardCheckpointDir;
   try {
     if (argc < 2) {
       usage();
@@ -1329,6 +1349,7 @@ int main(int argc, char** argv) {
                                  " has no compiled kernels: run the setup (scripts/tinygpu/setup.sh --card " +
                                  tgCard->uuid + ")");
       tgConfig->card = tgCard->uuid; // the helper checks it got this card (before and after opening)
+      guardCard = tgCard->uuid;
     }
     const bool tinygpu = tgCard.has_value();
 #else
@@ -1523,6 +1544,7 @@ int main(int argc, char** argv) {
     if (!checkpointDir.empty()) {
       // before load() and clear(): throws app::LockBusy if another run has it
       ckptLock.emplace(checkpointDir);
+      guardCheckpointDir = checkpointDir; // the card guard's catch names it (savedStateIn)
       store.emplace(checkpointDir);
       ckptId.runHash = app::checkpoint::hashRun(model, opt);
       ckptId.backend = tinygpu ? "tinygpu" : (gpu ? "gpu" : "cpu");
@@ -1652,7 +1674,8 @@ int main(int argc, char** argv) {
         };
         const sim::RunResult firstRun = sim::runOnePort(model, first, factory);
         if (firstRun.deviceStop) // the card guard stopped the first solve: the second never opens the card
-          return cardGuardExit(*firstRun.deviceStop, firstRun.steps, runDir.string(), "", jsonMode);
+          return cardGuardExit(*firstRun.deviceStop, firstRun.steps, runDir.string(), "", "none", guardCard,
+                               jsonMode);
         firstPass = firstRun.s;
         recorder.resolveFar(prepared, firstPass);
         for (double f : recorder.ntffFreqs)
@@ -1772,7 +1795,10 @@ int main(int argc, char** argv) {
       std::rethrow_exception(failure);
     if (r.deviceStop) // the card guard's STOP: its own outcome, before a pause (exit 77, not 75)
       return cardGuardExit(*r.deviceStop, r.steps, runDir.string(), store ? checkpointDir : std::string(),
-                           jsonMode);
+                           !store                                ? std::string("none")
+                           : r.deviceStopCheckpointError.empty() ? std::string("written")
+                                                                 : "failed: " + r.deviceStopCheckpointError,
+                           guardCard, jsonMode);
     if (r.paused) {
       std::printf("paused: checkpoint at step %zu\n", r.steps);
       if (jsonMode)
@@ -1951,6 +1977,7 @@ int main(int argc, char** argv) {
       outcome.portRecordNote = portRecord.note;
       outcome.warning = app::limitWarning(r);
       outcome.s11Check = app::resonanceCheck(r.s);
+      outcome.deviceNotes = r.deviceNotes;
       if (!r.s.s11.empty()) {
         outcome.bestHz = r.s.frequenciesHz[best];
         outcome.bestDb = 20 * std::log10(std::abs(r.s.s11[best]));
@@ -1974,7 +2001,8 @@ int main(int argc, char** argv) {
     return fail(app::kExitDiskRefused, e.what());
   } catch (const sim::DeviceStop& e) { // the card guard refused the run where no quiet point was reached
     std::fprintf(stderr, "emfdtd: %s\n", e.what());
-    return cardGuardExit(e.alarm, 0, "", "", jsonMode);
+    return cardGuardExit(e.alarm, 0, "", guardCheckpointDir, savedStateIn(guardCheckpointDir), guardCard,
+                         jsonMode);
 #ifdef FDTD_HAVE_TINYGPU
   } catch (const fdtd_tg::CardSelectionError& e) { // --device names no single TinyGPU card: a usage error
     return fail(2, e.what());

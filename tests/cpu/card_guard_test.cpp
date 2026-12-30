@@ -39,6 +39,16 @@ public:
   }
   // The alarms raised since the last call (each once).
   std::vector<sim::DeviceAlarm> takeDeviceAlarms() override { return std::exchange(pending_, {}); }
+  // The device's end-of-run notes; with `atNotes`, the alarm comes here instead (a STOP the helper found
+  // after the run's last advance and reports with its SENSORS reply).
+  std::vector<std::string> deviceNotes() override {
+    if (atNotes && !raised_) {
+      raised_ = true;
+      pending_.push_back(alarm_);
+    }
+    return {};
+  }
+  bool atNotes = false;
   // The inner engine's port-edge voltages.
   const std::vector<double>& edgeVoltage(std::size_t edge) const override {
     return inner_->edgeVoltage(edge);
@@ -124,6 +134,80 @@ SCENARIO("A card guard STOP writes a checkpoint at the next quiet point and ends
         REQUIRE(seen.size() == 1);
         REQUIRE(seen[0].stop);
       }
+    }
+  }
+}
+
+SCENARIO(
+    "A card guard STOP whose checkpoint cannot be written still ends the run with the alarm and the reason",
+    "[card_guard]") {
+  GIVEN("a run whose checkpoint store fails (a full disk), on a device that raises a STOP after step 48") {
+    const auto model = checkpoint_test::loadModel();
+    sim::RunOptions opt = checkpoint_test::options();
+    opt.onCheckpoint = [](const sim::Checkpoint&) { throw std::runtime_error("No space left on device"); };
+    WHEN("it runs") {
+      const auto r = sim::runOnePort(model, opt, alarming(stopAlarm(2, std::nullopt, 880), 48));
+      THEN("it ends with the STOP, says why the checkpoint failed, and has no S11") {
+        REQUIRE(r.deviceStop.has_value());
+        REQUIRE(r.deviceStop->rule == 2);
+        REQUIRE_THAT(r.deviceStopCheckpointError, ContainsSubstring("No space left on device"));
+        REQUIRE(r.s.s11.empty());
+      }
+    }
+  }
+}
+
+SCENARIO("A card guard STOP the device reports only in its end-of-run notes still stops the run",
+         "[card_guard]") {
+  GIVEN("a run whose device's STOP comes with its end-of-run notes (found after the last advance)") {
+    const auto model = checkpoint_test::loadModel();
+    sim::RunOptions opt = checkpoint_test::options();
+    sim::Checkpoint saved;
+    opt.onCheckpoint = [&](const sim::Checkpoint& cp) { saved = cp.inMemory(); };
+    const sim::EngineFactory factory = [](fdtd::Solver<float>& s) -> std::unique_ptr<sim::Engine> {
+      auto e = std::make_unique<AlarmingEngine>(sim::makeCpuEngine(s), stopAlarm(2, std::nullopt, 900),
+                                                std::size_t(-1));
+      e->atNotes = true;
+      return e;
+    };
+    WHEN("it runs") {
+      const auto r = sim::runOnePort(model, opt, factory);
+      THEN("it ends with the STOP and a checkpoint of its last step, not with an S11") {
+        REQUIRE(r.deviceStop.has_value());
+        REQUIRE(r.steps == 640);
+        REQUIRE(saved.steps == 640);
+        REQUIRE(r.s.s11.empty());
+      }
+    }
+  }
+}
+
+SCENARIO(
+    "A refusal before the card was opened says what to set up, first, and not to switch the enclosure off",
+    "[card_guard]") {
+  GIVEN("an R4 refusal of card 746710de2c05cccc before it was opened (its record has no sensor switch)") {
+    sim::DeviceAlarm a = stopAlarm(4, std::nullopt, std::nullopt);
+    a.beforeOpen = true;
+    const std::string text = app::cardGuardText(a, "746710de2c05cccc");
+    THEN("the setup command comes first, within the farm's 200 characters, and no switch-off advice") {
+      REQUIRE_THAT(text, StartsWith("CARD GUARD REFUSED (R4) before the card was opened: run "
+                                    "scripts/tinygpu/setup.sh --card 746710de2c05cccc --override "
+                                    "card_temp_control=on"));
+      REQUIRE(text.find("card_temp_control=on") < 200);
+      REQUIRE_THAT(text, !ContainsSubstring("switch the enclosure OFF"));
+      REQUIRE_THAT(text, ContainsSubstring("guard_unwatched"));
+      REQUIRE(text.find("guard_unwatched") > text.find("card_temp_control"));
+    }
+    AND_THEN("its marker says so as an integer") {
+      REQUIRE(app::cardGuardMarker(a) == "emfdtd card-guard: rule=R4 before_open=1");
+    }
+  }
+  GIVEN("an R0 refusal before the card was opened (no data for its model)") {
+    sim::DeviceAlarm a = stopAlarm(0, std::nullopt, std::nullopt);
+    a.beforeOpen = true;
+    THEN("it says to add the model to data/card_guard.json") {
+      REQUIRE_THAT(app::cardGuardText(a, ""), ContainsSubstring("data/card_guard.json"));
+      REQUIRE_THAT(app::cardGuardText(a, ""), !ContainsSubstring("switch the enclosure OFF"));
     }
   }
 }
@@ -275,11 +359,24 @@ SCENARIO("A device that refuses the run carries its alarm in the exception", "[c
   }
 }
 
+SCENARIO("A card guard stop whose checkpoint failed says so in its --json document", "[card_guard]") {
+  GIVEN("a STOP by R2 whose checkpoint could not be written") {
+    const auto doc = nlohmann::json::parse(app::clijson::cardGuardStopped("0.0.0", "/runs/r1", 48, "/ckpt",
+                                                                          "failed: No space left on device",
+                                                                          stopAlarm(2, std::nullopt, 880)));
+    THEN("checkpoint_state names the failure and checkpoint_step is null, exit status still 77") {
+      REQUIRE(doc["checkpoint_state"] == "failed: No space left on device");
+      REQUIRE(doc["checkpoint_step"].is_null());
+      REQUIRE(doc["exit_status"] == 77);
+    }
+  }
+}
+
 SCENARIO("A card guard stop with --json is one document with the exit status, the rule and the checkpoint",
          "[card_guard]") {
   GIVEN("a STOP by R2 at 88.0 degC, at step 48, with a checkpoint folder") {
-    const auto doc = nlohmann::json::parse(
-        app::clijson::cardGuardStopped("0.0.0", "/runs/r1", 48, "/ckpt", stopAlarm(2, std::nullopt, 880)));
+    const auto doc = nlohmann::json::parse(app::clijson::cardGuardStopped(
+        "0.0.0", "/runs/r1", 48, "/ckpt", "written", stopAlarm(2, std::nullopt, 880)));
     THEN("it says stopped by the card guard, the rule, the integer readings and exit status 77") {
       REQUIRE(doc["card_guard"]["rule"] == "R2");
       REQUIRE(doc["card_guard"]["degc_x10"] == 880);
@@ -287,6 +384,7 @@ SCENARIO("A card guard stop with --json is one document with the exit status, th
       REQUIRE(doc["checkpoint_step"] == 48);
       REQUIRE(doc["checkpoint_dir"] == "/ckpt");
       REQUIRE(doc["exit_status"] == 77);
+      REQUIRE(doc["checkpoint_state"] == "written");
       REQUIRE_THAT(doc["card_guard"]["text"].get<std::string>(),
                    ContainsSubstring("switch the enclosure OFF and check the power plug"));
     }
