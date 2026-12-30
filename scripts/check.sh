@@ -18,7 +18,12 @@ for arg in "$@"; do
   esac
 done
 export FAST
+# A clean environment first (scripts/check_env.sh: what it removes, forces and keeps, and why; proved by
+# scripts/check_env_selftest.sh, ctest check_env, label cpu): the caller's variables must not weaken the verdict
+# or reach a TinyGPU card (docs/lessons.md 65).
 cd "$(dirname "$0")/.."
+. scripts/check_env.sh
+check_env_clean
 FMT=${CLANG_FORMAT:-/opt/homebrew/opt/llvm/bin/clang-format}
 LOCK=/Volumes/CrucialX9/Projects/mongo/poc/gpu/tools/with_gpu_lock.sh
 # The memory guard (the farm's, plugin/src/emfdtd_plugin/farm/memguard.py; docs/farm.md "Memory pressure"): each
@@ -55,12 +60,12 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" $GUARD --stop-only 
   echo "check.sh: $CMAKE_BUILD_PARALLEL_LEVEL compiles at once (memory guard)"
   cmake --preset ci -DFDTD_CCACHE=$FDTD_CCACHE >/dev/null
   cmake --build --preset ci
-  ctest --preset ci -L "^(cpu|tg_ref)$" # anchored: -L is a regex and would also match cpu_slow (minutes under ASan); tg_ref: the TinyGPU engine on its reference device (macOS only, no GPU)
+  env EMFDTD_TINYGPU_BACKEND=reference ctest --preset ci -L "^(cpu|tg_ref)$" # anchored: -L is a regex and would also match cpu_slow (minutes under ASan); tg_ref: the TinyGPU engine on its reference device (macOS only, no GPU)
   cmake --preset release -DFDTD_CCACHE=$FDTD_CCACHE >/dev/null
   cmake --build --preset release
   # hit counts since the last ccache -z, all worktrees on this machine together (the cache is shared)
   if [ "$FDTD_CCACHE" = ON ]; then ccache -s; fi
-  if [ "$FAST" = 1 ]; then echo "check.sh --fast: the [slow] suite is skipped"; else ctest --preset release -L cpu_slow; fi
+  if [ "$FAST" = 1 ]; then echo "check.sh --fast: the [slow] suite is skipped"; else env EMFDTD_TINYGPU_BACKEND=reference ctest --preset release -L cpu_slow; fi
   scripts/ui_farm_check.sh # the Farm tab renders against a stand-in tool, every control named
   scripts/ui_drc_check.sh # the dialog on the DRC result: what it stops, waits for and writes down (no apostrophe here: this block is quoted)
   scripts/ui_font_check.sh # the same tabs with the system font at 100 % and 150 % text size
@@ -69,8 +74,10 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" $GUARD --stop-only 
 '
 if [ "$GPU" = 1 ]; then
   $GUARD --wait --label "check.sh: GPU tests" -- true
-  # tg_cross: the TinyGPU engine on its reference device against the Vulkan engine (macOS; needs this GPU, no eGPU)
-  "$LOCK" nice -n 10 $GUARD --stop-only --label "check.sh: GPU tests" -- ctest --preset ci -L "^(gpu|tg_cross)$"
+  # tg_cross: the TinyGPU engine on its reference device against the Vulkan engine (macOS; needs this GPU, no eGPU).
+  # Its ctest entry sets no device (a hand run with EMFDTD_TINYGPU_BACKEND=tinygpu compares the card), so this line
+  # forces the reference device itself, besides the cleaning above: check.sh never opens a card (docs/lessons.md 65)
+  "$LOCK" nice -n 10 $GUARD --stop-only --label "check.sh: GPU tests" -- env EMFDTD_TINYGPU_BACKEND=reference ctest --preset ci -L "^(gpu|tg_cross)$"
 fi
 
 # A binary built from older sources than the last solver change must not pass for a healthy tree (a stale pinned

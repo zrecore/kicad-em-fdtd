@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (the health check starts from a clean environment, 2026-12-30)
+- `scripts/check.sh` no longer takes test settings from the shell that starts it: it removes the TinyGPU, card guard,
+  device, sanitizer, compiler and Python variables that could weaken its verdict, and its GPU tests can no longer
+  open an eGPU by accident. A self-test checks the cleaning. (#35)
+
 ### Added (the farm acts on a card guard stop, 2026-12-30)
 - When the card guard stops a run on an eGPU, the farm now pauses the job at its checkpoint and takes the eGPU out of
   use until you check the card and re-enable it; the job continues only when you resume it. A worker whose solver

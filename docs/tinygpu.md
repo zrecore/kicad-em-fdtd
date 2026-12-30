@@ -952,7 +952,9 @@ against the installed tinygrad 0.14.0 with a fake card confirmed the register of
   between the bit-identical scenarios. "emfdtd" there is `tinygpu_watchdog_driver`, a small program that drives
   the engine as `emfdtd` does and can be killed. The helper-only part is `src/fdtd_tg/py/tests/features/watchdog.feature`.
 - `ctest -L tg_cross` (in `check.sh --gpu`, under the GPU lock): the TinyGPU engine against the Vulkan engine on
-  this Mac's GPU, on the reference device or, with `EMFDTD_TINYGPU_BACKEND=tinygpu`, the card. Fields and phasors
+  this Mac's GPU, on the reference device or, with `EMFDTD_TINYGPU_BACKEND=tinygpu` in an attended session, the card.
+  `check.sh` always forces the reference device (it removes every `EMFDTD_TINYGPU_*` and `EMFDTD_CARD_GUARD_*`
+  variable and `EMFDTD_DEVICE` first: `scripts/check_env.sh`, docs/lessons.md 65), so it never opens a card. Fields and phasors
   within 1e-5 of the peak over the run, S11 within 1e-6 relative.
 - **The quiesce on the card, on purpose (the test hook `fail:BOOT`; PASS once on the M1 with the RTX 4060 Ti, 2026-12-27, at 5cd64c85f71d: the quiesce lines below appeared with `0x0007 -> 0x0003` and both reset registers reading back `0x1`, and the normal run right after opened with no power cycle, 3008 steps, exit 0).** With
   `EMFDTD_TINYGPU_TESTING=1` and `EMFDTD_TINYGPU_TEST_HOOK=fail:BOOT` (emfdtd passes both to the helper; the hook

@@ -568,3 +568,19 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     sections in helper functions and lambdas: none today); those stay review rules. The `set -e` rule is enforced
     by this entry and review only: on 2026-12-29 check.sh's other `&&` lists are an `if` condition, inside a
     `$( )` with its own fallback, or inside a `( )` subshell, whose failure still stops the script.
+
+65. **`check.sh --gpu` could open a real eGPU unattended (2026-12-30, a near miss: found in review, no card was
+    opened).** The GPU line of `scripts/check.sh` runs the `tg_cross` ctest, which sets no TinyGPU device: its
+    TinyGPU side runs on whatever `EMFDTD_TINYGPU_BACKEND` names, so a caller who had `EMFDTD_TINYGPU_BACKEND=tinygpu`
+    exported from an attended card session, with an eGPU switched on, would have had a card opened with nobody
+    watching (docs/hazards.md: cards are opened only in attended sessions or by the farm with the card guard).
+    `EMFDTD_DEVICE` was a second path (emfdtd opens the device it names), and the same inheritance let
+    `UBSAN_OPTIONS=exitcode=0` (the ci test preset overrides `ASAN_OPTIONS` but not it, measured with a planted
+    value) or a fresh configure's `CXXFLAGS` make a "check: ok" test less than it says. *Rule:* a check starts from
+    an environment it builds: it removes what it knows can reach hardware or weaken the verdict, forces the safe
+    device on every test line, and prints the names of the project variables it let through. *Enforced:*
+    `scripts/check_env.sh` (sourced by check.sh before its first command; its header gives the reason for every
+    variable removed, forced or kept), `env EMFDTD_TINYGPU_BACKEND=reference` on each ctest line of check.sh, and
+    `scripts/check_env_selftest.sh` (ctest `check_env`, label cpu), which plants the card selectors, test opt-ins,
+    sanitizer options and compiler flags, checks each is gone or forced in what a child sees, checks the CPU queue's
+    variables survive, and fails if check.sh stops calling the cleaner first or a ctest line loses the force.
