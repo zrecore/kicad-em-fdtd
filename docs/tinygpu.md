@@ -517,8 +517,13 @@ card sensors line is followed by the guard's (`card guard: watched (...), N samp
 **Tested with fakes only** (no card opened): `card_guard.feature` and `card_temp_control.feature` (the helper),
 `tests/cpu/card_guard_test.cpp` (the stop at a quiet point, exit 77, the marker and text), the `[card_guard]`
 scenarios in `tests/tinygpu/` (the reference device with a scripted page through the test hook
-`EMFDTD_TINYGPU_TEST_SENSORS`, accepted only with `EMFDTD_TINYGPU_TESTING=1`), and `scripts/ui_card_guard_check.sh`
-(the window, with the test aid `EMFDTD_TEST_CARD_ALARM`). Not shown: whether GB203 firmware fills the page or answers
+`EMFDTD_TINYGPU_TEST_SENSORS`, accepted only with `EMFDTD_TINYGPU_TESTING=1`), `scripts/tinygpu/cli_card_guard_check.sh`
+(ctest `tg_cli_card_guard`: emfdtd itself with a stand-in Python that runs the real helper on its reference device;
+exit 77, the marker, the checkpoint, the samples file, the `--json` document, the R4 refusal, the resume) and
+`scripts/ui_card_guard_check.sh` (the window, with the test aid `EMFDTD_TEST_CARD_ALARM`). If the guard's own rules
+fail on a sample, it fails closed: R4 stops the run once no sample has been judged for 5 s. Risk for the attended
+session: after the temperature control's 2 s wait a late reply may stay queued, and tinygrad matches replies by their
+function number only, so a later control (the close's P-state, the page's stop, the unload) could read it. Not shown: whether GB203 firmware fills the page or answers
 the temperature control; the RTX 5070 Ti's real baselines (the planned attended session); the farm's side (it will
 map exit 77 to a paused job and a stood-down card; another change).
 
