@@ -1957,6 +1957,11 @@ forced-STOP TEST data file may only tighten the installed one (a direction per v
 same fields and cards, checked in the helper at arm; R0 otherwise), is recorded in the checkpoint (no resume across
 TEST status) and refuses `--sweep`; guard words or a SENSORS reply that cannot be read are a STOP by R4, never "all
 well"; `scripts/check.sh` runs the helper's pytest suite (`scripts/helper_suite.py`).
+**A card lost while a run has it open (the user's decision, 2026-12-30, unconditional):** stood down until a person
+re-enables it, with no retry on it, so the farm never cold-starts a card that came back by itself; the job pauses at
+its checkpoint or goes to another device. Built against stand-in solvers on fix/egpu-lost-mid-run (docs/farm.md, "An
+eGPU lost while open"); the worker cannot see the open itself (the solver prints no line at it), so it counts a run
+as past the open from its first progress line, and a solver line at the open would close that window.
 
 ### Card identity and the RTX 50 preparations (built 2026-12-26, late; the user approved the overrides and the uuid change the same day)
 

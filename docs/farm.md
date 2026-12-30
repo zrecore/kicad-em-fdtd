@@ -370,6 +370,54 @@ job to it like any device (`submit --device WORKER:7467`).
     same instant) leaves the job to the usual path: held for that worker's checkpoint (the hello's mark then pauses
     it) or, with no checkpoint the coordinator knows of, queued again on any device but the stood-down one; an
     older coordinator does none of this.
+- **An eGPU lost while open (2026-12-30, the user's decision).** A card lost while a run has it open (a power
+  cut, a brownout, the enclosure switched off, a card that stops answering) is stood down at once, with no retry
+  on it, until a person re-enables it: the farm never makes an unattended cold start of a card that came back by
+  itself. This is unconditional, not behind a setting.
+  - **When a run has the card open.** The solver prints nothing when the card opens (`backend: TinyGPU` comes
+    before the open), so the worker counts a run as past the open from the first line only a stepping engine
+    prints: its `progress:` line (every 5 s of stepping), a `checkpoint: step N written` line, the wideband
+    `GPU step kernel: fdtd_e_disp` line (printed once the engine is built) or a card guard warning marker. Before
+    that, a failure is a failed open, handled as before (the wedge words: the 15-minute wait, then the stand-down
+    after a second failure; any other failure: the job fails, the card stays in). So a card lost in the first
+    seconds of a run, before its first progress line, is judged as a failed open (a line from the solver at the
+    open would close this window; not added: a solver change).
+  - **What counts.** After the open, any end other than 0 (finished), 75 (paused), 65 (checkpoint refused), 73
+    (no disk room), 77 (the card guard, its own path) and 143 (the solver's answer to a SIGTERM with no
+    checkpoint folder, the card closed) is the card lost or failed while open: a failed exit, a signal (SIGKILL
+    from anywhere), a solver that vanished. Only the exit status decides (docs/lessons.md 63); the last lines
+    (`TinyGPU helper: ...`, `the card has left the bus`, `reads 0xffff`) only name the cause. **A solver bug on
+    the eGPU stands the card down too**: that false positive is accepted (fail closed), and a person re-enables
+    the card. A run this worker stopped (a cancel, critical memory, its time limit, a dropped session) is judged
+    the same way once its solver has exited: a clean answer (75 or 143) is not a loss, a failed exit or a kill
+    after the grace is (the job's own report stays the stop's). Vulkan GPUs and the CPU slot are unchanged.
+  - **The stand-down** is recorded in `stood_down.json` before anything is sent (the same locked path as the
+    other stand-downs), then a heartbeat says the card is not ok; hellos keep it out. `queue` prints `STOOD DOWN:
+    lost or failed while a run had it open (job ..., exit 1): <cause>; a solver fault on the eGPU stands it down
+    too (fail closed); check the enclosure's power and its cable ..., then re-enable it: emfdtd-farm agent
+    configure --enable-device <uuid>`, and `agent doctor` fails its `tinygpu` check with that line (a warning at
+    `agent start`). Re-enabling it is `--enable-device`, as for every stand-down; the next open after that is the
+    card's cold start (the farm keeps no warm state of a card).
+  - **The job.** With a checkpoint in its folder (this run's, or the one a resumed run started from) it is
+    **paused** there, `paused at step N on WORKER (eGPU lost); emfdtd-farm resume JOB; eGPU lost (exit 1); stood
+    down, check its power, then: emfdtd-farm agent configure --enable-device <uuid>; <cause>`: never resumed by
+    itself, not even after the re-enable (a checkpoint resumes only on the card that wrote it), and not a failed
+    attempt; its owner resumes it once the card is checked. With no checkpoint it is **queued again for any other
+    device that fits it** and never for that card, not even after the re-enable (the coordinator keeps the card
+    on the job's avoid list); this costs an attempt, so a solver fault on eGPUs fails the job after two and stands
+    down at most one more card. With no other device that fits it now (a job pinned to that card) it **fails
+    without a retry** (`no other device fits this job, so it fails (resubmit it once the card is checked): ...`).
+  - **A lost report** (the agent restarted or the session dropped right after the loss): the worker marks the
+    job's checkpoint (`lost` in `checkpoint.json`, listed in its hello) before its report, and the coordinator
+    turns its hold for that checkpoint into the same pause. With no checkpoint, the coordinator queues the job as
+    for any lost worker, never on the stood-down card (every hello and heartbeat lists it not ok). Update the
+    coordinator first: an older one reads `card_lost` as "stopped" and resumes the job by itself once the card is
+    offered again.
+  - Not covered: a loss before the first progress line (above); a gone-card line with exit 0 (the results are
+    delivered, the card stays in: only the exit status decides); a dropped session whose solver ends dirty after
+    the reconnect's hello (the card is stood down when the solver has exited; the coordinator's hold for the
+    checkpoint then runs out, or the job resumes once a person re-enables the card); a power loss of the worker's
+    own machine (nothing is recorded: the recorder that will mark it comes later).
 - **One card per Mac, each by its own uuid.** Since 2026-12-26 a TinyGPU uuid is `7467` + vendor + device + 4 hex digits of
   its enclosure (docs/tinygpu.md, "Which card is which"), so two cards of one model on two Macs, or one after the other on
   one Mac, are told apart. `--tinygpu-check` (and so the doctor) fails while more than one TinyGPU card is attached to one
@@ -416,7 +464,7 @@ shape, which the agent window uses.
 |---|---|
 | `agent configure --solver PATH --device NAME [--device ...] (--no-lock \| --lock-command "CMD" \| --turn-from-coordinator) [--max-minutes N --max-steps N --max-input-mb N --max-tier T --watchdog S --work DIR --log FILE --python PATH]` | Validate and save the worker's settings in `agent.json` in the farm folder (private to you; no keys or tokens in it). The first time: a solver, a device and exactly one turn mode. **Once saved, only the flags you give change** (`agent configure --python PATH` alone changes just the Python; `--device` replaces the whole list); `--no-cpu-slot` and `--no-task-jobs` switch those off. Leaving a flag out never clears a setting: to remove a limit (`--max-minutes` and the like) or the work folder, edit the settings in the Farm window or replace them with `--json-in`. An agent has this if `agent configure --help` lists `--no-cpu-slot`; an older one needs every setting given again. The solver must exist. `--lock-command` takes one quoted string. |
 | `agent configure --device-lock PREFIX=COMMAND [--device-lock ...]` / `--no-device-locks` | A turn of its own for the GPU whose uuid starts with PREFIX (4 to 32 hex digits): its lock command as one quoted string, or `none` for no outside command (an eGPU: emfdtd takes its own TinyGPU lock). When given, the whole map is replaced; `--no-device-locks` removes it. Saved as `device_locks` ("An eGPU on a Mac" below); `setup` and `local-worker enable` add `none` for a recorded eGPU. |
-| `agent configure --enable-device UUID [--enable-device ...] [--json]` | Offer again an eGPU the worker stood down after it failed to open twice in a row (switch its enclosure off and on first): drops its record from the work folder's `stood_down.json`; a running agent offers it at its next heartbeat. Done on its own: the saved settings are not changed. Refused for a device that is not stood down ("An eGPU on a Mac" below). |
+| `agent configure --enable-device UUID [--enable-device ...] [--json]` | Offer again an eGPU the worker stood down (after it failed to open twice in a row: switch its enclosure off and on first; after a card guard stop or a card lost while a run had it open: do what the reason says first): drops its record from the work folder's `stood_down.json`; a running agent offers it at its next heartbeat. Done on its own: the saved settings are not changed. Refused for a device that is not stood down ("An eGPU on a Mac" below). |
 | `agent configure --show [--json]` / `--json-in [--json]` | Print the saved settings / replace them from a JSON object on stdin (same checks). |
 | `agent doctor [--json]` | Run every check (below), each with a one-line fix. Exit 0 only if all pass. |
 | `agent start [--wait-for-coordinator]` | Run the doctor, then start `worker --from-agent` detached from the terminal, logging to `agent.log` (rotated at 10 MB at each start, and since 2026-12-29 by the worker itself while it runs: at a heartbeat past 10 MB it copies the log to `agent.log.1` and empties it in place). Refuses to start a second copy and says why it cannot start. With `--wait-for-coordinator` (what autostart runs) a coordinator that is only not reachable now (the doctor's probe ran and got no answer, so the certificate could not be checked either) does not stop it: it prints `the coordinator is not reachable yet (...): starting the agent anyway; it keeps trying ...` with the fix, and the worker keeps trying by itself (below). Every other failed check still refuses, with or without the flag; without it an unreachable coordinator refuses at once, as before. |
