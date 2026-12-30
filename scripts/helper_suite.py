@@ -15,7 +15,9 @@ Hermetic: a fresh HOME, TMPDIR and pytest temporary folder in build/helper-suite
 where emfdtd's TinyGPU lock lives during a card session), every EMFDTD_TINYGPU_* and EMFDTD_CARD_GUARD_*
 variable removed (no test hook, no card test opt-in, no TEST data file). A skipped run
 writes its line to build/helper-suite-skipped.txt (removed at every start), which check.sh repeats at its
-end. Exit status: pytest's, 0 when skipped, 2 when $EMFDTD_HELPER_PYTHON cannot run the suite.
+end. A run that collects no test (pytest's exit 5), or fewer than the floor in scripts/test_counts.json, fails
+(scripts/test_counts.py reads its JUnit XML). Exit status: pytest's (1 for its 5), the floor check's when
+pytest passed, 0 when skipped, 2 when $EMFDTD_HELPER_PYTHON cannot run the suite.
 """
 
 import os
@@ -111,7 +113,8 @@ def clean_environment(environ, home, tmp):
 
 
 def main():
-    """Chooses the interpreter, runs the suite hermetically, returns pytest's status (0 when skipped)."""
+    """Chooses the interpreter, runs the suite hermetically, then its floor check; returns the exit status in
+    the module docstring (0 when skipped)."""
     skipped = HERE / "build" / "helper-suite-skipped.txt"
     skipped.unlink(missing_ok=True)  # a line from an earlier run must not be repeated for this one
     python, extra_site, how = choose(os.environ)
@@ -125,7 +128,8 @@ def main():
     shutil.rmtree(work, ignore_errors=True)  # a fixed folder of this script's own, made fresh each run
     (work / "home").mkdir(parents=True)
     (work / "tmp").mkdir()
-    args = ["-q", "-p", "no:cacheprovider", "--basetemp", str(work / "pytest")]
+    junit = work / "junit.xml"  # read by scripts/test_counts.py: the suite's floor (docs/lessons.md 66)
+    args = ["-q", "-p", "no:cacheprovider", "--basetemp", str(work / "pytest"), "--junitxml", str(junit)]
     if extra_site:  # numpy from the other venv, appended after the interpreter's own packages
         code = (
             f"import site, sys; site.addsitedir({extra_site!r}); "
@@ -136,7 +140,16 @@ def main():
         cmd = [python, "-m", "pytest", *args]
     print(f"check.sh: the TinyGPU helper suite runs on {how}", flush=True)
     env = clean_environment(os.environ, work / "home", work / "tmp")
-    return subprocess.run(cmd, cwd=SUITE, env=env).returncode
+    rc = subprocess.run(cmd, cwd=SUITE, env=env).returncode
+    if rc == 5:  # pytest's "no tests collected": a suite that ran nothing never passes
+        print("helper_suite: FAILED: pytest collected no tests (exit 5)", file=sys.stderr)
+        return 1
+    if rc != 0:
+        return rc
+    counts = HERE / "scripts" / "test_counts.py"
+    return subprocess.run(
+        [sys.executable, "-I", str(counts), "pytest", str(junit), "--suite", "helper"]
+    ).returncode
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
 # fraction of a second. Run by ctest (label cpu) and by hand: sh scripts/check_env_selftest.sh. Exit 0 when every
 # assertion holds, 1 otherwise (each failure named).
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1 # no set -e here: a failed cd would check whatever folder it was run from
 FAILS=0
 
 # Prints one failure line and counts it; $1 is what was expected.
@@ -115,7 +115,8 @@ check_env_clean") ;;
   *) fail "check.sh should source scripts/check_env.sh and call check_env_clean right after its cd (got: $FIRST)" ;;
 esac
 CTEST_LINES=$(grep -c 'ctest --preset' scripts/check.sh)
-FORCED_LINES=$(grep -c 'env EMFDTD_TINYGPU_BACKEND=reference ctest --preset' scripts/check.sh)
+# the prefix may sit before scripts/test_counts.py, which runs ctest with its environment (docs/lessons.md 66)
+FORCED_LINES=$(grep -cE 'env EMFDTD_TINYGPU_BACKEND=reference (python3 -I scripts/test_counts\.py )?ctest --preset' scripts/check.sh)
 if [ "$CTEST_LINES" -eq 0 ] || [ "$CTEST_LINES" -ne "$FORCED_LINES" ]; then
   fail "every ctest line in check.sh should start with env EMFDTD_TINYGPU_BACKEND=reference ($FORCED_LINES of $CTEST_LINES do)"
 fi

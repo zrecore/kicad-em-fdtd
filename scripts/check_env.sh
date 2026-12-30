@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # The environment scripts/check.sh runs in (sourced, POSIX sh; scripts/check_env_selftest.sh proves it): check.sh
 # inherits its caller's whole environment, and some variables would make a "check: ok" test less than it says or
 # reach real hardware. The near miss behind it (docs/lessons.md 65): the tg_cross ctest sets no TinyGPU device, so

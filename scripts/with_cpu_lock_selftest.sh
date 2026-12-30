@@ -7,7 +7,7 @@ W=$PWD/scripts/with_cpu_lock.sh
 V1=$PWD/tests/data/with_cpu_lock_v1.sh
 mkdir -p out
 T=$(mktemp -d "$PWD/out/cpulock-test.XXXXXX") || exit 1
-export EMFDTD_CPU_LOCK=$T/lock
+export EMFDTD_CPU_LOCK="$T/lock" # quoted: a /bin/sh that is an older dash splits an unquoted export argument at a space
 unset EMFDTD_CPU_HELD EMFDTD_CPU_SLOTS EMFDTD_CPU_CORES
 ( sleep 150; echo "FAIL watchdog: the self-test hung" >&2; kill -TERM $$ ) </dev/null >/dev/null & WD=$!
 # The watchdog's sleep is stopped too (after its parent, so the parent cannot print a false FAIL): left running, it

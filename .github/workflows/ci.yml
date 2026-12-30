@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Dependencies
-        run: brew install ninja shaderc vulkan-headers vulkan-loader molten-vk clang-format llvm
+        run: brew install ninja shaderc vulkan-headers vulkan-loader molten-vk clang-format llvm shellcheck
       - name: Version
         run: scripts/version.sh check
       - name: Format
@@ -46,13 +46,20 @@ jobs:
         run: python3 scripts/a11y_lint.py
       - name: Threads start only through core::parallelFor
         run: python3 scripts/thread_lint.py
+      - name: Shell scripts parse with their shebang's shell (macOS /bin/bash 3.2), shellcheck ratchet (docs/lessons.md 66)
+        run: |
+          python3 -I scripts/shell_lint.py --selftest >/dev/null
+          python3 -I scripts/shell_lint.py
+      - name: The test count check fails on its planted mismatches
+        run: python3 -I scripts/test_counts.py --selftest >/dev/null
       - name: CPU tests
         timeout-minutes: 30
         # The whole CPU suite is one ctest test: 473 to 600 s in December 2026 (one green run at 599.95 s, the next
         # timed out at 600), so the ceiling is about 3 times the typical run (docs/lessons.md 9 and 17).
         # tg_ref: the TinyGPU engine on its reference device (the kernels' C++ build through the Python helper;
         # no GPU, no tinygrad; about 11 s in release; docs/tinygpu.md)
-        run: ctest --preset ci -L '^(cpu|tg_ref)$' --timeout 1500
+        # through scripts/test_counts.py: every Catch2 entry ran every case its filter lists, and at least one
+        run: python3 -I scripts/test_counts.py ctest --preset ci -L '^(cpu|tg_ref)$' --timeout 1500
 
   tsan:
     # ThreadSanitizer on every threaded path (the user: "guarantee thread safety", 2026-12-20; docs/PLAN.md, "CPU
@@ -81,8 +88,9 @@ jobs:
         env:
           TSAN_OPTIONS: halt_on_error=1
           FDTD_TEST_TMP: ${{ github.workspace }}/build/tsan/test-tmp
-        # [threads] includes the far field's threaded integral; [farm] is the farm client's thread
-        run: build/tsan/tests/tests_cpu "[threads],[farm]"
+        # [threads] includes the far field's threaded integral; [farm] is the farm client's thread (the comma is
+        # Catch2's "or"); through scripts/test_counts.py, so every case the filter lists must run (docs/lessons.md 66)
+        run: python3 -I scripts/test_counts.py catch2 build/tsan/tests/tests_cpu "[threads],[farm]"
 
   windows:
     # The farm's Windows worker builds with MSVC; two faults reached it first because nothing here compiled
@@ -139,7 +147,8 @@ jobs:
         run: |
           ruff check .
           ruff format --check .
-          pytest -q --cov=emfdtd_plugin --cov-fail-under=72 # measured 74 percent on 2026-11-27: a floor, not a goal
+          pytest -q --cov=emfdtd_plugin --cov-fail-under=72 --junitxml=../build/plugin-junit.xml # measured 74 percent on 2026-11-27: a floor, not a goal
+      - run: python3 -I scripts/test_counts.py pytest build/plugin-junit.xml --suite plugin # the suite's floor of collected tests (docs/lessons.md 66)
       - run: python3 scripts/bdd_check.py # BDD conformance: every scenario has a Then, no new bare tests
       - run: python3 scripts/catch2_loop_lint.py --selftest # the loop-section lint's own examples and gates
       - run: python3 scripts/catch2_loop_lint.py # a Catch2 section in a loop names the loop's value, or it runs on the first pass only (docs/lessons.md 64)
@@ -149,4 +158,5 @@ jobs:
       - run: python3 scripts/farm_wait.py --selftest # the farm job waiter: a pause and a done line end it, others do not (docs/lessons.md 56)
       - run: python3 scripts/mesh_sensitivity.py --selftest # the mesh sensitivity map: snap offsets, findings, a planted feature found, noise not, recipe grouping (numpy)
       - run: python3 scripts/port_record.py --selftest # the port voltage record reader: format round trip, S11 check fails on a planted error, one mode's Q, two close modes' beat (numpy)
-      - run: cd src/fdtd_tg/py && ruff check --config ../../../plugin/pyproject.toml . && ruff format --config ../../../plugin/pyproject.toml --check . && python3 -m pytest -q -p no:cacheprovider # the TinyGPU helper (lint as the plugin: Python 3.9) on its reference device (the kernels' C++ build with g++; no GPU, no tinygrad; docs/tinygpu.md)
+      - run: cd src/fdtd_tg/py && ruff check --config ../../../plugin/pyproject.toml . && ruff format --config ../../../plugin/pyproject.toml --check . && python3 -m pytest -q -p no:cacheprovider --junitxml=../../../build/helper-junit.xml # the TinyGPU helper (lint as the plugin: Python 3.9) on its reference device (the kernels' C++ build with g++; no GPU, no tinygrad; docs/tinygpu.md)
+      - run: python3 -I scripts/test_counts.py pytest build/helper-junit.xml --suite helper # the helper suite's floor

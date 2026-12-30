@@ -45,7 +45,7 @@ hook() { # file overrides samples
   echo "{\"pci_device\": \"10de:2c05\", \"overrides\": $2, \"tick_s\": 1.0, \"samples\": [$3]}" > "$1"
 }
 run() { # name hook-file extra-args...: emfdtd on the board, its exit status in $SCRATCH/NAME.code
-  name=$1; export EMFDTD_TINYGPU_TEST_SENSORS=$2; shift 2
+  name=$1; export EMFDTD_TINYGPU_TEST_SENSORS="$2"; shift 2 # quoted: an older dash splits an unquoted export argument
   set +e
   "$EMFDTD" "$BOARD" --gpu --device 746710de2c05cccc --project-dir "$SCRATCH/project" --set mesh_preset=coarse --set max_steps=200 \
     "$@" > "$SCRATCH/$name.out" 2> "$SCRATCH/$name.err"

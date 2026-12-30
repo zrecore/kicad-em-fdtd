@@ -23,10 +23,10 @@
     { "name": "fuzz", "configurePreset": "fuzz", "targets": ["fuzz_snapshot", "fuzz_voxelize", "fuzz_settings", "fuzz_selection", "fuzz_port_record", "fuzz_phasors", "fuzz_checkpoint", "fuzz_fixed_lines", "fuzz_replay"] }
   ],
   "testPresets": [
-    { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true },
+    { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" },
       "environment": { "ASAN_OPTIONS": "detect_leaks=0:handle_sigtrap=1:handle_sigill=1", "VK_LAYER_PATH": "/usr/local/share/vulkan/explicit_layer.d" } },
-    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
-    { "name": "ci", "configurePreset": "ci", "output": { "outputOnFailure": true },
+    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
+    { "name": "ci", "configurePreset": "ci", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" },
       "environment": { "ASAN_OPTIONS": "detect_leaks=0:handle_sigtrap=1:handle_sigill=1", "VK_LAYER_PATH": "/usr/local/share/vulkan/explicit_layer.d" } }
   ]
 }

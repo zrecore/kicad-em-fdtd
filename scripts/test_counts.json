@@ -1,0 +1,20 @@
+{
+ "_comment": "scripts/test_counts.py: Catch2 cases allowed to skip, per ctest entry, with the reason; pytest suites' floors (collected tests; raise with --update, lower only in the change that removes tests)",
+ "catch2_allowed_skips": {
+  "cpu": {
+   "Scenario: The process's thread choice reads the CPU lock's grant from the environment": "skips on a machine with one logical processor: no request can be above a grant of 1"
+  },
+  "tg_ref": {
+   "Scenario: A second eGPU engine in the same process is refused at once instead of waiting on itself": "the reference device takes no lock: the scenario is the eGPU's (tg_card)"
+  },
+  "tg_card": {
+   "Scenario: A card guard STOP from the helper ends a TinyGPU run at a quiet point with its checkpoint": "the fake sensor hook runs on the reference device only (tg_ref)",
+   "Scenario: The TinyGPU engine learns from HELLO whether the helper's card guard watches the card": "the fake sensor hook runs on the reference device only (tg_ref)",
+   "Scenario: A TinyGPU helper that refuses the run for the card guard raises sim::DeviceStop, not a failure": "the fake sensor hook runs on the reference device only (tg_ref)"
+  }
+ },
+ "pytest_floors": {
+  "plugin": 972,
+  "helper": 386
+ }
+}
