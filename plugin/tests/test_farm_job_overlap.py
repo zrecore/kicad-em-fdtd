@@ -485,6 +485,12 @@ def _t_timed_out(direct):
     assert w.tasks.get(job) is d["t1"]
 
 
+@then('the later run never said "stopped"')
+def _t_no_stopped(direct):
+    """A "stopped" frees the device in the coordinator, and run 1's solver was still on it."""
+    assert "stopped" not in _sent(direct, L2), direct["sent"]
+
+
 @then('the run says "stopped" with its lease without fetching the input')
 def _t_stopped_first(direct):
     """The cancel stopped the run before anything: "stopped" under its lease, no accept, no fetch."""

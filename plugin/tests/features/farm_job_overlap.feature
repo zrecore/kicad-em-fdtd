@@ -55,6 +55,16 @@ Feature: Two runs of the same job never overlap on one worker
     When the earlier run's solver exits
     Then the worker holds nothing of the job any more
 
+  Scenario: A later run cancelled while it waits, then past its bound, says nothing that would free the device
+    Given a worker with a CPU slot whose first run of a job is ending, its solver slow to exit
+    And the worker waits at most 0.6 seconds for an earlier run
+    When the job is offered again
+    And the coordinator cancels the job
+    Then within 2 seconds the later run has failed with retry under its own lease without starting, and the earlier run still holds the job
+    And the later run never said "stopped"
+    When the earlier run's solver exits
+    Then the worker holds nothing of the job any more
+
   Scenario: A cancel that comes before a run's first step stops it before it touches anything
     Given a worker with a CPU slot and stand-ins for its slow parts
     When a job is offered and cancelled before its run's first step
