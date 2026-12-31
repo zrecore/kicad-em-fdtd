@@ -722,7 +722,8 @@ def flcn_class(base, flush, pin, say=None, bm_off=None):
                         clear_flush(self.nvdev, say)
                 else:
                     if page:
-                        say("sysmem_flush_page: flush registers left as they are (bus master not confirmed off)")
+                        left = "flush registers left as they are (bus master not confirmed off)"
+                        say(f"sysmem_flush_page: {left}")
                     # the 2026-12-31 review: like bus_master_off_at_exit's own close, a close that cannot
                     # confirm bus mastering off fails the card's close (the helper exits 71, emfdtd prints
                     # no card-closed line, the farm stands the eGPU down); with the flush page it is also
