@@ -55,8 +55,8 @@
  "pytest_floors": {
   "_measured": "2026-12-30: darwin = macOS 27 arm64, Python 3.12 (the main checkout's venvs); linux = python:3.9 in Docker with CI's pins",
   "plugin": {
-   "darwin": 994,
-   "linux": 992
+   "darwin": 1008,
+   "linux": 1006
   },
   "helper": {
    "darwin": 381,
