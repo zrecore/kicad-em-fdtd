@@ -162,17 +162,16 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
     Then within 20 seconds the work folder's stand-down record names "lost or failed while a run had it open"
     And the job's solver ran once
 
-  # Only the line read through the stop tells this one: a clean status (75) with no card-closed line after the
-  # open is a loss, while an unread open with a clean status is not.
-  Scenario: A card-open line read through the stop makes a pause without the card-closed line a loss
+  # Only the lines read through the stop tell this one: a pause (75) whose card-closed line came after the
+  # session dropped is a clean end; unread, the open is unknown and the closed line missing, a stand-down.
+  Scenario: Card lines read through the stop make a pause with its card-closed line a clean end
     Given a farm with a coordinator
     And a client "alice"
     And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU and a grace of 12 seconds
-    When "alice" submits an eGPU job whose solver ignores SIGTERM, says the card is open 7 seconds in, then pauses without the card-closed line
+    When "alice" submits an eGPU job whose solver ignores SIGTERM, says the card is open 7 seconds in, then pauses with the card-closed line
     And the job is running
     And the session of "mac" drops and it reconnects
-    Then within 20 seconds the work folder's stand-down record names "without the card-closed line"
-    And the job's solver ran once
+    Then for 15 seconds the work folder has no stand-down record of the eGPU
 
   Scenario: A run cut short whose output was not read to the end counts as open: a dirty end stands the eGPU down
     Then a worker judging a cut-short eGPU run with no card line seen and its output unread to the end stands the eGPU down for exit 1 but not for 75
@@ -301,6 +300,14 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
     And a client "alice"
     And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose solver names card_lines=open
     Then the worker's hello and heartbeats send the eGPU not ok and the Apple GPU ok
+
+  Scenario: A solver from before the card lines fails before any progress line: not a loss
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose solver names no card lines
+    When "alice" submits an eGPU job with checkpoints whose solver exits with 1 after a TinyGPU helper error at step 20, before any progress line
+    Then within 15 seconds the job fails without a retry, its reason naming "the solver exited with 1" and "not answering"
+    And the eGPU of "mac" is not stood down
 
   Scenario: A solver from before the card lines is judged by its exit status alone, its card lines unread
     Given a farm with a coordinator

@@ -192,7 +192,7 @@ def _w_before_open(farm, how, n):
 )
 def _w_vulkan(farm, how, n):
     """The same end on the Vulkan GPU A."""
-    _job(farm, "mac:aaaa", how, n, card_open=False)
+    _job(farm, "mac:aaaa", how, n)  # the stub prints the card lines here too: a Vulkan GPU ignores them
 
 
 @when(parsers.parse('"alice" submits an eGPU job with checkpoints that {ends} after the card opened'))
@@ -476,14 +476,15 @@ def _t_journal_start(farm, worker, a, b):
 @when(
     parsers.parse(
         '"alice" submits an eGPU job whose solver ignores SIGTERM, says the card is open {s:d} seconds in, '
-        "then pauses without the card-closed line"
+        "then pauses with the card-closed line"
     )
 )
 def _w_late_open_pause(farm, s):
-    """As the late-open run above, ending with exit 75 (a clean status) and no card-closed line."""
+    """As the late-open run above, ending with the card-closed line and exit 75 (a clean end), all printed
+    after the session dropped."""
     _submit(
         farm, "mac:7467", lines=50, sleep=0.01, card_open=True, open_after=s, term_ignore=True, die_at=0,
-        die_code=75, no_close=True, life_log=str(farm.tmp / "life.log"),
+        die_code=75, die_lines=["emfdtd tinygpu: card closed"], life_log=str(farm.tmp / "life.log"),
     )  # fmt: skip
 
 
