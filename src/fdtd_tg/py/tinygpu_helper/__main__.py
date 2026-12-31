@@ -171,10 +171,10 @@ def set_overrides(cache, card, settings, prefetch=O.prefetch_firmware):
     turning gsp_fw_570_190 on first downloads its firmware (so runs work offline). Turning
     gsp_resident_at_exit on for a GB20x card also records bus_master_off_at_exit on, unless this call or the
     record already says it (overrides.resident_default_applies), and says so on stderr. Returns the card's
-    overrides. Raises
-    OverrideError (an unknown name or value, a switch the card is not for: the Blackwell switches on a card
-    that is not GB20x, sysmem_flush_page on one that is; overrides.arch_problems) or what the download raises;
-    nothing is recorded then."""
+    overrides. Raises OverrideError (an unknown name or value, a switch the card is not for: the Blackwell
+    switches on a card that is not GB20x, sysmem_flush_page on one that is; overrides.arch_problems;
+    bus_master_off_at_exit without gsp_resident_at_exit) or what the download raises; nothing is recorded
+    then."""
     recorded = dict(K.card_record(cache, card).get("overrides") or {})
     flags, named = dict(recorded), {}
     for s in settings:
