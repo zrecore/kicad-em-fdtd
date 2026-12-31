@@ -2837,7 +2837,8 @@ class Worker:
         # solver from before that line); how many CARD_OPEN_LINEs and CARD_CLOSED_LINEs came (a far-field run
         # opens the card once per engine: apps/emfdtd/main.cpp); the last lines, for a lost card's cause
         state.update(opened=None, opens=0, closes=0, tail=[])
-        state["close"] = None  # the TinyGPU helper's close marker (GUARD_CLOSE_RULE), kept apart from a STOP
+        # the TinyGPU helper's close marker (GUARD_CLOSE_RULE), kept apart from a STOP, and its close number
+        state.update(close=None, close_code=None)
         self._solves[job] = {"running": running, "state": state, "device": device, "work": work}
         self._solves[job]["judged"] = False
         resumed = bool(ckpt and ckpt["resume"])
@@ -3019,8 +3020,11 @@ class Worker:
         helpers may print a lesser one later), and the run's end is then judged a lost card (_card_lost) with
         R7's advice."""
         if _is_close_marker(line):
-            if state.get("close") is None or _close_code(line) > _close_code(state["close"]):
-                state["close"] = line[:500]
+            # the number is read from the whole line when it comes and kept: the stored line is cut to 500
+            # characters and may no longer parse (the review of round 4, finding 4)
+            code = _close_code(line)
+            if state.get("close_code") is None or code > state["close_code"]:
+                state["close"], state["close_code"] = line[:500], code
             return
         if state["guard"] is None and line.startswith(GUARD_PREFIX):
             state["guard"] = line[:500]

@@ -179,6 +179,7 @@ Feature: A card guard STOP pauses the job and stands its eGPU down until a perso
   Scenario: The helper ranks its close's parts in number order, and the worker keeps the most serious marker
     Then the helper's power_page.CLOSE_SEVERITY lists its close codes in rising number order
     And a worker fed close markers 1, 3, 2 keeps close 3
+    And a worker fed a well-formed close marker for close 3 longer than 500 characters, then close 1, keeps close 3
 
   Scenario Outline: Only a well-formed R7 marker with a close field is the helper's close marker
     Then the line "<line>" <is> the TinyGPU helper's close marker

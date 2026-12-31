@@ -223,6 +223,23 @@ def _t_keeps_worst(tmp_path):
     assert state["close"].endswith("close=3"), state
 
 
+@then(
+    "a worker fed a well-formed close marker for close 3 longer than 500 characters, then close 1, keeps "
+    "close 3"
+)
+def _t_long_marker(tmp_path):
+    """A marker with many integer fields after close=3 (well formed, over 500 characters: the stored copy is
+    cut there and would not parse), then a close=1 marker: no error, close 3 kept by its number."""
+    w = Worker.__new__(Worker)
+    state = {"guard": None, "close": None, "close_code": None}
+    rule = worker_mod.GUARD_CLOSE_RULE
+    long_line = f"emfdtd card-guard: rule=R{rule} close=3" + "".join(f" f{i}=1" for i in range(120))
+    assert len(long_line) > 500 and worker_mod._is_close_marker(long_line)
+    w._watch_guard(state, long_line, "j" * 32, EGPU, None, None)
+    w._watch_guard(state, f"emfdtd card-guard: rule=R{rule} close=1", "j" * 32, EGPU, None, None)
+    assert state["close_code"] == 3 and state["close"] == long_line[:500], state
+
+
 @then(parsers.re(r'the line "(?P<line>[^"]+)" (?P<verdict>is|is not) the TinyGPU helper\'s close marker'))
 def _t_close_marker_form(line, verdict):
     """worker._is_close_marker on the line."""
