@@ -122,6 +122,77 @@ Feature: A card guard STOP pauses the job and stands its eGPU down until a perso
     Then the job finishes within 15 seconds on the eGPU
     And the eGPU of "mac" is not stood down
 
+  # On a GB20x card whose GSP stays running at exit the TinyGPU helper prints its own R7 marker at the close when it
+  # could not confirm the shared data page stopped or bus mastering off (tinygpu_helper/power_page.py close_alarm),
+  # and that fails the card's close: the helper exits 71, so emfdtd prints no card-closed line (emfdtd itself still
+  # exits 0 for a finished run). The 2026-12-31 review (D2): the worker judges the run a lost card, with R7's advice
+  # in the stand-down record and the job's reason instead of the lost card's; the job pauses at its checkpoint (so
+  # its results are not delivered). A closed line after the marker should not happen any more; it changes nothing.
+  Scenario Outline: The TinyGPU helper's close marker stands the eGPU down with R7's advice and pauses the job at its checkpoint
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job with checkpoints that finishes after the card opened, its TinyGPU helper's close printing the close marker for close <code> <times> times, <closed>
+    Then within 15 seconds the job is paused at step 30, its reason naming "card guard STOP R7 at the close" and "--enable-device 746710de28030000"
+    And the job's reason names "switch the enclosure OFF"
+    And the coordinator shows the eGPU of "mac" stood down by the card guard, saying how to re-enable it
+    And the work folder's stand-down record names "switch the enclosure OFF"
+    And the work folder's stand-down record names "emfdtd card-guard: rule=R7 close=<code>"
+    And the job's solver ran once
+
+    Examples:
+      | code | times | closed                                     |
+      | 1    | 1     | with no card-closed line                   |
+      | 3    | 1     | with no card-closed line                   |
+      | 1    | 2     | with no card-closed line                   |
+      | 1    | 1     | and then the card-closed line all the same |
+
+  # With no checkpoint to pause at, a finished run with the marker is not delivered either: the job fails with a
+  # retry on another device, never that card; pinned to the eGPU, nothing else fits, so it fails (Scheduler).
+  Scenario: The TinyGPU helper's close marker after a finished run with no checkpoint fails the job pinned to that eGPU, its results not delivered
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job without checkpoints that finishes after the card opened, its TinyGPU helper's close printing the close marker for close 1 1 times, with no card-closed line
+    Then within 15 seconds the job fails without a retry, its reason naming "card guard STOP R7 at the close" and "no other device"
+    And the work folder's stand-down record names "switch the enclosure OFF"
+    And the job's solver ran once
+
+  # The second review (finding 2): a far-field run builds a second engine; once the first engine's close failed
+  # emfdtd refuses to open the card again in that process and exits 1. The worker still stands the eGPU down with
+  # R7's reason (the marker came first) and pauses the job.
+  Scenario: A two-engine run whose first engine's close prints the close marker is refused its second open and stands the eGPU down with R7's advice
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits a two-engine eGPU job with checkpoints whose first engine's TinyGPU helper close prints the close marker for close 1, with no card-closed line
+    Then within 15 seconds the job is paused at step 30, its reason naming "card guard STOP R7 at the close" and "--enable-device 746710de28030000"
+    And the job's reason names "exit 1"
+    And the work folder's stand-down record names "switch the enclosure OFF"
+    And the job's solver ran once
+
+  Scenario: The worker's close rule is the TinyGPU helper's
+    Then the worker's GUARD_CLOSE_RULE equals the helper's power_page.CLOSE_RULE
+
+  # The second review of 2026-12-31 (finding 3): the worker keeps the most serious close marker by its number, which
+  # holds only while the helper ranks its close's parts in number order.
+  Scenario: The helper ranks its close's parts in number order, and the worker keeps the most serious marker
+    Then the helper's power_page.CLOSE_SEVERITY lists its close codes in rising number order
+    And a worker fed close markers 1, 3, 2 keeps close 3
+    And a worker fed a well-formed close marker for close 3 longer than 500 characters, then close 1, keeps close 3
+
+  Scenario Outline: Only a well-formed R7 marker with a close field is the helper's close marker
+    Then the line "<line>" <is> the TinyGPU helper's close marker
+
+    Examples:
+      | line                                         | is     |
+      | emfdtd card-guard: rule=R7 close=1           | is     |
+      | emfdtd card-guard: rule=R7 close=3           | is     |
+      | emfdtd card-guard: rule=R7 degc_x10=881      | is not |
+      | emfdtd card-guard: rule=R2 close=1           | is not |
+      | emfdtd card-guard: rule=R7 close=one         | is not |
+      | emfdtd card-guard-warning: rule=R7 close=1   | is not |
+
   Scenario Outline: A card guard report that is not well formed is treated as a STOP
     Given a farm with a coordinator
     And a client "alice"

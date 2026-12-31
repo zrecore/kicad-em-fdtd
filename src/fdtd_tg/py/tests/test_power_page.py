@@ -4,17 +4,39 @@ control sent to its subdevice; "the GSP" is the scenario writing sections into t
 them out, with a polled timestamp that advances at each write."""
 
 import ctypes
+import os
+import pathlib
 import struct
+import subprocess
+import sys
 import types
 
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
+from tinygpu_helper import __main__ as M
+from tinygpu_helper import guard as G
+from tinygpu_helper import overrides as O
 from tinygpu_helper import power_page as PP
 from tinygpu_helper import trace as T
 
+import fake_pci_card as F
+
 scenarios("features/power_page.feature")
 
+DATA = pathlib.Path(__file__).resolve().parents[4] / "data" / "card_guard.json"
+
+
+def page_timeout_s():
+    """The project's card guard data's page_control_timeout_s (seconds): how long a resident page's control
+    waits for the GSP."""
+    return G.rules(G.load_data(DATA))["page_control_timeout_s"]
+
+
 LINK, POLL = 0x20800AFE, 0x20800AFF
+# cl00de.h at 570.144 (offsets.c's run: shadowErrCont 40, 16 bytes): a section written outside polling
+# ("Non-polled data, not tied to any specific RM API"), with a sequence number from RUSD_SEQ_START whose low
+# bit is set while it is written
+SHADOW_ERR_CONT, RUSD_SEQ_START = 40, 0xFF00000000000000
 
 
 class FakeView:
@@ -52,6 +74,10 @@ class FakeCard:
         self.clears_on_unlink = False  # zero the watched timestamps a moment after an unlink (as on the M1)
         self.pending_clear = False
         self.subdevice = self.SUBDEVICE
+        # the status path (thermal.tinygpu_send's send): the GSP's status word per control, a reply naming
+        # another control, and which controls came that way
+        self.status_for, self.reply_cmd_for, self.via_send = {}, {}, []
+        self.timeouts = []  # each status-path control's wait (ms), as the page asked
         pci = types.SimpleNamespace(alloc_sysmem=lambda size: (self.view, [self.addr]))
         self.iface = types.SimpleNamespace(
             rm_control=self._rm_control, dev_impl=types.SimpleNamespace(pci_dev=pci)
@@ -66,6 +92,34 @@ class FakeCard:
         self.controls.append((cmd, fields))
         if cmd == self.fail_cmd:
             raise RuntimeError(self.fail_text)
+        self._apply(cmd, fields)
+        return params
+
+    def send(self, cmd, params, timeout_ms):
+        """thermal.tinygpu_send's send as the GSP would answer: the parameter block decoded from its bytes by
+        NVIDIA's 570.144 layouts (ctrl2080internal.h: INIT_USER_SHARED_DATA { NvU64 physAddr }, 8 bytes;
+        USER_SHARED_DATA_SET_DATA_POLL { NvU64 polledDataMask; NvU32 pollFrequencyMs }, 16 bytes), recorded,
+        applied to the firmware's state when accepted, and answered (status word, the block, the control the
+        reply names, its size)."""
+        if cmd == LINK:
+            assert len(params) == 8, len(params)
+            fields = {"physAddr": struct.unpack_from("<Q", params, 0)[0]}
+        else:
+            assert cmd == POLL and len(params) == 16, (cmd, len(params))
+            mask, freq = struct.unpack_from("<QI", params, 0)
+            fields = {"polledDataMask": mask, "pollFrequencyMs": freq}
+        self.controls.append((cmd, fields))
+        self.via_send.append(cmd)
+        self.timeouts.append(timeout_ms)
+        if cmd == self.fail_cmd:
+            raise RuntimeError(self.fail_text)
+        status = self.status_for.get(cmd, 0)
+        if not status:  # a refused control changes nothing in the firmware
+            self._apply(cmd, fields)
+        return status, bytes(params), self.reply_cmd_for.get(cmd, cmd), len(params)
+
+    def _apply(self, cmd, fields):
+        """The firmware's state after an accepted control (unless it ignores the stop)."""
         stopping = (cmd == LINK and not fields["physAddr"]) or (cmd == POLL and not fields["polledDataMask"])
         if not (stopping and self.ignores_stop):
             if cmd == LINK:
@@ -73,7 +127,6 @@ class FakeCard:
                 self.pending_clear = self.clears_on_unlink and not self.linked
             elif cmd == POLL:
                 self.mask = fields["polledDataMask"]
-        return params
 
 
 class Gsp:
@@ -103,7 +156,7 @@ class Gsp:
 @pytest.fixture
 def st():
     """The scenario's state: the card, the page, the log, the sleeps."""
-    s = {"log": [], "sleeps": []}
+    s = {"log": [], "sleeps": [], "exit_checks": []}
     yield s
     T.stop()
 
@@ -123,9 +176,21 @@ def _page(st):
                 card.view[off : off + 8] = bytes(8)
         if st.get("firmware_writes") and card.linked and card.mask:
             st["gsp"].write(50000, 60000, 15000, 1, 0)
+        if st.get("nonpolled"):  # a write outside polling: the sequence number advanced by a whole write
+            st["seq"] = st.get("seq", RUSD_SEQ_START) + 2
+            card.view[SHADOW_ERR_CONT : SHADOW_ERR_CONT + 8] = struct.pack("<Q", st["seq"])
 
+    resident = st.get("resident", False)
     return PP.PowerPage(
-        st["card"], say=st["log"].append, keep=lambda view: None, sleep=sleep, clock=lambda: 0.0
+        st["card"],
+        say=st["log"].append,
+        keep=lambda view: None,
+        sleep=sleep,
+        clock=lambda: 0.0,
+        resident=resident,
+        at_exit=st["exit_checks"].append,
+        send=st["card"].send if resident else None,
+        control_timeout_s=page_timeout_s() if resident else None,
     )
 
 
@@ -157,18 +222,32 @@ def _g_card(st, addr):
 
 
 @given(parsers.re(r"a started page on a fake card(?P<rest>.*)$"))
-def _g_started(st, rest):
+def _g_started(st, rest, capsys):
     """A started page at 0x123456789000. " whose GSP is writing": the fake firmware writes during each wait
     while linked and polling; " whose GSP keeps writing": it also ignores the stop controls; " whose GSP never
-    writes" (or nothing said): it never writes by itself (the scenario may write)."""
+    writes" (or nothing said): it never writes by itself (the scenario may write); ", on a resident GSP": the
+    page is built with `resident` and the card's status path as `send`. `capsys` is taken here so stderr is
+    captured from the start (the R7 marker steps read it)."""
+    _make_page(st, rest)
+    st["page"].start()
+    st["start_controls"] = len(st["card"].controls)
+
+
+@given(parsers.re(r"a page on a fake card(?P<rest>.*), not yet started$"))
+def _g_not_started(st, rest, capsys):
+    """The page of _g_started (the same words), built but not started: the scenario starts it."""
+    _make_page(st, rest)
+
+
+def _make_page(st, rest):
+    """The card at 0x123456789000 and its page, as the words in `rest` say (see _g_started)."""
+    st["resident"] = ", on a resident GSP" in rest
     st["card"] = FakeCard(0x123456789000)
     st["card"].ignores_stop = "keeps writing" in rest
     st["card"].clears_on_unlink = "clears the page" in rest
     st["firmware_writes"] = "is writing" in rest or "keeps writing" in rest
     st["gsp"] = Gsp(st["card"].view)
     st["page"] = _page(st)
-    st["page"].start()
-    st["start_controls"] = len(st["card"].controls)
 
 
 @given(
@@ -372,3 +451,363 @@ def _g_timeout(st):
 def _t_still_rule(before, after, verdict):
     """stamps_still on one watched timestamp."""
     assert PP.stamps_still([int(before, 16)], [int(after, 16)]) is (verdict == "still")
+
+
+# ---- the page on a resident GSP (out/power-page-gb20x/DESIGN.md) -----------------------------------------
+@given("the GSP also writes the non-polled shadowErrCont section at every wait")
+def _g_nonpolled(st):
+    """From now on each wait also sees a write of shadowErrCont (polling or not)."""
+    st["nonpolled"] = True
+
+
+@given(parsers.parse("the GSP answers polling off with status {status:d}"))
+def _g_poll_status(st, status):
+    """The status word of the poll control's reply."""
+    st["card"].status_for[POLL] = status
+
+
+@given(parsers.re(r"the GSP answers the (?:un)?link with status (?P<status>\d+)$"))
+def _g_link_status(st, status):
+    """The status word of the link control's reply (the start's link and the stop's unlink: one control)."""
+    st["card"].status_for[LINK] = int(status)
+
+
+@given(parsers.parse("the GSP's reply to polling off names the control {cmd}"))
+def _g_poll_other_reply(st, cmd):
+    """The reply matched by RPC function names another control (a late reply)."""
+    st["card"].reply_cmd_for[POLL] = int(cmd, 16)
+
+
+@when("serving ends with no stop")
+def _w_no_stop():
+    """A device error, a closed reply pipe or a signal: before_close never runs."""
+
+
+@when("the helper process exits")
+def _w_exit(st):
+    """The exit checks the page registered, as atexit would run them."""
+    for check in st["exit_checks"]:
+        check()
+
+
+@then("the stop's controls went through the status path, and the GSP answered each with status 0")
+def _t_status_path(st):
+    """The start's two controls, then both stop controls, through `send`; each status kept as 0; each waited
+    the data file's page_control_timeout_s."""
+    assert st["card"].via_send == [LINK, POLL, POLL, LINK], st["card"].via_send
+    assert st["page"].start_statuses == {f"{LINK:#x}": 0, f"{POLL:#x}": 0}, st["page"].start_statuses
+    assert st["page"].statuses == {POLL: 0, LINK: 0}, st["page"].statuses
+    assert st["card"].timeouts == [round(page_timeout_s() * 1000)] * 4, st["card"].timeouts
+
+
+@then(
+    parsers.parse(
+        "the stop waited {a:g} s to see the page written, then {b:g} s to see it still, then {c:g} s to see "
+        "the whole page unchanged"
+    )
+)
+def _t_waited_three(st, a, b, c):
+    """Three waits: liveness, the timestamps' stillness, the whole struct's."""
+    assert st["sleeps"] == [pytest.approx(a), pytest.approx(b), pytest.approx(c)], st["sleeps"]
+
+
+@then("no exit check was registered")
+def _t_no_exit_check(st):
+    """A page that is not on a resident GSP registers nothing at exit (an Ada card's close as before)."""
+    assert st["exit_checks"] == []
+
+
+# The card guard marker's documented form (src/app/card_guard.hpp, docs/checkpoint.md, docs/tinygpu.md "Card
+# guard"): "emfdtd card-guard: rule=R<n>" then space-separated key=N fields, integers only (docs/lessons.md
+# 63). Parsed here from that text, not from the farm worker's regex, so the two are checked independently.
+DOCUMENTED_PREFIX = "emfdtd card-guard: "
+
+
+def parse_documented_marker(line):
+    """(rule, {key: int}) of `line` read by the documented form above, or None when it is not of that form."""
+    if not line.startswith(DOCUMENTED_PREFIX):
+        return None
+    first, *rest = line[len(DOCUMENTED_PREFIX) :].split(" ")
+    if not first.startswith("rule=R") or not first[len("rule=R") :].isdigit():
+        return None
+    fields = {}
+    for token in rest:
+        key, eq, value = token.partition("=")
+        if not (eq and key and value.lstrip("-").isdigit()):
+            return None
+        fields[key] = int(value)
+    return int(first[len("rule=R") :]), fields
+
+
+@then(
+    parsers.parse(
+        "the R7 marker for close {code:d} has the documented card guard marker form with rule {rule:d} and "
+        "close {close:d}"
+    )
+)
+def _t_marker_form(code, rule, close):
+    """CLOSE_MARKER formatted, read by the documented form: the rule and the close code as integers, nothing
+    else."""
+    line = PP.CLOSE_MARKER.format(rule=PP.CLOSE_RULE, code=code)
+    assert parse_documented_marker(line) == (rule, {"close": close}), line
+
+
+@then(
+    "the start raised nothing, its controls went through the status path, and it recorded the link's 86 and "
+    "the poll's 0"
+)
+def _t_start_statuses(st):
+    """start() went on as without `send`; both controls through it, their answers kept by control."""
+    assert st.get("raised") is None, st.get("raised")
+    assert st["card"].via_send == [LINK, POLL], st["card"].via_send
+    assert st["page"].start_statuses == {f"{LINK:#x}": 86, f"{POLL:#x}": 0}, st["page"].start_statuses
+
+
+# ---- the helper's close with a page on a resident GSP (D1, findings 3 and 4 of the 2026-12-31 review) ----
+# sizeof and offsetof as clang printed them against NVIDIA's cl00de.h at 570.144
+# (out/telemetry-20261228/build/offsets.c, rerun 2026-12-31): member, offset, size. Written from that output,
+# not from power_page.LAYOUT.
+CL00DE_570_144 = (
+    ("bar1MemoryInfo", 0, 16),
+    ("pmaMemoryInfo", 16, 24),
+    ("shadowErrCont", 40, 16),
+    ("grInfo", 56, 16),
+    ("clkPublicDomainInfos", 72, 24),
+    ("clkThrottleReason", 96, 16),
+    ("perfDevUtil", 112, 48),
+    ("memEcc", 160, 104),
+    ("perfCurrentPstate", 264, 16),
+    ("powerLimitGpu", 280, 16),
+    ("temperatures", 296, 32),
+    ("memRowRemap", 328, 40),
+    ("avgPowerUsage", 368, 24),
+    ("instPowerUsage", 392, 24),
+    ("pciBusData", 416, 48),
+)
+CL00DE_570_144_SIZE = 464
+
+
+@then("the struct is 464 bytes and its sections start at cl00de.h's offsets, the last ending at 464")
+def _t_layout():
+    """SHARED_DATA_BYTES and every LAYOUT entry against the offsets run; ALL_SECTIONS is LAYOUT in offset
+    order; the sections tile the struct with no gap."""
+    assert PP.SHARED_DATA_BYTES == CL00DE_570_144_SIZE
+    assert {name: off for name, off, _size in CL00DE_570_144} == PP.LAYOUT, PP.LAYOUT
+    assert tuple((off, name) for name, off, _size in CL00DE_570_144) == PP.ALL_SECTIONS, PP.ALL_SECTIONS
+    for (_n, off, size), (_m, nxt, _s) in zip(CL00DE_570_144, CL00DE_570_144[1:]):
+        assert off + size == nxt, (off, size, nxt)
+    name, off, size = CL00DE_570_144[-1]
+    assert off + size == CL00DE_570_144_SIZE, name
+
+
+@given("a helper with no close alarm yet")
+def _g_fresh_close(st, capsys):
+    """A fresh helper process's close state (the autouse fixture reset it); stderr captured from here."""
+    assert PP.close_failure() is None
+
+
+@when(parsers.parse("the close alarms for close {first:d}, then close {second:d}"))
+def _w_two_alarms(first, second):
+    """close_alarm for two parts of the close, in that order."""
+    PP.close_alarm(first, f"part {first}")
+    PP.close_alarm(second, f"part {second}")
+
+
+def _markers(capsys):
+    """The close codes of the R7 markers on stderr so far, in order; each must be followed by the line for
+    people."""
+    lines = capsys.readouterr().err.splitlines()
+    codes = []
+    for i, line in enumerate(lines):
+        parsed = parse_documented_marker(line)
+        if parsed is not None:
+            assert parsed[0] == 7 and set(parsed[1]) == {"close"}, line
+            assert lines[i + 1].startswith("CARD GUARD STOP (R7)"), lines
+            codes.append(parsed[1]["close"])
+    return codes
+
+
+@then(parsers.parse("stderr has R7 markers for {printed}, each once, in that order"))
+def _t_markers(capsys, printed):
+    """The markers' close codes, e.g. "1 then 3"."""
+    assert _markers(capsys) == [int(x) for x in printed.split(" then ")]
+
+
+@then(parsers.parse("the card's close failure is close {worst:d}"))
+def _t_close_failure(worst):
+    """power_page.close_failure: the most serious part recorded."""
+    assert PP.close_failure() == worst
+
+
+class _DeviceTable(dict):
+    """A stand-in for tinygrad's Device (tinygrad/device.py): a lookup by name and the set of opened names
+    the helper's unload finalizes."""
+
+
+class _ResidentCard:
+    """A stand-in for the opened TinyGPU device of a GB20x card with bus_master_off_at_exit: its finalize is
+    NVDev.fini's order (nvdev.py:89) with the GSP left resident, so only the falcon's fini_hw acts, through
+    the helper's real bus_master_off_at_exit close (overrides.bm_off_at_exit_fini) on fake_pci_card's
+    configuration space; or an unload that raises before fini_hw is reached."""
+
+    def __init__(self, raises, log):
+        """`raises`: the unload raises (as tinygrad's does for a card gone) before bus mastering goes off;
+        `log` gets the close's lines."""
+        self.raises, self.log, self.pci = raises, log, F.ConfigSpace()
+
+    def finalize(self):
+        """Raises, or runs the falcon's close on the fake card."""
+        if self.raises:
+            raise RuntimeError("RPC call 76 timed out")
+        O.bm_off_at_exit_fini(F.nvdev(self.pci), self.log.append)
+
+
+@when(
+    parsers.re(
+        r"the helper's unload after serving (?P<how>turns bus mastering off and reads it back off|"
+        r"raises before bus mastering goes off)$"
+    )
+)
+def _w_helper_unload(st, how):
+    """The helper's real unload after serving (__main__.unload_exit_status, as main() runs it after
+    finish_serving) on a stand-in for tinygrad's device module holding one opened resident card; keeps the
+    exit status and the log."""
+    card = _ResidentCard(raises=how.startswith("raises"), log=st["log"])
+    table = _DeviceTable(NV=card)
+    table._opened_devices = {"NV"}
+    modules = {"tinygrad.device": types.SimpleNamespace(Device=table)}
+    st["exit_status"] = M.unload_exit_status(st["log"].append, None, modules=modules)
+    # the fake card's own state agrees with what the close reported
+    assert card.pci.bus_master_on() is how.startswith("raises"), card.pci.regs
+
+
+# ---- the exit backstop (the second review of 2026-12-31, finding 1) -------------------------------------
+CHILD = pathlib.Path(__file__).resolve().parent / "exit_backstop_child.py"
+PACKAGE = pathlib.Path(__file__).resolve().parents[1]
+
+
+@when(
+    parsers.re(
+        r"a helper process (?P<traced>with the trace on )?whose (?P<case>resident page's start fails at the "
+        r"open|close steps are cut by a held SIGTERM) exits through atexit, tinygrad's unload "
+        r"(?P<unload>raising before bus mastering goes off|turning bus mastering off)$"
+    )
+)
+def _w_child(st, tmp_path, case, unload, traced):
+    """exit_backstop_child.py in a process of its own (atexit's order is the point), with a fresh HOME and
+    TMPDIR and none of the helper's variables but, `traced`, EMFDTD_TINYGPU_TRACE in the scenario's folder;
+    keeps its exit status, stderr and the trace's phases."""
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}
+    trace = tmp_path / "trace.jsonl"
+    if traced:
+        env[T.ENV] = str(trace)
+    st["trace_file"] = trace
+    args = [
+        sys.executable,
+        "-I",
+        str(CHILD),
+        str(PACKAGE),
+        "failed-open" if case.startswith("resident") else "sigterm-held",
+        "raises" if unload.startswith("raising") else "bus-master-off",
+    ]
+    done = subprocess.run(args, capture_output=True, text=True, env=env, timeout=60)
+    st["child"] = (done.returncode, done.stderr)
+
+
+@then(parsers.parse("the process exits with {status:d} and its stderr has R7 markers for {printed}"))
+def _t_child(st, status, printed):
+    """The child's exit status, and its markers' close codes in order ("none" for no marker)."""
+    code, err = st["child"]
+    lines = err.splitlines()
+    got = [parse_documented_marker(x) for x in lines]
+    codes = [p[1]["close"] for p in got if p is not None]
+    want = [] if printed == "none" else [int(x) for x in printed.split(" then ")]
+    assert (code, codes) == (status, want), err
+
+
+@then(parsers.parse("its trace has the card_close_alarm line for close {code:d} before its exit line"))
+def _t_child_trace(st, code):
+    """The trace file's phases: a card_close_alarm with that close code, then the exit line (the backstop's
+    line was written while the trace was still open)."""
+    import json
+
+    phases = [json.loads(x) for x in st["trace_file"].read_text().splitlines() if x.strip()]
+    names = [p["phase"] for p in phases]
+    assert "card_close_alarm" in names and "exit" in names, names
+    alarm = names.index("card_close_alarm")
+    assert phases[alarm]["close"] == code and alarm < names.index("exit"), names
+
+
+# The helper's modules as __main__ imports them, in a process of its own (no test set the order): tinygrad is
+# imported lazily (devices.py), never at module level, which the exit backstop's atexit order relies on.
+@then("importing the helper's __main__ and every module it imports loads no tinygrad module")
+def _t_no_tinygrad_at_import(tmp_path):
+    """`python -I -c` imports tinygpu_helper.__main__ (without --serve its watcher is not forked) and lists
+    every loaded module whose top-level name is tinygrad; power_page must be loaded (the backstop is
+    registered) and the list empty."""
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import tinygpu_helper.__main__; "
+        "print('power_page' if 'tinygpu_helper.power_page' in sys.modules else 'no power_page'); "
+        "print(sorted(m for m in sys.modules if m.split('.')[0] == 'tinygrad'))"
+    )
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(PACKAGE)], capture_output=True, text=True, env=env, timeout=60
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["power_page", "[]"], done.stdout
+
+
+@then(parsers.parse("the helper's close-failed status {status:d} is the solver's kHelperCloseFailedExit"))
+def _t_status_pinned(status):
+    """quiesce.CLOSE_FAILED_STATUS and the C++ constant in src/fdtd_tg/helper_process.hpp (read from its
+    source: one definition per language, pinned here) are both `status`."""
+    import re
+
+    header = (PACKAGE.parent / "helper_process.hpp").read_text()
+    m = re.search(r"kHelperCloseFailedExit = (\d+);", header)
+    assert m and int(m.group(1)) == status == M.Q.CLOSE_FAILED_STATUS, m
+
+
+@then(parsers.parse("the helper's exit status after serving is {status:d}"))
+def _t_exit_status(st, status):
+    """The status the helper exits with once serving is over (0, or 71: the card's close failed)."""
+    assert st["exit_status"] == status, (st["exit_status"], st["log"])
+
+
+@then(parsers.parse('the helper logged a line starting "{text}"'))
+def _t_logged_start(st, text):
+    """A log line that starts with `text`."""
+    assert any(line.startswith(text) for line in st["log"]), st["log"]
+
+
+@when("the card stops failing controls")
+def _w_stop_failing(st):
+    """No control raises from now on."""
+    st["card"].fail_cmd = None
+
+
+@when("the failed start is abandoned")
+def _w_abandon(st):
+    """abandon_failed_start after a start that raised; keeps its line and where the controls stood."""
+    assert st.get("raised") is not None
+    st["start_controls"] = len(st["card"].controls)
+    st["abandoned"] = st["page"].abandon_failed_start(st["raised"])
+
+
+@then(parsers.parse('the abandon\'s line says "{first}" and "{second}"'))
+def _t_abandon_line(st, first, second):
+    """Both texts in the line for the open's refusal."""
+    assert first in st["abandoned"] and second in st["abandoned"], st["abandoned"]
+
+
+@then("nothing waited")
+def _t_no_waits(st):
+    """No sleep was asked for."""
+    assert st["sleeps"] == [], st["sleeps"]
+
+
+@then("no control was sent after the start")
+def _t_no_control_after(st):
+    """The card saw no control after the start's own."""
+    assert len(st["card"].controls) == st["start_controls"], st["card"].controls[st["start_controls"] :]

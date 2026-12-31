@@ -18,6 +18,7 @@ from pytest_bdd import given, parsers, scenarios, then, when
 from tinygpu_helper import __main__ as M
 from tinygpu_helper import kernels as K
 from tinygpu_helper import overrides as O
+from tinygpu_helper import power_page as PP
 from tinygpu_helper import trace as T
 
 from support import PKG_ROOT
@@ -202,7 +203,8 @@ def st(tmp_path):
 
 
 def _install(st, flags, device, files_ok=True):
-    """overrides.install on the stand-ins; keeps the OverrideError."""
+    """overrides.install on the stand-ins; keeps the OverrideError (None when this install was accepted)."""
+    st["error"] = None
     try:
         st["applied"] = O.install(
             flags,
@@ -1351,6 +1353,149 @@ def _g_command_raises(st):
 def _g_command_ignores(st):
     """PCI_COMMAND keeps reading 0x0406 (bus mastering on) after the write."""
     st["card"].command_ignores = True
+
+
+@given("its PCI_COMMAND takes writes")
+def _g_command_takes(st):
+    """PCI_COMMAND reads back what was written (the fake card's default)."""
+    st["card"].command_ignores = False
+
+
+@given("this helper started the power page on a resident GSP")
+def _g_resident_page_started(st, capsys):
+    """A power_page.PowerPage with `resident` started in this process on a stand-in card (a 4 KiB bytearray
+    page at a synthetic bus address, controls accepted), as devices.py starts one with all three switches on;
+    its exit check is kept, not registered with atexit. `capsys` is taken here so stderr is captured from the
+    start of the scenario (a fixture first requested by a later step would miss what came before)."""
+    page_bytes = bytearray(PP.PAGE_BYTES)
+    pci = types.SimpleNamespace(alloc_sysmem=lambda size: (page_bytes, [0x123456789000]))
+    dev = types.SimpleNamespace(
+        subdevice=1,
+        iface=types.SimpleNamespace(
+            rm_control=lambda obj, cmd, params=None: params, dev_impl=types.SimpleNamespace(pci_dev=pci)
+        ),
+    )
+    st["exit_checks"] = []
+    page = PP.PowerPage(dev, resident=True, at_exit=st["exit_checks"].append)
+    page.start()
+    # as a confirmed stop leaves it (before_close ran; the stop's own checks are power_page.feature's), so
+    # the close's check for a page still polled (power_page.check_at_close) has nothing to say here
+    page.polling = False
+    assert PP.resident_page_used()
+
+
+@given("this helper never started the power page")
+def _g_no_page(st, capsys):
+    """Nothing to do: the close state is fresh for every scenario (conftest's fresh_close_state); `capsys`
+    is taken here so stderr is captured from the start of the scenario."""
+    assert not PP.resident_page_used()
+
+
+@then(
+    "the install applied gsp_resident_at_exit, bus_master_off_at_exit and card_power_page, the page on a "
+    "resident GSP"
+)
+def _t_applied_resident_page(st):
+    """No refusal; the three switches applied, and overrides.resident_page says the page sits on a resident
+    GSP (devices.py then builds the page with `resident`)."""
+    assert st["error"] is None, st["error"]
+    assert set(st["applied"]) == {"gsp_resident_at_exit", "bus_master_off_at_exit", "card_power_page"}
+    assert O.resident_page(st["applied"])
+    assert not O.resident_page(["card_power_page", "gsp_resident_at_exit"])
+    assert not O.resident_page(["gsp_resident_at_exit", "bus_master_off_at_exit"])
+
+
+@then("NV_GSP and NV_FLCN_COT are replaced, and the falcon's close is bus_master_off_at_exit's")
+def _t_resident_page_seams(st):
+    """The resident GSP class and the GB20x falcon class are the overrides'; the falcon's close turns bus
+    mastering off as bus_master_off_at_exit (its chip check and FAILED line), checked by booting the class on
+    a stand-in GB203 card and closing it."""
+    fetch, gsp, flcn, cot, nvdev = _seams(st)
+    b_fetch, b_gsp, b_flcn, b_cot, b_nvdev = st["before"]
+    assert gsp is not b_gsp and issubclass(gsp, b_gsp)
+    assert cot is not b_cot and issubclass(cot, b_cot)
+    assert O.close_switch(st["applied"]) == O.BM_EXIT
+
+
+def _set_overrides_blackwell(st, settings):
+    """setup.sh's override step for the Blackwell card (no download)."""
+    return M.set_overrides(st["cache"], st["blackwell"], settings, prefetch=lambda: None)
+
+
+@then(
+    parsers.parse(
+        "turning card_power_page on for the Blackwell card resident with bus_master_off_at_exit off is "
+        'refused naming "{text}"'
+    )
+)
+def _t_page_resident_no_bm_refused(st, text):
+    """gsp_resident_at_exit on, bus_master_off_at_exit explicitly off, then the page: refused at setup, the
+    record as it was."""
+    _set_overrides_blackwell(st, ["gsp_resident_at_exit=on", "bus_master_off_at_exit=off"])
+    before = dict(K.card_record(st["cache"], st["blackwell"])["overrides"])
+    with pytest.raises(O.OverrideError, match=text):
+        _set_overrides_blackwell(st, ["card_power_page=on"])
+    assert K.card_record(st["cache"], st["blackwell"])["overrides"] == before
+
+
+@then("turning card_power_page on for the Blackwell card resident with bus_master_off_at_exit on is recorded")
+def _t_page_resident_bm_recorded(st):
+    """With both resident switches on the page is recorded."""
+    got = _set_overrides_blackwell(st, ["bus_master_off_at_exit=on", "card_power_page=on"])
+    assert got == {"gsp_resident_at_exit": True, "bus_master_off_at_exit": True, "card_power_page": True}, got
+
+
+@then(
+    parsers.parse(
+        "turning bus_master_off_at_exit off on the Blackwell card with the page resident is refused "
+        'naming "{text}"'
+    )
+)
+def _t_bm_off_with_page_refused(st, text):
+    """Turning bus mastering off at the close off again, with the page on a resident GSP, is refused; the
+    record is kept."""
+    before = dict(K.card_record(st["cache"], st["blackwell"])["overrides"])
+    with pytest.raises(O.OverrideError, match=text):
+        _set_overrides_blackwell(st, ["bus_master_off_at_exit=off"])
+    assert K.card_record(st["cache"], st["blackwell"])["overrides"] == before
+
+
+def _check_blackwell_record(st, flags, name):
+    """--tinygpu-check's overrides row for a Blackwell record with `flags` (its own cache `name`)."""
+    from tinygpu_helper import checks as C
+
+    cache, card = st["tmp"] / name, {"uuid": "746710de2c05dddd", "device": "2c05"}
+    K.update_card_record(cache, card["uuid"], {"arch": "sm_120", "overrides": flags})
+    return C.check_overrides(cache, [card], files_bad=[])
+
+
+@then(
+    "the overrides check fails for a Blackwell record with card_power_page and gsp_resident_at_exit on but "
+    "not bus_master_off_at_exit"
+)
+def _t_check_page_resident_no_bm(st):
+    """A record written by hand (or by an older build) is caught by --tinygpu-check, naming the switch."""
+    row = _check_blackwell_record(
+        st, {"card_power_page": True, "gsp_resident_at_exit": True}, "page-no-bm-cache"
+    )
+    assert not row["ok"] and "bus_master_off_at_exit=on" in row["detail"], row
+
+
+@then(
+    "the overrides check passes for a Blackwell record with card_power_page, gsp_resident_at_exit and "
+    "bus_master_off_at_exit on"
+)
+def _t_check_page_resident_bm(st):
+    """All three on: the row passes."""
+    flags = {"card_power_page": True, "gsp_resident_at_exit": True, "bus_master_off_at_exit": True}
+    row = _check_blackwell_record(st, flags, "page-bm-cache")
+    assert row["ok"], row
+
+
+@then(parsers.parse('the refusal names "{text}"'))
+def _t_refusal_names(st, text):
+    """The refusal's message contains `text` (what to run)."""
+    assert st["error"] is not None and text in str(st["error"]), st["error"]
 
 
 @when("the chip reads AD106 at the close")

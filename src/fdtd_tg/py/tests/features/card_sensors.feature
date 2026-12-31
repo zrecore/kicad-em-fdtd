@@ -100,6 +100,21 @@ Feature: Read-only card sensors (card_sensors): the card's P-state at the open a
     When the helper opens it
     And the run ends with end of file and the helper finishes serving
     Then the page was stopped without the confirming wait and not summed up
+    And the page was built without a resident GSP and without the GSP's status path
+
+  # The install is a stand-in naming the switches it applied (the arch checks are boot_overrides.feature's).
+  Scenario: With the page on a resident GSP the device builds the page for it, with the GSP's status path for its stop
+    Given a fake card whose install applies card_power_page, gsp_resident_at_exit and bus_master_off_at_exit, whose page starts
+    When the helper opens it
+    Then the page was built for a resident GSP, with the GSP's status path to send its stop controls
+
+  # The 2026-12-31 review (finding 4): on a resident GSP a start that fails fails the open; its undo is the page's
+  # abandon_failed_start (no confirming waits under the open's deadline, no close marker), not the close's stop.
+  Scenario: A page that cannot start on a resident GSP fails the open, abandoned rather than stopped
+    Given a fake card whose install applies card_power_page, gsp_resident_at_exit and bus_master_off_at_exit, whose page fails to start with "RPC call 76 failed"
+    When the helper tries to open it
+    Then the open failed naming "card_power_page: could not start" and "the open fails"
+    And the failed page was abandoned, not stopped
 
   Scenario: A page that cannot start is undone, and the card guard then refuses the run for want of readings (R4)
     Given a fake Ada card set up with card_power_page on, whose page fails to start with "RPC call 76 failed"

@@ -5,6 +5,7 @@ opened, and the eGPU's uuid is the stub's synthetic one."""
 import asyncio
 import importlib.util
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -142,6 +143,107 @@ def _w_stop_slow_exit(farm, rule, n, s):
 def _w_warn(farm, n):
     """A warning line at step n; the run goes on and finishes (exit 0)."""
     _egpu_job(farm, lines=30, sleep=0.01, guard_warn_at=n)
+
+
+@when(
+    parsers.re(
+        r'"alice" submits an eGPU job (?P<ck>with|without) checkpoints that finishes after the card opened, '
+        r"its TinyGPU helper's close printing the close marker for close (?P<code>\d+) (?P<times>\d+) times, "
+        r"(?P<closed>with no card-closed line|and then the card-closed line all the same)$"
+    )
+)
+def _w_close_marker(farm, ck, code, times, closed):
+    """A run that finishes (results written, exit 0; with checkpoints, one every 5 of its 30 steps) after the
+    card-open line, whose helper's close prints the R7 close marker and its line for people `times` times, as
+    tinygpu_helper/power_page.py close_alarm prints them during the close; then no card-closed line (the
+    helper exited 71: the real order since the review's D1) or, which should no longer happen, the line all
+    the same."""
+    marker = f"emfdtd card-guard: rule=R{worker_mod.GUARD_CLOSE_RULE} close={int(code)}"
+    _egpu_job(
+        farm, lines=30, sleep=0.01, checkpoint_lines=5 if ck == "with" else 0, card_open=True,
+        close_marker=marker, close_markers=int(times), no_close=closed.startswith("with no"),
+    )  # fmt: skip
+
+
+@when(
+    '"alice" submits a two-engine eGPU job with checkpoints whose first engine\'s TinyGPU helper close '
+    "prints the close marker for close 1, with no card-closed line"
+)
+def _w_two_engine_marker(farm):
+    """A far-field run (two engines, apps/emfdtd/main.cpp) whose first engine's helper prints the R7 marker at
+    its close and exits 71 (no card-closed line); the stub then refuses the second engine's open and exits 1,
+    as the real solver does since the second review's finding 2."""
+    marker = f"emfdtd card-guard: rule=R{worker_mod.GUARD_CLOSE_RULE} close=1"
+    _egpu_job(
+        farm, lines=30, sleep=0.01, checkpoint_lines=5, card_open=True, engines=2, closes=[False, True],
+        close_marker=marker,
+    )  # fmt: skip
+
+
+@then(parsers.parse('the job\'s reason names "{text}"'))
+def _t_reason_names(farm, text):
+    """The job's reason has `text`."""
+    info = farm.job_info("alice", farm.jobs[0])
+    assert text in info["reason"], info
+
+
+@then("the worker's GUARD_CLOSE_RULE equals the helper's power_page.CLOSE_RULE")
+def _t_close_rule_pinned():
+    """The helper's CLOSE_RULE, read from its source (the plugin cannot import the helper: one definition per
+    side, pinned here, so a change on one side fails this)."""
+    text = (REPO / "src" / "fdtd_tg" / "py" / "tinygpu_helper" / "power_page.py").read_text()
+    m = re.search(r"^CLOSE_RULE = (\d+)$", text, re.MULTILINE)
+    assert m and int(m.group(1)) == worker_mod.GUARD_CLOSE_RULE, m
+
+
+@then("the helper's power_page.CLOSE_SEVERITY lists its close codes in rising number order")
+def _t_severity_order():
+    """CLOSE_SEVERITY's names, read from the helper's source with each name's value: strictly rising, so the
+    worker's highest close number is the helper's most serious part."""
+    text = (REPO / "src" / "fdtd_tg" / "py" / "tinygpu_helper" / "power_page.py").read_text()
+    m = re.search(r"^CLOSE_SEVERITY = \(([^)]*)\)$", text, re.MULTILINE)
+    assert m, "no CLOSE_SEVERITY line"
+    names = [n.strip() for n in m.group(1).split(",") if n.strip()]
+    values = []
+    for name in names:
+        v = re.search(rf"^{name} = (\d+)", text, re.MULTILINE)
+        assert v, name
+        values.append(int(v.group(1)))
+    assert len(values) >= 2 and values == sorted(set(values)), (names, values)
+
+
+@then("a worker fed close markers 1, 3, 2 keeps close 3")
+def _t_keeps_worst(tmp_path):
+    """_watch_guard keeps the highest close number of the markers it sees."""
+    w = Worker.__new__(Worker)
+    state = {"guard": None, "close": None}
+    for code in (1, 3, 2):
+        line = f"emfdtd card-guard: rule=R{worker_mod.GUARD_CLOSE_RULE} close={code}"
+        w._watch_guard(state, line, "j" * 32, EGPU, None, None)
+    assert state["close"].endswith("close=3"), state
+
+
+@then(
+    "a worker fed a well-formed close marker for close 3 longer than 500 characters, then close 1, keeps "
+    "close 3"
+)
+def _t_long_marker(tmp_path):
+    """A marker with many integer fields after close=3 (well formed, over 500 characters: the stored copy is
+    cut there and would not parse), then a close=1 marker: no error, close 3 kept by its number."""
+    w = Worker.__new__(Worker)
+    state = {"guard": None, "close": None, "close_code": None}
+    rule = worker_mod.GUARD_CLOSE_RULE
+    long_line = f"emfdtd card-guard: rule=R{rule} close=3" + "".join(f" f{i}=1" for i in range(120))
+    assert len(long_line) > 500 and worker_mod._is_close_marker(long_line)
+    w._watch_guard(state, long_line, "j" * 32, EGPU, None, None)
+    w._watch_guard(state, f"emfdtd card-guard: rule=R{rule} close=1", "j" * 32, EGPU, None, None)
+    assert state["close_code"] == 3 and state["close"] == long_line[:500], state
+
+
+@then(parsers.re(r'the line "(?P<line>[^"]+)" (?P<verdict>is|is not) the TinyGPU helper\'s close marker'))
+def _t_close_marker_form(line, verdict):
+    """worker._is_close_marker on the line."""
+    assert worker_mod._is_close_marker(line) is (verdict == "is"), line
 
 
 @when(parsers.parse('"alice" submits an eGPU job that stops at step {n:d} with exit {code:d} and {marker}'))

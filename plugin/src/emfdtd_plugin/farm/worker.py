@@ -122,6 +122,38 @@ GUARD_HOW = (
     "--enable-device {uuid}"
 )
 GUARD_REFUSED_HOW = "fix that, then re-enable it: emfdtd-farm agent configure --enable-device {uuid}"
+# The TinyGPU helper's own marker at its close (rule R7, tinygpu_helper/power_page.py close_alarm;
+# docs/tinygpu.md "Card sensors"): on a GB20x card whose GSP stays running at exit, the shared data page was
+# not confirmed stopped, or bus mastering not confirmed off, at the close. That fails the card's close: the
+# helper exits 71, so emfdtd prints no card-closed line (its own exit status stays 0 for a finished run).
+# The worker judges such a run a lost card whatever its exit status and card lines, even with no card-open
+# line (fail closed; the 2026-12-31 review, D2): stood down by the lost-card path (_card_lost,
+# _note_card_lost) with R7's advice (GUARD_CLOSE_HOW) instead of LOST_HOW, and the job pauses at its
+# checkpoint or goes to another device (_lost_end), its results not delivered. Only a well-formed marker with
+# rule R7 and a "close" integer is this; any other R7 line is an ordinary report. The number is the helper's
+# power_page.CLOSE_RULE (a plugin scenario pins the two).
+GUARD_CLOSE_RULE = 7
+GUARD_CLOSE_HOW = (
+    "its GSP stays running and its shared data page may still be written: switch the enclosure OFF, then "
+    "re-enable it: emfdtd-farm agent configure --enable-device {uuid}"
+)
+
+
+def _is_close_marker(line):
+    """Whether `line` is the TinyGPU helper's close marker: GUARD_MARKER with rule GUARD_CLOSE_RULE and a
+    close=N field (integers only, docs/lessons.md 63)."""
+    m = GUARD_MARKER.match(line)
+    if not m or int(m.group(1)) != GUARD_CLOSE_RULE:
+        return False
+    return any(t.partition("=")[0] == "close" for t in m.group(2).split())
+
+
+def _close_code(line):
+    """The close=N integer of a close marker `line` (_is_close_marker), the part of the close that failed."""
+    fields = dict(t.partition("=")[::2] for t in GUARD_MARKER.match(line).group(2).split())
+    return int(fields["close"])
+
+
 # Why a worker whose solver does not name exit 77 on its `--build-info` line offers no eGPU: such a solver has
 # no card guard, so nothing would stop a run on a card that draws too much or overheats (docs/hazards.md,
 # H6b).
@@ -2805,6 +2837,8 @@ class Worker:
         # solver from before that line); how many CARD_OPEN_LINEs and CARD_CLOSED_LINEs came (a far-field run
         # opens the card once per engine: apps/emfdtd/main.cpp); the last lines, for a lost card's cause
         state.update(opened=None, opens=0, closes=0, tail=[])
+        # the TinyGPU helper's close marker (GUARD_CLOSE_RULE), kept apart from a STOP, and its close number
+        state.update(close=None, close_code=None)
         self._solves[job] = {"running": running, "state": state, "device": device, "work": work}
         self._solves[job]["judged"] = False
         resumed = bool(ckpt and ckpt["resume"])
@@ -2901,9 +2935,11 @@ class Worker:
                 ctl, {**fail, "reason": f"over the time limit of {limits['max_minutes']} minutes"}
             )
             return
-        if lost is not None and code not in CLEAN_OPEN_EXITS:
-            # a failed end (a clean one without the card-closed line keeps its own path: 0 delivers its
-            # results, 65 and 73 report as they do; the card is stood down either way)
+        if lost is not None and (code not in CLEAN_OPEN_EXITS or state.get("close") is not None):
+            # a failed end, or any end with the TinyGPU helper's R7 close marker (its close was not confirmed:
+            # the job pauses at its checkpoint or goes elsewhere, its results not delivered; the 2026-12-31
+            # review, D2). Any other clean end without the card-closed line keeps its own path: 0 delivers its
+            # results, 65 and 73 report as they do; the card is stood down either way
             return await self._lost_end(job, lease, ctl, work, device, lost)
         if code != 0:
             refusal = resume_refusal(code, last) if ckpt and ckpt["resume"] else None
@@ -2977,7 +3013,19 @@ class Worker:
         has exited (it may still be writing its checkpoint), so a worker or agent restarted meanwhile keeps it
         out, and the job's checkpoint is marked (_mark_guard), so a report lost to a dropped session or a
         restart still leaves the job paused; the first line for people after it goes in state["guard_text"].
-        The stand-down is rewritten with the final verdict when the run has ended (_guard_end)."""
+        The stand-down is rewritten with the final verdict when the run has ended (_guard_end). The TinyGPU
+        helper's close marker (rule GUARD_CLOSE_RULE, well formed) is not a STOP of the run: it goes in
+        state["close"] (the most serious one seen: the highest close number, since the helper ranks its
+        close's parts in number order, power_page.CLOSE_SEVERITY, pinned by a plugin scenario; a run with two
+        helpers may print a lesser one later), and the run's end is then judged a lost card (_card_lost) with
+        R7's advice."""
+        if _is_close_marker(line):
+            # the number is read from the whole line when it comes and kept: the stored line is cut to 500
+            # characters and may no longer parse (the review of round 4, finding 4)
+            code = _close_code(line)
+            if state.get("close_code") is None or code > state["close_code"]:
+                state["close"], state["close_code"] = line[:500], code
+            return
         if state["guard"] is None and line.startswith(GUARD_PREFIX):
             state["guard"] = line[:500]
             v = self._guard_verdict(EXIT_CARD_GUARD, state, job, device)
@@ -3126,6 +3174,9 @@ class Worker:
         never), and never a run whose card guard STOP marker came (state["guard"]: the guard stood the card
         down already, with its own advice, enclosure OFF and check the power plug, which a lost verdict must
         not replace; a STOP's solver killed after a dropped session's grace ends with a signal, not 77).
+        A run that printed the TinyGPU helper's R7 close marker (state["close"]) is lost whatever its exit
+        status and card lines, even with no card-open line: its close was not confirmed (fail closed; the
+        helper also exits 71, so the card-closed line should be missing anyway).
         For a solver that names both card lines (_card_lines_rules):
         - opened (CARD_OPEN_LINE), or not seen open with the output cut short (`complete` False: a cancel
           whose reading ended before the solver did, so the open is unknown): lost unless the end is in
@@ -3140,6 +3191,8 @@ class Worker:
             return False
         if state.get("guard") is not None:
             return False
+        if state.get("close") is not None:
+            return True
         opened = state.get("opened")
         if opened is None and complete:
             return False
@@ -3149,12 +3202,14 @@ class Worker:
         return code not in CLEAN_OPEN_EXITS
 
     @staticmethod
-    def _lost_verdict(code, last, job, device):
+    def _lost_verdict(code, last, job, device, close=None):
         """What a lost card's end says, from the exit status `code` (negative: the signal that killed the
         solver; None: no status) and the run's last lines `last` (only for the cause: the line naming the
         helper or the card, newest first, else the last line): {"why" (the stand-down record's, with
-        LOST_WHY), "job" (the job's reason: the stand-down and its re-enable command before the cause, so a
-        300-character cut keeps them)}."""
+        LOST_WHY), "how" (LOST_HOW), "job" (the job's reason: the stand-down and its re-enable command before
+        the cause, so a 300-character cut keeps them)}. With `close` (the TinyGPU helper's R7 close marker)
+        R7's words take the place of the lost card's: the record names the card guard's R7 and its marker,
+        "how" is GUARD_CLOSE_HOW, and the job's reason says to switch the enclosure OFF."""
         if code is None:
             what = "the solver vanished, no exit status"
         elif code < 0:
@@ -3164,15 +3219,21 @@ class Worker:
             what = f"exit {code}"
         if code in CLEAN_OPEN_EXITS:  # a clean status with no card-closed line: the card was not given back
             what += " without the card-closed line"
+        enable = f"emfdtd-farm agent configure --enable-device {device}"
+        if close is not None:
+            marker = close[:GUARD_MARKER_CHARS]
+            head = f"card guard STOP R{GUARD_CLOSE_RULE} at the close"
+            why = f"{head} (job {job[:8]}, {what}): {marker}; the eGPU's close was not confirmed"
+            reason = f"{head} ({what}); stood down: switch the enclosure OFF, then {enable}; {marker}"
+            return {"why": why, "how": GUARD_CLOSE_HOW, "job": reason[:300]}
         hinted = [x for x in reversed(last) if any(h in x for h in LOST_CAUSE_HINTS)]
         cause = (hinted[0] if hinted else last_words(last, 1)) or "no output"
-        enable = f"emfdtd-farm agent configure --enable-device {device}"
         why = (
             f"{LOST_WHY} (job {job[:8]}, {what}): {cause[:120]}; a solver fault on the eGPU stands it "
             "down too (fail closed)"
         )
         reason = f"eGPU lost ({what}); stood down, check its power, then: {enable}; {cause}"
-        return {"why": why, "job": reason[:300]}
+        return {"why": why, "how": LOST_HOW, "job": reason[:300]}
 
     async def _note_card_lost(self, job, ctl, work, device, code, state, last, complete=True):
         """Judges a solve's end for a lost eGPU (_card_lost, with `complete`: whether its output was read to
@@ -3185,8 +3246,8 @@ class Worker:
         if not self._card_lost(device, code, state, complete):
             self._journal_close(device, job)
             return None
-        v = self._lost_verdict(code, last, job, device)
-        self._stand_down(device, v["why"], LOST_HOW)
+        v = self._lost_verdict(code, last, job, device, close=state.get("close"))
+        self._stand_down(device, v["why"], v["how"])
         self._journal_close(device, job)
         self._wedged.pop(device, None)  # a person's re-enable offers it again at once, as after a stand-down
         if job not in self.cancelled:

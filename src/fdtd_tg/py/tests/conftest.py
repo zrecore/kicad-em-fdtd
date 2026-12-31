@@ -6,6 +6,7 @@ import pathlib
 import sys
 
 import pytest
+from pytest_bdd import parsers, then
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # support.py
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))  # the tinygpu_helper package
@@ -56,3 +57,33 @@ def apple_silicon_host(monkeypatch):
 
     monkeypatch.setattr(platform, "system", lambda: "Darwin")
     monkeypatch.setattr(platform, "machine", lambda: "arm64")
+
+
+@pytest.fixture(autouse=True)
+def fresh_close_state():
+    """Every scenario is a fresh helper process for power_page's close state (the R7 parts recorded and
+    printed, which fail the card's close; whether a page was started on a resident GSP; bus mastering read
+    back off; the pages for the close's check): forgotten before and after it, so no scenario sees another's
+    alarm or close failure (clean tests, CLAUDE.md)."""
+    from tinygpu_helper import power_page
+
+    power_page.reset_close_state()
+    yield
+    power_page.reset_close_state()
+
+
+# ---- steps shared by the feature files: the card guard's R7 marker on stderr (power_page.close_alarm) ---
+# A scenario that reads them takes `capsys` in its first step, so stderr is captured from the start.
+@then(parsers.parse('stderr has the R7 marker "{marker}" once, then a line starting "{text}"'))
+def _t_r7_marker(capsys, marker, text):
+    """The marker on a line of its own, once, followed by the line for people."""
+    lines = capsys.readouterr().err.splitlines()
+    assert lines.count(marker) == 1, lines
+    assert lines[lines.index(marker) + 1].startswith(text), lines
+
+
+@then("stderr has no R7 marker")
+def _t_no_r7(capsys):
+    """No line of the card guard's marker form."""
+    lines = capsys.readouterr().err.splitlines()
+    assert not [x for x in lines if x.startswith("emfdtd card-guard:")], lines

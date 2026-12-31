@@ -23,7 +23,10 @@ The optional TinyGPU back end (an NVIDIA eGPU on a Mac; `docs/tinygpu.md`) uses
 [tinygrad](https://github.com/tinygrad/tinygrad) 0.14.0 (MIT, the tiny corp) as a runtime dependency, installed by
 the user into its own Python environment. The TinyGPU.app driver (no license stated, signed by tinygrad, Corp.),
 NVIDIA's GSP firmware and tinygrad's CUDA compiler image are fetched by the user's machine at setup; this project
-does not ship or redistribute any of them.
+does not ship or redistribute any of them. The power page's control IDs and struct offsets come from NVIDIA's
+[open-gpu-kernel-modules](https://github.com/NVIDIA/open-gpu-kernel-modules) headers `cl00de.h` and
+`ctrl2080internal.h` (MIT, NVIDIA CORPORATION & AFFILIATES): interface constants only, no code copied, the headers
+not redistributed.
 
 ## Build and test only (not shipped)
 

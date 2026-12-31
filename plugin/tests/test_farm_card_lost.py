@@ -1115,6 +1115,29 @@ def _t_counted(tmp_path, monkeypatch):
     assert w._card_lost(EGPU, 1, state)  # a failed exit after the open is lost, closed lines or not
 
 
+@then(
+    "a worker judging the helper's R7 close marker stands the eGPU down for exit 0 with each card-closed "
+    "line and with no card-open line, with R7's advice, and leaves a card guard STOP to its own path"
+)
+def _t_close_marker_lost(tmp_path):
+    """_watch_guard keeps the marker in state["close"]; _card_lost is then true for a clean exit with every
+    closed line, and with no open line at all; _lost_verdict gives R7's words and GUARD_CLOSE_HOW; a STOP
+    marker (state["guard"]) still wins (_card_lost false: the guard's own stand-down)."""
+    w, _work = _direct(tmp_path, "close-marker")
+    w.solver_card_lines = frozenset({"open", "closed"})
+    marker = f"emfdtd card-guard: rule=R{worker_mod.GUARD_CLOSE_RULE} close=1"
+    closed = {"opened": "line", "opens": 1, "closes": 1, "guard": None, "close": None}
+    w._watch_guard(closed, marker, "j" * 32, EGPU, None, None)
+    assert closed["close"] == marker and closed["guard"] is None, closed
+    assert w._card_lost(EGPU, 0, closed)
+    never_open = {"opened": None, "opens": 0, "closes": 0, "guard": None, "close": marker}
+    assert w._card_lost(EGPU, 0, never_open, complete=True)
+    v = w._lost_verdict(0, [], "j" * 32, EGPU, close=marker)
+    assert v["how"] == worker_mod.GUARD_CLOSE_HOW and marker in v["why"] and "R7" in v["why"], v
+    assert "switch the enclosure OFF" in v["job"] and "--enable-device " + EGPU in v["job"], v
+    assert not w._card_lost(EGPU, 0, {**closed, "guard": "emfdtd card-guard: rule=R2 degc_x10=900"})
+
+
 # The journals of the Examples rows: one nested deeper than any parser's recursion limit, one whose entry is
 # a string, not the {"job", "pid", ...} object _journal_open writes
 JOURNALS = {

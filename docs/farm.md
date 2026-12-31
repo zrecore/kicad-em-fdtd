@@ -361,7 +361,21 @@ job to it like any device (`submit --device WORKER:7467`).
     results: they are not delivered). The eGPU is stood down and the job paused, its reason starting `malformed
     card guard report, treated as a STOP`. With no checkpoint to pause at (the STOP's own could not be written and
     the run had written none), the job fails without a retry. A warning (`emfdtd card-guard-warning: ...`)
-    changes nothing.
+    changes nothing. **One exception (2026-12-31): the TinyGPU helper's close marker** `emfdtd card-guard: rule=R7
+    close=N` (well formed, rule 7, a `close` integer), which the helper prints itself on a GB20x card whose GSP stays
+    running when it could not confirm the shared data page stopped at the close (docs/tinygpu.md, "The page on a
+    resident GSP"). Such a close fails the card's close (the helper exits 71, so emfdtd prints no card-closed
+    line, though it still exits 0 for a finished run), and the worker judges the run a lost card ("An eGPU lost
+    while open") whatever its exit status and card lines, even with no card-open line (fail closed; the
+    2026-12-31 review, D2), with R7's advice taking the place of the lost card's: the stand-down record reads
+    `card guard STOP R7 at the close (job ..., exit 0 without the card-closed line): emfdtd card-guard: rule=R7
+    close=N; ...; its GSP stays running and its shared data page may still be written: switch the enclosure OFF,
+    then re-enable it`, and the job's reason starts `card guard STOP R7 at the close`. The job pauses at its
+    checkpoint, or goes to another device if it has none, and its results are not delivered. Of several markers
+    the most serious (the highest close number) is kept, and a far-field run whose first engine's close failed
+    is refused its second open by emfdtd itself, so it ends with 1 and is judged the same way. A worker from
+    before this treats the line as a malformed STOP (fail closed), so update the workers before a resident card
+    gets the page.
   - **A solver without the card guard gets no eGPU offers.** The worker reads `--build-info` when it connects (and
     whenever the solver file changes): unless its second line lists 77, every recorded eGPU is sent not ok in the
     hello and the heartbeats and refused if offered anyway (`the pinned solver has no card guard ...`), and
@@ -387,7 +401,9 @@ job to it like any device (`submit --device WORKER:7467`).
     their usual order) explicitly after serving and exits 71 when that raises: tinygrad's own atexit unload
     would print "Exception ignored" and still exit 0, so a card lost during the unload would have passed
     (the 2026-12-30 re-review). It also exits 71 when `bus_master_off_at_exit` cannot confirm bus mastering
-    off at the close (a card that has left the bus reads PCI_COMMAND 0xffff; the 2026-12-31 review). A far-field
+    off at the close (a card that has left the bus reads PCI_COMMAND 0xffff; the 2026-12-31 review), and when a
+    power page on a GSP that stays running could not confirm its close (R7, above: such a run is a lost card
+    with R7's advice, and its job pauses even after a finished run). A far-field
     run builds two engines in one process, each printing its own pair of lines. The solver names both lines on its `--build-info` (`card_lines=open,closed`);
     the worker uses them only for a solver that does, judges one without that line the older way (below),
     and offers no eGPU to one that names only some of them. Both are defined once (`kCardOpenLine`, `kCardClosedLine` in

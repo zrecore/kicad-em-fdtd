@@ -101,7 +101,8 @@ std::string cardGuardText(const sim::DeviceAlarm& a, const std::string& card, co
     const std::string sw = a.pageHint ? "card_power_page" : "card_temp_control";
     const std::string what = a.pageHint
                                  ? " (the full guard: power and temperature)"
-                                 : " (temperature only: this card's resident GSP refuses the power page)";
+                                 : " (temperature only: the power page on this card's resident GSP needs "
+                                   "bus_master_off_at_exit and is not yet proven on a card)";
     return head + "run scripts/tinygpu/setup.sh --card " + uuid + " --override " + sw + "=on" + what +
            ", then run again; its record has no power or temperature sensor switch. Only for a card with no "
            "sensors at all: --override guard_unwatched=on, the last resort.";

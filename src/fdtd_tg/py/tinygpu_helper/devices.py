@@ -255,14 +255,30 @@ class TinyGpuDevice(Device):
             self.sensors.snapshot("open")
         # card_power_page (opt-in): the GSP's shared data page, polled by the GSP itself; a start that fails
         # is logged and undone as far as it got (stop), and the card guard then has no readings, so its INIT
-        # refuses the run (R4)
+        # refuses the run (R4). On a GSP that stays running at exit (overrides.resident_page) the page's stop
+        # is stricter and a close it cannot confirm raises the card guard's R7 alarm and fails the card's
+        # close (power_page.py); a start that fails there fails the open (abandon_failed_start: the stop's
+        # waits and the R7 alarm are the close's, not the open's)
         self.power, self._last_poll = None, None
         if "card_power_page" in self.overrides:
-            page = PP.PowerPage(self.dev, say=say, keep=O.KEPT_PAGES.append)
+            resident = O.resident_page(self.overrides)
+            page = PP.PowerPage(
+                self.dev,
+                say=say,
+                keep=O.KEPT_PAGES.append,
+                resident=resident,
+                send=TH.tinygpu_send(self.dev) if resident else None,  # the stop reads the GSP's status words
+                control_timeout_s=page_timeout_s(armed) if resident else None,
+            )
             try:
                 page.start()
                 self.power = page
             except Exception as e:  # noqa: BLE001 (logged; the card guard decides at INIT, R4)
+                if resident:
+                    raise RuntimeError(
+                        f"card_power_page: could not start ({type(e).__name__}: {e}); "
+                        + page.abandon_failed_start(e)
+                    ) from e
                 if say:
                     say(f"card_power_page: could not start ({type(e).__name__}: {e}); no power readings")
                 page.stop()
@@ -325,7 +341,8 @@ class TinyGpuDevice(Device):
         """After a run that ended normally, before tinygrad's unload at exit (best effort, never raises): with
         card_sensors on and `ended` "quit", the card's P-state once more (not after "eof": emfdtd has gone and
         the exit must stay short); with card_power_page on, one last sample, the run's peaks and the page's
-        stop (after "eof" without the wait that confirms it, power_page.PowerPage.stop)."""
+        stop (after "eof" without the wait that confirms it, power_page.PowerPage.stop; a page on a GSP that
+        stays running at exit is confirmed after "eof" too, by the page itself)."""
         drain = getattr(getattr(self.guard, "source", None), "drain", None)
         if drain is not None:  # a timed-out temperature control's late reply, before any later control
             drain()
@@ -407,6 +424,18 @@ class TinyGpuDevice(Device):
             if groups:
                 q.exec(prg, prg.fill_kernargs(tuple(bufs)), (groups, 1, 1), (LOCAL, 1, 1))
         q.signal(d.timeline_signal, d.next_timeline()).submit(d)
+
+
+def page_timeout_s(armed):
+    """How long each power page control on a resident GSP waits for the GSP's answer, in seconds: the card
+    guard data's page_control_timeout_s (data/card_guard.json) from guard.arm's answer `armed` (data, watts,
+    degc, kind). Raises RuntimeError when the guard is not armed (`armed` None): the page never runs
+    unwatched (guard_unwatched refuses card_power_page), so a missing value is not guessed."""
+    if armed is None:
+        raise RuntimeError(
+            "card_power_page on a resident GSP needs the card guard's data (page_control_timeout_s)"
+        )
+    return G.rules(armed[0])["page_control_timeout_s"]
 
 
 def traced_boot(guard, opener, **fields):

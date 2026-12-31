@@ -234,8 +234,11 @@ bool lockIsFree() {
 }
 
 // A fresh engine on the watchdog board runs 64 steps and its fields stay finite: the "next run" of the
-// scenarios (on the card it boots the GSP again, so it proves the card was given back usable).
+// scenarios (on the card it boots the GSP again, so it proves the card was given back usable). A next run is
+// a new emfdtd process, so this process's memory of the failed close is forgotten first (emfdtd itself
+// refuses a second open after one: fdtd_tg::forgetFailedCloseForTests).
 void freshRunSucceeds(const fdtd_tg::HelperConfig& cfg) {
+  fdtd_tg::forgetFailedCloseForTests();
   const auto t0 = Clock::now();
   auto board = tg_test::watchdogBoard();
   fdtd_tg::TinyGpuEngine eng(cfg, *board);
