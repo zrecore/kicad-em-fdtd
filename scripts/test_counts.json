@@ -43,7 +43,7 @@
  },
  "catch2_floors": {
   "_measured": "2026-12-30, macOS 27 arm64 (M1 Pro), build/ci, Catch2 3.16.1 --list-tests of each entry's filter",
-  "cpu": 427,
+  "cpu": 429,
   "cpu_slow": 30,
   "gpu": 32,
   "tg_ref": 24,
