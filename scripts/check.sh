@@ -7,16 +7,35 @@
 #                             src/ or apps/ differs from the branch's base on develop: for changes that do not touch the solver
 #                             (UI, farm, plugin, docs, CLI output). Everything else still runs. The flags can
 #                             be combined; the default, CI and releases run everything.
+#   scripts/check.sh --changed [--gpu] [--dry-run]   only the suites the changed files can affect (against the
+#                             merge base with origin/develop, plus uncommitted and untracked files), the cheap lints
+#                             always; never the [slow] suite. scripts/check_plan.py plans it from
+#                             scripts/check_changed.json; a file no rule knows, or no merge base, runs the full check.
+#                             For a hand-back or review while iterating, NEVER a merge gate (CLAUDE.md, "Test
+#                             tiers"); --dry-run prints the plan only; --fast cannot be combined with it.
 set -eu
 GPU=0
 FAST=0
+CHANGED=0
+DRY_RUN=0
 for arg in "$@"; do
   case "$arg" in
     --gpu) GPU=1 ;;
     --fast) FAST=1 ;;
-    *) echo "check.sh: unknown option $arg (use --gpu, --fast)" >&2; exit 2 ;;
+    --changed) CHANGED=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    *) echo "check.sh: unknown option $arg (use --gpu, --fast, --changed, --dry-run)" >&2; exit 2 ;;
   esac
 done
+# refused before anything runs (the same text as scripts/check_plan.py FAST_REFUSED; its self-test runs this line)
+if [ "$CHANGED" = 1 ] && [ "$FAST" = 1 ]; then
+  echo "check.sh: --changed and --fast cannot be combined: --changed already leaves out the slow suite and every suite the changes cannot affect (use one or the other)" >&2
+  exit 2
+fi
+if [ "$DRY_RUN" = 1 ] && [ "$CHANGED" = 0 ]; then
+  echo "check.sh: --dry-run needs --changed (it prints the plan of a --changed run)" >&2
+  exit 2
+fi
 export FAST
 # A clean environment first (scripts/check_env.sh: what it removes, forces and keeps, and why; proved by
 # scripts/check_env_selftest.sh, ctest check_env, label cpu): the caller's variables must not weaken the verdict
@@ -35,6 +54,182 @@ LOCK=/Volumes/CrucialX9/Projects/mongo/poc/gpu/tools/with_gpu_lock.sh
 # many cores it gets, never how much memory it takes; this Mac's WindowServer was killed on 2026-12-22 while heavy
 # jobs ran (docs/lessons.md 53).
 GUARD="python3 -I scripts/guard.py"
+
+# The --changed path (the user, 2026-12-30: full testing before a push, not while iterating). scripts/check_plan.py
+# reads the changed files and scripts/check_changed.json and prints the plan as shell assignments; each step below
+# runs a suite as the full path does (the same locks, memory guard, clean HOME and reference TinyGPU device). It
+# ends with its own last line, which says it is not the merge gate; a full plan (a file no rule knows, or no merge
+# base) falls through to the full path instead, which then runs everything.
+PLAN_FULL=0
+if [ "$CHANGED" = 1 ]; then
+  PLAN_FILE=build/check-changed/plan.json
+  if [ "$GPU" = 1 ]; then
+    PLAN_VARS=$(python3 -I scripts/check_plan.py plan --gpu --out "$PLAN_FILE")
+  else
+    PLAN_VARS=$(python3 -I scripts/check_plan.py plan --out "$PLAN_FILE")
+  fi
+  # sets PLAN_FULL, PLAN_STEPS, PLAN_BUILD, PLAN_RELEASE, PLAN_CTEST_LABELS, PLAN_SELFTESTS (values shell-quoted)
+  eval "$PLAN_VARS"
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "check.sh --changed --dry-run: the plan only, nothing was run"
+    exit 0
+  fi
+fi
+if [ "$CHANGED" = 1 ] && [ "$PLAN_FULL" = 1 ]; then
+  echo "check.sh --changed: running the full check (the reason is above)"
+elif [ "$CHANGED" = 1 ]; then
+  AGENT_STALE=0
+  PLUGIN_SKIPPED=0
+  HELPER_SKIPPED=0
+  SKIPPED_LINES=""
+
+  # Records a SKIPPED line ($1), repeated before the last line so it cannot be missed.
+  changed_skip() {
+    echo "$1"
+    SKIPPED_LINES="${SKIPPED_LINES:+$SKIPPED_LINES
+}$1"
+  }
+
+  # The builds, the CPU ctest and the window checks, in one hold of the CPU queue as on the full path: the ci build
+  # when PLAN_BUILD, the ctest labels in PLAN_CTEST_LABELS (through scripts/test_counts.py, reference TinyGPU
+  # device), the release build and the window checks when PLAN_RELEASE; then the binaries it built must be current.
+  changed_cpp() {
+    if [ -z "${EMFDTD_NO_CCACHE:-}" ] && command -v ccache >/dev/null 2>&1; then
+      FDTD_CCACHE=ON
+      echo "check.sh: ccache is on ($(command -v ccache); EMFDTD_NO_CCACHE=1 turns it off)"
+    else
+      FDTD_CCACHE=OFF
+      echo "check.sh: ccache is off (not installed, or EMFDTD_NO_CCACHE is set)"
+    fi
+    export FDTD_CCACHE PLAN_BUILD PLAN_RELEASE PLAN_CTEST_LABELS
+    python3 -I scripts/guard.py --wait --label "check.sh --changed: builds and CPU tests" -- true
+    scripts/with_cpu_lock.sh -l "check.sh --changed: builds and CPU tests" python3 -I scripts/guard.py --stop-only --label "check.sh --changed: builds and CPU tests" -- sh -ec '
+      # compiles at once: as many as fit the memory available now, as on the full path
+      CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$(python3 -I scripts/guard.py jobs --per-job-gib 1.0)}
+      export CMAKE_BUILD_PARALLEL_LEVEL
+      echo "check.sh: $CMAKE_BUILD_PARALLEL_LEVEL compiles at once (memory guard)"
+      if [ "$PLAN_BUILD" = 1 ]; then
+        cmake --preset ci -DFDTD_CCACHE="$FDTD_CCACHE" >/dev/null
+        cmake --build --preset ci
+      fi
+      if [ -n "$PLAN_CTEST_LABELS" ]; then
+        env EMFDTD_TINYGPU_BACKEND=reference python3 -I scripts/test_counts.py ctest --preset ci -L "^($PLAN_CTEST_LABELS)$"
+      fi
+      if [ "$PLAN_RELEASE" = 1 ]; then
+        cmake --preset release -DFDTD_CCACHE="$FDTD_CCACHE" >/dev/null
+        cmake --build --preset release
+        scripts/ui_farm_check.sh
+        scripts/ui_drc_check.sh
+        scripts/ui_font_check.sh
+        scripts/ui_support_check.sh
+        scripts/ui_card_guard_check.sh
+      fi
+      if [ "$FDTD_CCACHE" = ON ]; then ccache -s; fi
+    '
+    if [ "$PLAN_BUILD" = 1 ]; then python3 scripts/solver_rev_check.py --allow-dirty build/ci/apps/emfdtd/emfdtd; fi
+    if [ "$PLAN_RELEASE" = 1 ]; then python3 scripts/solver_rev_check.py --allow-dirty build/release/apps/emfdtd/emfdtd; fi
+  }
+
+  # The GPU suites under the shared GPU lock, the reference TinyGPU device forced (docs/lessons.md 65).
+  changed_gpu() {
+    python3 -I scripts/guard.py --wait --label "check.sh --changed: GPU tests" -- true
+    "$LOCK" nice -n 10 python3 -I scripts/guard.py --stop-only --label "check.sh --changed: GPU tests" -- env EMFDTD_TINYGPU_BACKEND=reference python3 -I scripts/test_counts.py ctest --preset ci -L "^(gpu|tg_cross)$"
+  }
+
+  # The plugin suite as on the full path (ruff, pytest with an empty HOME, its floor), or a SKIPPED line.
+  changed_plugin() {
+    if [ ! -x plugin/.venv/bin/pytest ]; then
+      PLUGIN_SKIPPED=1
+      changed_skip "check.sh: the plugin suite (ruff, pytest) is SKIPPED: no plugin/.venv in this checkout"
+      return 0
+    fi
+    CLEAN_HOME="$PWD/out/cleanhome"; mkdir -p "$CLEAN_HOME"
+    (cd plugin && .venv/bin/ruff check . && .venv/bin/ruff format --check . && HOME="$CLEAN_HOME" env -u EMFDTD_FARM_HOME .venv/bin/pytest -q --cov=emfdtd_plugin --cov-fail-under=72 --junitxml=../build/plugin-junit.xml)
+    python3 -I scripts/test_counts.py pytest build/plugin-junit.xml --suite plugin # its floor (docs/lessons.md 66)
+  }
+
+  # The TinyGPU helper: its ruff (the plugin venv's, from its own folder, as on the full path) and its suite in a
+  # slot of the CPU queue (scripts/helper_suite.py writes its own SKIPPED line when it finds no Python).
+  changed_helper() {
+    if [ -x plugin/.venv/bin/ruff ]; then
+      (cd src/fdtd_tg/py && ../../../plugin/.venv/bin/ruff check --config ../../../plugin/pyproject.toml . && ../../../plugin/.venv/bin/ruff format --config ../../../plugin/pyproject.toml --check .)
+    else
+      HELPER_SKIPPED=1
+      changed_skip "check.sh: the TinyGPU helper's ruff is SKIPPED: no plugin/.venv in this checkout"
+    fi
+    scripts/with_cpu_lock.sh -l "check.sh --changed: TinyGPU helper suite" python3 -I scripts/helper_suite.py
+  }
+
+  for step in $PLAN_STEPS; do
+    case "$step" in
+      # --changed steps: begin (scripts/check_plan.py --selftest checks these arms against check_changed.json)
+      version) scripts/version.sh check ;;
+      cpu_lock_selftest) sh scripts/with_cpu_lock_selftest.sh >/dev/null ;;
+      cpp) changed_cpp ;;
+      gpu) changed_gpu ;;
+      agent_pin) python3 scripts/solver_rev_check.py --agent || AGENT_STALE=1 ;;
+      tidy)
+        python3 -I scripts/guard.py --wait --label "check.sh --changed: clang-tidy" -- true
+        scripts/with_cpu_lock.sh -l "check.sh --changed: clang-tidy" python3 -I scripts/guard.py --stop-only --label "check.sh --changed: clang-tidy" -- scripts/tidy.sh
+        ;;
+      format) python3 -I scripts/check_plan.py files "$PLAN_FILE" format | xargs -0 "$FMT" --dry-run --Werror ;;
+      format_all) find src apps tests fuzz \( -name '*.cpp' -o -name '*.hpp' \) -print0 | xargs -0 "$FMT" --dry-run --Werror ;;
+      plugin) changed_plugin ;;
+      helper) changed_helper ;;
+      doc_check) python3 scripts/doc_check.py --changed ;; # the changed files only: cheap, so outside the CPU queue
+      doc_check_full) scripts/with_cpu_lock.sh -l "check.sh --changed: doc_check" python3 scripts/doc_check.py ;;
+      a11y_lint) python3 scripts/a11y_lint.py ;;
+      thread_lint) python3 scripts/thread_lint.py ;;
+      bdd_check) python3 scripts/bdd_check.py ;;
+      catch2_loop_lint)
+        python3 scripts/catch2_loop_lint.py --selftest
+        python3 scripts/catch2_loop_lint.py
+        ;;
+      selftests)
+        sh scripts/check_env_selftest.sh
+        python3 -I scripts/test_counts.py --selftest >/dev/null
+        python3 -I scripts/check_plan.py --selftest
+        ;;
+      shell_lint)
+        python3 -I scripts/shell_lint.py --selftest >/dev/null
+        python3 -I scripts/shell_lint.py
+        ;;
+      script_selftest)
+        # plain python3, as the full path runs these: a script may import its neighbors
+        for s in $PLAN_SELFTESTS; do python3 "$s" --selftest >/dev/null; done
+        ;;
+      antenna_selftest) python3 scripts/antenna/selftest.py >/dev/null ;;
+      gerber_selftest)
+        python3 scripts/gerber/selftest.py >/dev/null
+        python3 scripts/gerber/fab_check_selftest.py >/dev/null
+        ;;
+      eagle_selftest)
+        if [ -x .venv/bin/python ]; then .venv/bin/python scripts/eagle/selftest.py >/dev/null; else python3 scripts/eagle/selftest.py >/dev/null; fi
+        ;;
+      vna_selftest) python3 scripts/vna/nanovna_selftest.py >/dev/null ;;
+      # --changed steps: end
+      *) echo "check.sh --changed: unknown step $step in the plan" >&2; exit 2 ;;
+    esac
+  done
+  # every skipped suite again at the end (helper suite, shell lint, each ctest line's allowed skips), then the plan
+  for f in build/*-skipped.txt; do
+    if [ -f "$f" ]; then
+      SKIPPED_LINES="${SKIPPED_LINES:+$SKIPPED_LINES
+}$(cat "$f")"
+    fi
+  done
+  if [ -n "$SKIPPED_LINES" ]; then echo "$SKIPPED_LINES"; fi
+  python3 -I scripts/check_plan.py report "$PLAN_FILE"
+  if [ "$AGENT_STALE" = 1 ]; then
+    echo "check: FAILED: the farm agent's pinned solver is stale (the STALE line above says how to fix it); every other step passed"
+    exit 1
+  fi
+  set --
+  if [ "$PLUGIN_SKIPPED" = 1 ]; then set -- "$@" --skipped plugin; fi
+  if [ "$HELPER_SKIPPED" = 1 ] || [ -f build/helper-suite-skipped.txt ]; then set -- "$@" --skipped helper; fi
+  python3 -I scripts/check_plan.py final "$PLAN_FILE" "$@"
+  exit 0
+fi
 
 scripts/version.sh check
 sh scripts/with_cpu_lock_selftest.sh >/dev/null # the CPU queue itself
