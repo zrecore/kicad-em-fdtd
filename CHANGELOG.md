@@ -16,7 +16,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 ### Added (the mesh says which edges it could not put a grid line on, 2026-12-31)
 - A run now reports the copper and outline edges that got no grid line and the close edges that were merged into one
   line: a line on stderr, a count in `summary.txt`, the full list in `mesh.json` (`snap`) and in a dry run. The mesh
-  itself is unchanged. (#TBD)
+  itself is unchanged. (#41)
 
 ### Fixed (the card guard reads the RTX 5070 Ti's temperature, 2026-12-30)
 - The card guard now asks the card which temperature sensor is the GPU's instead of misreading the first one, which
