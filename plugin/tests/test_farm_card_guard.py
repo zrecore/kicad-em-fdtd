@@ -147,21 +147,21 @@ def _w_warn(farm, n):
 
 @when(
     parsers.re(
-        r'"alice" submits an eGPU job with checkpoints that finishes after the card opened, its TinyGPU '
-        r"helper's close printing the close marker for close (?P<code>\d+) (?P<times>\d+) times, "
+        r'"alice" submits an eGPU job (?P<ck>with|without) checkpoints that finishes after the card opened, '
+        r"its TinyGPU helper's close printing the close marker for close (?P<code>\d+) (?P<times>\d+) times, "
         r"(?P<closed>with no card-closed line|and then the card-closed line all the same)$"
     )
 )
-def _w_close_marker(farm, code, times, closed):
-    """A run that finishes (results written, exit 0, a checkpoint every 5 of its 30 steps) after the card-open
-    line, whose helper's close prints the R7 close marker and its line for people `times` times, as
+def _w_close_marker(farm, ck, code, times, closed):
+    """A run that finishes (results written, exit 0; with checkpoints, one every 5 of its 30 steps) after the
+    card-open line, whose helper's close prints the R7 close marker and its line for people `times` times, as
     tinygpu_helper/power_page.py close_alarm prints them during the close; then no card-closed line (the
     helper exited 71: the real order since the review's D1) or, which should no longer happen, the line all
     the same."""
     marker = f"emfdtd card-guard: rule=R{worker_mod.GUARD_CLOSE_RULE} close={int(code)}"
     _egpu_job(
-        farm, lines=30, sleep=0.01, checkpoint_lines=5, card_open=True, close_marker=marker,
-        close_markers=int(times), no_close=closed.startswith("with no"),
+        farm, lines=30, sleep=0.01, checkpoint_lines=5 if ck == "with" else 0, card_open=True,
+        close_marker=marker, close_markers=int(times), no_close=closed.startswith("with no"),
     )  # fmt: skip
 
 

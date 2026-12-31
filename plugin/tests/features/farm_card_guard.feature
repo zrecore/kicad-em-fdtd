@@ -147,6 +147,17 @@ Feature: A card guard STOP pauses the job and stands its eGPU down until a perso
       | 1    | 2     | with no card-closed line                   |
       | 1    | 1     | and then the card-closed line all the same |
 
+  # With no checkpoint to pause at, a finished run with the marker is not delivered either: the job fails with a
+  # retry on another device, never that card; pinned to the eGPU, nothing else fits, so it fails (Scheduler).
+  Scenario: The TinyGPU helper's close marker after a finished run with no checkpoint fails the job pinned to that eGPU, its results not delivered
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job without checkpoints that finishes after the card opened, its TinyGPU helper's close printing the close marker for close 1 1 times, with no card-closed line
+    Then within 15 seconds the job fails without a retry, its reason naming "card guard STOP R7 at the close" and "no other device"
+    And the work folder's stand-down record names "switch the enclosure OFF"
+    And the job's solver ran once
+
   Scenario: The worker's close rule is the TinyGPU helper's
     Then the worker's GUARD_CLOSE_RULE equals the helper's power_page.CLOSE_RULE
 

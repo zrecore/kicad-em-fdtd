@@ -277,7 +277,7 @@ class TinyGpuDevice(Device):
                 if resident:
                     raise RuntimeError(
                         f"card_power_page: could not start ({type(e).__name__}: {e}); "
-                        + page.abandon_failed_start()
+                        + page.abandon_failed_start(e)
                     ) from e
                 if say:
                     say(f"card_power_page: could not start ({type(e).__name__}: {e}); no power readings")

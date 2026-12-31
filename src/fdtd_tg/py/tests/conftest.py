@@ -62,9 +62,9 @@ def apple_silicon_host(monkeypatch):
 @pytest.fixture(autouse=True)
 def fresh_close_state():
     """Every scenario is a fresh helper process for power_page's close state (the R7 parts recorded and
-    printed, which fail the card's close; whether a page was started on a resident GSP; bus mastering read back
-    off; the pages for the close's check): forgotten before and after it, so no scenario sees another's alarm or
-    close failure (clean tests, CLAUDE.md)."""
+    printed, which fail the card's close; whether a page was started on a resident GSP; bus mastering read
+    back off; the pages for the close's check): forgotten before and after it, so no scenario sees another's
+    alarm or close failure (clean tests, CLAUDE.md)."""
     from tinygpu_helper import power_page
 
     power_page.reset_close_state()

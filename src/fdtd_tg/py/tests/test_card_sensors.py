@@ -324,7 +324,7 @@ class FakePowerPage:
         self.events.append(("page stop", order, confirm))
         return True
 
-    def abandon_failed_start(self):
+    def abandon_failed_start(self, error=None):
         """Recorded; the line power_page's gives the open's refusal (its words, shortened)."""
         self.events.append(("page abandon",))
         return "the open fails (stand-in)"

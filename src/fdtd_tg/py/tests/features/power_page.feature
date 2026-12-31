@@ -320,6 +320,16 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
     And stderr has no R7 marker
     And the helper's exit status after serving is 0
 
+  # A start that timed out leaves a silent GSP: its undo sends nothing more, so the open does not wait
+  # page_control_timeout_s again for each control.
+  Scenario: A start that timed out on a resident GSP is abandoned without sending more controls
+    Given a page on a fake card whose GSP is writing, on a resident GSP, not yet started
+    And the card times out on the poll control
+    When the page is started
+    And the failed start is abandoned
+    Then no control was sent after the start
+    And the abandon's line says "the open fails" and "skipped (the GSP did not answer the control before)"
+
   Scenario Outline: An Ada card's page (no resident GSP) never prints the R7 marker and keeps its old stop
     Given a started page on a fake card whose GSP <gsp>
     When <stop>

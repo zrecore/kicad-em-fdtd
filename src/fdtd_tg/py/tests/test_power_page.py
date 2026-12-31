@@ -694,7 +694,7 @@ def _w_abandon(st):
     """abandon_failed_start after a start that raised; keeps its line and where the controls stood."""
     assert st.get("raised") is not None
     st["start_controls"] = len(st["card"].controls)
-    st["abandoned"] = st["page"].abandon_failed_start()
+    st["abandoned"] = st["page"].abandon_failed_start(st["raised"])
 
 
 @then(parsers.parse('the abandon\'s line says "{first}" and "{second}"'))
@@ -707,3 +707,9 @@ def _t_abandon_line(st, first, second):
 def _t_no_waits(st):
     """No sleep was asked for."""
     assert st["sleeps"] == [], st["sleeps"]
+
+
+@then("no control was sent after the start")
+def _t_no_control_after(st):
+    """The card saw no control after the start's own."""
+    assert len(st["card"].controls) == st["start_controls"], st["card"].controls[st["start_controls"] :]

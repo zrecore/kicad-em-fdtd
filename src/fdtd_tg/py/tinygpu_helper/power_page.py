@@ -459,8 +459,11 @@ class PowerPage:
         if self.resident:
             _CLOSE["resident_used"] = True
             _CLOSE["pages"].append(self)
-            # atexit runs the last registered first: this runs before tinygrad's own teardown (registered when
-            # its device module was imported, device.py:57), so before bus mastering goes off at the close
+            # a backstop only: the helper's close runs check_at_close before its explicit unload
+            # (__main__.unload_exit_status), and a failed unload's os._exit skips atexit. For an exit that
+            # never reaches that close (a SIGTERM's SystemExit, an exception while serving) atexit runs this
+            # before tinygrad's own teardown (registered earlier, when its device module was imported,
+            # device.py:57)
             self.at_exit(self.exit_check)
         self.polling = True  # from the link on the firmware may write the page: stop() must run, even if the
         # link control itself fails (it may have linked before failing)
@@ -709,18 +712,21 @@ class PowerPage:
         if not _CLOSE["checked"]:
             self.check_still_polled()
 
-    def abandon_failed_start(self):
-        """After start() raised on a resident GSP (the open then fails: devices.py): sends polling off and the
-        unlink once, without the confirming waits (they would run under the open's deadline) and without the
-        R7 alarm, which is for the close; marks the page so no close check alarms for it later. Returns the
-        line for the open's refusal: the start failed, the open fails, and the page may still be written until
-        bus mastering goes off at the helper's exit. Never raises."""
+    def abandon_failed_start(self, error=None):
+        """After start() raised `error` on a resident GSP (the open then fails: devices.py): sends polling off
+        and the unlink once, without the confirming waits (they would run under the open's deadline) and
+        without the R7 alarm, which is for the close; when `error` was a timeout (timed_out) the GSP is taken
+        as silent and the controls are skipped, so the open does not wait page_control_timeout_s more for
+        each. Marks the page so no close check alarms for it later. Returns the line for the open's refusal:
+        the start failed, the open fails, and the page may still be written until bus mastering goes off at
+        the helper's exit. Never raises."""
         self.open_failed = True
         failed = []
         if self.polling:
             poll_off = (NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL, PollParams(polledDataMask=0))
             unlink = (NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA, InitParams(physAddr=0))
-            self._send_controls([poll_off, unlink], failed, False)
+            silent = error is not None and timed_out(error)
+            self._send_controls([poll_off, unlink], failed, silent)
         T.phase("card_power_page", step="abandon", failed="; ".join(failed))
         return (
             "the page's start failed on a GSP that stays running, so the open fails (no run without the "
