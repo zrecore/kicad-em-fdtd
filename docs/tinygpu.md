@@ -511,15 +511,17 @@ check the power plug.*
   with their raw words in hex (stderr: `card_temp_control: counts reply to 0x20808513: [0] 0x100 result 0 executed
   1 operands ...`; with `EMFDTD_TINYGPU_TRACE`, a `temp_control_reply` line with all eight operand words). Three
   controls go out before the first reading; with the 2 s timeout a GSP that stalls on them refuses the run at INIT
-  (the first-sample wait is 5 s), which fails closed. **Not yet measured:** `GET_INFO_TARGETS_AVAILABLE` (0x100) and
-  `GET_INFO_TARGET_TYPE` (0x101) have never been sent to the RTX 5070 Ti's firmware (the 2026-12-30 session sent
-  only 0x500, 0x520 and 0x1500, all answered with result 0), so the first attended run is the measurement; a refusal
-  of either fails closed. Also never yet seen from this firmware, each failing closed if it differs: outputs
-  pre-filled with sentinels rather than zeros (`left ... unwritten` if it leaves one), a reply header naming 1432
-  bytes (`a reply of N bytes, not 1432`, before any hex is logged), the echoed instruction count, opcodes and client
-  fields (`... a reply to another request`) and an exact successful count (`N successful instructions, not M`). Why: the first version (2026-12-29) read sensor 0 and took `GET_INFO_SENSOR_TARGET`'s
+  (the first-sample wait is 5 s), which fails closed. **Measured on the card (2026-12-30 evening, attended, RTX 5070
+  Ti on the M1):** `GET_INFO_TARGETS_AVAILABLE` (0x100) and `GET_INFO_SENSORS_AVAILABLE` (0x500) answered 1 target
+  and 1 sensor; `GET_INFO_TARGET_TYPE` (0x101) said target 0 is type 1 (the GPU); `GET_INFO_SENSOR_TARGET` (0x520)
+  said sensor 0 names target 0; the first reading (0x1500) was 0x19 = 25 degC at idle. Every check held on the real
+  replies: outputs pre-filled with sentinels, the 1432-byte reply header, every echoed opcode and client field, and
+  the exact successful count; solves then read 26 to 37 degC, and a TEST maximum of 41 degC stopped a run by R2 with
+  its checkpoint (out/card-guard-20261230/m1-retry/RESULT.md, git-ignored). Why: the first version (2026-12-29) read
+  sensor 0 and took `GET_INFO_SENSOR_TARGET`'s
   answer, a target *index*, for a target *type*; on the RTX 5070 Ti (2026-12-30) it said "sensor 0 targets none, not
-  the GPU", most likely meaning sensor 0 names target 0, and R4 refused the run (docs/lessons.md 67).
+  the GPU", which meant sensor 0 names target 0 (confirmed on the card that evening: target 0 is the GPU), and R4
+  refused the run (docs/lessons.md 67).
 - `guard_unwatched`: the last resort for a card with no sensors at all; it runs without the guard, and its summary
   and `--json` document say `card guard: OFF (guard_unwatched)`. Refused, at the setup command already, together
   with either sensor switch. **A card with no sensor switch and no `guard_unwatched` is refused before it is opened**

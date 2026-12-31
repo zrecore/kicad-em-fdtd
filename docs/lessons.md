@@ -615,7 +615,7 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     temperature control asked `GET_INFO_SENSOR_TARGET` (0x520) for sensor 0 and compared its answer with
     `TARGET_GPU`. That answer is a target *index* (`ctrl2080thermal.h` at 610.43.03, lines 278-296: "Returns a
     sensor's target index"); a type comes only from `GET_INFO_TARGET_TYPE` (0x101). On the card the line read
-    "sensor 0 targets none, not the GPU" (most likely: sensor 0 names target 0) and R4 refused the run, fail-closed,
+    "sensor 0 targets none, not the GPU" (confirmed on the card the same evening: sensor 0 names target 0, and target 0 is the GPU) and R4 refused the run, fail-closed,
     costing an attended session. The offsets were right; the field's meaning had been assumed from its name, and
     the fake firmware was written from the same reading, so every scenario passed. The review of the fix found the
     same class twice more: an output the firmware never wrote read as 0 (0 degC is plausible; index 0 is a real
