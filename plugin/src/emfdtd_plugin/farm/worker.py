@@ -131,13 +131,15 @@ NO_GUARD_WHY = (
 )
 # An eGPU lost while a run had it open (the user's decision, 2026-12-30; docs/farm.md, "An eGPU lost while
 # open"): a power cut, a brownout, the enclosure switched off or a card that stopped answering. A run has the
-# card open once the solver prints a line only a stepping engine prints, in the solver's own format: its
-# progress line (every 5 s of stepping, apps/emfdtd/main.cpp), a checkpoint line, the TinyGPU wideband kernel
-# line (printed once the engine is built) or a card guard warning (the helper sampled the open card). Neither
-# the solver nor its helper prints a line on every successful open (`backend: TinyGPU` comes before it; the
-# helper's own lines at the open are for special switches only), so a loss before the first such line (the
-# engine's setup, a resume's restore and at least 5 s of stepping: minutes on a large model) is judged as a
-# failed open (_wedge_check), as before.
+# card open from the solver's CARD_OPEN_LINE, printed on stderr the moment its TinyGPU helper has accepted
+# HELLO, before the engine's setup upload or a checkpoint restore (src/fdtd_tg/tinygpu_engine.hpp,
+# kCardOpenLine; a plugin scenario checks the two texts are the same), so a loss at any point after it is a
+# lost card. Before it, a failure is a failed open (_wedge_check), as before.
+CARD_OPEN_LINE = "emfdtd tinygpu: card open"
+# A solver pinned from before that line never prints it: for it, the first line only a stepping engine prints
+# counts instead (a fallback, with a window: the engine's setup, a restore and at least 5 s of stepping), in
+# the solver's own format: its progress line (every 5 s of stepping, apps/emfdtd/main.cpp), a checkpoint line,
+# the TinyGPU wideband kernel line (printed once the engine is built) or a card guard warning.
 OPENED_LINES = (
     PROGRESS_PERCENT,
     CKPT_LINE,
@@ -2524,7 +2526,8 @@ class Worker:
         loop = asyncio.get_running_loop()
         state = {"last": 0.0, "speed": None, "seconds": None, "ckpt_step": None, "differs": None}
         state.update(guard=None, guard_text=None)  # the card guard's STOP marker and its line for people
-        # past opening the card (OPENED_LINES); the last lines, for a lost card's cause
+        # past opening the card (CARD_OPEN_LINE, or OPENED_LINES for an older solver); the last lines, for a
+        # lost card's cause
         state.update(opened=False, tail=[])
         self._solves[job] = {"running": running, "state": state, "device": device, "work": work}
         self._solves[job]["judged"] = False
@@ -2534,7 +2537,7 @@ class Worker:
         def on_line(line):
             self._watch_model(check, state, running, line)
             self._watch_guard(state, line, job, device, ctl, lease)
-            if not state["opened"] and any(p.match(line) for p in OPENED_LINES):
+            if not state["opened"] and (line == CARD_OPEN_LINE or any(p.match(line) for p in OPENED_LINES)):
                 state["opened"] = True
             state["tail"].append(line)
             del state["tail"][:-20]
@@ -2809,7 +2812,8 @@ class Worker:
     def _card_lost(self, device, code, state):
         """Whether a solve on `device` that ended with exit status `code` (None: no status, a solver that
         vanished) lost its eGPU while it had it open: a TinyGPU device, a run past opening the card
-        (state["opened"], OPENED_LINES), and an end not in CLEAN_OPEN_EXITS. Vulkan GPUs and the CPU slot
+        (state["opened"]: CARD_OPEN_LINE, or OPENED_LINES for an older solver), and an end not in
+        CLEAN_OPEN_EXITS. Vulkan GPUs and the CPU slot
         never; a failure before the card opened is _wedge_check's (unchanged). Never a run whose card guard
         STOP marker came (state["guard"]): the guard stood the card down already, with its own advice
         (enclosure OFF, check the power plug), which a lost verdict must not replace (a STOP's solver killed

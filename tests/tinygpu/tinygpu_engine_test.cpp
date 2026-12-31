@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -941,6 +942,111 @@ SCENARIO("The SENSORS reply's guard field stops the run for any action but a war
         REQUIRE(guarded.lines.empty());
         REQUIRE_FALSE(guarded.problem.empty());
         REQUIRE_FALSE(fdtd_tg::parseSensorsReply(bytes, false).alarm.has_value());
+      }
+    }
+  }
+}
+
+namespace {
+
+// Sends this process's stderr (descriptor 2) to a file for the scope's lifetime and gives back what was
+// written: the engine prints kCardOpenLine there, as emfdtd's own stderr (the farm worker reads it from the
+// run's log).
+struct StderrCapture {
+  std::filesystem::path path;
+  int saved = -1;
+  // Starts capturing into FDTD_TEST_TMP/<name>.err (truncated).
+  explicit StderrCapture(const std::string& name)
+      : path(std::filesystem::path(FDTD_TEST_TMP) / (name + ".err")) {
+    std::filesystem::create_directories(path.parent_path());
+    std::fflush(stderr);
+    saved = dup(2);
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    REQUIRE(fd >= 0);
+    dup2(fd, 2);
+    close(fd);
+  }
+  // Puts stderr back (once) and returns the captured text.
+  std::string take() {
+    std::fflush(stderr);
+    if (saved >= 0) {
+      dup2(saved, 2);
+      close(saved);
+      saved = -1;
+    }
+    std::ifstream in(path);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  }
+  // Puts stderr back if take() was not called.
+  ~StderrCapture() { take(); }
+  StderrCapture(const StderrCapture&) = delete;
+  StderrCapture& operator=(const StderrCapture&) = delete;
+};
+
+// How many whole lines of `text` are exactly `line`.
+int countLines(const std::string& text, const std::string& line) {
+  int n = 0;
+  std::size_t start = 0;
+  while (start <= text.size()) {
+    const std::size_t end = text.find('\n', start);
+    n += text.substr(start, end == std::string::npos ? std::string::npos : end - start) == line ? 1 : 0;
+    if (end == std::string::npos)
+      break;
+    start = end + 1;
+  }
+  return n;
+}
+
+// Sets an environment variable for the scope's lifetime (the helper inherits the test hook's two variables
+// through helperEnvironment), and removes it after.
+struct EnvVar {
+  std::string name;
+  // Sets `n` to `value`.
+  EnvVar(const char* n, const char* value) : name(n) { setenv(n, value, 1); }
+  // Removes it.
+  ~EnvVar() { unsetenv(name.c_str()); }
+  EnvVar(const EnvVar&) = delete;
+  EnvVar& operator=(const EnvVar&) = delete;
+};
+
+} // namespace
+
+SCENARIO("The TinyGPU engine says the card is open once HELLO is accepted and before its setup can fail",
+         "[tinygpu][card_open]") {
+  auto cfg = testConfig();
+  if (cfg.backend != "reference")
+    SKIP("the helper's test hook runs on the reference device here: a real card is never crashed on purpose");
+  fdtd::Solver<float> s(fdtd::Grid(gradedEdges(10, 1.0)), 0.95);
+  GIVEN("the reference device") {
+    WHEN("an engine starts") {
+      StderrCapture cap("tinygpu_card_open");
+      {
+        fdtd_tg::TinyGpuEngine eng(cfg, s);
+      }
+      const std::string err = cap.take();
+      THEN("stderr has the card-open line exactly once, as a whole line, and it names no card") {
+        INFO(err);
+        REQUIRE(countLines(err, fdtd_tg::kCardOpenLine) == 1);
+        REQUIRE(std::string(fdtd_tg::kCardOpenLine) == "emfdtd tinygpu: card open");
+      }
+    }
+  }
+  GIVEN("a helper that dies at its first INIT, the setup upload right after HELLO (the test hook)") {
+    const EnvVar hook("EMFDTD_TINYGPU_TEST_HOOK", "crash:INIT:1");
+    const EnvVar testing("EMFDTD_TINYGPU_TESTING", "1");
+    WHEN("an engine starts") {
+      StderrCapture cap("tinygpu_card_open_init_crash");
+      bool threw = false;
+      try {
+        fdtd_tg::TinyGpuEngine eng(cfg, s);
+      } catch (const fdtd_tg::HelperError&) {
+        threw = true;
+      }
+      const std::string err = cap.take();
+      THEN("the start fails, and the card-open line was already said: a loss during setup is a lost card") {
+        INFO(err);
+        REQUIRE(threw);
+        REQUIRE(countLines(err, fdtd_tg::kCardOpenLine) == 1);
       }
     }
   }

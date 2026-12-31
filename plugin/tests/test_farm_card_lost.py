@@ -234,6 +234,29 @@ def _w_guard_slow(farm, n, s):
     )  # fmt: skip
 
 
+@when(
+    parsers.parse(
+        '"alice" submits an eGPU job whose solver says the card is open, then {how} before any progress line'
+    )
+)
+def _w_open_then_lost(farm, how):
+    """The solver's card-open line, then the end at step 0 (its engine's setup: no progress or checkpoint
+    line), with no checkpoint: a loss after the open by the line alone."""
+    _job(farm, "mac:7467", how, 0, checkpoints=False, opened=False, card_open=True)
+
+
+@then("the worker's card-open line equals the solver's kCardOpenLine")
+def _t_open_line_same():
+    """worker.CARD_OPEN_LINE is the text src/fdtd_tg/tinygpu_engine.hpp defines as kCardOpenLine (one
+    definition per language, pinned here, so a change on one side fails until the other follows)."""
+    import re
+    from pathlib import Path
+
+    header = Path(__file__).resolve().parents[2] / "src" / "fdtd_tg" / "tinygpu_engine.hpp"
+    m = re.search(r'kCardOpenLine\[\] = "([^"]*)";', header.read_text())
+    assert m and m.group(1) == worker_mod.CARD_OPEN_LINE, (m and m.group(1), worker_mod.CARD_OPEN_LINE)
+
+
 @then(parsers.parse("for {n:d} seconds the work folder has no stand-down record of the eGPU"))
 def _t_no_record(farm, n):
     """stood_down.json never stands the eGPU down for `n` seconds."""

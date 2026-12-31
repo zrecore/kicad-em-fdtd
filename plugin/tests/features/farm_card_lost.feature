@@ -3,8 +3,10 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
   The user's decision (2026-12-30): an eGPU (a TinyGPU card) lost while a run has it open (a power cut, a
   brownout, the enclosure switched off, the card no longer answering) is stood down at once: no retry on that card,
   and only a person re-enables it (`agent configure --enable-device`), so the farm never makes an unattended cold
-  start of a card that came back by itself. A run has the card open once the solver prints a line only a stepping
-  engine prints (its progress line, a checkpoint line, the wideband kernel line, a card guard warning). After that,
+  start of a card that came back by itself. A run has the card open from the solver's line `emfdtd tinygpu: card
+  open`, printed the moment its helper has accepted HELLO, before the engine's setup and a resume's restore; a
+  solver from before that line is judged by the first line only a stepping engine prints (its progress line, a
+  checkpoint line, the wideband kernel line, a card guard warning), which most scenarios here use. After that,
   any end but 0 (finished), 75 (paused), 65 (checkpoint refused), 73 (no disk room), 77 (card guard, its own path)
   and 143 (a SIGTERM answered, the card closed) counts as the card lost: a failed exit, a signal, a solver that
   vanished. The solver's last lines only name the cause in the reason (docs/lessons.md 63). A solver bug on the
@@ -87,6 +89,20 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
     When "alice" submits an eGPU job with checkpoints whose solver exits with 1 after a TinyGPU helper error at step 20, before any progress line
     Then within 15 seconds the job fails without a retry, its reason naming "the solver exited with 1" and "not answering"
     And the eGPU of "mac" is not stood down
+
+  # With the card-open line, a loss during the engine's setup (no progress line yet) is a lost card too: it never
+  # falls back to the failed-open path.
+  Scenario: A loss right after the card-open line, before any progress line, stands the eGPU down
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job whose solver says the card is open, then exits with 1 after a TinyGPU helper error before any progress line
+    Then within 15 seconds the job fails without a retry, its reason naming "eGPU lost" and "no other device"
+    And the coordinator shows the eGPU of "mac" stood down as lost while open, saying how to re-enable it
+    And the job's solver ran once
+
+  Scenario: The worker's card-open line is the solver's, word for word
+    Then the worker's card-open line equals the solver's kCardOpenLine
 
   Scenario: A Vulkan GPU's failure after the solve started is a plain failure, as before
     Given a farm with a coordinator

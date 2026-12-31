@@ -18,6 +18,14 @@
 
 namespace fdtd_tg {
 
+// The line emfdtd prints on stderr the moment the helper has accepted HELLO (it opens the card before it
+// answers, so the card is open), before any setup upload or checkpoint restore. The farm worker counts a run
+// as having its eGPU open from this line, so a card lost at any point after it is stood down until a person
+// re-enables it (docs/farm.md, "An eGPU lost while open"; worker.py's CARD_OPEN_LINE, which a plugin scenario
+// checks against this text). It names nothing that identifies the card (no uuid, no name). On the helper's
+// reference device it marks that device opened.
+inline constexpr char kCardOpenLine[] = "emfdtd tinygpu: card open";
+
 // What HELLO says about the device.
 struct DeviceInfo {
   std::string backend, name, arch, tinygrad;

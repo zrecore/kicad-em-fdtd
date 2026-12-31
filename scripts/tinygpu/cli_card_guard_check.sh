@@ -5,7 +5,9 @@
 # run must stop at a quiet point and exit 77 with the integer marker line, leave a checkpoint and the run folder's
 # card_sensors.jsonl, say the same in its --json document, refuse a card with no sensor source with exit 77 before
 # any run, and resume from the checkpoint once the readings are normal. A TEST data file may only tighten the
-# installed one, is named everywhere, never resumes as a normal run and refuses --sweep. No card, no GPU. Usage:
+# installed one, is named everywhere, never resumes as a normal run and refuses --sweep. A run says the card is
+# open (the farm's card-open line, src/fdtd_tg/tinygpu_engine.hpp) once, before its card guard marker, and a
+# refusal before the open never says it. No card, no GPU. Usage:
 #   scripts/tinygpu/cli_card_guard_check.sh PATH/TO/emfdtd SCRATCH_DIR
 set -eu
 EMFDTD=${1:?path to emfdtd}
@@ -68,6 +70,12 @@ run stop "$SCRATCH/hot.json" --checkpoint-dir "$SCRATCH/ckpt"
 grep -q "^emfdtd card-guard: rule=R2 watts_x10=1000 degc_x10=900$" "$SCRATCH/stop.err" ||
   fail "no marker line: $(cat "$SCRATCH/stop.err")"
 grep -q "switch the enclosure OFF and check the power plug" "$SCRATCH/stop.err" || fail "no advice in the alarm"
+# the card-open line (the farm counts the eGPU open from it): exactly once, a whole line, before the STOP marker
+OPEN_LINE="emfdtd tinygpu: card open"
+[ "$(grep -c -x "$OPEN_LINE" "$SCRATCH/stop.err")" = 1 ] || fail "the card-open line is not there once: $(cat "$SCRATCH/stop.err")"
+open_at=$(grep -n -x "$OPEN_LINE" "$SCRATCH/stop.err" | cut -d: -f1)
+marker_at=$(grep -n "^emfdtd card-guard: rule=R2" "$SCRATCH/stop.err" | cut -d: -f1)
+[ "$open_at" -lt "$marker_at" ] || fail "the card-open line comes after the STOP marker"
 ls "$SCRATCH/ckpt"/ckpt* > /dev/null 2>&1 || fail "no checkpoint in $SCRATCH/ckpt: $(ls "$SCRATCH/ckpt")"
 RUNDIR=$(sed -n 's/^results: //p' "$SCRATCH/stop.out")
 grep -q '"degc": 90.0' "$RUNDIR/card_sensors.jsonl" || fail "no samples in $RUNDIR/card_sensors.jsonl"
@@ -88,6 +96,7 @@ grep -q "^emfdtd card-guard: rule=R4 before_open=1$" "$SCRATCH/none.err" || fail
 grep -q "^CARD GUARD REFUSED (R4) before the card was opened: run scripts/tinygpu/setup.sh --card 746710de2c05cccc --override card_temp_control=on" "$SCRATCH/none.err" ||
   fail "the refusal does not lead with the setup command: $(cat "$SCRATCH/none.err")"
 ! grep -q "switch the enclosure OFF" "$SCRATCH/none.err" || fail "a refusal before the open says to switch the enclosure off"
+! grep -q -x "$OPEN_LINE" "$SCRATCH/none.err" || fail "a refusal before the open says the card is open"
 
 # 3b. a resume whose card gives no readings: refused at INIT (R4), exit 77, and the saved state is kept and named
 echo "{\"pci_device\": \"10de:2c05\", \"overrides\": {\"card_power_page\": true}, \"tick_s\": 1.0, \"samples\": [], \"empty\": true}" > "$SCRATCH/empty.json"

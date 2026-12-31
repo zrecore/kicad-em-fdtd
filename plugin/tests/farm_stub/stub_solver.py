@@ -345,6 +345,11 @@ if ckdir and "--resume" in opts:
 elif ckdir:
     for n in os.listdir(ckdir):
         os.remove(os.path.join(ckdir, n))  # a fresh run clears the files of an earlier run
+if stub.get("card_open"):
+    # the solver's line once its TinyGPU helper has accepted HELLO (src/fdtd_tg/tinygpu_engine.hpp,
+    # kCardOpenLine): after the checkpoint is loaded and before the engine's setup and restore, as in the real
+    # order (apps/emfdtd/main.cpp, sim::runOnePort); opt-in, so the scenarios of a solver from before it stay
+    print("emfdtd tinygpu: card open", file=sys.stderr, flush=True)
 every = int(stub.get("checkpoint_lines", 0))
 current = start
 if stub.get("term_wait") is not None:
