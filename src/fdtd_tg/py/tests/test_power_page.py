@@ -4,6 +4,7 @@ control sent to its subdevice; "the GSP" is the scenario writing sections into t
 them out, with a polled timestamp that advances at each write."""
 
 import ctypes
+import re
 import struct
 import types
 
@@ -15,6 +16,10 @@ from tinygpu_helper import trace as T
 scenarios("features/power_page.feature")
 
 LINK, POLL = 0x20800AFE, 0x20800AFF
+# cl00de.h at 570.144 (offsets.c's run: shadowErrCont 40, 16 bytes): a section written outside polling
+# ("Non-polled data, not tied to any specific RM API"), with a sequence number from RUSD_SEQ_START whose low
+# bit is set while it is written
+SHADOW_ERR_CONT, RUSD_SEQ_START = 40, 0xFF00000000000000
 
 
 class FakeView:
@@ -52,6 +57,9 @@ class FakeCard:
         self.clears_on_unlink = False  # zero the watched timestamps a moment after an unlink (as on the M1)
         self.pending_clear = False
         self.subdevice = self.SUBDEVICE
+        # the status path (thermal.tinygpu_send's send): the GSP's status word per control, a reply naming
+        # another control, and which controls came that way
+        self.status_for, self.reply_cmd_for, self.via_send = {}, {}, []
         pci = types.SimpleNamespace(alloc_sysmem=lambda size: (self.view, [self.addr]))
         self.iface = types.SimpleNamespace(
             rm_control=self._rm_control, dev_impl=types.SimpleNamespace(pci_dev=pci)
@@ -66,6 +74,33 @@ class FakeCard:
         self.controls.append((cmd, fields))
         if cmd == self.fail_cmd:
             raise RuntimeError(self.fail_text)
+        self._apply(cmd, fields)
+        return params
+
+    def send(self, cmd, params, timeout_ms):
+        """thermal.tinygpu_send's send as the GSP would answer: the parameter block decoded from its bytes by
+        NVIDIA's 570.144 layouts (ctrl2080internal.h: INIT_USER_SHARED_DATA { NvU64 physAddr }, 8 bytes;
+        USER_SHARED_DATA_SET_DATA_POLL { NvU64 polledDataMask; NvU32 pollFrequencyMs }, 16 bytes), recorded,
+        applied to the firmware's state when accepted, and answered (status word, the block, the control the
+        reply names, its size)."""
+        if cmd == LINK:
+            assert len(params) == 8, len(params)
+            fields = {"physAddr": struct.unpack_from("<Q", params, 0)[0]}
+        else:
+            assert cmd == POLL and len(params) == 16, (cmd, len(params))
+            mask, freq = struct.unpack_from("<QI", params, 0)
+            fields = {"polledDataMask": mask, "pollFrequencyMs": freq}
+        self.controls.append((cmd, fields))
+        self.via_send.append(cmd)
+        if cmd == self.fail_cmd:
+            raise RuntimeError(self.fail_text)
+        status = self.status_for.get(cmd, 0)
+        if not status:  # a refused control changes nothing in the firmware
+            self._apply(cmd, fields)
+        return status, bytes(params), self.reply_cmd_for.get(cmd, cmd), len(params)
+
+    def _apply(self, cmd, fields):
+        """The firmware's state after an accepted control (unless it ignores the stop)."""
         stopping = (cmd == LINK and not fields["physAddr"]) or (cmd == POLL and not fields["polledDataMask"])
         if not (stopping and self.ignores_stop):
             if cmd == LINK:
@@ -73,7 +108,6 @@ class FakeCard:
                 self.pending_clear = self.clears_on_unlink and not self.linked
             elif cmd == POLL:
                 self.mask = fields["polledDataMask"]
-        return params
 
 
 class Gsp:
@@ -103,7 +137,7 @@ class Gsp:
 @pytest.fixture
 def st():
     """The scenario's state: the card, the page, the log, the sleeps."""
-    s = {"log": [], "sleeps": []}
+    s = {"log": [], "sleeps": [], "exit_checks": []}
     yield s
     T.stop()
 
@@ -123,9 +157,20 @@ def _page(st):
                 card.view[off : off + 8] = bytes(8)
         if st.get("firmware_writes") and card.linked and card.mask:
             st["gsp"].write(50000, 60000, 15000, 1, 0)
+        if st.get("nonpolled"):  # a write outside polling: the sequence number advanced by a whole write
+            st["seq"] = st.get("seq", RUSD_SEQ_START) + 2
+            card.view[SHADOW_ERR_CONT : SHADOW_ERR_CONT + 8] = struct.pack("<Q", st["seq"])
 
+    resident = st.get("resident", False)
     return PP.PowerPage(
-        st["card"], say=st["log"].append, keep=lambda view: None, sleep=sleep, clock=lambda: 0.0
+        st["card"],
+        say=st["log"].append,
+        keep=lambda view: None,
+        sleep=sleep,
+        clock=lambda: 0.0,
+        resident=resident,
+        at_exit=st["exit_checks"].append,
+        send=st["card"].send if resident else None,
     )
 
 
@@ -157,10 +202,13 @@ def _g_card(st, addr):
 
 
 @given(parsers.re(r"a started page on a fake card(?P<rest>.*)$"))
-def _g_started(st, rest):
+def _g_started(st, rest, capsys):
     """A started page at 0x123456789000. " whose GSP is writing": the fake firmware writes during each wait
     while linked and polling; " whose GSP keeps writing": it also ignores the stop controls; " whose GSP never
-    writes" (or nothing said): it never writes by itself (the scenario may write)."""
+    writes" (or nothing said): it never writes by itself (the scenario may write); ", on a resident GSP": the
+    page is built with `resident` and the card's status path as `send`. `capsys` is taken here so stderr is
+    captured from the start (the R7 marker steps read it)."""
+    st["resident"] = ", on a resident GSP" in rest
     st["card"] = FakeCard(0x123456789000)
     st["card"].ignores_stop = "keeps writing" in rest
     st["card"].clears_on_unlink = "clears the page" in rest
@@ -372,3 +420,83 @@ def _g_timeout(st):
 def _t_still_rule(before, after, verdict):
     """stamps_still on one watched timestamp."""
     assert PP.stamps_still([int(before, 16)], [int(after, 16)]) is (verdict == "still")
+
+
+# ---- the page on a resident GSP (out/power-page-gb20x/DESIGN.md) -----------------------------------------
+@given("the GSP also writes the non-polled shadowErrCont section at every wait")
+def _g_nonpolled(st):
+    """From now on each wait also sees a write of shadowErrCont (polling or not)."""
+    st["nonpolled"] = True
+
+
+@given(parsers.parse("the GSP answers polling off with status {status:d}"))
+def _g_poll_status(st, status):
+    """The status word of the poll control's reply."""
+    st["card"].status_for[POLL] = status
+
+
+@given(parsers.parse("the GSP answers the unlink with status {status:d}"))
+def _g_link_status(st, status):
+    """The status word of the link control's reply."""
+    st["card"].status_for[LINK] = status
+
+
+@given(parsers.parse("the GSP's reply to polling off names the control {cmd}"))
+def _g_poll_other_reply(st, cmd):
+    """The reply matched by RPC function names another control (a late reply)."""
+    st["card"].reply_cmd_for[POLL] = int(cmd, 16)
+
+
+@when("serving ends with no stop")
+def _w_no_stop():
+    """A device error, a closed reply pipe or a signal: before_close never runs."""
+
+
+@when("the helper process exits")
+def _w_exit(st):
+    """The exit checks the page registered, as atexit would run them."""
+    for check in st["exit_checks"]:
+        check()
+
+
+@then("the stop's controls went through the status path, and the GSP answered each with status 0")
+def _t_status_path(st):
+    """Both stop controls through `send`, each status kept as 0."""
+    assert st["card"].via_send == [POLL, LINK], st["card"].via_send
+    assert st["page"].statuses == {POLL: 0, LINK: 0}, st["page"].statuses
+
+
+@then(
+    parsers.parse(
+        "the stop waited {a:g} s to see the page written, then {b:g} s to see it still, then {c:g} s to see "
+        "the whole page unchanged"
+    )
+)
+def _t_waited_three(st, a, b, c):
+    """Three waits: liveness, the timestamps' stillness, the whole struct's."""
+    assert st["sleeps"] == [pytest.approx(a), pytest.approx(b), pytest.approx(c)], st["sleeps"]
+
+
+@then("no exit check was registered")
+def _t_no_exit_check(st):
+    """A page that is not on a resident GSP registers nothing at exit (an Ada card's close as before)."""
+    assert st["exit_checks"] == []
+
+
+# The farm worker's marker pattern (plugin/src/emfdtd_plugin/farm/worker.py GUARD_MARKER), written here from
+# its documented form "emfdtd card-guard: rule=R<n> key=int ..." (integers only, docs/lessons.md 63)
+WORKER_MARKER = re.compile(r"^emfdtd card-guard: rule=R(\d{1,3})((?: [a-z_][a-z0-9_]{0,31}=-?\d{1,12})*)\s*$")
+
+
+@then(
+    parsers.parse(
+        "the R7 marker for close {code:d} matches the farm worker's card guard marker pattern with rule "
+        "{rule:d} and close {close:d}"
+    )
+)
+def _t_marker_form(code, rule, close):
+    """CLOSE_MARKER formatted: the worker's pattern matches, with the rule and the close code as integers."""
+    line = PP.CLOSE_MARKER.format(rule=PP.CLOSE_RULE, code=code)
+    m = WORKER_MARKER.match(line)
+    assert m and int(m.group(1)) == rule, line
+    assert m.group(2).split() == [f"close={close}"], line

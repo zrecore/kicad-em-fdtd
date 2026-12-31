@@ -50,11 +50,14 @@ them all once the card has left the bus, in the boot, a run and the unload (acce
 And card_sensors (any card): read-only readings of the open card asked of its GSP (sensors.py: its P-state
 just after the open and before the close); nothing of tinygrad is replaced for it, and a reading that fails
 never fails the run. And card_power_page (any card; on an Intel Mac only with guard_card_access and
-sysmem_flush_page on and in a test run; not with gsp_resident_at_exit): the
-GSP's shared data page with power, temperature and P-state (power_page.py); the GSP writes it on its own, so
-the close also turns bus mastering off after the unload (flcn_class's bm_off), even with sysmem_flush_page
-off. And guard_unwatched (any card; never with card_power_page): the person says this card has no sensors, so
-it runs without the card guard (guard.py); without it a card with no sensor source is refused before it opens.
+sysmem_flush_page on and TinyGPU driver build 4 or later; with gsp_resident_at_exit only when
+bus_master_off_at_exit is on too): the GSP's shared data page with power, temperature and P-state
+(power_page.py); the GSP writes it on its own, so the close also turns bus mastering off after the unload
+(flcn_class's bm_off), even with sysmem_flush_page off. On a resident GB20x GSP nothing unloads, so
+bus_master_off_at_exit's close and the next open's reset before bus mastering returns are what keep the freed
+page unwritten (out/power-page-gb20x/DESIGN.md, private; power_page.py says how its stop is checked there).
+And guard_unwatched (any card; never with card_power_page): the person says this card has no sensors, so it
+runs without the card guard (guard.py); without it a card with no sensor source is refused before it opens.
 
 How (our own code; nothing of tinygrad is copied or patched on disk): subclasses of tinygrad's classes put
 where tinygrad looks them up when it builds a device (NV_GSP, NV_FLCN and NV_FLCN_COT in nvdev.py, NVDev in
@@ -74,6 +77,7 @@ import re
 import subprocess
 
 from . import access_guard, iokit
+from . import power_page as PP
 from . import quiesce as Q
 from . import trace as T
 from .pci_regs import (
@@ -495,9 +499,12 @@ def bm_off_at_exit_close(nvdev, say):
     memory=1 (PCI_COMMAND 0x....)") and the trace line bm_off_at_exit_close. Anything else is said loudly:
     a chip that is not GB20x (nothing written), a write or read that raised, a card that left the bus, or a
     read-back with bus mastering still on each give a "bus_master_off_at_exit: FAILED at close: ..." line and
-    the trace line bm_off_at_exit_failed. `say` is the helper's stderr line. Returns whether bus mastering
-    reads back off; never raises (the exit teardown goes on). The falcon's fini_hw calls it through
-    bm_off_at_exit_fini, which records a False as a failed close, so the helper exits 71."""
+    the trace line bm_off_at_exit_failed. When this process started card_power_page's page on the resident
+    GSP (power_page.resident_page_used), a failure also raises the card guard's R7 alarm
+    (power_page.close_alarm, CLOSE_BUS_MASTER): bus mastering off is what keeps the freed page unwritten
+    there. `say` is the helper's stderr line. Returns whether bus mastering reads back off; never raises (the
+    exit teardown goes on). The falcon's fini_hw calls it through bm_off_at_exit_fini, which records a False
+    as a failed close, so the helper exits 71."""
     chip = getattr(nvdev, "chip_name", None)
     if not is_blackwell_chip(chip):
         say(
@@ -505,6 +512,7 @@ def bm_off_at_exit_close(nvdev, say):
             "as it is"
         )
         T.phase("bm_off_at_exit_failed", reason="not GB20x", chip=str(chip))
+        _page_alarm(f"bus mastering not turned off: the chip reads {chip}, not GB20x")
         return False
     got = {}
     try:
@@ -532,6 +540,7 @@ def bm_off_at_exit_close(nvdev, say):
         command_before=None if before is None else f"{before:#06x}",
         command_after=None if after is None else f"{after:#06x}",
     )
+    _page_alarm(f"bus mastering NOT confirmed off: {detail}")
     return False
 
 
@@ -545,6 +554,15 @@ def bm_off_at_exit_fini(nvdev, say):
     if not off:
         Q.record_close_failure(f"{BM_EXIT}: bus mastering NOT confirmed off at close")
     return off
+
+
+def _page_alarm(detail):
+    """The card guard's R7 alarm for a bus mastering off that failed, only when this process started the power
+    page on a resident GSP (power_page.resident_page_used); nothing otherwise (bus_master_off_at_exit alone
+    keeps its FAILED line, as before). Never raises."""
+    with contextlib.suppress(Exception):
+        if PP.resident_page_used():
+            PP.close_alarm(PP.CLOSE_BUS_MASTER, detail)
 
 
 def watch_command_at_open(system, say):
@@ -831,8 +849,8 @@ def intel_driver_build(listing=None):
 
 
 def refuse_power_page_where_unsafe(names, host=None, driver_build=None):
-    """Raises OverrideError for card_power_page with gsp_resident_at_exit (a GSP left running at exit would
-    go on writing a page the TinyGPU server frees), and on an Intel Mac unless POWER_PAGE_INTEL_NEEDS are
+    """Raises OverrideError for card_power_page with gsp_resident_at_exit but not bus_master_off_at_exit
+    (refuse_page_resident_without_bm), and on an Intel Mac unless POWER_PAGE_INTEL_NEEDS are
     on and `driver_build()` (default this module's intel_driver_build, looked up at the call; asked only
     on an Intel Mac) is POWER_PAGE_INTEL_DRIVER_BUILD or later: there the card's firmware writes host
     memory on its own, so it needs the guard, the flush page and a driver that stops the card's DMA when a
@@ -853,11 +871,29 @@ def refuse_power_page_where_unsafe(names, host=None, driver_build=None):
                 "card_power_page on an Intel Mac needs " + ", ".join(missing) + " (the card's firmware "
                 "writes host memory on its own there)"
             )
-    if "gsp_resident_at_exit" in names:
+    refuse_page_resident_without_bm(names)
+
+
+def refuse_page_resident_without_bm(names):
+    """Raises OverrideError for card_power_page with gsp_resident_at_exit when bus_master_off_at_exit is off,
+    naming the switch to turn on. Why: a GSP left running at exit is never unloaded, so what keeps it from
+    writing the page after the TinyGPU server frees it is bus mastering off at the close
+    (bus_master_off_at_exit, measured on an RTX 5070 Ti 2026-12-30: 0 DART faults after the close) and the
+    next open's reset before bus mastering returns (tinygrad 0.14.0 nvdev.py:105-111); the page's own stop is
+    only detection (out/power-page-gb20x/DESIGN.md, private). Called at the install, by setup and by the
+    doctor."""
+    if "card_power_page" in names and "gsp_resident_at_exit" in names and BM_EXIT not in names:
         raise OverrideError(
-            "card_power_page cannot be used with gsp_resident_at_exit: a GSP left running at exit would go "
-            "on writing a page that is freed when the helper exits"
+            f"card_power_page with gsp_resident_at_exit needs {BM_EXIT} on: a GSP left running at exit would "
+            "go on writing a page that is freed when the helper exits, unless bus mastering is off at the "
+            f"close; turn it on (setup.sh --card UUID --override {BM_EXIT}=on) or card_power_page off"
         )
+
+
+def resident_page(names):
+    """Whether the switches `names` put the power page on a GSP that stays running at exit: card_power_page,
+    gsp_resident_at_exit and bus_master_off_at_exit all on (power_page.PowerPage's `resident`)."""
+    return all(n in names for n in ("card_power_page", "gsp_resident_at_exit", BM_EXIT))
 
 
 def refuse_bm_without_resident(names):
@@ -876,8 +912,9 @@ def refuse_bm_without_resident(names):
 def close_switch(names):
     """The switch whose close turns bus mastering off in the falcon's fini_hw (flcn_class's bm_off), or None:
     bus_master_off_at_exit first, so its close (the GB20x chip check, the FAILED line, the bm_off_at_exit_*
-    trace) is kept whatever else is on, then card_power_page. The two cannot be on together today (the page
-    refuses gsp_resident_at_exit, which this switch needs); the order holds should that change."""
+    trace) is kept whatever else is on, then card_power_page. With both on (the page on a resident GSP,
+    resident_page) the close is bus_master_off_at_exit's, whose failure also raises the page's R7 alarm
+    (bm_off_at_exit_close)."""
     if BM_EXIT in names:
         return BM_EXIT
     return "card_power_page" if "card_power_page" in names else None

@@ -351,13 +351,47 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     When bus_master_off_at_exit is installed for PCI device 2c05
     Then it is refused naming "bus_master_off_at_exit" and "gsp_resident_at_exit", and every module is unchanged
 
-  Scenario: card_power_page with bus_master_off_at_exit is refused, with or without the resident GSP
+  # 2026-12-31 (out/power-page-gb20x/DESIGN.md): on a GSP left running at exit, what keeps a freed page unwritten
+  # is bus mastering off at the close and the next open's reset before bus mastering returns (nvdev.py:105-111),
+  # so the page is allowed there only with all three switches; the close then is bus_master_off_at_exit's.
+  Scenario: card_power_page with bus_master_off_at_exit needs the resident GSP, and with all three the install is accepted
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
     When card_power_page and bus_master_off_at_exit are installed for PCI device 2c05
     Then it is refused naming "bus_master_off_at_exit" and "gsp_resident_at_exit", and every module is unchanged
     When card_power_page, gsp_resident_at_exit and bus_master_off_at_exit are installed for PCI device 2c05
-    Then it is refused naming "card_power_page" and "gsp_resident_at_exit", and every module is unchanged
+    Then the install applied gsp_resident_at_exit, bus_master_off_at_exit and card_power_page, the page on a resident GSP
+    And NV_GSP and NV_FLCN_COT are replaced, and the falcon's close is bus_master_off_at_exit's
     And with card_power_page and bus_master_off_at_exit both on, the falcon's close would be bus_master_off_at_exit's
+
+  Scenario: Setup and the check refuse card_power_page on a resident card without bus_master_off_at_exit, naming it
+    Given a kernel cache with a Blackwell card and an Ada card set up
+    Then turning card_power_page on for the Blackwell card resident with bus_master_off_at_exit off is refused naming "bus_master_off_at_exit=on"
+    And turning card_power_page on for the Blackwell card resident with bus_master_off_at_exit on is recorded
+    And turning bus_master_off_at_exit off on the Blackwell card with the page resident is refused naming "card_power_page"
+    And the overrides check fails for a Blackwell record with card_power_page and gsp_resident_at_exit on but not bus_master_off_at_exit
+    And the overrides check passes for a Blackwell record with card_power_page, gsp_resident_at_exit and bus_master_off_at_exit on
+
+  Scenario: A bus_master_off_at_exit that fails after the page was used on the resident GSP prints the card guard's R7 STOP marker
+    Given a fake Blackwell card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
+    And its PCI_COMMAND ignores writes
+    And this helper started the power page on a resident GSP
+    When the card boots with gsp_resident_at_exit and bus_master_off_at_exit on
+    And tinygrad closes the card at exit with its GSP left resident
+    Then the helper logged a line starting "bus_master_off_at_exit: FAILED at close: bus mastering NOT confirmed off"
+    And stderr has the R7 marker "emfdtd card-guard: rule=R7 close=3" once, then a line starting "CARD GUARD STOP (R7)"
+
+  Scenario Outline: A bus_master_off_at_exit close prints no R7 marker unless it failed with the page used on the resident GSP
+    Given a fake Blackwell card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
+    And <writes>
+    And <page>
+    When the card boots with gsp_resident_at_exit and bus_master_off_at_exit on
+    And tinygrad closes the card at exit with its GSP left resident
+    Then stderr has no R7 marker
+
+    Examples:
+      | writes                              | page                                                  |
+      | its PCI_COMMAND ignores writes      | this helper never started the power page              |
+      | its PCI_COMMAND takes writes        | this helper started the power page on a resident GSP  |
 
   # setup's default (2026-12-30): the post-close DART faults were measured only with the GSP resident and bus
   # mastering on, so turning gsp_resident_at_exit on for a GB20x card records bus_master_off_at_exit on with it,
@@ -413,10 +447,11 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     Then PCI_COMMAND is offset 0x04, Bus Master Enable is bit 2 (mask 0x4) and Memory Space is bit 1 (mask 0x2)
     And the overrides, the quiesce and the card access guard use pci_regs' objects, and no other helper module defines them
 
-  Scenario: card_power_page is refused with gsp_resident_at_exit
+  Scenario: card_power_page with gsp_resident_at_exit but not bus_master_off_at_exit is refused, naming the switch to turn on
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
     When card_power_page and gsp_resident_at_exit are installed for a Blackwell card
     Then it is refused naming "card_power_page" and "gsp_resident_at_exit", and every module is unchanged
+    And the refusal names "--override bus_master_off_at_exit=on"
 
   Scenario Outline: A GSP unload that fails still turns bus mastering off, then raises the same error
     Given a fake Ada card whose flush page is at host address 0x123456789000

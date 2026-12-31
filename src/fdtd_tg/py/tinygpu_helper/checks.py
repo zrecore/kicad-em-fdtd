@@ -183,8 +183,9 @@ def check_card(probe, app_commit=APP_COMMIT):
 def check_overrides(cache, cards, files_bad=None):
     """The overrides (overrides.py: the Blackwell and the boot overrides) of every attached card, named with
     their state. Passes when all are off, or when the ones that are on can apply: a card they are for
-    (overrides.arch_problems) and tinygrad 0.14.0's files (`files_bad`: the differing files; None: checked
-    here)."""
+    (overrides.arch_problems), in a combination the install accepts (refuse_bm_without_resident,
+    refuse_page_resident_without_bm) and tinygrad 0.14.0's files (`files_bad`: the differing files; None:
+    checked here)."""
     try:
         records = K.read_records(cache)["cards"]
         rows, problems = [], []
@@ -193,10 +194,11 @@ def check_overrides(cache, cards, files_bad=None):
             rows.append(f"{c['uuid']}: {O.describe(flags)}")
             if O.enabled(flags):
                 problems.extend(f"{c['uuid']}: {w}" for w in O.arch_problems(O.enabled(flags), c["device"]))
-                try:
-                    O.refuse_bm_without_resident(O.enabled(flags))
-                except O.OverrideError as e:
-                    problems.append(f"{c['uuid']}: {e}")
+                for refuse in (O.refuse_bm_without_resident, O.refuse_page_resident_without_bm):
+                    try:
+                        refuse(O.enabled(flags))
+                    except O.OverrideError as e:
+                        problems.append(f"{c['uuid']}: {e}")
                 bad = O.check_files() if files_bad is None else files_bad
                 problems.extend(f"tinygrad's {f} is not 0.14.0's" for f, _w, _g in bad)
     except (OSError, ValueError, O.OverrideError) as e:

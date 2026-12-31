@@ -255,10 +255,18 @@ class TinyGpuDevice(Device):
             self.sensors.snapshot("open")
         # card_power_page (opt-in): the GSP's shared data page, polled by the GSP itself; a start that fails
         # is logged and undone as far as it got (stop), and the card guard then has no readings, so its INIT
-        # refuses the run (R4)
+        # refuses the run (R4). On a GSP that stays running at exit (overrides.resident_page) the page's stop
+        # is stricter and a close it cannot confirm raises the card guard's R7 alarm (power_page.py)
         self.power, self._last_poll = None, None
         if "card_power_page" in self.overrides:
-            page = PP.PowerPage(self.dev, say=say, keep=O.KEPT_PAGES.append)
+            resident = O.resident_page(self.overrides)
+            page = PP.PowerPage(
+                self.dev,
+                say=say,
+                keep=O.KEPT_PAGES.append,
+                resident=resident,
+                send=TH.tinygpu_send(self.dev) if resident else None,  # the stop reads the GSP's status words
+            )
             try:
                 page.start()
                 self.power = page
@@ -325,7 +333,8 @@ class TinyGpuDevice(Device):
         """After a run that ended normally, before tinygrad's unload at exit (best effort, never raises): with
         card_sensors on and `ended` "quit", the card's P-state once more (not after "eof": emfdtd has gone and
         the exit must stay short); with card_power_page on, one last sample, the run's peaks and the page's
-        stop (after "eof" without the wait that confirms it, power_page.PowerPage.stop)."""
+        stop (after "eof" without the wait that confirms it, power_page.PowerPage.stop; a page on a GSP that
+        stays running at exit is confirmed after "eof" too, by the page itself)."""
         drain = getattr(getattr(self.guard, "source", None), "drain", None)
         if drain is not None:  # a timed-out temperature control's late reply, before any later control
             drain()

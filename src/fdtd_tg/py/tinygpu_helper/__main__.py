@@ -176,8 +176,8 @@ def set_overrides(cache, card, settings, prefetch=O.prefetch_firmware):
     record already says it (overrides.resident_default_applies), and says so on stderr. Returns the card's
     overrides. Raises OverrideError (an unknown name or value, a switch the card is not for: the Blackwell
     switches on a card that is not GB20x, sysmem_flush_page on one that is; overrides.arch_problems;
-    bus_master_off_at_exit without gsp_resident_at_exit) or what the download raises; nothing is recorded
-    then."""
+    bus_master_off_at_exit without gsp_resident_at_exit; card_power_page with gsp_resident_at_exit but
+    without bus_master_off_at_exit) or what the download raises; nothing is recorded then."""
     recorded = dict(K.card_record(cache, card).get("overrides") or {})
     flags, named = dict(recorded), {}
     for s in settings:
@@ -194,6 +194,7 @@ def set_overrides(cache, card, settings, prefetch=O.prefetch_firmware):
     if wrong:
         raise O.OverrideError(f"card {card} (PCI device {card[8:12]}): {'; '.join(wrong)}")
     O.refuse_bm_without_resident(O.enabled(flags))
+    O.refuse_page_resident_without_bm(O.enabled(flags))  # at setup too, naming the switch to turn on
     if flags.get("gsp_fw_570_190"):
         prefetch()
     out = K.update_card_record(cache, card, {"overrides": flags})["overrides"]

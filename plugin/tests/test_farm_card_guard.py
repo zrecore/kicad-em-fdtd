@@ -144,6 +144,25 @@ def _w_warn(farm, n):
     _egpu_job(farm, lines=30, sleep=0.01, guard_warn_at=n)
 
 
+@when(
+    parsers.parse(
+        '"alice" submits an eGPU job that finishes and whose TinyGPU helper then prints the close marker for '
+        "close {code:d}"
+    )
+)
+def _w_close_marker(farm, code):
+    """A run that finishes (results written, exit 0), with the helper's R7 close marker and its line for
+    people on stderr after the results, as tinygpu_helper/power_page.py close_alarm prints them at the
+    close."""
+    _egpu_job(farm, lines=30, sleep=0.01, close_marker=f"emfdtd card-guard: rule=R7 close={code}")
+
+
+@then(parsers.re(r'the line "(?P<line>[^"]+)" (?P<verdict>is|is not) the TinyGPU helper\'s close marker'))
+def _t_close_marker_form(line, verdict):
+    """worker._is_close_marker on the line."""
+    assert worker_mod._is_close_marker(line) is (verdict == "is"), line
+
+
 @when(parsers.parse('"alice" submits an eGPU job that stops at step {n:d} with exit {code:d} and {marker}'))
 def _w_malformed(farm, n, code, marker):
     """A stop whose report is not exactly the card guard's: exit `code` with the marker of the Examples row;

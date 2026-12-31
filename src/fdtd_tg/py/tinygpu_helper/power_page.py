@@ -20,6 +20,17 @@ this, and the signed TinyGPU driver does not turn bus mastering off when its con
 the firmware may then write a page the server has freed; only the IOMMU's unmapping would stop it (inferred,
 not shown). This is why the switch is off by default and refused on an Intel Mac.
 
+On a GB20x card whose GSP stays running at exit (gsp_resident_at_exit) nothing unloads the GSP, so the page is
+allowed there only with bus_master_off_at_exit on too (overrides.refuse_page_resident_without_bm). The hard
+guarantee is then two facts read in the sources, not the stop: bus mastering goes off at the close, before the
+TinyGPU server frees the page, and the next open resets the card before it turns bus mastering back on
+(tinygrad 0.14.0 nvdev.py:105-111). The stop is detection (out/power-page-gb20x/DESIGN.md, private). With
+`resident` it is stricter: it also runs after end of file (the GSP stays up), and after the timestamp check a
+second window must find the whole 464-byte struct unchanged, so a section the firmware writes outside polling
+(cl00de.h's "non-polled data": bar1MemoryInfo, pmaMemoryInfo, shadowErrCont) also fails it. A close that
+cannot be confirmed prints the card guard's STOP marker for rule R7 once (close_alarm), on which a farm
+worker stands the card down.
+
 Layout (464 bytes, every section a volatile NvU64 lastModifiedTimestamp then its data): read with clang's
 offsetof against NVIDIA's own headers (cl00de.h, nvfixedtypes.h at 570.144; out/telemetry-20261228/build/
 offsets.c), and cl00de.h is identical at 570.190 (the firmware gsp_fw_570_190 boots). A timestamp of 0 means
@@ -29,11 +40,15 @@ timestamp again, up to 10 tries. A zeroed page is never read as 0 W or 0 degrees
 available".
 """
 
+import atexit
+import contextlib
 import ctypes
 import os
 import struct
+import sys
 import time
 
+from . import thermal as TH
 from . import trace as T
 
 NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA = 0x20800AFE
@@ -45,8 +60,56 @@ POLL_MS = 1000
 # under load is not measured; shorten only after recording the intervals during a long solve: the Intel
 # session's review, 2026-12-28). It puts about 2.5 s on every run's close.
 SETTLE_PERIODS = 2.5
+# How long a stop control sent with its status read waits for the GSP: tinygrad's own wait for any control
+# (wait_resp's default, ip.py:87), so a resident card's stop waits no longer than an Ada card's.
+STOP_TIMEOUT_MS = 10000
 PAGE_BYTES = 0x1000
-SHARED_DATA_BYTES = 464
+SHARED_DATA_BYTES = 464  # sizeof(NV00DE_SHARED_DATA): offsets.c against cl00de.h at 570.144
+
+# A close that was not confirmed on a card whose GSP stays resident is the card guard's rule R7 (guard.py).
+# Its marker has the form of emfdtd's own card guard lines ("emfdtd card-guard: rule=R<n> key=int ...";
+# src/app/card_guard.cpp cardGuardMarker, the farm worker's GUARD_MARKER), printed by the helper itself: the
+# close runs after QUIT's reply, where nothing reaches emfdtd any more (out/power-page-gb20x/DESIGN.md F6).
+# Integers only (docs/lessons.md 63); `close` says which part was not confirmed.
+CLOSE_RULE = 7
+CLOSE_STOP_UNCONFIRMED = 1  # the page's stop (polling off, unlinked, then still) was not shown
+CLOSE_STEPS_SKIPPED = 2  # the process exits with the page still polled: the stop never ran
+CLOSE_BUS_MASTER = 3  # bus mastering was not confirmed off at the close of a card whose page was used
+CLOSE_MARKER = "emfdtd card-guard: rule=R{rule} close={code}"
+CLOSE_TEXT = (
+    "CARD GUARD STOP (R{rule}): the eGPU's shared data page was not confirmed stopped at the close "
+    "({detail}); its GSP stays running, so switch the enclosure OFF before the card is used again"
+)
+# This process's close state: whether the marker was printed (once), and whether a page was ever started on a
+# resident GSP (bus_master_off_at_exit's close asks: overrides.bm_off_at_exit_close).
+_CLOSE = {"said": False, "resident_used": False}
+
+
+def close_alarm(code, detail, stream=None):
+    """Prints the card guard's R7 STOP marker (CLOSE_MARKER with `code`, one of CLOSE_*) and the line for
+    people (CLOSE_TEXT with `detail`) on `stream` (default sys.stderr: emfdtd's stderr, which a farm worker
+    reads), and the trace line card_close_alarm; once per process (a later call returns False and prints
+    nothing). Never raises (a closed stderr is ignored)."""
+    if _CLOSE["said"]:
+        return False
+    _CLOSE["said"] = True
+    T.phase("card_close_alarm", rule=CLOSE_RULE, close=code, detail=detail)
+    with contextlib.suppress(OSError, ValueError):
+        out = sys.stderr if stream is None else stream
+        print(CLOSE_MARKER.format(rule=CLOSE_RULE, code=code), file=out, flush=True)
+        print(CLOSE_TEXT.format(rule=CLOSE_RULE, detail=detail), file=out, flush=True)
+    return True
+
+
+def resident_page_used():
+    """Whether this process started a page on a card whose GSP stays resident (PowerPage with `resident`)."""
+    return _CLOSE["resident_used"]
+
+
+def reset_close_state():
+    """Forgets this process's close state (tests only: each scenario is a fresh helper)."""
+    _CLOSE.update(said=False, resident_used=False)
+
 
 TIMESTAMP_INVALID = 0
 TIMESTAMP_WRITE_IN_PROGRESS = 0xFFFFFFFFFFFFFFFF
@@ -197,12 +260,31 @@ class PowerPage:
     on dev.subdevice; the page from dev.iface.dev_impl.pci_dev.alloc_sysmem), `say(text)` logs, `keep(view)`
     holds the page for the process's life (overrides.KEPT_PAGES: the TinyGPU server frees it only when the
     helper's connection closes), `sleep` and `clock` are time.sleep and time.monotonic (stand-ins in tests).
-    Every method but start() is best effort and never raises."""
+    `resident`: the card's GSP stays running at exit (gsp_resident_at_exit with bus_master_off_at_exit,
+    overrides.resident_page): the stop always checks, also compares the whole struct, and a close it cannot
+    confirm raises the R7 alarm (close_alarm); `at_exit` registers the exit check (atexit.register; a stand-in
+    in tests). `send` (with `resident`): thermal.tinygpu_send(dev)'s send(cmd, params bytes, timeout_ms)
+    -> (status word, params, reply's control, reply's size), through which the stop's controls go so the
+    GSP's own status for each is read (tinygrad's rm_control drops it, ip.py:571-582). Every method but
+    start() is best effort and never raises."""
 
-    def __init__(self, dev, say=None, keep=None, sleep=time.sleep, clock=time.monotonic):
+    def __init__(
+        self,
+        dev,
+        say=None,
+        keep=None,
+        sleep=time.sleep,
+        clock=time.monotonic,
+        resident=False,
+        at_exit=atexit.register,
+        send=None,
+    ):
         """Nothing is sent to the card until start()."""
         self.dev, self.say = dev, say or (lambda text: None)
         self.keep, self.sleep, self.clock = keep or (lambda view: None), sleep, clock
+        self.resident, self.at_exit, self.send = resident, at_exit, send
+        self.statuses = {}  # the GSP's status word for each stop control sent through `send` (cmd -> int)
+        self.stops = 0  # how many times stop() ran its controls (the exit check tells skipped from failed)
         self.view = self.addr = None
         self.polling = False
         self.samples, self.peak, self.last_logged = 0, {}, None
@@ -229,11 +311,36 @@ class PowerPage:
         """One control on the card's subdevice."""
         return self.dev.iface.rm_control(self.dev.subdevice, cmd, params)
 
+    def _stop_control(self, cmd, params):
+        """One of the stop's controls: through tinygrad's rm_control without `send`; with it, through `send`
+        so the GSP's own status word is read and kept in `statuses`. Raises RuntimeError for a reply that
+        names another control (tinygrad matches replies by RPC function only), and for a non-zero status of
+        polling off, which NVIDIA's own driver requires to succeed (NV_ASSERT_OK_OR_RETURN, 570.144
+        gpu_user_shared_data.c:337-340). The unlink's status is only kept and logged: what the 570.144 GSP
+        answers to physAddr 0 is closed source, and the close does not rely on it (out/power-page-gb20x/
+        DESIGN.md, A9). Raises what `send` raises (a failed RPC, tinygrad's timeout)."""
+        if self.send is None:
+            return self._control(cmd, params)
+        status, _body, reply_cmd, _size = self.send(cmd, bytes(params), STOP_TIMEOUT_MS)
+        if reply_cmd != cmd:
+            raise RuntimeError(f"a reply for control {reply_cmd:#x}, not {cmd:#x}")
+        self.statuses[cmd] = status
+        if status and cmd == NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL:
+            raise RuntimeError(f"the GSP refused polling off: {TH.status_name(status)}")
+        if status:
+            self.say(
+                f"card_power_page: the GSP answered the unlink with {TH.status_name(status)} "
+                "(kept, not relied on)"
+            )
+        return params
+
     def start(self):
         """Takes, keeps and zeroes the page, links it (INIT_USER_SHARED_DATA with its bus address) and turns
         polling on (POLL_MASK every POLL_MS). Raises RuntimeError for a page address of 0 or not 4 KiB aligned
         (refused before anything is sent), and what tinygrad raises for a failed control; after a failed
-        start the page is left linked or polled as far as it got, and stop() undoes that."""
+        start the page is left linked or polled as far as it got, and stop() undoes that. With `resident`,
+        before the first control: the page counts as used on a resident GSP (resident_page_used) and the exit
+        check (exit_check) is registered, so a process that leaves with the page still polled says so."""
         view, addrs = self.dev.iface.dev_impl.pci_dev.alloc_sysmem(PAGE_BYTES)
         self.keep(view)
         view[0:PAGE_BYTES] = bytes(PAGE_BYTES)  # TinyGPU's mapping starts with its own addresses
@@ -241,6 +348,11 @@ class PowerPage:
         if addr == 0 or addr % PAGE_BYTES:
             raise RuntimeError(f"card_power_page: the page's bus address {addr:#x} is 0 or not 4 KiB aligned")
         self.view, self.addr = view, addr
+        if self.resident:
+            _CLOSE["resident_used"] = True
+            # atexit runs the last registered first: this runs before tinygrad's own teardown (registered when
+            # its device module was imported, device.py:57), so before bus mastering goes off at the close
+            self.at_exit(self.exit_check)
         self.polling = True  # from the link on the firmware may write the page: stop() must run, even if the
         # link control itself fails (it may have linked before failing)
         self._control(NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA, InitParams(physAddr=addr))
@@ -309,9 +421,15 @@ class PowerPage:
         result is "no result". Returns True when the page was seen written, then still, and every control
         succeeded; False otherwise (logged loudly: the close then relies on bus mastering going off after the
         unload, overrides.bus_master_off_at_close). With `confirm` False (emfdtd has gone: no time to wait)
-        only the controls are sent, nothing is checked, and None is returned. Never raises."""
+        only the controls are sent, nothing is checked, and None is returned. With `resident` (the GSP stays
+        running at exit): `confirm` is always True (the check fits the watcher's 30 s grace after end of
+        file), and once the timestamps were still a second `settle` window must read the whole struct
+        (SHARED_DATA_BYTES) byte for byte the same; a result that is not True then raises the R7 alarm
+        (close_alarm, CLOSE_STOP_UNCONFIRMED). Never raises."""
         if not self.polling:
             return True
+        confirm = confirm or self.resident
+        self.stops += 1
         settle = SETTLE_PERIODS * POLL_MS / 1000.0 if settle is None else settle
         if confirm and not self.alive:  # see the page written first, or the stillness below proves nothing
             try:
@@ -325,16 +443,7 @@ class PowerPage:
         steps = [unlink] if order == "unlink-first" else [poll_off, unlink]
         tail = [poll_off] if order == "unlink-first" else []
         failed = []
-        silent = False  # the GSP timed out on a control: send it no more (each waits 10 s, wait_resp)
-        for cmd, params in steps + ([] if confirm else tail):
-            if silent:
-                failed.append(f"{cmd:#x}: skipped (the GSP did not answer the control before)")
-                continue
-            try:
-                self._control(cmd, params)
-            except Exception as e:  # noqa: BLE001 (logged; the remaining steps still run unless it timed out)
-                failed.append(f"{cmd:#x}: {type(e).__name__}: {e}")
-                silent = timed_out(e)
+        silent = self._send_controls(steps + ([] if confirm else tail), failed, False)
         if not confirm:
             T.phase("card_power_page", step="stop", order=order, confirmed=False, failed="; ".join(failed))
             self.say(
@@ -351,15 +460,13 @@ class PowerPage:
             failed.append(f"reading the page: {type(e).__name__}: {e}")
             before = after = None
             still = False
-        for cmd, params in tail:
-            if silent:
-                failed.append(f"{cmd:#x}: skipped (the GSP did not answer the control before)")
-                continue
-            try:
-                self._control(cmd, params)
-            except Exception as e:  # noqa: BLE001 (logged)
-                failed.append(f"{cmd:#x}: {type(e).__name__}: {e}")
-        ok = still and not failed and self.alive
+        self._send_controls(tail, failed, silent)
+        # the resident GSP is never unloaded: once the polled timestamps were still, the whole struct must
+        # stay the same for one more window (any section, polled or not, written later fails it)
+        whole_still = None
+        if self.resident and still and not failed and self.alive:
+            whole_still = self._whole_still(settle, failed)
+        ok = still and not failed and self.alive and whole_still is not False
         what = "un-linked" if order == "unlink-first" else "polling stopped"
         T.phase(
             "card_power_page",
@@ -367,10 +474,39 @@ class PowerPage:
             order=order,
             alive=self.alive,
             still=still,
+            # an Ada card's line stays as it was; a resident one adds the whole-struct check and the GSP's
+            # status words ({control hex: status}, only for controls sent through `send`)
+            **(
+                {"whole_still": whole_still, "statuses": {f"{c:#x}": s for c, s in self.statuses.items()}}
+                if self.resident
+                else {}
+            ),
             failed="; ".join(failed),
             before=before,
             after=after,
         )
+        return self._report_stop(what, ok, still, whole_still, failed, (before, after), settle)
+
+    def _send_controls(self, controls, failed, silent):
+        """Sends the stop's `controls` ([(cmd, params)]) in order through _stop_control, appending each
+        failure to `failed`; once one has timed out (`silent`, or a timeout here) the rest are skipped, since
+        each would wait another 10 s (wait_resp). Returns whether the GSP has gone silent."""
+        for cmd, params in controls:
+            if silent:
+                failed.append(f"{cmd:#x}: skipped (the GSP did not answer the control before)")
+                continue
+            try:
+                self._stop_control(cmd, params)
+            except Exception as e:  # noqa: BLE001 (logged; the remaining steps still run unless it timed out)
+                failed.append(f"{cmd:#x}: {type(e).__name__}: {e}")
+                silent = timed_out(e)
+        return silent
+
+    def _report_stop(self, what, ok, still, whole_still, failed, stamps, settle):
+        """stop()'s log line and result: "no result" for a page never seen written, else what was shown or a
+        WARNING; with `resident`, a result that is not True raises the R7 alarm. `stamps` is (before, after),
+        the watched timestamps of the check. Sets `polling` and returns stop()'s value."""
+        before, after = stamps
         if not self.alive:
             self.say(
                 "card_power_page: the firmware was never seen writing the page (no timestamp moved): the "
@@ -378,18 +514,57 @@ class PowerPage:
                 + (f"; failed: {'; '.join(failed)}" if failed else "")
             )
             self.polling = False  # nothing was ever written: the page is not live
+            if self.resident:
+                close_alarm(CLOSE_STOP_UNCONFIRMED, "the firmware was never seen writing the page")
             return False
-        if ok:
+        if ok and whole_still:
+            self.say(
+                f"card_power_page: {what} (timestamps still over {settle:.1f} s, then the whole page "
+                f"unchanged over {settle:.1f} s more)"
+            )
+        elif ok:
             self.say(f"card_power_page: {what} (timestamps still over {settle:.1f} s)")
         else:
+            moved = (
+                "moved"
+                if not still
+                else ("still, then the page changed" if whole_still is False else "still")
+            )
             self.say(
                 f"card_power_page: WARNING: the page may still be written ({what} not shown: "
-                f"timestamps {'still' if still else 'moved'}{'; ' + '; '.join(failed) if failed else ''}; "
+                f"timestamps {moved}{'; ' + '; '.join(failed) if failed else ''}; "
                 f"before {before}, after {after}); the close relies on bus mastering going off after the "
                 "unload"
             )
+            if self.resident:
+                close_alarm(CLOSE_STOP_UNCONFIRMED, f"{what} not shown: timestamps {moved}")
         self.polling = not ok
         return ok
+
+    def _whole_still(self, settle, failed):
+        """Reads the whole struct, waits `settle` seconds and reads it again: True when every byte is the
+        same, False when one changed or a read raised (the error appended to `failed`)."""
+        try:
+            first = self._read(0, SHARED_DATA_BYTES)
+            self.sleep(settle)
+            return self._read(0, SHARED_DATA_BYTES) == first
+        except Exception as e:  # noqa: BLE001 (logged by the caller through `failed`)
+            failed.append(f"reading the whole page: {type(e).__name__}: {e}")
+            return False
+
+    def exit_check(self):
+        """At the process's exit (registered by start() with `resident`, run before tinygrad's teardown):
+        when the page is still polled, the R7 alarm, CLOSE_STEPS_SKIPPED when stop() never ran (serving
+        ended by a device error, a closed reply pipe or a signal) or CLOSE_STOP_UNCONFIRMED when it ran and
+        failed (its own alarm came first, so this one prints nothing). Never raises."""
+        with contextlib.suppress(Exception):
+            if self.polling:
+                if self.stops:
+                    close_alarm(CLOSE_STOP_UNCONFIRMED, "the page's stop did not confirm it")
+                else:
+                    close_alarm(
+                        CLOSE_STEPS_SKIPPED, "the close steps did not run: serving did not end normally"
+                    )
 
 
 # The one-time rehearsal of the unlink itself (docs/tinygpu.md "Card sensors"): EMFDTD_TINYGPU_RUSD_ORDER=

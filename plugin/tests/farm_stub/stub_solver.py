@@ -546,4 +546,14 @@ if "--keep-fields" in opts:  # what the real solver leaves for --keep-fields (do
     open(os.path.join(run, "summary.txt"), "a").write(f"fields: kept, {2 * size} bytes\n")
 open(os.path.join(run, "settings.json"), "w").write(json.dumps({"set": opts.get("--set", [])}))
 print("12448 steps of 1.03 ps in 3.2 s (1185 Mcells/s)", flush=True)
+# "close_marker": the TinyGPU helper's R7 marker at its close, after the results (tinygpu_helper/power_page.py
+# close_alarm: the marker, then the line for people), on the solver's stderr, which the helper shares
+if stub.get("close_marker"):
+    print(stub["close_marker"], file=sys.stderr, flush=True)
+    print(
+        "CARD GUARD STOP (R7): the eGPU's shared data page was not confirmed stopped at the close (stub); its "
+        "GSP stays running, so switch the enclosure OFF before the card is used again",
+        file=sys.stderr,
+        flush=True,
+    )
 print("best match -6.043 dB at 2.2195 GHz", flush=True)
