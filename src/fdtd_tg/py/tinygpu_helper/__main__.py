@@ -168,24 +168,37 @@ def adopt(cache, card, lister=None, old=None):
 
 def set_overrides(cache, card, settings, prefetch=O.prefetch_firmware):
     """Turns the named overrides on or off for card `card` (settings: ["NAME=on|off", ...]) in its record;
-    turning gsp_fw_570_190 on first downloads its firmware (so runs work offline). Returns the card's
-    overrides. Raises OverrideError (an unknown name or value, a switch the card is not for: the Blackwell
-    switches on a card that is not GB20x, sysmem_flush_page on one that is; overrides.arch_problems) or what
-    the download raises; nothing is recorded then."""
-    flags = dict(K.card_record(cache, card).get("overrides") or {})
+    turning gsp_fw_570_190 on first downloads its firmware (so runs work offline). Turning
+    gsp_resident_at_exit on for a GB20x card also records bus_master_off_at_exit on, unless this call or the
+    record already says it (overrides.resident_default_applies), and says so on stderr. Returns the card's
+    overrides. Raises
+    OverrideError (an unknown name or value, a switch the card is not for: the Blackwell switches on a card
+    that is not GB20x, sysmem_flush_page on one that is; overrides.arch_problems) or what the download raises;
+    nothing is recorded then."""
+    recorded = dict(K.card_record(cache, card).get("overrides") or {})
+    flags, named = dict(recorded), {}
     for s in settings:
         name, _, value = s.partition("=")
         if value not in ("on", "off"):
             raise O.OverrideError(f"--override takes NAME=on or NAME=off, not {s!r}")
         O.parse_flags({name: True})
-        flags[name] = value == "on"
+        flags[name] = named[name] = value == "on"
+    paired = O.resident_default_applies(recorded, named, card[8:12])
+    if paired:
+        flags[O.BM_EXIT] = True
     O.refuse_unwatched_with_sensors(O.enabled(flags))  # at setup, not at the next run (the 2026-12-29 review)
     wrong = O.arch_problems(O.enabled(flags), card[8:12])
     if wrong:
         raise O.OverrideError(f"card {card} (PCI device {card[8:12]}): {'; '.join(wrong)}")
     if flags.get("gsp_fw_570_190"):
         prefetch()
-    return K.update_card_record(cache, card, {"overrides": flags})["overrides"]
+    out = K.update_card_record(cache, card, {"overrides": flags})["overrides"]
+    if paired:
+        _say(
+            f"card {card}: {O.BM_EXIT} turned on with gsp_resident_at_exit (a GB20x card whose GSP stays "
+            f"resident; docs/tinygpu.md, Blackwell overrides); --override {O.BM_EXIT}=off keeps it off"
+        )
+    return out
 
 
 def probe(cache, lister=None):

@@ -305,6 +305,52 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     Then the Blackwell card's record says bus_master_off_at_exit on
     And turning bus_master_off_at_exit on for the Ada card is refused naming "GB20x"
 
+  # setup's default (2026-12-30): the post-close DART faults were measured only with the GSP resident and bus
+  # mastering on, so turning gsp_resident_at_exit on for a GB20x card records bus_master_off_at_exit on with it,
+  # unless the person said off. The record always says what a run does (nothing is paired at run time).
+  Scenario: Turning gsp_resident_at_exit on for a Blackwell card turns bus_master_off_at_exit on with it, and says so
+    Given a kernel cache with a Blackwell card and an Ada card set up
+    When gsp_resident_at_exit is turned on for the Blackwell card
+    Then the Blackwell card's record says gsp_resident_at_exit on and bus_master_off_at_exit on
+    And setting the overrides said "bus_master_off_at_exit turned on with gsp_resident_at_exit"
+
+  Scenario: setup.sh's override step records the default and says so on stderr, which setup.sh shows
+    Given a kernel cache with a Blackwell card and an Ada card set up
+    When the helper runs as setup.sh's override step runs it, turning gsp_resident_at_exit on for the Blackwell card
+    Then the helper process exited 0
+    And the Blackwell card's record says gsp_resident_at_exit on and bus_master_off_at_exit on
+    And the helper process's stderr says "bus_master_off_at_exit turned on with gsp_resident_at_exit"
+    And setup.sh's override step runs that command with its stdout discarded and its stderr shown
+
+  Scenario: An explicit bus_master_off_at_exit=off wins over setup's default, in the same call or already recorded
+    Given a kernel cache with a Blackwell card and an Ada card set up
+    When gsp_resident_at_exit is turned on with bus_master_off_at_exit off for the Blackwell card
+    Then the Blackwell card's record says gsp_resident_at_exit on and bus_master_off_at_exit off
+    When gsp_resident_at_exit is turned on for the Blackwell card
+    Then the Blackwell card's record says gsp_resident_at_exit on and bus_master_off_at_exit off
+    And setting the overrides said nothing about bus_master_off_at_exit
+
+  # Deploy safety: an unrelated switch set from a new checkout must not write the new key into a record that the
+  # farm's older pinned solver still reads (it would refuse the card).
+  Scenario: Another switch on a card already resident does not add bus_master_off_at_exit
+    Given a kernel cache with a Blackwell card and an Ada card set up
+    And the Blackwell card's record has gsp_resident_at_exit on, written by a setup from before the switch
+    When card_sensors is turned on for the Blackwell card
+    Then the Blackwell card's record has no bus_master_off_at_exit key
+
+  # The compatibility trap, documented as expected (fail closed; overrides.parse_flags): a build that does not
+  # know a switch refuses a record that names it, even set to false. So the solvers are re-pinned first and the
+  # key is written into the real record only after (docs/tinygpu.md, "Blackwell overrides").
+  Scenario: A build from before bus_master_off_at_exit refuses a record that holds it, even set to false
+    Given the switch list of a build from before bus_master_off_at_exit
+    Then a record with bus_master_off_at_exit false is refused naming "bus_master_off_at_exit"
+    And that build's overrides check fails for a Blackwell card whose record holds it
+    And this build refuses a record naming an unknown switch future_switch set to false the same way
+
+  Scenario: The PCI command register and its Bus Master Enable bit come from one definition, the PCI spec's
+    Then PCI_COMMAND is offset 0x04, Bus Master Enable is bit 2 (mask 0x4) and Memory Space is bit 1 (mask 0x2)
+    And the overrides, the quiesce and the card access guard use pci_regs' objects, and no other helper module defines them
+
   Scenario: card_power_page is refused with gsp_resident_at_exit
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
     When card_power_page and gsp_resident_at_exit are installed for a Blackwell card

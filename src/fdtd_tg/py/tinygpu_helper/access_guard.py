@@ -30,11 +30,12 @@ be measured. Only installed when the switch is on.
 
 import atexit
 
+from .pci_regs import CONFIG_ABSENT, PCI_VENDOR_ID  # defined once, with the spec
+
 GUARDED = ("read_config", "write_config", "reset", "_bulk_read", "_bulk_write")
 # The other server requests of RemotePCIDevice (system.py:399-412) and APLRemotePCIDevice (:439-445): mapping
 # host memory and asking for BAR addresses, not card registers, so no check is added; refused once gone.
 REFUSE_ONLY = ("alloc_sysmem", "bar_info", "resize_bar")
-PCI_VENDOR_ID = 0x00  # tinygrad 0.14.0, tinygrad/runtime/autogen/pci.py:11
 ALL_ONES_32 = b"\xff\xff\xff\xff"
 CURRENT = None  # the guard installed in this process (one card per helper), for its counters
 
@@ -93,7 +94,7 @@ class AccessGuard:
         """The check: one vendor-ID config read through tinygrad's own `read_config`; False (and the card
         marked gone) when it reads all ones."""
         self.checks += 1
-        if int(read_config(dev, PCI_VENDOR_ID, 2)) == 0xFFFF:
+        if int(read_config(dev, PCI_VENDOR_ID, 2)) == CONFIG_ABSENT:
             self._mark(f"its vendor ID reads 0xffff {before}")
             return False
         return True

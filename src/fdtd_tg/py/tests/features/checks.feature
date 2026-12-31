@@ -45,6 +45,31 @@ Feature: The helper says whether this Mac is ready to run the TinyGPU back end, 
     When the helper's checks run
     Then the overrides check passes and names gsp_fw_570_190 off and gsp_resident_at_exit off
 
+  Scenario: The overrides check names bus_master_off_at_exit with its state
+    Given a Mac with tinygrad 0.14.0, TinyGPU.app, its driver enabled, the app zip cached, the kernels compiled and a card attached
+    When the helper's checks run
+    Then the overrides check passes and names bus_master_off_at_exit off
+    When the attached card is a Blackwell card with gsp_resident_at_exit and bus_master_off_at_exit on
+    Then the overrides check passes and names bus_master_off_at_exit on
+
+  # The farm does not insist on the switch the way it insists on guard_card_access on an Intel Mac (a failing row
+  # would make --tinygpu-check exit 1 and keep the card out of the farm): it warns, in a row that passes, so the
+  # doctor relays it.
+  Scenario: A Blackwell card left resident with bus mastering on at close gets a bus_master row that warns but passes
+    Given a Mac with tinygrad 0.14.0, TinyGPU.app, its driver enabled, the app zip cached, the kernels compiled and a card attached
+    When the attached card is a Blackwell card with gsp_resident_at_exit on and bus_master_off_at_exit off
+    Then the check "bus_master" passes, right after the overrides check, saying "bus_master_off_at_exit off" and "DART faults"
+    And every check passes
+    When the attached card is a Blackwell card with gsp_resident_at_exit and bus_master_off_at_exit on
+    Then the check "bus_master" passes, right after the overrides check, saying "bus_master_off_at_exit on" and "gsp_resident_at_exit"
+
+  Scenario: There is no bus_master row for an Ada card, or for a Blackwell card whose GSP is unloaded at close
+    Given a Mac with tinygrad 0.14.0, TinyGPU.app, its driver enabled, the app zip cached, the kernels compiled and a card attached
+    When the helper's checks run
+    Then there is no bus_master check
+    When the attached card is a Blackwell card with no override on
+    Then there is no bus_master check
+
   Scenario: The boot overrides pass the overrides check on an Ada card, and the flush page fails it on a Blackwell card
     Given a Mac with tinygrad 0.14.0, TinyGPU.app, its driver enabled, the app zip cached, the kernels compiled and a card attached
     When the attached Ada card has sysmem_flush_page, pcie_link_pin and refuse_warm_open on and tinygrad's files are 0.14.0's

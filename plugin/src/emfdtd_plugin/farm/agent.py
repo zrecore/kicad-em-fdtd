@@ -1259,9 +1259,12 @@ def _tinygpu_check(cfg, recorded):
         more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
         return _check("tinygpu", False, (detail + more)[:300], str(first.get("fix") or fix))
     ids = ", ".join(str(c.get("id")) for c in rows if c.get("id") != "config")
-    # an Intel Mac's experimental path keeps its warning visible even when every check passes (tinygpu.md)
-    intel = next((c for c in rows if c.get("id") == "intel_mac"), None)
-    warn = f"; {intel.get('detail')}" if intel else ""
+    # Rows whose detail stays visible even when every check passes (tinygpu.md), relayed as the helper wrote
+    # them (the helper decides them with its own card detection; nothing is decided here): bus_master (a
+    # GB20x card whose GSP stays resident: is bus mastering turned off at close?) and an Intel Mac's
+    # experimental path.
+    relayed = [c for rid in ("bus_master", "intel_mac") for c in rows if c.get("id") == rid]
+    warn = "".join(f"; {c.get('detail')}" for c in relayed)
     return _check("tinygpu", True, f"{names}: {ids} pass (python {report.get('python', '?')}){warn}"[:400])
 
 

@@ -47,23 +47,33 @@ if args[:1] == ["--list-devices"] and "--json" in args:
 if args[:1] == ["--tinygpu-check"]:
     # STUB_TINYGPU_CHECK: "ok", or "fail:ID" (that check fails with a fix), as the real solver's document;
     # "intel" adds the passing intel_mac row an Intel Mac's helper ends with (docs/cli-json.md)
+    # "bus_master:off" or "bus_master:on" adds the passing bus_master row a helper adds for a GB20x card whose
+    # GSP stays resident (tinygpu_helper/checks.py check_bus_master; synthetic uuid)
     want = os.environ.get("STUB_TINYGPU_CHECK", "ok")
     ids = ["config", "python", "tinygrad", "app", "driver", "app_zip", "kernels", "card"]
+    if want.startswith("bus_master:"):
+        ids += ["overrides", "bus_master"]
     if want == "intel" or want == "fail:intel_mac":
         ids.append("intel_mac")
     bad = want.split(":", 1)[1] if want.startswith("fail:") else ""
     fixes = {
         "driver": "System Settings > General > Login Items & Extensions > Driver Extensions: turn TinyGPU on"
     }
+    details = {
+        "intel_mac": "Intel Mac: experimental TinyGPU path; guard_card_access required: on for 746710de2803aaaa",
+        "bus_master": (
+            "WARNING 746710de2c050000: gsp_resident_at_exit on with bus_master_off_at_exit off: about 2 DART "
+            "faults a second after each close (setup.sh --card 746710de2c050000 --override "
+            "bus_master_off_at_exit=on)"
+            if want == "bus_master:off"
+            else "746710de2c050000: gsp_resident_at_exit with bus_master_off_at_exit on"
+        ),
+    }
     rows = [
         {
             "id": i,
             "ok": i != bad,
-            "detail": (
-                "Intel Mac: experimental TinyGPU path; guard_card_access required: on for 746710de2803aaaa"
-                if i == "intel_mac"
-                else f"stub {i}"
-            ),
+            "detail": details.get(i, f"stub {i}"),
             "fix": fixes.get(i, "run scripts/tinygpu/setup.sh") if i == bad else "",
         }
         for i in ids

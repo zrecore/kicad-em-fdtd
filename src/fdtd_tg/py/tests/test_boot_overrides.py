@@ -9,6 +9,7 @@ import gc
 import json
 import os
 import subprocess
+import sys
 import types
 import weakref
 
@@ -617,6 +618,188 @@ def _t_bm_ada(st, text):
     with pytest.raises(O.OverrideError, match=text):
         M.set_overrides(st["cache"], st["ada"], ["bus_master_off_at_exit=on"], prefetch=lambda: None)
     assert not K.card_record(st["cache"], st["ada"]).get("overrides")
+
+
+def _set_and_hear(st, capsys, settings):
+    """set_overrides for the Blackwell card (no download); keeps what it said on stderr in st["said"]."""
+    capsys.readouterr()
+    M.set_overrides(st["cache"], st["blackwell"], settings, prefetch=lambda: None)
+    st["said"] = capsys.readouterr().err
+
+
+@when("gsp_resident_at_exit is turned on for the Blackwell card")
+def _w_resident_on(st, capsys):
+    """--override gsp_resident_at_exit=on alone, as setup.sh passes it."""
+    _set_and_hear(st, capsys, ["gsp_resident_at_exit=on"])
+
+
+@when(
+    "the helper runs as setup.sh's override step runs it, turning gsp_resident_at_exit on for the "
+    "Blackwell card"
+)
+def _w_setup_step(st):
+    """`python -m tinygpu_helper --override gsp_resident_at_exit=on --card UUID --cache CACHE`, setup.sh's
+    step 4 (the package on PYTHONPATH, user site off, run from an empty folder), in a process of its own."""
+    run = st["tmp"] / "run"
+    run.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("EMFDTD_")}
+    env.update(PYTHONPATH=str(PKG_ROOT), PYTHONNOUSERSITE="1")
+    st["proc"] = subprocess.run(
+        [
+            sys.executable, "-m", "tinygpu_helper", "--override", "gsp_resident_at_exit=on",
+            "--card", st["blackwell"], "--cache", str(st["cache"]),
+        ],
+        cwd=run, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )  # fmt: skip
+
+
+@then("the helper process exited 0")
+def _t_proc_ok(st):
+    """The override step succeeded."""
+    assert st["proc"].returncode == 0, (st["proc"].stdout, st["proc"].stderr)
+
+
+@then(parsers.parse('the helper process\'s stderr says "{text}"'))
+def _t_proc_stderr(st, text):
+    """The added switch is said on stderr, the stream setup.sh does not discard."""
+    assert text in st["proc"].stderr, st["proc"].stderr
+
+
+@then("setup.sh's override step runs that command with its stdout discarded and its stderr shown")
+def _t_setup_step_form(st):
+    """setup.sh's step 4 is that helper command, stdout to /dev/null and stderr left alone, so the line is
+    seen."""
+    script = (PKG_ROOT.parent.parent.parent / "scripts" / "tinygpu" / "setup.sh").read_text()
+    line = 'helper $OVERRIDES --card "$CARD" --cache "$CACHE" >/dev/null ||'
+    assert line in script, "setup.sh's override step changed: does the helper's stderr still reach the user?"
+    assert '-m tinygpu_helper "$@"' in script
+
+
+@when("gsp_resident_at_exit is turned on with bus_master_off_at_exit off for the Blackwell card")
+def _w_resident_on_bm_off(st, capsys):
+    """--override gsp_resident_at_exit=on --override bus_master_off_at_exit=off in one call."""
+    _set_and_hear(st, capsys, ["gsp_resident_at_exit=on", "bus_master_off_at_exit=off"])
+
+
+@given("the Blackwell card's record has gsp_resident_at_exit on, written by a setup from before the switch")
+def _g_old_resident_record(st):
+    """The record an older setup.sh wrote: gsp_resident_at_exit on, no bus_master_off_at_exit key at all."""
+    K.update_card_record(st["cache"], st["blackwell"], {"overrides": {"gsp_resident_at_exit": True}})
+
+
+@when("card_sensors is turned on for the Blackwell card")
+def _w_sensors_on(st, capsys):
+    """--override card_sensors=on, an unrelated switch."""
+    _set_and_hear(st, capsys, ["card_sensors=on"])
+
+
+@then(
+    parsers.parse(
+        "the Blackwell card's record says gsp_resident_at_exit on and bus_master_off_at_exit {state}"
+    )
+)
+def _t_resident_bm_record(st, state):
+    """Both switches recorded, bus_master_off_at_exit with the state the scenario names."""
+    flags = K.card_record(st["cache"], st["blackwell"])["overrides"]
+    assert flags.get("gsp_resident_at_exit") is True, flags
+    assert flags.get("bus_master_off_at_exit") is (state == "on"), flags
+
+
+@then(parsers.parse('setting the overrides said "{text}"'))
+def _t_said(st, text):
+    """The added switch is said on stderr (setup.sh discards the helper's stdout and echoes only what was
+    typed)."""
+    assert text in st["said"], st["said"]
+
+
+@then("setting the overrides said nothing about bus_master_off_at_exit")
+def _t_said_nothing(st):
+    """No default applied, so nothing to say."""
+    assert "bus_master_off_at_exit" not in st["said"], st["said"]
+
+
+@then("the Blackwell card's record has no bus_master_off_at_exit key")
+def _t_no_bm_key(st):
+    """The record stays readable by a build from before the switch."""
+    flags = K.card_record(st["cache"], st["blackwell"])["overrides"]
+    assert "bus_master_off_at_exit" not in flags and flags.get("card_sensors") is True, flags
+
+
+@given("the switch list of a build from before bus_master_off_at_exit")
+def _g_old_switch_list(st, monkeypatch):
+    """OVERRIDES as a build from before the switch had it: the same list without bus_master_off_at_exit."""
+    old = {k: v for k, v in O.OVERRIDES.items() if k != "bus_master_off_at_exit"}
+    monkeypatch.setattr(O, "OVERRIDES", old)
+
+
+@then(parsers.parse('a record with bus_master_off_at_exit false is refused naming "{text}"'))
+def _t_old_refuses(st, text):
+    """Expected, not a bug: an unknown key stops the run, even set to false (fail closed)."""
+    with pytest.raises(O.OverrideError, match=text):
+        O.parse_flags({"gsp_resident_at_exit": True, "bus_master_off_at_exit": False})
+
+
+@then("that build's overrides check fails for a Blackwell card whose record holds it")
+def _t_old_check_fails(st):
+    """--tinygpu-check (and so the farm doctor) of an older build fails on the record, naming the key."""
+    from tinygpu_helper import checks as C
+
+    cache, card = st["tmp"] / "old-cache", {"uuid": "746710de2c05bbbb", "device": "2c05"}
+    K.update_card_record(
+        cache,
+        card["uuid"],
+        {"arch": "sm_120", "overrides": {"gsp_resident_at_exit": True, "bus_master_off_at_exit": False}},
+    )
+    row = C.check_overrides(cache, [card], files_bad=[])
+    assert not row["ok"] and "bus_master_off_at_exit" in row["detail"], row
+
+
+@then("this build refuses a record naming an unknown switch future_switch set to false the same way")
+def _t_unknown_refused(st, monkeypatch):
+    """The decision pinned for this build too: unknown keys are refused, never ignored."""
+    monkeypatch.undo()
+    assert "bus_master_off_at_exit" in O.OVERRIDES
+    with pytest.raises(O.OverrideError, match="future_switch"):
+        O.parse_flags({"future_switch": False})
+
+
+@then(
+    "PCI_COMMAND is offset 0x04, Bus Master Enable is bit 2 (mask 0x4) and Memory Space is bit 1 (mask 0x2)"
+)
+def _t_pci_values(st):
+    """The PCI Local Bus Specification 3.0's values (section 6.1, Figure 6-1; section 6.2.2), written out here
+    from the spec, not from pci_regs."""
+    from tinygpu_helper import pci_regs as R
+
+    assert (R.PCI_COMMAND, R.PCI_COMMAND_MASTER_BIT, R.PCI_COMMAND_MASTER) == (0x04, 2, 0x4)
+    assert (R.PCI_COMMAND_MEMORY_BIT, R.PCI_COMMAND_MEMORY) == (1, 0x2)
+    assert (R.PCI_VENDOR_ID, R.PCI_STATUS, R.CONFIG_ABSENT) == (0x00, 0x06, 0xFFFF)
+
+
+@then(
+    "the overrides, the quiesce and the card access guard use pci_regs' objects, and no other helper module "
+    "defines them"
+)
+def _t_pci_one_definition(st):
+    """One definition: no module other than pci_regs assigns them (the source scan is the check: an `is` test
+    cannot tell, small ints are shared objects in CPython), and the modules hold pci_regs' values."""
+    import re
+
+    from tinygpu_helper import access_guard as A
+    from tinygpu_helper import pci_regs as R
+    from tinygpu_helper import quiesce as Q
+
+    assert (O.PCI_COMMAND, O.PCI_COMMAND_MASTER, Q.PCI_COMMAND, Q.PCI_COMMAND_MASTER) == (
+        R.PCI_COMMAND,
+        R.PCI_COMMAND_MASTER,
+        R.PCI_COMMAND,
+        R.PCI_COMMAND_MASTER,
+    )
+    assert A.PCI_VENDOR_ID == R.PCI_VENDOR_ID == Q.PCI_VENDOR_ID
+    names = r"^(PCI_VENDOR_ID|PCI_COMMAND|PCI_COMMAND_MASTER|PCI_COMMAND_MEMORY|PCI_STATUS|CONFIG_ABSENT)\s*="
+    files = [p for p in (PKG_ROOT / "tinygpu_helper").glob("*.py") if p.name != "pci_regs.py"]
+    defined = [p.name for p in files if re.search(names, p.read_text(), re.M)]
+    assert defined == [], defined
 
 
 @then(parsers.parse('it is refused naming "{a}" and "{b}", and every module is unchanged'))

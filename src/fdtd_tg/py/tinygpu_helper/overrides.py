@@ -1,8 +1,8 @@
 """Opt-in changes to how tinygrad 0.14.0 boots and leaves a card, each off by default and recorded per card in
 the kernel cache's devices.json (docs/tinygpu.md, "Blackwell overrides" and "Boot overrides").
 
-Two for a Blackwell (GB20x) card, an RTX 50 card that fails its TinyGPU gates (approved by the user
-2026-12-26):
+Three for a Blackwell (GB20x) card, an RTX 50 card that fails its TinyGPU gates (the first two approved by the
+user 2026-12-26, the third tested attended 2026-12-30):
 
 - gsp_fw_570_190: GSP firmware 570.190 instead of 0.14.0's 570.144, and Blackwell's nonWprHeapSize 0x230000
   instead of 0x220000. These are upstream tinygrad's values (commit 16e34206b, 2026-11-07); an RTX 5060 Ti
@@ -15,10 +15,13 @@ Two for a Blackwell (GB20x) card, an RTX 50 card that fails its TinyGPU gates (a
   next open then finds WPR2 up and tinygrad resets the card itself. Never on Ada: a GSP left resident on an
   Ada card kept reading host memory and macOS 27 panicked (same notes), so the chip is read before the GSP is
   left running.
-- bus_master_off_at_exit (GB20x only, off by default; the attended test of 2026-12-29's session plan, step 3):
-  the card's bus mastering turned off at the close even when its GSP stays resident (today the resident close
-  leaves it on unless card_power_page is on). The question it answers: does a resident GB20x GSP still reopen
-  cleanly when bus mastering was off between clients? Untested on a card.
+- bus_master_off_at_exit (GB20x only, off by default in code; setup turns it on with gsp_resident_at_exit,
+  set_overrides in __main__.py): the card's bus mastering turned off at the close even when its GSP stays
+  resident (without it the resident close leaves it on). Why: with the GSP resident and bus mastering on, an
+  RTX 5070 Ti (GB203) on the M1 made about 2 IOMMU (DART) faults a second after every close, for as long as
+  the enclosure stayed on; with this switch, 0 in every phase, every reopen worked and gave the same S11
+  (attended, 2026-12-30; docs/tinygpu.md, "Blackwell overrides"). Only a close that runs tinygrad's exit
+  handlers reaches the write: a SIGKILL or the deadline's _exit leaves bus mastering on (docs/hazards.md H4).
 
 Three boot overrides, from an Intel MacBook Pro 2018 on which an RTX 4060 Ti (AD106) crashed the Mac at every
 GSP start; one cold start came up with the first two done before the boot, both of which tinygrad 0.14.0
@@ -72,6 +75,15 @@ import subprocess
 
 from . import access_guard, iokit
 from . import trace as T
+from .pci_regs import (
+    CONFIG_ABSENT,
+    PCI_CAPABILITY_LIST,
+    PCI_COMMAND,
+    PCI_COMMAND_MASTER,
+    PCI_COMMAND_MEMORY,
+    PCI_STATUS,
+    PCI_STATUS_CAP_LIST,
+)
 
 # The switches, by the name devices.json and the command lines use, with what each does.
 OVERRIDES = {
@@ -87,8 +99,9 @@ OVERRIDES = {
     "card_temp_control": "the GPU temperature asked of the GSP on demand, for the card guard (thermal.py)",
     "guard_unwatched": "a card with no sensors: run it without the card guard (guard.py; not with the page)",
 }
+BM_EXIT = "bus_master_off_at_exit"  # the switch's name, in its lines, its trace phases and setup's default
 # Which cards each switch may touch, by the PCI device id (known before the card is opened).
-BLACKWELL_ONLY = ("gsp_fw_570_190", "gsp_resident_at_exit", "bus_master_off_at_exit")
+BLACKWELL_ONLY = ("gsp_fw_570_190", "gsp_resident_at_exit", BM_EXIT)
 NOT_BLACKWELL = ("sysmem_flush_page", "pcie_link_pin")  # flush: ga100 dev_fb.h registers, GB20x has its own;
 # pin: tried only on an AD106 (the Intel Mac, 2026-12-27); GB20x cards boot through their FSP, untested
 # tinygrad 0.14.0's files the overrides rely on (path in the package -> SHA-256 of the wheel's file, equal to
@@ -136,15 +149,10 @@ FLUSH_PAGE_BYTES = 0x1000
 # refuse_warm_open: tinygrad 0.14.0's own WPR2 register (autogen/nv_regs/dev_fb.py, tu102:
 # 'NV_PFB_PRI_MMU_WPR2_ADDR_HI': (0x0, 0x001FA828, ...)), read whole as nvdev.py:105 does.
 NV_PFB_PRI_MMU_WPR2_ADDR_HI = 0x1FA828
-# pcie_link_pin: PCI config space (PCI Express Base Specification, the PCI Express Capability; the values of
-# Linux's pci_regs.h, which tinygrad's autogen/pci.py reproduces). Only 2-byte config reads are used, the size
-# tinygrad itself uses for PCI_COMMAND through the TinyGPU server.
-PCI_COMMAND = 0x04
-PCI_COMMAND_MASTER = 0x4  # Bus Master Enable
-PCI_COMMAND_MEMORY = 0x2  # Memory Space Enable (only logged, by bus_master_off_at_exit)
-PCI_STATUS = 0x06
-PCI_STATUS_CAP_LIST = 0x10
-PCI_CAPABILITY_LIST = 0x34
+# pcie_link_pin: the PCI Express Capability (PCI Express Base Specification; the values of Linux's
+# pci_regs.h, which tinygrad's autogen/pci.py reproduces); the header registers and bits (PCI_COMMAND, its
+# Bus Master Enable bit, PCI_STATUS, CONFIG_ABSENT) are pci_regs.py's, defined once. Only 2-byte config
+# reads are used, the size tinygrad itself uses for PCI_COMMAND through the TinyGPU server.
 PCI_CAP_ID_EXP = 0x10
 PCI_EXP_LNKSTA = 0x12  # Link Status: Current Link Speed 3:0, Negotiated Link Width 9:4
 PCI_EXP_LNKCTL2 = 0x30  # Link Control 2: Target Link Speed 3:0, Hardware Autonomous Speed Disable bit 5
@@ -156,7 +164,6 @@ LINK_SPEEDS = {1: "2.5 GT/s", 2: "5 GT/s", 3: "8 GT/s", 4: "16 GT/s", 5: "32 GT/
 # The slowest link the pin keeps: 8 GT/s, the speed of the one Intel start that came up; a slower link (a warm
 # card sits at 2.5 GT/s) refuses the boot, as the Intel session's gsp_watch does (2026-12-27).
 PIN_MIN_SPEED = 3
-CONFIG_ABSENT = 0xFFFF  # a 2-byte config read from a card that has left the bus
 # The flush pages handed to cards in this process, held for the process's life: a falcon or NVDev dropped by a
 # failed boot must not free a page the card may still flush to. The TinyGPU server frees them when the
 # helper's connection closes (after the quiesce, if any).
@@ -170,13 +177,37 @@ class OverrideError(RuntimeError):
 
 
 def parse_flags(flags):
-    """{name: bool} from a record's "overrides" dict; raises OverrideError naming an unknown switch."""
+    """{name: bool} from a record's "overrides" dict; raises OverrideError naming an unknown switch.
+
+    An unknown name is refused, never ignored (fail closed; decided again 2026-12-30 for
+    bus_master_off_at_exit): a switch this build does not know may be a safety switch, so ignoring it would
+    run the card in the very state the record asks to avoid (an older build that skipped
+    bus_master_off_at_exit would leave a resident GB20x card faulting after every close) while every row reads
+    OK. The cost is that a record holding a new key, even set to false, stops every older build: re-pin first,
+    then write the key (docs/tinygpu.md, "Blackwell overrides")."""
     out = {}
     for name, value in (flags or {}).items():
         if name not in OVERRIDES:
             raise OverrideError(f"unknown TinyGPU override {name!r} (known: {', '.join(OVERRIDES)})")
         out[name] = bool(value)
     return out
+
+
+def resident_default_applies(recorded, named, device_hex):
+    """Whether setup's default turns bus_master_off_at_exit on with gsp_resident_at_exit: this call (`named`,
+    {name: bool} of the switches it names) turns gsp_resident_at_exit on and names no state for
+    bus_master_off_at_exit, the record (`recorded`, its "overrides" dict before the call) holds no value for
+    it either (an off the person set stays off), and the card's PCI device id (`device_hex`, 4 hex digits) is
+    GB20x. Why the pairing: the post-close IOMMU faults were measured only with the GSP resident and bus
+    mastering on (an RTX 5070 Ti on the M1, 2026-12-30: about 2 a second after every close; 0 with this
+    switch). Only the call that turns the resident switch on applies it, so an unrelated switch set from a
+    newer checkout never adds a key that an older pinned build would refuse (parse_flags)."""
+    return (
+        named.get("gsp_resident_at_exit") is True
+        and BM_EXIT not in named
+        and BM_EXIT not in (recorded or {})
+        and is_blackwell_pci(device_hex)
+    )
 
 
 def enabled(flags):
@@ -436,9 +467,6 @@ def bus_master_off_at_close(pci, say, who="sysmem_flush_page", result=None):
         f"{new:#06x}, reads back {back:#06x}, PCI Status {status})"
     )
     return off
-
-
-BM_EXIT = "bus_master_off_at_exit"
 
 
 def command_bits(value):
