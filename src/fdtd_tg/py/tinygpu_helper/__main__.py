@@ -156,7 +156,7 @@ def setup(cache, arch, card=None, compile_kernels=True, lister=None):
 def adopt(cache, card, lister=None, old=None):
     """A one-time migration: gives card `card` (which must be the one attached card, so a record is never
     handed to another card) the cache's record from before per-card records, or with `old` (a uuid) the record
-    made under that uuid when it followed the port (kernels.rekey_record: the Intel Mac's cb02 to c51d), and
+    made under that uuid when it followed the port (kernels.rekey_record: the Intel Mac's cb02 to aaaa), and
     checks that the cubins for its arch are there; returns {"card", "record"}. Nothing is compiled and the
     card is not opened; its first run checks the recorded GPU UUID after opening. Raises RuntimeError,
     FileNotFoundError or ValueError."""

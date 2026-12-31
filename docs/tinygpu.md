@@ -202,9 +202,9 @@ Every card is named, set up and checked as itself (out/tinygpu-multi-20261226/PL
   share a uuid are both marked and cannot be chosen. The RTX 4060 Ti's uuid changed once with this scheme
   (`746710de28030000` before); see docs/farm.md for the farm's one-time steps. **On an Intel Mac it changed again
   (2026-12-27):** before the enclosure joins above, the Intel MacBook Pro 2018 found no "Slot-N" root, hashed the
-  port as "root:None" and listed the same card as `746710de2803cb02`; it now lists `746710de2803c51d`, as on the M1.
+  port as "root:None" and listed the same card as `746710de2803cb02`; it now lists `746710de2803aaaa`, as on the M1.
   A cache set up there under `cb02` is not re-keyed silently: the card lists as "needs setup", its note names the
-  old record, and `scripts/tinygpu/setup.sh --card 746710de2803c51d --adopt --from 746710de2803cb02` (no compile, no
+  old record, and `scripts/tinygpu/setup.sh --card 746710de2803aaaa --adopt --from 746710de2803cb02` (no compile, no
   open) moves the record, overrides and all, to the new uuid; the first run then checks the recorded GPU UUID after
   opening the card. A farm agent configured with the whole old uuid (`--device 746710de2803cb02`, a `device_locks`
   entry, the farm's recorded speed) needs the same change; a `7467` prefix keeps matching (docs/farm.md, "An eGPU on
@@ -718,14 +718,14 @@ sudo. Every action needs `--i-accept-the-risks` and prints the warning first.
    org.tinygrad.tinygpu.driver2.dext`, read with `codesign -dvvv`, no sudo) has the same CDHash, then records them
    (`~/Library/Application Support/kicad-em-fdtd/tinygpu-intel-build.json`).
 7. **The helper's venv, tinygrad's TinyGPU zip and the kernels, without opening the card:** `scripts/tinygpu/setup.sh
-   --python /usr/local/opt/python@3.12/bin/python3.12 --card 746710de2803c51d --arch sm_89` (compiles in Docker; not
+   --python /usr/local/opt/python@3.12/bin/python3.12 --card 746710de2803aaaa --arch sm_89` (compiles in Docker; not
    tried on the Intel Mac) or `--skip-compile` and a copy of a kernel cache set up on another Mac with the same emfdtd
    (the sessions did this; the card's record carries over, since its uuid comes from its box on both Macs). **On an
    Intel Mac never run setup.sh without `--arch` or `--skip-compile`:** its compile step would open the card before the
    overrides below are recorded. The zip matters: without it in tinygrad's download cache, tinygrad replaces your build
    with its signed release app at the next card open. setup.sh ends with the helper's checks and exits 1 here: the
    `intel_mac` row fails until step 8 turns `guard_card_access` on (and the kernels row until the cubins are there).
-8. **The card's overrides:** `intel-setup.sh --i-accept-the-risks configure --card 746710de2803c51d` records
+8. **The card's overrides:** `intel-setup.sh --i-accept-the-risks configure --card 746710de2803aaaa` records
    `guard_card_access` (mandatory), `sysmem_flush_page` and `pcie_link_pin` on and `refuse_warm_open` off, for a card the
    helper lists, without opening it (warm reopens through tinygrad's reset passed 94 of 94 times with these settings);
    `--refuse-warm-open` records it on instead, so every run after the first needs a power cycle of the enclosure.
@@ -737,7 +737,7 @@ sudo. Every action needs `--i-accept-the-risks` and prints the warning first.
 10. **First run:** one short run (`--set max_steps=3000`) with `EMFDTD_TINYGPU_TRACE` set ("Tracing a freeze").
 
 A cache set up on this Mac before 2026-12-27 holds the card under `746710de2803cb02`: move it with
-`scripts/tinygpu/setup.sh --card 746710de2803c51d --adopt --from 746710de2803cb02` ("Which card is which").
+`scripts/tinygpu/setup.sh --card 746710de2803aaaa --adopt --from 746710de2803cb02` ("Which card is which").
 
 **Recovering a lost card.** A run fails because the card has left the bus (the guard logs it; config reads give all
 ones). Then: wait until the helper has exited **and** the TinyGPU server is stopped (stop it by a pid you have checked

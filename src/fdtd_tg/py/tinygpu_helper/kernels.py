@@ -168,7 +168,7 @@ def adopt_legacy(cache, uuid):
 def rekey_record(cache, old, new):
     """Moves card `old`'s record (overrides, GPU UUID and all) to card `new` and returns it: the one-time
     migration of a record made under a uuid that followed the port, for a card that now lists under its
-    enclosure's uuid (the Intel Mac's 746710de2803cb02 became ...c51d, 2026-12-27; iokit's module docstring).
+    enclosure's uuid (the Intel Mac's 746710de2803cb02 became ...aaaa, 2026-12-27; iokit's module docstring).
     Raises ValueError when `old` has no record, when `new` already has one with an arch (never overwritten),
     or when the two uuids name different PCI ids (characters 4 to 11: vendor and device)."""
     records = read_records(cache)

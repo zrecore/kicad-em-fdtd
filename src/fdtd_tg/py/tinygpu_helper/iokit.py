@@ -28,7 +28,7 @@ The card's uuid (B2): "7467" (ASCII "tg"), the PCI vendor and device ids, then 4
 enclosure's Thunderbolt UID (stable per box: the card normally stays in its box, and one box gives one uuid on
 Apple silicon and on Intel), or of the root's number when no enclosure is found (stable per port only; before
 joins 1 and 2 the Intel Mac hashed "root:None", which named the RTX 4060 Ti 746710de2803cb02 there instead of
-...c51d). Registry entry ids and PCI bus numbers change on every re-enumeration and repeat across roots, so
+...aaaa). Registry entry ids and PCI bus numbers change on every re-enumeration and repeat across roots, so
 they are never part of it.
 
 A listing that fails or times out fails the probe: falling back to the port would change a card's uuid between

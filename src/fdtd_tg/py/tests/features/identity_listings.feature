@@ -4,7 +4,8 @@ Feature: One enclosure gives one card uuid on an Apple silicon Mac and on an Int
   `system_profiler SPThunderboltDataType -json` from the Intel MacBook Pro 2018 (macOS 15.8.5, 2026-12-27) and
   from the M1 Pro (2026-12-26), each with the same RTX 4060 Ti in the same Sonnet box. Every Thunderbolt UID is
   replaced by a synthetic one (the box's is 0x0008000012345600, whose uuid suffix is 1b37); on the real
-  listings both Macs give 746710de2803c51d (checked by hand on the unscrubbed files, 2026-12-27). Before this
+  listings both Macs give the real card's uuid, the same on both (checked by hand on the unscrubbed files,
+  2026-12-27). Before this
   change the Intel Mac named the card by "root:None", 746710de2803cb02.
 
   Scenario: The Intel Mac names the card by its enclosure, and both Intel joins agree

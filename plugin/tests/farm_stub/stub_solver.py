@@ -60,7 +60,7 @@ if args[:1] == ["--tinygpu-check"]:
             "id": i,
             "ok": i != bad,
             "detail": (
-                "Intel Mac: experimental TinyGPU path; guard_card_access required: on for 746710de2803c51d"
+                "Intel Mac: experimental TinyGPU path; guard_card_access required: on for 746710de2803aaaa"
                 if i == "intel_mac"
                 else f"stub {i}"
             ),

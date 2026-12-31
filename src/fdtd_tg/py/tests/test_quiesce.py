@@ -39,7 +39,7 @@ scenarios("features/quiesce.feature")
 GUARD_DATA = pathlib.Path(__file__).resolve().parents[4] / "data" / "card_guard.json"  # the card guard's
 
 WRITES = ("config write", "register write")
-ADA_UUID = "746710de2803c51d"  # an RTX 4060 Ti (AD106, 10de:2803) in a box whose UID ends c51d
+ADA_UUID = "746710de2803aaaa"  # an RTX 4060 Ti (AD106, 10de:2803) in a box whose UID ends in aaaa (synthetic)
 BLACKWELL_UUID = "746710de2c05ab12"  # an RTX 5070 Ti (GB203, 10de:2c05)
 SUBSYSTEM = 0x1427196E  # subsystem 1427, subsystem vendor 196e (config offset 0x2c)
 

@@ -77,7 +77,7 @@ def _argv(ctx, tmp_path):
     """The worker's command line for a GPU device, the project folder a new empty one."""
     ctx["folder"] = tmp_path / "run"
     ctx["folder"].mkdir()
-    ctx["argv"] = jobs.build_argv("emfdtd", tmp_path / "in.json", ctx["job"], ctx["folder"], "99cbe8b6")
+    ctx["argv"] = jobs.build_argv("emfdtd", tmp_path / "in.json", ctx["job"], ctx["folder"], "aaaaaaaa")
 
 
 @when("the dry-run argv is built in a fresh job folder")
