@@ -1018,16 +1018,20 @@ SCENARIO("The TinyGPU engine says the card is open once HELLO is accepted and be
     SKIP("the helper's test hook runs on the reference device here: a real card is never crashed on purpose");
   fdtd::Solver<float> s(fdtd::Grid(gradedEdges(10, 1.0)), 0.95);
   GIVEN("the reference device") {
-    WHEN("an engine starts") {
+    WHEN("an engine starts and is closed") {
       StderrCapture cap("tinygpu_card_open");
       {
         fdtd_tg::TinyGpuEngine eng(cfg, s);
       }
       const std::string err = cap.take();
-      THEN("stderr has the card-open line exactly once, as a whole line, and it names no card") {
+      THEN("stderr has the card-open line once, then the card-closed line once, as whole lines naming no "
+           "card") {
         INFO(err);
         REQUIRE(countLines(err, fdtd_tg::kCardOpenLine) == 1);
+        REQUIRE(countLines(err, fdtd_tg::kCardClosedLine) == 1);
+        REQUIRE(err.find(fdtd_tg::kCardOpenLine) < err.find(fdtd_tg::kCardClosedLine));
         REQUIRE(std::string(fdtd_tg::kCardOpenLine) == "emfdtd tinygpu: card open");
+        REQUIRE(std::string(fdtd_tg::kCardClosedLine) == "emfdtd tinygpu: card closed");
       }
     }
   }
@@ -1043,10 +1047,55 @@ SCENARIO("The TinyGPU engine says the card is open once HELLO is accepted and be
         threw = true;
       }
       const std::string err = cap.take();
-      THEN("the start fails, and the card-open line was already said: a loss during setup is a lost card") {
+      THEN("the start fails, the card-open line was already said and no card-closed line follows") {
         INFO(err);
         REQUIRE(threw);
         REQUIRE(countLines(err, fdtd_tg::kCardOpenLine) == 1);
+        REQUIRE(countLines(err, fdtd_tg::kCardClosedLine) == 0);
+      }
+    }
+  }
+}
+
+SCENARIO("The TinyGPU engine says the card is closed only after a clean QUIT, and open only after HELLO",
+         "[tinygpu][card_open]") {
+  auto cfg = testConfig();
+  if (cfg.backend != "reference")
+    SKIP("the helper's test hook runs on the reference device here: a real card is never crashed on purpose");
+  fdtd::Solver<float> s(fdtd::Grid(gradedEdges(10, 1.0)), 0.95);
+  GIVEN("a helper that dies at QUIT, as one whose card is lost while it closes it (the test hook)") {
+    const EnvVar hook("EMFDTD_TINYGPU_TEST_HOOK", "crash:QUIT:1");
+    const EnvVar testing("EMFDTD_TINYGPU_TESTING", "1");
+    WHEN("an engine starts and is closed") {
+      StderrCapture cap("tinygpu_card_close_quit_crash");
+      {
+        fdtd_tg::TinyGpuEngine eng(cfg, s);
+      }
+      const std::string err = cap.take();
+      THEN("the card-open line is there, and no card-closed line: the close was not clean") {
+        INFO(err);
+        REQUIRE(countLines(err, fdtd_tg::kCardOpenLine) == 1);
+        REQUIRE(countLines(err, fdtd_tg::kCardClosedLine) == 0);
+      }
+    }
+  }
+  GIVEN("a helper that dies at HELLO, before it accepted it (the test hook)") {
+    const EnvVar hook("EMFDTD_TINYGPU_TEST_HOOK", "crash:HELLO:1");
+    const EnvVar testing("EMFDTD_TINYGPU_TESTING", "1");
+    WHEN("an engine starts") {
+      StderrCapture cap("tinygpu_card_open_hello_crash");
+      bool threw = false;
+      try {
+        fdtd_tg::TinyGpuEngine eng(cfg, s);
+      } catch (const fdtd_tg::HelperError&) {
+        threw = true;
+      }
+      const std::string err = cap.take();
+      THEN("the start fails with neither line: the card was never open as far as emfdtd knows") {
+        INFO(err);
+        REQUIRE(threw);
+        REQUIRE(countLines(err, fdtd_tg::kCardOpenLine) == 0);
+        REQUIRE(countLines(err, fdtd_tg::kCardClosedLine) == 0);
       }
     }
   }

@@ -4,12 +4,14 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
   brownout, the enclosure switched off, the card no longer answering) is stood down at once: no retry on that card,
   and only a person re-enables it (`agent configure --enable-device`), so the farm never makes an unattended cold
   start of a card that came back by itself. A run has the card open from the solver's line `emfdtd tinygpu: card
-  open`, printed the moment its helper has accepted HELLO, before the engine's setup and a resume's restore; a
-  solver from before that line is judged by the first line only a stepping engine prints (its progress line, a
-  checkpoint line, the wideband kernel line, a card guard warning), which most scenarios here use. After that,
-  any end but 0 (finished), 75 (paused), 65 (checkpoint refused), 73 (no disk room), 77 (card guard, its own path)
-  and 143 (a SIGTERM answered, the card closed) counts as the card lost: a failed exit, a signal, a solver that
-  vanished. The solver's last lines only name the cause in the reason (docs/lessons.md 63). A solver bug on the
+  open`, printed the moment its helper has accepted HELLO, before the engine's setup and a resume's restore, and
+  gave it back cleanly only with its line `emfdtd tinygpu: card closed` (after its helper acknowledged QUIT and
+  exited with status 0). After the open line, any end without the closed line is the card lost, and so is any end
+  but 0 (finished), 75 (paused), 65 (checkpoint refused), 73 (no disk room), 77 (card guard, its own path) and 143
+  (a SIGTERM answered): a failed exit, a signal, a solver that vanished. A solver from before those lines is judged
+  by the first line only a stepping engine prints (its progress line, a checkpoint line, the wideband kernel line,
+  a card guard warning) and its exit status alone. The solver's last lines only name the cause in the reason
+  (docs/lessons.md 63). A solver bug on the
   eGPU stands the card down too: fail closed, a person re-enables it. Before the card opened, today's failed-open
   path (the 15-minute wait, the stand-down after two) is unchanged. Everything runs the stub solver; no card is
   opened.
@@ -101,8 +103,92 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
     And the coordinator shows the eGPU of "mac" stood down as lost while open, saying how to re-enable it
     And the job's solver ran once
 
-  Scenario: The worker's card-open line is the solver's, word for word
-    Then the worker's card-open line equals the solver's kCardOpenLine
+  Scenario: The worker's card lines are the solver's, word for word
+    Then the worker's card-open and card-closed lines equal the solver's kCardOpenLine and kCardClosedLine
+
+  # A solver from before the card lines: the first progress line counts as the open, and the exit status alone
+  # decides.
+  Scenario: A solver from before the card-open line loses the card after its first progress line
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job with checkpoints whose solver from before the card lines exits with 1 after a TinyGPU helper error at step 20
+    Then within 15 seconds the job is paused at step 20, its reason naming "eGPU lost" and "--enable-device 746710de28030000"
+    And the work folder's stand-down record names "lost or failed while a run had it open"
+
+  # M1 of the 2026-12-30 review: a clean exit status does not prove the card was given back; only the closed line
+  # does.
+  Scenario: A run that finishes after the open but never says the card is closed stands the eGPU down and keeps its results
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job that finishes after the card opened, without the card-closed line
+    Then the job finishes within 20 seconds, its results delivered
+    And the work folder's stand-down record names "without the card-closed line"
+    And the coordinator shows the eGPU of "mac" stood down as lost while open, saying how to re-enable it
+
+  Scenario: A pause at the ceiling without the card-closed line is the card's loss, paused for its owner
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the eGPU with a ceiling of 0.03 minutes, with its own turn for the eGPU
+    When "alice" submits an eGPU job with checkpoints that pauses at its ceiling after the card opened, without the card-closed line
+    Then within 15 seconds the job is paused, its reason naming "eGPU lost" and "without the card-closed line"
+    And the work folder's stand-down record names "without the card-closed line"
+
+  Scenario Outline: A refusal after the open is a clean end only with the card-closed line
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job whose solver exits <code> right after the card-open line, <closed> the card-closed line
+    Then within 15 seconds the job fails without a retry, its reason naming "exited with <code>" and "stub"
+    And the eGPU's verdict is <verdict>
+
+    Examples:
+      | code | closed  | verdict                       |
+      | 65   | with    | not stood down                |
+      | 73   | with    | not stood down                |
+      | 65   | without | stood down as lost while open |
+      | 73   | without | stood down as lost while open |
+
+  # M2 of the review: the worker's own stop (a dropped session) no longer stops reading the solver's output after
+  # 5 s; the card-open line that comes while the solver stops is seen, and a card lost then is stood down.
+  Scenario: A card-open line that comes after the session dropped is still seen, and the loss after it stands the eGPU down
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU and a grace of 12 seconds
+    When "alice" submits an eGPU job whose solver ignores SIGTERM, says the card is open 7 seconds in, then exits with 1
+    And the job is running
+    And the session of "mac" drops and it reconnects
+    Then within 20 seconds the work folder's stand-down record names "lost or failed while a run had it open"
+    And the job's solver ran once
+
+  Scenario: A run cut short whose output was not read to the end counts as open: a dirty end stands the eGPU down
+    Then a worker judging a cut-short eGPU run with no card line seen and its output unread to the end stands the eGPU down for exit 1 but not for 75
+
+  # M3 of the review: the open journal. A worker that exits before judging a run that had the card open (a stop
+  # that did not wait for a slow solver, a crash) stands the eGPU down at its next start.
+  Scenario: The open journal names the eGPU while the card is open and is empty once the run ended cleanly
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits a long eGPU job that says the card is open
+    Then within 10 seconds the open journal names the eGPU for the job
+    And the job finishes within 30 seconds, its results delivered
+    And the open journal is empty
+    And the eGPU of "mac" is not stood down
+
+  Scenario Outline: A worker that finds the open journal at its start stands the eGPU down
+    Given an open journal left by a worker that stopped while job "<job>" had the eGPU open, its solver <state>
+    Then a worker started on that folder sends the eGPU not ok in its hello, stood down naming "never judged" and "<state>"
+    And the open journal is empty afterwards
+
+    Examples:
+      | job                              | state         |
+      | 0123456789abcdef0123456789abcdef | gone          |
+      | fedcba9876543210fedcba9876543210 | still running |
+
+  Scenario: An eGPU behind a lock command is never offered
+    Then a worker whose eGPU has a device_locks command sends it not ok in its hello and refuses it, saying why
 
   Scenario: A Vulkan GPU's failure after the solve started is a plain failure, as before
     Given a farm with a coordinator

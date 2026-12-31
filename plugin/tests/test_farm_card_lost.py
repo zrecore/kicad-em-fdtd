@@ -52,13 +52,16 @@ HOW = {  # the stub's end for each Examples row: its stderr lines and its exit s
 }  # fmt: skip
 
 
-def _job(farm, pin, how, at, checkpoints=True, opened=True, **extra):
+def _job(farm, pin, how, at, checkpoints=True, opened=True, card_open=True, **extra):
     """Alice submits a job pinned to `pin` whose stub solve ends at step `at` as the HOW row says, with a
-    checkpoint every 5 steps (or none) and progress lines (or none: the card never opened)."""
+    checkpoint every 5 steps (or none), progress lines (or none) and the solver's card-open line (or none: a
+    solver from before it, or a run that never opened the card)."""
     lines, code = HOW[how]
     stub = dict(
         STEPS, die_at=at, die_lines=lines, die_code=code, life_log=str(farm.tmp / "life.log"), **extra
     )
+    if card_open:
+        stub["card_open"] = True
     if checkpoints:
         stub["checkpoint_lines"] = 5
     if not opened:
@@ -178,7 +181,7 @@ def _w_lost_no_ckpt(farm, how, n):
 def _w_before_open(farm, how, n):
     """A failure whose run printed no line of a stepping engine: the card never opened, as far as the worker
     can tell (checkpoint lines are left out too: one would say it had)."""
-    _job(farm, "mac:7467", how, n, checkpoints=False, opened=False)
+    _job(farm, "mac:7467", how, n, checkpoints=False, opened=False, card_open=False)
 
 
 @when(
@@ -188,7 +191,7 @@ def _w_before_open(farm, how, n):
 )
 def _w_vulkan(farm, how, n):
     """The same end on the Vulkan GPU A."""
-    _job(farm, "mac:aaaa", how, n)
+    _job(farm, "mac:aaaa", how, n, card_open=False)
 
 
 @when(parsers.parse('"alice" submits an eGPU job with checkpoints that {ends} after the card opened'))
@@ -197,7 +200,7 @@ def _w_clean(farm, ends):
     worker's ceiling (exit 75)."""
     lines = 30 if ends == "finishes" else 200
     _submit(
-        farm, "mac:7467", lines=lines, sleep=0.02, progress_every=2, checkpoint_lines=5,
+        farm, "mac:7467", lines=lines, sleep=0.02, progress_every=2, checkpoint_lines=5, card_open=True,
         life_log=str(farm.tmp / "life.log"),
     )  # fmt: skip
 
@@ -215,7 +218,7 @@ def _w_term_answer(farm, code):
     lines = ["emfdtd: TinyGPU helper: the eGPU is not answering"] if code != 143 else []
     _submit(
         farm, "mac:7467", lines=2000, sleep=0.02, progress_every=2, checkpoint_lines=5, term_exit=code,
-        die_lines=lines, life_log=str(farm.tmp / "life.log"),
+        die_lines=lines, card_open=True, life_log=str(farm.tmp / "life.log"),
     )  # fmt: skip
 
 
@@ -230,7 +233,7 @@ def _w_guard_slow(farm, n, s):
     77 (a SIGTERM meanwhile ends it with a signal: the stub has no handler)."""
     _submit(
         farm, "mac:7467", lines=200, sleep=0.02, progress_every=2, checkpoint_lines=5, guard_at=n,
-        guard_exit_wait=s, life_log=str(farm.tmp / "life.log"),
+        guard_exit_wait=s, card_open=True, life_log=str(farm.tmp / "life.log"),
     )  # fmt: skip
 
 
@@ -242,19 +245,267 @@ def _w_guard_slow(farm, n, s):
 def _w_open_then_lost(farm, how):
     """The solver's card-open line, then the end at step 0 (its engine's setup: no progress or checkpoint
     line), with no checkpoint: a loss after the open by the line alone."""
-    _job(farm, "mac:7467", how, 0, checkpoints=False, opened=False, card_open=True)
+    _job(farm, "mac:7467", how, 0, checkpoints=False, opened=False)
 
 
-@then("the worker's card-open line equals the solver's kCardOpenLine")
-def _t_open_line_same():
-    """worker.CARD_OPEN_LINE is the text src/fdtd_tg/tinygpu_engine.hpp defines as kCardOpenLine (one
-    definition per language, pinned here, so a change on one side fails until the other follows)."""
+@then("the worker's card-open and card-closed lines equal the solver's kCardOpenLine and kCardClosedLine")
+def _t_card_lines_same():
+    """worker.CARD_OPEN_LINE and CARD_CLOSED_LINE are the texts src/fdtd_tg/helper_process.hpp defines as
+    kCardOpenLine and kCardClosedLine (one definition per language, pinned here, so a change on one side fails
+    until the other follows)."""
     import re
     from pathlib import Path
 
-    header = Path(__file__).resolve().parents[2] / "src" / "fdtd_tg" / "tinygpu_engine.hpp"
-    m = re.search(r'kCardOpenLine\[\] = "([^"]*)";', header.read_text())
-    assert m and m.group(1) == worker_mod.CARD_OPEN_LINE, (m and m.group(1), worker_mod.CARD_OPEN_LINE)
+    text = (Path(__file__).resolve().parents[2] / "src" / "fdtd_tg" / "helper_process.hpp").read_text()
+    got = {n: re.search(n + r'\[\] = "([^"]*)";', text) for n in ("kCardOpenLine", "kCardClosedLine")}
+    assert got["kCardOpenLine"] and got["kCardOpenLine"].group(1) == worker_mod.CARD_OPEN_LINE, got
+    assert got["kCardClosedLine"] and got["kCardClosedLine"].group(1) == worker_mod.CARD_CLOSED_LINE, got
+
+
+@when(
+    parsers.parse(
+        '"alice" submits an eGPU job with checkpoints whose solver from before the card lines {how} at step '
+        "{n:d}"
+    )
+)
+def _w_old_solver(farm, how, n):
+    """A solver with no card lines: progress lines (the fallback's open), checkpoints, then the end."""
+    _job(farm, "mac:7467", how, n, card_open=False)
+
+
+@when('"alice" submits an eGPU job that finishes after the card opened, without the card-closed line')
+def _w_finish_no_close(farm):
+    """A short run with the card-open line that finishes (exit 0, results written) but never says closed."""
+    _submit(
+        farm, "mac:7467", lines=30, sleep=0.01, progress_every=2, card_open=True, no_close=True,
+        life_log=str(farm.tmp / "life.log"),
+    )  # fmt: skip
+
+
+@when(
+    '"alice" submits an eGPU job with checkpoints that pauses at its ceiling after the card opened, without '
+    "the "
+    "card-closed line"
+)
+def _w_pause_no_close(farm):
+    """A long run with the card-open line that pauses at the worker's ceiling (exit 75) with no closed "
+    "line."""
+    _submit(
+        farm, "mac:7467", lines=200, sleep=0.02, progress_every=2, checkpoint_lines=5, card_open=True,
+        no_close=True, life_log=str(farm.tmp / "life.log"),
+    )  # fmt: skip
+
+
+@when(
+    parsers.parse(
+        '"alice" submits an eGPU job whose solver exits {code:d} right after the card-open line, {closed} '
+        "the card-closed line"
+    )
+)
+def _w_exit_after_open(farm, code, closed):
+    """The card-open line, then (with or without) the closed line, then a refusal-like line and exit
+    `code`."""
+    after = {"code": code, "close": closed == "with", "line": f"emfdtd: stub refusal after the open ({code})"}
+    _submit(
+        farm, "mac:7467", lines=5, card_open=True, exit_after_open=after, life_log=str(farm.tmp / "life.log")
+    )
+
+
+@then(parsers.parse("the eGPU's verdict is {verdict}"))
+def _t_verdict(farm, verdict):
+    """ "not stood down": no stand-down record and the coordinator's row ok; "stood down as lost while open":
+    the record names the loss."""
+    if verdict == "not stood down":
+        _guard_t_not_stood_down(farm, "mac")
+        return
+    assert verdict == "stood down as lost while open", verdict
+    _t_stood_down_lost(farm, "mac")
+
+
+@then(parsers.parse("the job finishes within {n:d} seconds, its results delivered"))
+def _t_done_results(farm, n):
+    """Done, with its S11 fetched."""
+    info = farm.wait_state("alice", farm.jobs[0], ("done", "failed", "paused"), timeout=n)
+    assert info["state"] == "done", info
+    got = farm.call(client.fetch, "alice", farm.jobs[0], str(farm.tmp / "got-done"))
+    assert "s11.s1p" in got, got
+
+
+@then(parsers.parse('within {n:d} seconds the job is paused, its reason naming "{a}" and "{b}"'))
+def _t_paused_any(farm, n, a, b):
+    """Paused (any step), its reason naming both texts."""
+    info = farm.wait_state("alice", farm.jobs[0], ("paused", "failed", "done"), timeout=n)
+    assert info["state"] == "paused" and a in info["reason"] and b in info["reason"], info
+
+
+@given(
+    parsers.parse(
+        'a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU and a '
+        "grace of {s:d} seconds"
+    )
+)
+def _g_mac_grace(farm, s):
+    """The eGPU solve gets `s` seconds between SIGTERM and SIGKILL (checkpoint_wait_s)."""
+    _mac_worker(farm, "mac", MAC_ALLOW, no_lock=True, device_locks={"7467": []}, checkpoint_wait_s=float(s))
+
+
+@when(
+    parsers.parse(
+        '"alice" submits an eGPU job whose solver ignores SIGTERM, says the card is open {s:d} seconds in, '
+        "then exits with 1"
+    )
+)
+def _w_late_open(farm, s):
+    """A run that ignores SIGTERM (a store run only sets a flag), prints the card-open line `s` seconds after
+    its preamble, then fails at once (no progress or checkpoint line)."""
+    lines, code = HOW["exits with 1 after a TinyGPU helper error"]
+    _submit(
+        farm, "mac:7467", lines=50, sleep=0.01, card_open=True, open_after=s, term_ignore=True, die_at=0,
+        die_lines=lines, die_code=code, life_log=str(farm.tmp / "life.log"),
+    )  # fmt: skip
+
+
+@when("the job is running")
+def _w_running(farm):
+    """The job is running on its worker."""
+    farm.wait_state("alice", farm.jobs[0], ("running",), timeout=15)
+    time.sleep(0.5)
+
+
+@then(
+    "a worker judging a cut-short eGPU run with no card line seen and its output unread to the end stands "
+    "the eGPU down for exit 1 but not for 75"
+)
+def _t_unknown_open(tmp_path):
+    """_card_lost with state["opened"] None: with the output read to its end, not a loss (a failed open);
+    with it cut short, the open is unknown, so exit 1 is a loss and 75 is not."""
+    from test_farm_tinygpu import _record, _work
+
+    work = _work(tmp_path, "unknown")
+    _record(work, MAC_ALLOW)
+    w = Worker({}, "", 0, STUB, work, MAC_ALLOW, no_lock=True, device_locks={"7467": []})
+    state = {"opened": None, "closed": False, "guard": None}
+    assert not w._card_lost(EGPU, 1, state, complete=True)
+    assert w._card_lost(EGPU, 1, state, complete=False)
+    assert w._card_lost(EGPU, -9, state, complete=False)
+    assert not w._card_lost(EGPU, 75, state, complete=False)
+    assert not w._card_lost(GPU_A, 1, state, complete=False)  # a Vulkan GPU never
+
+
+@when('"alice" submits a long eGPU job that says the card is open')
+def _w_long_open(farm):
+    """About 3 s of steps with the card lines (it finishes cleanly)."""
+    _submit(farm, "mac:7467", lines=150, sleep=0.02, card_open=True, life_log=str(farm.tmp / "life.log"))
+
+
+def _journal(farm, name="mac"):
+    """The work folder's open journal ({} when there is none)."""
+    import json
+
+    path = farm.workers[name].work_root / worker_mod.CARDS_OPEN_FILE
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+@then(parsers.parse("within {n:d} seconds the open journal names the eGPU for the job"))
+def _t_journal_names(farm, n):
+    """cards_open.json has the eGPU's entry for the job, with its solver's pid."""
+    end = time.time() + n
+    while time.time() < end:
+        entry = _journal(farm).get(EGPU) or {}
+        if entry.get("job") == farm.jobs[0] and isinstance(entry.get("pid"), int):
+            return
+        time.sleep(0.05)
+    raise AssertionError(_journal(farm))
+
+
+@then("the open journal is empty")
+def _t_journal_empty(farm):
+    """cards_open.json has no entry."""
+    assert not _journal(farm), _journal(farm)
+
+
+@given(
+    parsers.parse(
+        'an open journal left by a worker that stopped while job "{job}" had the eGPU open, its solver '
+        "{state}"
+    ),
+    target_fixture="journal_ctx",
+)
+def _g_journal_left(tmp_path, job, state):
+    """A work folder with the eGPU recorded and a cards_open.json entry for it: the solver's pid is this test
+    process (still running) or one that cannot exist (gone)."""
+    import json
+    import os
+
+    from test_farm_tinygpu import _record, _work
+
+    work = _work(tmp_path, "journal")
+    _record(work, MAC_ALLOW)
+    if state == "still running":
+        pid = os.getpid()
+        start = worker_mod.procs.start_time(pid)
+    else:
+        pid, start = 999999, "Thu Jan  1 00:00:00 1970"
+    entry = {"job": job, "pid": pid, "start": start, "since": time.time()}
+    (work / worker_mod.CARDS_OPEN_FILE).write_text(json.dumps({EGPU: entry}))
+    return {"work": work, "state": state}
+
+
+@then(
+    parsers.parse(
+        "a worker started on that folder sends the eGPU not ok in its hello, stood down naming "
+        '"{a}" and "{b}"'
+    )
+)
+def _t_journal_start(journal_ctx, a, b):
+    """A new Worker on the folder does what run_forever does at its start (the stand-down reload, then the
+    open journal), then its hello has the eGPU not ok and its heartbeat the stand-down's reason."""
+    w = Worker({}, "", 0, STUB, journal_ctx["work"], MAC_ALLOW, no_lock=True, device_locks={"7467": []})
+
+    async def start():
+        """run_forever's first steps, then the hello and the first heartbeat."""
+        await w.probe_build()
+        w._reload_stand_downs()
+        w._stand_down_journaled()
+        return w.hello(w.recorded_devices()), w._heartbeat_message()
+
+    hello, beat = asyncio.run(start())
+    rows = {d["uuid"]: d for d in hello["devices"]}
+    assert rows[EGPU].get("ok") is False and rows[GPU_A].get("ok") is not False, hello
+    why = next(d for d in beat["devices"] if d["uuid"] == EGPU).get("stood_down", "")
+    assert a in why and b in why, why
+
+
+@then("the open journal is empty afterwards")
+def _t_journal_emptied(journal_ctx):
+    """cards_open.json was emptied once the stand-down was written."""
+    import json
+
+    assert json.loads((journal_ctx["work"] / worker_mod.CARDS_OPEN_FILE).read_text()) == {}
+
+
+@then(
+    "a worker whose eGPU has a device_locks command sends it not ok in its hello and refuses it, saying why"
+)
+def _t_wrapped(tmp_path):
+    """device_locks with a command for the eGPU: kept out of hellos (not ok), and _tinygpu_wrapped is true;
+    GPU A, with no command of its own, stays ok."""
+    from test_farm_tinygpu import _record, _work
+
+    work = _work(tmp_path, "wrapped")
+    _record(work, MAC_ALLOW)
+    w = Worker(
+        {}, "", 0, STUB, work, MAC_ALLOW, no_lock=True, device_locks={"7467": ["sh", "/x/egpu_lock.sh"]}
+    )
+
+    async def hello():
+        """The hello's devices after the build probe."""
+        await w.probe_build()
+        return w.hello(w.recorded_devices())
+
+    rows = {d["uuid"]: d for d in asyncio.run(hello())["devices"]}
+    assert rows[EGPU].get("ok") is False and rows[GPU_A].get("ok") is not False, rows
+    assert w._tinygpu_wrapped(EGPU) and "device-lock" in worker_mod.TINYGPU_WRAPPED_WHY
 
 
 @then(parsers.parse("for {n:d} seconds the work folder has no stand-down record of the eGPU"))

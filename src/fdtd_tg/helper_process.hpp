@@ -14,6 +14,18 @@
 
 namespace fdtd_tg {
 
+// The two lines emfdtd prints on stderr around a run's use of a TinyGPU card, for the farm worker
+// (docs/farm.md, "An eGPU lost while open"; worker.py's CARD_OPEN_LINE and CARD_CLOSED_LINE, which a plugin
+// scenario checks against these texts). Neither names anything that identifies the card (no uuid, no name).
+// kCardOpenLine: the moment the helper has accepted HELLO (it opens the card before it answers), before any
+// setup upload or checkpoint restore (HelperProcess::markCardOpen). From it, any end of the run without
+// kCardClosedLine is a card lost while open. kCardClosedLine: only once the helper acknowledged QUIT, its
+// exit was seen and it exited with status 0 (tinygrad gives the card back during that exit); never after a
+// failed QUIT, a timeout or a helper that had to be killed. On the reference device they mark that device
+// opened and closed.
+inline constexpr char kCardOpenLine[] = "emfdtd tinygpu: card open";
+inline constexpr char kCardClosedLine[] = "emfdtd tinygpu: card closed";
+
 // A failure of the helper: it could not start, refused a request (its message), timed out or died.
 struct HelperError : std::runtime_error {
   using std::runtime_error::runtime_error;
@@ -170,6 +182,9 @@ public:
                                  double deadlineSeconds = 0);
   // The helper's process id (-1 once it has ended), for tests.
   int pid() const { return pid_; }
+  // Says the card is open (kCardOpenLine on stderr), once HELLO was accepted; from then on the destructor
+  // says kCardClosedLine after a clean close only.
+  void markCardOpen();
 
 private:
   // Ends the helper after a failure and closes the pipes: closes its request pipe and waits 30 s for it to
@@ -180,10 +195,11 @@ private:
   // Closes the lifeline's write end (only once the helper has exited).
   void closeLifeline();
   // Waits up to `seconds` for the helper to exit (end of file on its reply pipe, then the process) and reaps
-  // it; false on a timeout (the helper still runs).
+  // it, keeping its wait status in exitStatus_; false on a timeout (the helper still runs).
   bool awaitExit(double seconds);
-  // Waits up to `seconds` for child `pid` to exit (kqueue, no polling) and reaps it; false on a timeout.
-  static bool waitChild(int pid, double seconds);
+  // Waits up to `seconds` for child `pid` to exit (kqueue, no polling) and reaps it, its wait status in
+  // `*status` when given; false on a timeout.
+  static bool waitChild(int pid, double seconds, int* status = nullptr);
   // Gives the TinyGPU lock back and clears this process's eGPU flag (both only if taken).
   void releaseLock();
   // After QUIT: waits up to `seconds` for the helper to exit (its reply pipe reaching end of file), then
@@ -202,6 +218,8 @@ private:
   double requestDeadline_ = 0;
   int lockFd_ = -1;
   bool ownsEgpuFlag_ = false; // this object set the one-eGPU-helper-per-process flag
+  bool cardOpen_ = false;     // markCardOpen was called: the destructor says how the card was closed
+  int exitStatus_ = -1;       // the helper's wait status once reaped by awaitExit (-1: not reaped there)
   double timeoutSeconds_;
 };
 

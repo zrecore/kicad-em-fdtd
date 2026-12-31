@@ -248,12 +248,11 @@ def _g_mac_egpu_held(farm, tg):
     _mac_worker(farm, "mac", ["stub gpu a", "7467"], lock_command=cmd, device_locks={"7467": ecmd})
 
 
-@given('a worker "mac" offering the stub Vulkan GPU A and the eGPU, each with a lock command of its own')
+@given('a worker "mac" offering the stub Vulkan GPU A with a lock command and the eGPU on its own turn')
 def _g_mac_both(farm, tg):
-    """Two free locks, one per GPU."""
+    """A free lock for GPU A (the worker's lock command); the eGPU's turn is emfdtd's own lock (none)."""
     cmd, _, tg["gpu_log"] = _lock(farm.tmp, "apple")
-    ecmd, _, tg["egpu_log"] = _lock(farm.tmp, "egpu")
-    _mac_worker(farm, "mac", ["stub gpu a", "7467"], lock_command=cmd, device_locks={"7467": ecmd})
+    _mac_worker(farm, "mac", ["stub gpu a", "7467"], lock_command=cmd, device_locks={"7467": []})
 
 
 @given(
@@ -1100,15 +1099,14 @@ def _t_both(farm, worker):
     raise AssertionError("the two jobs never ran together")
 
 
-@then("each job's solve went through its own device's lock command only")
+@then("only the Apple GPU's solve went through the lock command")
 def _t_each_own(farm, tg):
-    """The Apple lock ran only GPU A's commands and the eGPU's lock only the eGPU's."""
+    """The lock command ran GPU A's commands and none of the eGPU's (both jobs done)."""
     for job in farm.jobs:
         farm.wait_state("alice", job, ("done",), timeout=20)
-    apple, egpu = _log_lines(tg["gpu_log"]), _log_lines(tg["egpu_log"])
+    apple = _log_lines(tg["gpu_log"])
     assert apple and all(EGPU not in x and "--backend tinygpu" not in x for x in apple), apple
-    assert egpu and all(GPU_A not in x and "--backend vulkan" not in x for x in egpu), egpu
-    assert any(f"--device {EGPU}" in x for x in egpu) and any(f"--device {GPU_A}" in x for x in apple)
+    assert any(f"--device {GPU_A}" in x for x in apple), apple
 
 
 # --- the agent setting --------------------------------------------------------------------------------------

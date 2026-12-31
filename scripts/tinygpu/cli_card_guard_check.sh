@@ -6,8 +6,8 @@
 # card_sensors.jsonl, say the same in its --json document, refuse a card with no sensor source with exit 77 before
 # any run, and resume from the checkpoint once the readings are normal. A TEST data file may only tighten the
 # installed one, is named everywhere, never resumes as a normal run and refuses --sweep. A run says the card is
-# open (the farm's card-open line, src/fdtd_tg/tinygpu_engine.hpp) once, before its card guard marker, and a
-# refusal before the open never says it. No card, no GPU. Usage:
+# open (the farm's card-open line, src/fdtd_tg/helper_process.hpp) once, before its card guard marker, and closed
+# once after it; a refusal before the open says neither. No card, no GPU. Usage:
 #   scripts/tinygpu/cli_card_guard_check.sh PATH/TO/emfdtd SCRATCH_DIR
 set -eu
 EMFDTD=${1:?path to emfdtd}
@@ -76,6 +76,11 @@ OPEN_LINE="emfdtd tinygpu: card open"
 open_at=$(grep -n -x "$OPEN_LINE" "$SCRATCH/stop.err" | cut -d: -f1)
 marker_at=$(grep -n "^emfdtd card-guard: rule=R2" "$SCRATCH/stop.err" | cut -d: -f1)
 [ "$open_at" -lt "$marker_at" ] || fail "the card-open line comes after the STOP marker"
+# the card-closed line (the helper quit cleanly and gave the card back): once, after the open line
+CLOSED_LINE="emfdtd tinygpu: card closed"
+[ "$(grep -c -x "$CLOSED_LINE" "$SCRATCH/stop.err")" = 1 ] || fail "the card-closed line is not there once: $(cat "$SCRATCH/stop.err")"
+closed_at=$(grep -n -x "$CLOSED_LINE" "$SCRATCH/stop.err" | cut -d: -f1)
+[ "$open_at" -lt "$closed_at" ] || fail "the card-closed line comes before the card-open line"
 ls "$SCRATCH/ckpt"/ckpt* > /dev/null 2>&1 || fail "no checkpoint in $SCRATCH/ckpt: $(ls "$SCRATCH/ckpt")"
 RUNDIR=$(sed -n 's/^results: //p' "$SCRATCH/stop.out")
 grep -q '"degc": 90.0' "$RUNDIR/card_sensors.jsonl" || fail "no samples in $RUNDIR/card_sensors.jsonl"
@@ -97,6 +102,7 @@ grep -q "^CARD GUARD REFUSED (R4) before the card was opened: run scripts/tinygp
   fail "the refusal does not lead with the setup command: $(cat "$SCRATCH/none.err")"
 ! grep -q "switch the enclosure OFF" "$SCRATCH/none.err" || fail "a refusal before the open says to switch the enclosure off"
 ! grep -q -x "$OPEN_LINE" "$SCRATCH/none.err" || fail "a refusal before the open says the card is open"
+! grep -q -x "$CLOSED_LINE" "$SCRATCH/none.err" || fail "a refusal before the open says the card was closed"
 
 # 3b. a resume whose card gives no readings: refused at INIT (R4), exit 77, and the saved state is kept and named
 echo "{\"pci_device\": \"10de:2c05\", \"overrides\": {\"card_power_page\": true}, \"tick_s\": 1.0, \"samples\": [], \"empty\": true}" > "$SCRATCH/empty.json"
@@ -149,6 +155,9 @@ run resume "$SCRATCH/ok.json" --checkpoint-dir "$SCRATCH/ckpt" --resume
 code=$(cat "$SCRATCH/resume.code")
 [ "$code" = 0 ] || fail "the resume exited $code: $(tail -5 "$SCRATCH/resume.err")"
 grep -q "resuming from the checkpoint at step" "$SCRATCH/resume.out" || fail "the resume did not resume"
+if ! grep -q -x "$OPEN_LINE" "$SCRATCH/resume.err" || ! grep -q -x "$CLOSED_LINE" "$SCRATCH/resume.err"; then
+  fail "a finished resume does not say the card was opened and closed: $(tail -5 "$SCRATCH/resume.err")"
+fi
 
 # 5. a card whose record says guard_unwatched runs, and its summary and --json say it ran unwatched
 hook "$SCRATCH/off.json" '{"guard_unwatched": true}' "$normal"

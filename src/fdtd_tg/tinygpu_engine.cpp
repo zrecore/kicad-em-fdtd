@@ -62,8 +62,7 @@ TinyGpuEngine::TinyGpuEngine(const HelperConfig& config, fdtd::Solver<float>& in
       hello.contains("watcher") && hello["watcher"].is_number_integer() ? hello["watcher"].get<int>() : -1;
   guardArmed_ = !(hello.contains("guard") && hello["guard"] == "off"); // absent: watched (fail closed)
   // HELLO was accepted, so the card is open: said before INIT's upload or a restore can fail (kCardOpenLine)
-  std::fprintf(stderr, "%s\n", kCardOpenLine);
-  std::fflush(stderr);
+  helper_->markCardOpen();
 
   std::vector<std::uint32_t> mat(layout_.nodes);
   std::vector<std::array<float, core::kMaxPoles>> poleWeights;
