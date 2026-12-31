@@ -5,6 +5,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (a real card identifier in a test and the docs, 2026-12-30)
+- A test and a docs example used a real card identifier; it is now a synthetic one. (#TBD)
+
 ### Added (test counts and shell script checks, 2026-12-30)
 - `scripts/check.sh` now fails when a test run ran nothing, ran fewer tests than it selects, or skipped or disabled
   a test it was not told it may skip, instead of passing quietly. Every shell script is also checked with the shell
@@ -248,7 +251,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ### Changed (TinyGPU: card identity on an Intel Mac, 2026-12-27)
 - A card's uuid now comes from its enclosure's Thunderbolt UID on an Intel Mac too (the enclosure's tunnel GUID, or
-  the host's bus found through the NHI's DROM), so the RTX 4060 Ti in its Sonnet box lists as `746710de2803c51d` there
+  the host's bus found through the NHI's DROM), so the RTX 4060 Ti in its Sonnet box lists as `746710de2803aaaa` there
   as on the M1, not `746710de2803cb02`. A record kept under the old uuid is not moved silently: the probe names it and
   `scripts/tinygpu/setup.sh --card NEW --adopt --from OLD` moves it, overrides and all
   ([docs/tinygpu.md](docs/tinygpu.md), "Which card is which"). (#14)
