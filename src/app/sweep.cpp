@@ -134,7 +134,9 @@ std::vector<SweepPoint> runSweep(const SweepEnv& env, const Settings& base, cons
         pt.bestHz = r.s.frequenciesHz[best];
       }
     } catch (sim::DeviceStop& stop) { // never one point's error: the card is unsafe for the next point too
-      stop.pointsBefore = n;          // the points before this one finished: their words keep them
+      // the points before this one that wrote results: one that ended with an error wrote nothing
+      stop.pointsBefore = static_cast<std::size_t>(
+          std::count_if(points.begin(), points.end(), [](const SweepPoint& p) { return p.error.empty(); }));
       throw;
     } catch (const std::exception& e) {
       pt.error = e.what();

@@ -61,13 +61,22 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
     When the temperature is read once
     Then the sample reads -5.0 degC
 
-  Scenario: Several sensors on the GPU target are all read, and the guard gets the hottest
-    Given a fake firmware with targets "gpu, memory" and sensors on targets "0, 1, 0" reading "52, 70, 45"
+  Scenario Outline: Several sensors on the GPU target are all read, and the guard gets the hottest, first or last
+    Given a fake firmware with targets "gpu, memory" and sensors on targets "0, 1, 0" reading "<readings>"
     When the temperature is read twice
     Then both samples read 52.0 degC with a fresh timestamp each time
     And the helper logged "reading sensors 0, 2 (target 0, the GPU; the hottest each time)"
-    And the helper logged "first reading 52 degC, the hottest of sensor 0 at 52, sensor 2 at 45"
-    And the third request lists 0x520 for sensor 0, then 0x520 for sensor 2, then 0x101 for target 0, then 0x1500 for sensor 0, then 0x1500 for sensor 2
+    And the helper logged "first reading 52 degC, the hottest of <each>"
+
+    Examples:
+      | readings   | each                             |
+      | 52, 70, 45 | sensor 0 at 52, sensor 2 at 45   |
+      | 45, 70, 52 | sensor 0 at 45, sensor 2 at 52   |
+
+  Scenario: The reading list names the GPU sensors in order
+    Given a fake firmware with targets "gpu, memory" and sensors on targets "0, 1, 0" reading "52, 70, 45"
+    When the temperature is read once
+    Then the third request lists 0x520 for sensor 0, then 0x520 for sensor 2, then 0x101 for target 0, then 0x1500 for sensor 0, then 0x1500 for sensor 2
 
   Scenario: One bad sensor on the GPU target fails the whole reading (R4 decides)
     Given a fake firmware with targets "gpu" and sensors on targets "0, 0" reading "45, -100"
@@ -169,7 +178,7 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
       | 0x520  | write nothing      | instruction 0 (0x520) left targetIndex unwritten  |
       | 0x101  | write nothing      | target 0 is unknown: no longer the GPU            |
 
-  Scenario: A stale reply to an identical reading request cannot be told apart, so a timeout turns the path off for good
+  Scenario: A late reply to an identical reading request passes every echo check and is taken
     Given a fake firmware with targets "gpu" and sensors on targets "0" whose readings go "45, 50" and whose second reading is answered with the first reading's reply
     When the temperature is read twice
     Then the samples read 45.0 and 45.0 degC

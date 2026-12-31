@@ -1815,7 +1815,7 @@ int main(int argc, char** argv) {
                            : r.deviceStopCheckpointError.empty() ? std::string("written")
                                                                  : "failed: " + r.deviceStopCheckpointError,
                            guardCard, jsonMode, guardTestData, guardCheckpointGiven,
-                           app::EarlierWork{0, guardFirstSolveDone});
+                           app::EarlierWork{0, guardFirstSolveDone, false});
     if (r.paused) {
       std::printf("paused: checkpoint at step %zu\n", r.steps);
       if (jsonMode)
@@ -2024,7 +2024,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "emfdtd: %s\n", e.what());
     return cardGuardExit(e.alarm, app::stepsAtStop(e), "", guardCheckpointDir,
                          std::string(savedStateIn(guardCheckpointDir)), guardCard, jsonMode, guardTestData,
-                         guardCheckpointGiven, app::EarlierWork{e.pointsBefore, guardFirstSolveDone});
+                         guardCheckpointGiven,
+                         app::EarlierWork{e.pointsBefore, guardFirstSolveDone, e.setUp});
 #ifdef FDTD_HAVE_TINYGPU
   } catch (const fdtd_tg::CardSelectionError& e) { // --device names no single TinyGPU card: a usage error
     return fail(2, e.what());

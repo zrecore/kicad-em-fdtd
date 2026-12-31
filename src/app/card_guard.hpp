@@ -44,8 +44,9 @@ std::string cardGuardText(const sim::DeviceAlarm& alarm, const std::string& card
 // What finished before the stopped solve: sweep points (each wrote its results folder), or the far field's
 // first solve (its result lives in memory until the second solve ends, so nothing of it is on disk).
 struct EarlierWork {
-  std::size_t sweepPoints = 0;
+  std::size_t sweepPoints = 0; // sweep points before this one that finished with results (no error)
   bool firstSolve = false;
+  bool setUp = false; // the stop refused this solve's set-up (sim::DeviceStop::setUp): only then is it named
 };
 // `earlier` says what finished before the stopped solve: a set-up refusal after it says this solve's set-up
 // was refused and what the earlier work left (never "no step ran, so nothing was saved"); a stop after steps

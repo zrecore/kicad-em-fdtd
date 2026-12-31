@@ -160,13 +160,14 @@ std::string pointsKept(std::size_t n) {
 std::string cardGuardStateLine(const std::string& state, std::optional<std::size_t> steps,
                                const std::string& checkpointDir, bool checkpointDirGiven,
                                EarlierWork earlier) {
+  // the stage is named only for a set-up refusal; a STEP stop before the first step finished just ran no step
+  const std::string how = earlier.setUp ? "'s set-up was refused, so it ran no step"
+                                        : " stopped before its first step finished, so it ran no step";
   if (steps && *steps == 0 && earlier.sweepPoints > 0)
-    return "card guard: this sweep point's set-up was refused, so it ran no step; " +
-           pointsKept(earlier.sweepPoints);
+    return "card guard: this sweep point" + how + "; " + pointsKept(earlier.sweepPoints);
   if (steps && *steps == 0 && earlier.firstSolve)
-    return "card guard: the far field's second solve's set-up was refused, so it ran no step; the first "
-           "solve "
-           "finished, but a far-field run saves its results only when both solves end";
+    return "card guard: the far field's second solve" + how +
+           "; the first solve finished, but a far-field run saves its results only when both solves end";
   const std::string line = stateLineAlone(state, steps, checkpointDir, checkpointDirGiven);
   return earlier.sweepPoints > 0 ? line + "; " + pointsKept(earlier.sweepPoints) : line;
 }

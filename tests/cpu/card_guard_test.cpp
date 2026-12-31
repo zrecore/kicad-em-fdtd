@@ -755,8 +755,9 @@ SCENARIO(
         REQUIRE(caught.has_value());
         REQUIRE(caught->setUp);
         REQUIRE(caught->pointsBefore == 1);
-        const std::string line = app::cardGuardStateLine("none", app::stepsAtStop(*caught), "", false,
-                                                         app::EarlierWork{caught->pointsBefore, false});
+        const std::string line =
+            app::cardGuardStateLine("none", app::stepsAtStop(*caught), "", false,
+                                    app::EarlierWork{caught->pointsBefore, false, caught->setUp});
         REQUIRE_THAT(line, ContainsSubstring("sweep point's set-up was refused"));
         REQUIRE_THAT(line, ContainsSubstring("1 earlier sweep point finished and its results are kept"));
         REQUIRE(line.find("no step ran") == std::string::npos);
@@ -766,15 +767,69 @@ SCENARIO(
   }
 }
 
+SCENARIO("An earlier sweep point that failed with an error is not counted as kept by a later card guard stop",
+         "[card_guard][sweep]") {
+  GIVEN(
+      "a sweep whose first value is refused (a point that wrote nothing) and whose second point's engine is "
+      "refused at its set-up") {
+    const auto snap = checkpoint_test::snapshot();
+    const auto dir = std::filesystem::path(FDTD_TEST_TMP) / "card-guard-sweep-error";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "board");
+    std::ofstream(dir / "board" / "board.json") << "{}";
+    const app::ProjectPaths paths(dir / "board");
+    const board::Selection selection;
+    static const app::Catalog catalog =
+        app::Catalog::load(std::string(FDTD_DATA_DIR) + "/radio_profiles.json");
+    app::Settings base(catalog);
+    base.set("backend", std::string("cpu"));
+    base.set("max_steps", 150.0);
+    const sim::EngineFactory refuseAll = [](fdtd::Solver<float>&) -> std::unique_ptr<sim::Engine> {
+      sim::DeviceStop refused(stopAlarm(4, std::nullopt, std::nullopt), "the guard refused INIT (rule R4)");
+      refused.setUp = true;
+      throw refused;
+    };
+    app::SweepEnv env{snap, "board", catalog, paths, selection, refuseAll, "CPU reference"};
+    env.stamp = "test";
+    WHEN("the sweep runs (sweep_points 1 is out of range: an error before any engine)") {
+      std::optional<sim::DeviceStop> caught;
+      try {
+        app::runSweep(env, base, {"sweep_points", {"1", "21"}});
+      } catch (const sim::DeviceStop& e) {
+        caught = e;
+      }
+      THEN("no earlier point counts as kept, and the line never says an earlier point's results are kept") {
+        REQUIRE(caught.has_value());
+        REQUIRE(caught->pointsBefore == 0);
+        const std::string line = app::cardGuardStateLine("none", app::stepsAtStop(*caught), "", false,
+                                                         app::EarlierWork{caught->pointsBefore, false});
+        REQUIRE(line.find("earlier") == std::string::npos);
+      }
+    }
+  }
+}
+
 SCENARIO("A card guard refusal of the far field's second solve says the first solve finished",
          "[card_guard]") {
   GIVEN("the second solve's set-up refused after the first solve finished") {
-    const std::string line = app::cardGuardStateLine("none", 0, "", true, app::EarlierWork{0, true});
+    const std::string line = app::cardGuardStateLine("none", 0, "", true, app::EarlierWork{0, true, true});
     THEN("it says the second solve's set-up was refused and the first solve finished, never that no step "
          "ran") {
       REQUIRE_THAT(line, ContainsSubstring("second solve's set-up was refused"));
       REQUIRE_THAT(line, ContainsSubstring("the first solve finished"));
       REQUIRE(line.find("no step ran") == std::string::npos);
+    }
+  }
+  GIVEN("a sweep point or second solve stopped by a STEP before its first step finished (not a set-up "
+        "refusal)") {
+    THEN("it says the solve ran no step and never names its set-up") {
+      for (const bool secondSolve : {false, true}) {
+        INFO("the far field's second solve: " << secondSolve);
+        const std::string line = app::cardGuardStateLine(
+            "none", 0, "", true, app::EarlierWork{secondSolve ? 0U : 1U, secondSolve, false});
+        REQUIRE_THAT(line, ContainsSubstring("ran no step"));
+        REQUIRE(line.find("set-up") == std::string::npos);
+      }
     }
   }
   GIVEN("a sweep point stopped after its steps, with two earlier points finished") {

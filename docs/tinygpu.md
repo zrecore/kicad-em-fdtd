@@ -502,7 +502,10 @@ check the power plug.*
   opcode and client field (a stale reply to an earlier request fails), every instruction ran with result 0, and the
   successful count equals the list's length. Two reading requests are identical byte for byte, so a late reply of
   an earlier reading would pass every echo check: that is why any timeout turns the path off for the run and its
-  late reply is only drained, never taken (a scenario pins both). **Every output is pre-filled with a sentinel** (a type `TARGET_UNKNOWN`,
+  late reply is only drained, never taken. Two scenarios in `card_temp_control.feature` pin the halves: "A late
+  reply to an identical reading request passes every echo check and is taken" (the stale reply is accepted), and
+  "A GSP that never answers turns the path off after the bounded wait" with "After a timeout the late reply is
+  drained once ..." (the path stays off after a timeout and its late reply is only drained). **Every output is pre-filled with a sentinel** (a type `TARGET_UNKNOWN`,
   an index or count `0xFFFFFFFF`, a reading `INT32_MIN`), so an instruction that comes back "executed, OK" but wrote
   nothing is refused instead of read as 0 degC or target 0. Each discovery reply and the first reading's are logged
   with their raw words in hex (stderr: `card_temp_control: counts reply to 0x20808513: [0] 0x100 result 0 executed
