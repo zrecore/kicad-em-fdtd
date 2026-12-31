@@ -53,10 +53,10 @@
   "tg_card_watchdog": 6
  },
  "pytest_floors": {
-  "_measured": "2026-12-30: darwin = macOS 27 arm64, Python 3.12 (the main checkout's venvs); linux = python:3.9 in Docker with CI's pins",
+  "_measured": "2026-12-31: darwin = macOS 27 arm64, Python 3.12 (the main checkout's venvs); linux = python:3.9 in Docker with CI's pins (plugin: 1021 passed + the 2 recorded long-line failures; helper linux not re-measured)",
   "plugin": {
-   "darwin": 1014,
-   "linux": 1012
+   "darwin": 1024,
+   "linux": 1023
   },
   "helper": {
    "darwin": 461,
