@@ -144,3 +144,96 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
       | 0x1000             | 0xff00000000000001 | writing |
       | 0xffffffffffffffff | 0xffffffffffffffff | writing |
       | 0xff00000000000002 | 0xff00000000000002 | still   |
+
+  # On a GB20x card whose GSP stays running at exit (card_power_page with gsp_resident_at_exit and
+  # bus_master_off_at_exit; out/power-page-gb20x/DESIGN.md) nothing unloads the GSP. The stop is detection there:
+  # it always checks, reads the GSP's status word for each stop control (the reply's control header, which
+  # tinygrad's rm_control drops), and after the timestamps a second window must find the whole 464-byte struct
+  # unchanged. A close it cannot confirm prints the card guard's R7 STOP marker once on stderr.
+  Scenario: On a resident GSP the stop checks the timestamps, then the whole page, and reads polling off's status
+    Given a started page on a fake card whose GSP is writing, on a resident GSP
+    When the page is stopped
+    Then the controls after the start were: poll mask 0, then link 0x0
+    And the stop's controls went through the status path, and the GSP answered each with status 0
+    And the stop waited 2.5 s to see the page written, then 2.5 s to see it still, then 2.5 s to see the whole page unchanged
+    And the stop returned true and the helper logged "card_power_page: polling stopped (timestamps still over 2.5 s, then the whole page unchanged over 2.5 s more)"
+    And stderr has no R7 marker
+
+  Scenario: On a resident GSP a write to a section outside polling after the stop fails it, with the R7 marker
+    Given a started page on a fake card whose GSP is writing, on a resident GSP
+    And the GSP also writes the non-polled shadowErrCont section at every wait
+    When the page is stopped
+    Then the stop returned false and the helper logged "timestamps still, then the page changed"
+    And the page still counts as polled
+    And stderr has the R7 marker "emfdtd card-guard: rule=R7 close=1" once, then a line starting "CARD GUARD STOP (R7)"
+
+  Scenario: On a resident GSP a GSP that keeps writing fails the stop with the R7 marker
+    Given a started page on a fake card whose GSP keeps writing, on a resident GSP
+    When the page is stopped
+    Then the stop returned false and the helper logged "WARNING: the page may still be written"
+    And stderr has the R7 marker "emfdtd card-guard: rule=R7 close=1" once, then a line starting "CARD GUARD STOP (R7)"
+
+  Scenario: On a resident GSP polling off refused by the GSP's own status fails the stop
+    Given a started page on a fake card whose GSP is writing, on a resident GSP
+    And the GSP answers polling off with status 86
+    When the page is stopped
+    Then the stop returned false and the helper logged "the GSP refused polling off: NOT_SUPPORTED (86)"
+    And stderr has the R7 marker "emfdtd card-guard: rule=R7 close=1" once, then a line starting "CARD GUARD STOP (R7)"
+
+  Scenario: On a resident GSP an unlink the GSP answers with an error is logged and not relied on
+    Given a started page on a fake card whose GSP is writing, on a resident GSP
+    And the GSP answers the unlink with status 31
+    When the page is stopped
+    Then the stop returned true and the helper logged "the GSP answered the unlink with INVALID_ARGUMENT (31) (kept, not relied on)"
+    And stderr has no R7 marker
+
+  Scenario: On a resident GSP a reply that names another control fails the stop
+    Given a started page on a fake card whose GSP is writing, on a resident GSP
+    And the GSP's reply to polling off names the control 0x20800a6a
+    When the page is stopped
+    Then the stop returned false and the helper logged "a reply for control 0x20800a6a, not 0x20800aff"
+    And stderr has the R7 marker "emfdtd card-guard: rule=R7 close=1" once, then a line starting "CARD GUARD STOP (R7)"
+
+  Scenario: On a resident GSP the stop after end of file still checks, since the GSP stays up
+    Given a started page on a fake card whose GSP is writing, on a resident GSP
+    When the page is stopped without confirming
+    Then the stop waited 2.5 s to see the page written, then 2.5 s to see it still, then 2.5 s to see the whole page unchanged
+    And the stop returned true and the helper logged "polling stopped (timestamps still over 2.5 s"
+
+  Scenario: On a resident GSP a page the firmware never writes gives the R7 marker, not a pass
+    Given a started page on a fake card whose GSP never writes, on a resident GSP
+    When the page is stopped
+    Then the stop returned false and the helper logged "the firmware was never seen writing the page"
+    And stderr has the R7 marker "emfdtd card-guard: rule=R7 close=1" once, then a line starting "CARD GUARD STOP (R7)"
+
+  Scenario Outline: At the exit of a helper whose resident page is still polled the R7 marker says the close steps were skipped
+    Given a started page on a fake card whose GSP is writing, on a resident GSP
+    When <before>
+    And the helper process exits
+    Then <stderr>
+
+    Examples:
+      | before                         | stderr                                                                                                       |
+      | serving ends with no stop      | stderr has the R7 marker "emfdtd card-guard: rule=R7 close=2" once, then a line starting "CARD GUARD STOP (R7)" |
+      | the page is stopped            | stderr has no R7 marker                                                                                      |
+
+  Scenario: The R7 marker is printed once per helper, however many parts of the close fail
+    Given a started page on a fake card whose GSP keeps writing, on a resident GSP
+    When the page is stopped
+    And the helper process exits
+    Then stderr has the R7 marker "emfdtd card-guard: rule=R7 close=1" once, then a line starting "CARD GUARD STOP (R7)"
+
+  Scenario Outline: An Ada card's page (no resident GSP) never prints the R7 marker and keeps its old stop
+    Given a started page on a fake card whose GSP <gsp>
+    When <stop>
+    Then stderr has no R7 marker
+    And no exit check was registered
+
+    Examples:
+      | gsp           | stop                                    |
+      | keeps writing | the page is stopped                     |
+      | is writing    | the page is stopped without confirming  |
+      | never writes  | the page is stopped                     |
+
+  Scenario: The R7 marker has the card guard's marker form, integers only, the farm worker's pattern
+    Then the R7 marker for close 2 matches the farm worker's card guard marker pattern with rule 7 and close 2

@@ -32,7 +32,7 @@ struct DeviceAlarm {
   // the person must set the card up, and there is no card to switch off (app::cardGuardText).
   bool beforeOpen = false;
   // With beforeOpen: the card's sensor switch to set up is card_power_page (an Ada card: the full guard), not
-  // card_temp_control (a GB20x card, whose resident GSP refuses the page).
+  // card_temp_control (a GB20x card: there the page needs bus_master_off_at_exit and is not yet proven).
   bool pageHint = false;
   // With beforeOpen and rule R0, the cause: the data file failed its validation (fix it), or none was given
   // (reinstall emfdtd); neither: the card's model has no entry.

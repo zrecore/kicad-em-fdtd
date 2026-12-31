@@ -356,7 +356,14 @@ job to it like any device (`submit --device WORKER:7467`).
     results: they are not delivered). The eGPU is stood down and the job paused, its reason starting `malformed
     card guard report, treated as a STOP`. With no checkpoint to pause at (the STOP's own could not be written and
     the run had written none), the job fails without a retry. A warning (`emfdtd card-guard-warning: ...`)
-    changes nothing.
+    changes nothing. **One exception (2026-12-31): the TinyGPU helper's close marker** `emfdtd card-guard: rule=R7
+    close=N` (well formed, rule 7, a `close` integer), which the helper prints itself on a GB20x card whose GSP stays
+    running when it could not confirm the shared data page stopped at the close (docs/tinygpu.md, "The page on a
+    resident GSP"). The close comes after the run's last request, so the run's results stand and emfdtd exits 0:
+    the eGPU is stood down at once (`card guard STOP R7 at the close in job ...; its GSP stays running and its
+    shared data page may still be written: switch the enclosure OFF, then re-enable it`), and the job's result
+    goes through as usual. A worker from before this treats the line as a malformed STOP (fail closed), so update
+    the workers before a resident card gets the page.
   - **A solver without the card guard gets no eGPU offers.** The worker reads `--build-info` when it connects (and
     whenever the solver file changes): unless its second line lists 77, every recorded eGPU is sent not ok in the
     hello and the heartbeats and refused if offered anyway (`the pinned solver has no card guard ...`), and

@@ -37,9 +37,11 @@ words in hex (stderr: result, executed, opcode and the first two operand words, 
 uses; the trace, EMFDTD_TINYGPU_TRACE: all eight operand words, phase temp_control_reply), so an attended
 session sees exactly what the firmware returned.
 
-Why: the power page (power_page.py) is refused with gsp_resident_at_exit, which the RTX 5070 Ti needs to
-reopen; a control shares no memory with the card, so nothing is left for a resident GSP to write. It gives no
-power: the card guard then judges temperature only (guard.py).
+Why: the power page (power_page.py) was refused with gsp_resident_at_exit, which the RTX 5070 Ti needs to
+reopen, and is now allowed there only with bus_master_off_at_exit and not yet proven on a card (2026-12-31);
+a control shares no memory with the card, so nothing is left for a resident GSP to write. It gives no power:
+the card guard then judges temperature only (guard.py). power_page.py borrows tinygpu_send to read the GSP's
+status word for its stop controls on a resident GSP.
 
 How a refusal shows (both are checked): tinygrad raises "RPC call 76 failed with result N" for a non-zero RPC
 result, and the control's own status word sits in the reply's control header, which tinygrad's

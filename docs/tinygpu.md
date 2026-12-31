@@ -348,8 +348,9 @@ time: the record says what a run does.
 `--tinygpu-check`'s overrides row and before the card is opened. Why: it was measured only in that state, and without
 it a failed GSP unload stops tinygrad's teardown before the falcon's close, so the switch would neither write nor say
 anything there (a GB20x card also cannot reopen after a clean unload, which is why the resident switch is on for it).
-Turning `gsp_resident_at_exit` off therefore needs `--override bus_master_off_at_exit=off` in the same run. It cannot
-be on with `card_power_page` either, which refuses the resident GSP.
+Turning `gsp_resident_at_exit` off therefore needs `--override bus_master_off_at_exit=off` in the same run. With
+`card_power_page` on a resident card it cannot be turned off at all: the page there needs it ("The page on a resident
+GSP" under "Card sensors").
 
 **The doctor:** `--tinygpu-check` names the switch in its `overrides` row, and adds a `bus_master` row right after it
 for each attached GB20x card whose record has `gsp_resident_at_exit` on: `... with bus_master_off_at_exit on`, or a
@@ -500,7 +501,8 @@ and a helper killed outright (SIGKILL, the watchdog's exit) runs none of this. T
 silicon does not turn bus mastering off when its connection ends, so the firmware may then write a page the server has
 freed, and only the IOMMU's unmapping would stop it (inferred, not shown); the Intel Mac's self-built driver (build 4)
 does turn it off then (the Intel session's busmaster test). For this reason the switch is off by default, refused with
-`gsp_resident_at_exit` (a GSP left running at exit would go on writing) and, on an Intel Mac, refused unless
+`gsp_resident_at_exit` unless `bus_master_off_at_exit` is on too (a GSP left running at exit would go on writing; "The
+page on a resident GSP" below) and, on an Intel Mac, refused unless
 `guard_card_access` and `sysmem_flush_page` are on and the enabled TinyGPU driver is build 4 or later
 (`/usr/bin/systemextensionsctl list` shows `org.tinygrad.tinygpu.driver2 (1.0.0/4)` `[activated enabled]` with team ID
 `-`, the ad hoc signed self-built driver; with two such lines the lower build counts; the helper reads it before the
@@ -536,6 +538,59 @@ stopped it. So the close relies on polling off and the stillness check, then bus
 NVIDIA's documented de-init, not as a guarantee (whether the firmware rejected it or ignored it cannot be told: the
 controls' status is not visible to the helper). Sources and the verified layout: out/telemetry-20261228 (private).
 
+### The page on a resident GSP (built 2026-12-31 against fakes; not yet run on a card)
+
+An RTX 50 card needs `gsp_resident_at_exit` to reopen, and nothing unloads a resident GSP, so the page used to be
+refused there. It is now allowed on a GB20x card **only with `gsp_resident_at_exit` and `bus_master_off_at_exit`
+both on** (setup, `--tinygpu-check` and the install refuse it otherwise, naming `--override bus_master_off_at_exit=on`;
+with the page on, turning `bus_master_off_at_exit` off is refused naming `card_power_page`). The card guard's setup
+hint for a GB20x card stays `card_temp_control` until an attended session passes.
+
+```
+scripts/tinygpu/setup.sh --card <uuid> --override card_power_page=on --skip-compile   # resident and bus master already on
+```
+
+**What keeps a freed page unwritten (read in the sources; the due diligence with file:line citations is in
+out/power-page-gb20x/DESIGN.md, private):** not the page's stop but two facts. Bus mastering goes off at the close
+(`bus_master_off_at_exit`, read back; measured on the RTX 5070 Ti: 0 DART faults after the close), before the TinyGPU
+server frees the page when the helper's connection ends. And the next open resets the card before it turns bus mastering
+back on: tinygrad 0.14.0 reads WPR2, and when it is up clears bus mastering, resets the card (a synchronous request:
+a function-level reset, else a hot reset) and only then sets it (`nvdev.py:105-111`). There is no NV00DE object on the
+GSP to free (the class is kernel-RM only; NVIDIA's own free of one only sets the poll mask to 0), and 570.144's own
+driver frees the page without telling the GSP; 610.43.03 adds an explicit de-init with a different (16-byte) layout,
+never sent to 570.x firmware.
+
+**The stop on a resident GSP is stricter** (detection, so a firmware that does not stop gets the card stood down
+instead of trusted): polling off, then the unlink, sent so the GSP's own status word is read (the reply's control
+header, which tinygrad's `rm_control` drops; polling off must answer 0, as NVIDIA's driver requires; the unlink's
+answer is logged and not relied on); then the watched timestamps must stand still for 2.5 s; then the **whole 464-byte
+struct** must stay byte for byte the same for 2.5 s more (a section the firmware writes outside polling, such as
+`shadowErrCont`, fails it). It runs after end of file too (the GSP stays up; it fits the watcher's 30 s grace). The close
+costs about 5 s (7.5 s when no sample saw the page written yet). Log: `card_power_page: polling stopped (timestamps
+still over 2.5 s, then the whole page unchanged over 2.5 s more)`; trace: the stop's `card_power_page` line gains
+`whole_still` and `statuses`.
+
+**A close that is not confirmed is a stand-down (card guard rule R7).** The stop not confirmed (a timestamp moved, the
+struct changed, a control refused, failed or timed out, the page never seen written), the process leaving with the
+page still polled (a device error, a closed reply pipe, a signal: the close steps never ran), or bus mastering not
+confirmed off at the close of a card whose page was used: each prints once, on stderr,
+
+```
+emfdtd card-guard: rule=R7 close=<1|2|3>
+CARD GUARD STOP (R7): the eGPU's shared data page was not confirmed stopped at the close (...); its GSP stays running, so switch the enclosure OFF before the card is used again
+```
+
+(`close` 1 the stop, 2 the close steps skipped, 3 bus mastering). The helper prints it itself because the close comes
+after the run's last request, where no reply reaches emfdtd: emfdtd's exit status and the run's results are unchanged.
+A farm worker stands the eGPU down on that line at once and lets the finished job's result through (an older worker
+treats it as a malformed STOP: it stands the eGPU down too and pauses or fails the job). A person running by hand sees
+the two lines: switch the enclosure off.
+
+**Not covered:** a helper killed outright (SIGKILL, the deadline's `_exit`) runs none of this, as on Ada; the TinyGPU
+driver turns bus mastering on by itself when it starts (a restart between sessions, a sleep and wake, a reinstall),
+without a reset; and DART write faults on the M1 are untested (only reads were measured). Open assumptions and the
+attended check: out/power-page-gb20x/ (private).
+
 ## Card guard (built 2026-12-29 against fakes; not yet run on a card)
 
 The card guard watches an eGPU's power and temperature during a run and stops the run safely when they look wrong.
@@ -549,9 +604,11 @@ it probably does). Only switching the enclosure off removes power, so every alar
 check the power plug.*
 
 **Our two cards, plainly:**
-- **RTX 5070 Ti (GB20x): the guard is temperature only.** It needs `gsp_resident_at_exit` to reopen, which refuses the
-  power page, so it is watched through `card_temp_control`: no power reading, so no R1 (power over the rating), R3
-  (thermal clock cuts) or R5 (power collapse). A melting connector would not show in any case.
+- **RTX 5070 Ti (GB20x): the guard is temperature only.** It needs `gsp_resident_at_exit` to reopen, which refused the
+  power page until 2026-12-31, so it is watched through `card_temp_control`: no power reading, so no R1 (power over
+  the rating), R3 (thermal clock cuts) or R5 (power collapse). A melting connector would not show in any case. The
+  page is now allowed there with `bus_master_off_at_exit` too ("The page on a resident GSP", above), built against
+  fakes only: the full guard on this card waits for its attended check.
 - **RTX 4060 Ti (Ada): the full guard,** power and temperature, through `card_power_page` (allowed on Ada and measured
   there, on the M1 and on the Intel Mac, where it also needs `guard_card_access`, `sysmem_flush_page` and the
   self-built driver at build 4).
@@ -564,7 +621,8 @@ check the power plug.*
 - `card_temp_control` (off by default; `setup.sh --card <uuid> --override card_temp_control=on --skip-compile`): the
   GPU temperature asked of the GSP once a second with the read-only control `0x20808513`
   (`THERMAL_SYSTEM_EXECUTE_V2_PHYSICAL`; `0x20800513` only after NOT_SUPPORTED). It shares no memory with the card,
-  so it works with `gsp_resident_at_exit`, which the RTX 5070 Ti needs and which refuses the page. **Temperature
+  so it works with `gsp_resident_at_exit`, which the RTX 5070 Ti needs (the page there also needs
+  `bus_master_off_at_exit` and is not yet proven on a card). **Temperature
   only, no power reading**: rules R1, R3 and R5 are written as not available, never as passing. Both failure places
   are checked (the RPC result and the control's own status word); any failure or no answer within
   `temp_control_timeout_s` turns it off for the run with one log line, and R4 then stops the run.
@@ -609,8 +667,8 @@ check the power plug.*
 - `guard_unwatched`: the last resort for a card with no sensors at all; it runs without the guard, and its summary
   and `--json` document say `card guard: OFF (guard_unwatched)`. Refused, at the setup command already, together
   with either sensor switch. **A card with no sensor switch and no `guard_unwatched` is refused before it is opened**
-  (R4), so every existing record needs one of the three (deployment note: the RTX 5070 Ti's record, with the page
-  refused next to `gsp_resident_at_exit`, needs `card_temp_control`). The refusal leads with what to do, within the
+  (R4), so every existing record needs one of the three (deployment note: the RTX 5070 Ti's record needs
+  `card_temp_control` until the page on its resident GSP has passed its attended check). The refusal leads with what to do, within the
   farm's last 200 characters: `CARD GUARD REFUSED (R4) before the card was opened: run scripts/tinygpu/setup.sh
   --card <uuid> --override card_temp_control=on ...`, and says nothing about switching the enclosure off (the card
   was never opened).
@@ -632,6 +690,7 @@ there is provisional, for the advisor and then the user):
 | R5 | power under 10 % of the run's median for 3 s while the solver steps | WARN |
 | R6 | temperature rise, °C/s | recorded only |
 | R0 | no data file or no entry for the card model | the run does not start |
+| R7 | at the close of a GB20x card whose GSP stays running, its shared data page not confirmed stopped or bus mastering not confirmed off ("The page on a resident GSP") | the eGPU stood down (the run's results stand) |
 
 R4 is judged on the firmware's own timestamps, on every sample once the run has started (a checkpoint's save as well
 as a step), so a long request is not a stale page; the guard is blind for the length of one request (it samples

@@ -121,6 +121,28 @@ GUARD_HOW = (
     "--enable-device {uuid}"
 )
 GUARD_REFUSED_HOW = "fix that, then re-enable it: emfdtd-farm agent configure --enable-device {uuid}"
+# The TinyGPU helper's own marker at its close (rule R7, tinygpu_helper/power_page.py close_alarm;
+# docs/tinygpu.md "Card sensors"): on a GB20x card whose GSP stays running at exit, the shared data page was
+# not confirmed stopped, or bus mastering not confirmed off, at the close. The close comes after the run's
+# last request, so the run's results stand and emfdtd's exit status is unchanged (0 for a finished run); the
+# eGPU is stood down at once, the job is not paused for it. Only a well-formed marker with rule R7 and a
+# "close" integer is this; any other R7 line is an ordinary report.
+GUARD_CLOSE_RULE = 7
+GUARD_CLOSE_HOW = (
+    "its GSP stays running and its shared data page may still be written: switch the enclosure OFF, then "
+    "re-enable it: emfdtd-farm agent configure --enable-device {uuid}"
+)
+
+
+def _is_close_marker(line):
+    """Whether `line` is the TinyGPU helper's close marker: GUARD_MARKER with rule GUARD_CLOSE_RULE and a
+    close=N field (integers only, docs/lessons.md 63)."""
+    m = GUARD_MARKER.match(line)
+    if not m or int(m.group(1)) != GUARD_CLOSE_RULE:
+        return False
+    return any(t.partition("=")[0] == "close" for t in m.group(2).split())
+
+
 # Why a worker whose solver does not name exit 77 on its `--build-info` line offers no eGPU: such a solver has
 # no card guard, so nothing would stop a run on a card that draws too much or overheats (docs/hazards.md,
 # H6b).
@@ -2463,6 +2485,7 @@ class Worker:
         loop = asyncio.get_running_loop()
         state = {"last": 0.0, "speed": None, "seconds": None, "ckpt_step": None, "differs": None}
         state.update(guard=None, guard_text=None)  # the card guard's STOP marker and its line for people
+        state["close"] = None  # the TinyGPU helper's close marker (GUARD_CLOSE_RULE), kept apart from a STOP
         resumed = bool(ckpt and ckpt["resume"])
         stop_file = work / "ckpt" / "stop"
 
@@ -2620,7 +2643,14 @@ class Worker:
         has exited (it may still be writing its checkpoint), so a worker or agent restarted meanwhile keeps it
         out, and the job's checkpoint is marked (_mark_guard), so a report lost to a dropped session or a
         restart still leaves the job paused; the first line for people after it goes in state["guard_text"].
-        The stand-down is rewritten with the final verdict when the run has ended (_guard_end)."""
+        The stand-down is rewritten with the final verdict when the run has ended (_guard_end). The TinyGPU
+        helper's close marker (rule GUARD_CLOSE_RULE, well formed) is not a STOP of the run: it goes in
+        state["close"] and stands the device down at once (_close_stand_down), and the job's result is left
+        alone."""
+        if state.get("close") is None and _is_close_marker(line):
+            state["close"] = line[:500]
+            self._close_stand_down(line, job, device, ctl)
+            return
         if state["guard"] is None and line.startswith(GUARD_PREFIX):
             state["guard"] = line[:500]
             v = self._guard_verdict(EXIT_CARD_GUARD, state, job, device)
@@ -2637,6 +2667,18 @@ class Worker:
             state["guard"] is not None and state["guard_text"] is None and line.startswith(GUARD_TEXT_PREFIX)
         ):
             state["guard_text"] = line[:500]
+
+    def _close_stand_down(self, line, job, device, ctl):
+        """Stands the eGPU `device` down for the TinyGPU helper's close marker `line` (its GSP stays running
+        and its shared data page was not confirmed stopped: GUARD_CLOSE_HOW), then sends a heartbeat; nothing
+        for the CPU slot. The job itself is not marked: its run finished and its result stands."""
+        if not device or jobs.is_cpu_device(device):
+            return
+        why = (
+            f"card guard STOP R{GUARD_CLOSE_RULE} at the close in job {job[:8]}: {line[:GUARD_MARKER_CHARS]}"
+        )
+        self._stand_down(device, why, GUARD_CLOSE_HOW)
+        asyncio.ensure_future(self._send_quietly(ctl, self._heartbeat_message()))
 
     async def _send_quietly(self, writer, message):
         """Sends `message`, ignoring a failure (a closed session: the next heartbeat says the same)."""

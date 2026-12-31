@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (power and temperature readings for an RTX 50 eGPU, built against stand-ins, 2026-12-31)
+- An RTX 50 card whose GSP stays running between runs may now use the power page (power, temperature and the
+  card guard's full watch) when bus mastering off at close is also on; its close is checked more strictly, and a close
+  that cannot be confirmed stands the eGPU down on the farm while the run's results are kept. Not yet run on a card.
+
 ### Fixed (the card guard reads the RTX 5070 Ti's temperature, 2026-12-30)
 - The card guard now asks the card which temperature sensor is the GPU's instead of misreading the first one, which
   had left the RTX 5070 Ti with no temperature and every run refused (it still refuses when the answer is unclear),

@@ -17,7 +17,12 @@ is provisional):
 - R5 power under collapse_fraction of the run's median for collapse_s while the solver steps: WARN (an
   enclosure supply sag or a card leaving the bus);
 - R6 the temperature's rate of rise: recorded in each line only, until baselines from real runs exist;
-- R0 (not in the design note): the guard cannot watch this card (no data file, no entry for its model).
+- R0 (not in the design note): the guard cannot watch this card (no data file, no entry for its model);
+- R7 (2026-12-31; not judged here, raised by the close): on a card whose GSP stays running at exit
+  (card_power_page with gsp_resident_at_exit and bus_master_off_at_exit), a close that did not confirm the
+  page stopped and bus mastering off: STOP. It comes after QUIT's reply, so the helper prints the marker
+  itself on emfdtd's stderr (power_page.close_alarm: "emfdtd card-guard: rule=R7 close=N"), where a farm
+  worker stands the card down; emfdtd's exit status and the run's results are unchanged.
 
 What it cannot see: a melting power connector. One 12 V pin can overheat while the board's total power and
 the GPU temperature stay normal; only a meter or probe at the plug sees that (docs/hazards.md, H6). And a
@@ -57,7 +62,8 @@ FLAG_TEMP_ONLY = 0x4
 # to switch the enclosure off (the card was never opened).
 FLAG_BEFORE_OPEN = 0x8
 # With FLAG_BEFORE_OPEN: the card's sensor switch is card_power_page (an Ada or Ampere card, where the page is
-# allowed); without it, card_temp_control (a GB20x card, whose resident GSP refuses the page).
+# allowed); without it, card_temp_control (a GB20x card: there the page needs bus_master_off_at_exit too and
+# is not yet proven on a card, so the hint stays the control until an attended session passes).
 FLAG_PAGE_HINT = 0x10
 # With FLAG_BEFORE_OPEN and rule R0: the data file failed its validation ("fix data/card_guard.json"), or none
 # was given ("reinstall emfdtd"); neither: the card's model has no entry. emfdtd's last line, the one a farm
@@ -440,8 +446,9 @@ def is_blackwell(pci):
 
 
 def sensor_switch(pci):
-    """The sensor switch to set up for the card model `pci`: card_temp_control on a GB20x card (its resident
-    GSP refuses the page), card_power_page on any other (Ada: the full guard, power and temperature)."""
+    """The sensor switch to set up for the card model `pci`: card_temp_control on a GB20x card (there the page
+    needs bus_master_off_at_exit with the resident GSP and is not yet proven on a card), card_power_page on
+    any other (Ada: the full guard, power and temperature)."""
     return "card_temp_control" if is_blackwell(pci) else "card_power_page"
 
 
@@ -509,7 +516,8 @@ def arm(flags, pci, data_path, say=None, test_path=None, environ=None):
     if not (page or control):
         switch = sensor_switch(pci)
         why = (
-            "card_temp_control, temperature only: this card's resident GSP refuses the power page"
+            "card_temp_control, temperature only: the power page on this card's resident GSP needs "
+            "bus_master_off_at_exit and is not yet proven on a card"
             if switch == "card_temp_control"
             else "card_power_page, the full guard: power and temperature"
         )

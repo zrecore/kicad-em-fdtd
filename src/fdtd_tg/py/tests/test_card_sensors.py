@@ -296,9 +296,12 @@ class FakePowerPage:
     fail = None
     events = None
 
-    def __init__(self, dev, say=None, keep=None):
-        """Remembers the log."""
+    created = None  # the keyword arguments of the last page built (a scenario reads `resident` and `send`)
+
+    def __init__(self, dev, say=None, keep=None, resident=False, send=None):
+        """Remembers the log and how the page was asked for."""
         self.say = say
+        FakePowerPage.created = {"resident": resident, "send": send}
 
     def start(self):
         """Recorded; raises when told to."""
@@ -389,12 +392,38 @@ def _g_power(st, monkeypatch, error):
     device's clock by one the scenario moves, and overrides.install by one that only names the switch."""
     st["overrides"] = {"card_power_page": True}
     FakePowerPage.fail, FakePowerPage.events = error, st["events"]
+    FakePowerPage.created = None  # no earlier scenario's page is read as this one's
     monkeypatch.setattr(PP, "PowerPage", FakePowerPage)
     st["now"] = [100.0]
     monkeypatch.setattr(D.time, "monotonic", lambda: st["now"][0])
     # the switch's close step (bus master off after the unload) is boot_overrides.feature's; here install()
     # only reports the switch as on, so the stand-in tinygrad needs no ip module
     monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: ["card_power_page"])
+
+
+@given(
+    "a fake card whose install applies card_power_page, gsp_resident_at_exit and bus_master_off_at_exit, "
+    "whose page starts"
+)
+def _g_power_resident(st, monkeypatch):
+    """The fake card of _g_power with an install that names the three switches (the page on a resident
+    GSP)."""
+    _g_power(st, monkeypatch, None)
+    applied = ["gsp_resident_at_exit", "bus_master_off_at_exit", "card_power_page"]
+    monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: list(applied))
+
+
+@then("the page was built for a resident GSP, with the GSP's status path to send its stop controls")
+def _t_page_resident(st):
+    """PowerPage got resident=True and a send (thermal.tinygpu_send's closure: a callable)."""
+    assert FakePowerPage.created["resident"] is True
+    assert callable(FakePowerPage.created["send"])
+
+
+@then("the page was built without a resident GSP and without the GSP's status path")
+def _t_page_not_resident(st):
+    """An Ada card's page: resident False, no send (its stop goes through tinygrad's rm_control as before)."""
+    assert FakePowerPage.created == {"resident": False, "send": None}
 
 
 @when("the server answers 4 requests 0, 0.5, 1 and 6 seconds after the open")
