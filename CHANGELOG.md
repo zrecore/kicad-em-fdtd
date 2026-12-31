@@ -9,7 +9,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - An RTX 50 card whose GSP stays running between runs may now use the power page (power, temperature and the
   card guard's full watch) when bus mastering off at close is also on. Its close is checked more strictly, and a
   close that cannot be confirmed fails the card's close: the farm takes the eGPU out of use until you switch the
-  enclosure off and re-enable it, and the job waits at its last checkpoint. Not yet run on a card. (#TBD)
+  enclosure off and re-enable it, and the job waits at its last checkpoint. Not yet run on a card. (#42)
 
 ### Fixed (an eGPU lost during a run, 2026-12-30)
 - If an eGPU is lost while a run is using it (a power cut, the enclosure switched off, a card that stops
