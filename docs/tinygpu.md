@@ -592,7 +592,8 @@ timeout the rest are skipped) + 2.5 s (timestamps still) + 2.5 s (the whole stru
 for bus mastering off before the watcher's SIGKILL. A GSP that slow after end of file could be killed before bus
 mastering goes off (the next open's reset still comes before bus mastering returns). Fitting with margin needs a
 shorter `page_control_timeout_s`; no measurement of the GSP's answer times supports one yet, so it stays at
-tinygrad's 10 s (open). Log: `card_power_page: polling stopped (timestamps
+tinygrad's 10 s (open). A helper killed past the grace prints no R7 marker, but it never exits 0, so emfdtd
+prints no card-closed line and a farm worker still stands the card down as a generic lost card (fail closed). Log: `card_power_page: polling stopped (timestamps
 still over 2.5 s, then the whole page unchanged over 2.5 s more)`; trace: the stop's `card_power_page` line gains
 `whole_still` and `statuses`.
 
@@ -625,8 +626,10 @@ steps) go through Python's atexit, where tinygrad's own unload turns bus masteri
 `power_page` is imported (before tinygrad, which is imported lazily, so it runs after tinygrad's unload) checks
 bus mastering then: not confirmed off on a card whose page was used, it prints `close=3` and ends the helper with
 exit 71 (2026-12-31, second review). **emfdtd never reopens a card whose close failed**: once a helper of the
-process ended without a clean QUIT and exit 0 (71 included), a later engine of the same process (a far-field
-run's second solve) is refused before it opens the card, naming the earlier close, and the run ends with 1.
+process ended without a clean QUIT and exit 0 after the card-open line, or with the close-failed status 71
+(`kHelperCloseFailedExit`, `quiesce.CLOSE_FAILED_STATUS`) at any point, also before HELLO was accepted (a page
+start that failed at the open), a later engine of the same process (a far-field run's second solve, a
+`--sweep`'s next value) is refused before it opens the card, naming the earlier close.
 
 How long each of the page's controls on a resident GSP waits for the GSP's answer is the card guard data's
 `page_control_timeout_s` (`data/card_guard.json`, 10 s: tinygrad's own wait for any control).

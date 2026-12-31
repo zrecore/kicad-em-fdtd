@@ -26,6 +26,13 @@ namespace fdtd_tg {
 inline constexpr char kCardOpenLine[] = "emfdtd tinygpu: card open";
 inline constexpr char kCardClosedLine[] = "emfdtd tinygpu: card closed";
 
+// The helper's exit status when the card's close failed (its unload raised, a close step failed, or a
+// resident power page's close was not confirmed, also at a failed open): EX_OSERR (sysexits.h). The helper's
+// own definition is tinygpu_helper/quiesce.py CLOSE_FAILED_STATUS, which a helper scenario pins to this one;
+// the exit list in docs/farm.md ("An eGPU lost while open") names it. Whatever the card-open line said, a
+// helper ending with it means no later helper of this process opens a card (HelperProcess's destructor).
+inline constexpr int kHelperCloseFailedExit = 71;
+
 // Forgets that a helper's close failed earlier in this process (HelperProcess refuses every later open once
 // one has: the second review of 2026-12-31, finding 2). For tests only: each scenario stands for a fresh
 // emfdtd process (tinygpu_test_support.hpp's testConfig calls it).

@@ -1157,6 +1157,39 @@ SCENARIO(
       }
     }
   }
+  // the review of round 4 (finding 1): a helper that exits 71 before HELLO was accepted (a page start that
+  // failed at the open and left bus mastering unconfirmed: the test hook fail:OPEN) opened no card as far as
+  // emfdtd knows, but its close failed all the same; a --sweep catches each value's error and would reopen
+  GIVEN("a first engine whose open fails and whose helper exits with the close-failed status (fail:OPEN)") {
+    std::string first;
+    {
+      const EnvVar hook("EMFDTD_TINYGPU_TEST_HOOK", "fail:OPEN");
+      const EnvVar testing("EMFDTD_TINYGPU_TESTING", "1");
+      StderrCapture cap("tinygpu_open_fails_71");
+      try {
+        fdtd_tg::TinyGpuEngine eng(cfg, s);
+      } catch (const fdtd_tg::HelperError& e) {
+        first = e.what();
+      }
+      INFO(cap.take());
+    }
+    WHEN("a second engine starts with no test hook") {
+      std::string message;
+      try {
+        fdtd_tg::TinyGpuEngine second(cfg, s);
+      } catch (const fdtd_tg::HelperError& e) {
+        message = e.what();
+      }
+      THEN("the first failed, and the second is refused naming the helper's exit status 71") {
+        INFO(first);
+        INFO(message);
+        REQUIRE_THAT(first, Catch::Matchers::ContainsSubstring("fail:OPEN"));
+        REQUIRE_THAT(message, Catch::Matchers::ContainsSubstring("refusing to open the card again"));
+        REQUIRE_THAT(message, Catch::Matchers::ContainsSubstring(
+                                  "exited with status " + std::to_string(fdtd_tg::kHelperCloseFailedExit)));
+      }
+    }
+  }
   GIVEN("a first engine closed cleanly") {
     {
       fdtd_tg::TinyGpuEngine first(cfg, s);

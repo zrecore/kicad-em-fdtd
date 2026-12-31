@@ -620,9 +620,13 @@ HelperProcess::~HelperProcess() {
     abandon();
   }
   // a card this helper opened and did not give back cleanly (a failed QUIT, an exit other than 0 such as 71
-  // for a close it could not confirm, or a helper already killed after a device error): no later helper of
-  // this process opens a card (the constructor refuses)
-  if (cardOpen_ && !clean)
+  // for a close it could not confirm, or a helper already killed after a device error), or any helper that
+  // exited with kHelperCloseFailedExit, open or not (a page start that failed at the open and left bus
+  // mastering unconfirmed: the review of round 4, finding 1): no later helper of this process opens a card
+  // (the constructor refuses)
+  const bool closeFailedExit =
+      exitStatus_ >= 0 && WIFEXITED(exitStatus_) && WEXITSTATUS(exitStatus_) == kHelperCloseFailedExit;
+  if ((cardOpen_ && !clean) || closeFailedExit)
     recordFailedClose(describeHelperEnd(exitStatus_));
   closeLifeline();
   releaseLock();
