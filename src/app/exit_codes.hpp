@@ -5,6 +5,7 @@
 // out/resource-audit-20261228/pr-c/DISK-GATING-DESIGN.md). The numbers are sysexits.h's.
 #pragma once
 #include <string>
+#include <string_view>
 
 namespace app {
 
@@ -37,7 +38,7 @@ inline std::string exitsLine() {
 // "card_lines=open,closed". A farm worker judges a lost eGPU by those lines only for a solver that names
 // both; a solver without the line is judged the older way, and one that names only "open" is refused eGPU
 // work (docs/farm.md, "An eGPU lost while open"). Additive: a reader of the first two lines is unaffected.
-inline std::string cardLinesLine() {
+inline constexpr std::string_view cardLinesLine() {
   return "card_lines=open,closed";
 }
 

@@ -46,7 +46,7 @@ SCENARIO("A binary names the TinyGPU card lines it prints on a third line of its
       REQUIRE(app::cardLinesLine() == "card_lines=open,closed");
     }
     AND_THEN("it cannot be mistaken for the build identity or the exit statuses") {
-      REQUIRE_FALSE(std::regex_search(app::cardLinesLine(), std::regex("^(rev|exits)=")));
+      REQUIRE_FALSE(std::regex_search(std::string(app::cardLinesLine()), std::regex("^(rev|exits)=")));
     }
   }
 }

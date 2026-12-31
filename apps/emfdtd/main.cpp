@@ -541,7 +541,7 @@ int main(int argc, char** argv) {
       // the build identity, read per line by scripts/solver_rev_check.py and the farm (farm/solver_rev.py),
       // then the exit statuses this build raises (app/exit_codes.hpp; DISK-GATING-DESIGN.md, section 2)
       std::printf("%s\n%s\n%s\n", app::buildInfoLine().c_str(), app::exitsLine().c_str(),
-                  app::cardLinesLine().c_str());
+                  std::string(app::cardLinesLine()).c_str());
       return 0;
     }
     if (std::string(argv[1]) == "--version") {
