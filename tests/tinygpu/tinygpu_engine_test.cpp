@@ -1079,6 +1079,27 @@ SCENARIO("The TinyGPU engine says the card is closed only after a clean QUIT and
       }
     }
   }
+  // after QUIT was acknowledged: the card's unload fails (fail:UNLOAD: the helper exits with its own status,
+  // 71) or the helper is killed there (crash:UNLOAD: SIGKILL), each a card lost while it is given back
+  for (const char* unload : {"fail:UNLOAD", "crash:UNLOAD"}) {
+    GIVEN(std::string("a helper whose card's unload goes wrong after QUIT was acknowledged: ") + unload) {
+      const EnvVar hook("EMFDTD_TINYGPU_TEST_HOOK", unload);
+      const EnvVar testing("EMFDTD_TINYGPU_TESTING", "1");
+      WHEN("an engine starts and is closed") {
+        StderrCapture cap(std::string("tinygpu_card_close_") +
+                          (unload[0] == 'f' ? "unload_fail" : "unload_kill"));
+        {
+          fdtd_tg::TinyGpuEngine eng(cfg, s);
+        }
+        const std::string err = cap.take();
+        THEN("the card-open line is there, and no card-closed line: the helper's exit was not clean") {
+          INFO(err);
+          REQUIRE(countLines(err, fdtd_tg::kCardOpenLine) == 1);
+          REQUIRE(countLines(err, fdtd_tg::kCardClosedLine) == 0);
+        }
+      }
+    }
+  }
   GIVEN("a helper that dies at HELLO, before it accepted it (the test hook)") {
     const EnvVar hook("EMFDTD_TINYGPU_TEST_HOOK", "crash:HELLO:1");
     const EnvVar testing("EMFDTD_TINYGPU_TESTING", "1");

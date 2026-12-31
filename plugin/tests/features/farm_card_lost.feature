@@ -111,7 +111,7 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
   Scenario: A solver from before the card-open line loses the card after its first progress line
     Given a farm with a coordinator
     And a client "alice"
-    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose solver names no card lines
     When "alice" submits an eGPU job with checkpoints whose solver from before the card lines exits with 1 after a TinyGPU helper error at step 20
     Then within 15 seconds the job is paused at step 20, its reason naming "eGPU lost" and "--enable-device 746710de28030000"
     And the work folder's stand-down record names "lost or failed while a run had it open"
@@ -294,3 +294,37 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
 
   Scenario: A loss's reason keeps the re-enable command and the resume command within 300 characters
     Then a loss with a long helper line, paused at step 123456 on a worker named "mac-mini-2018x", keeps "--enable-device 746710de28030000" and "emfdtd-farm resume" in its reason
+
+  # The review's L5: the card lines are a capability the solver names on its --build-info (card_lines=open,closed).
+  Scenario: A solver that names only the card-open line gets no eGPU work
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose solver names card_lines=open
+    Then the worker's hello and heartbeats send the eGPU not ok and the Apple GPU ok
+
+  Scenario: A solver from before the card lines is judged by its exit status alone, its card lines unread
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose solver names no card lines
+    When "alice" submits an eGPU job that finishes after the card opened, without the card-closed line
+    Then the job finishes within 20 seconds, its results delivered
+    And the eGPU of "mac" is not stood down
+
+  # L2: a stand-down held in memory only (its write failed) keeps the journal's entry until it is written.
+  Scenario: The open journal keeps an entry whose stand-down could not be written, until it is
+    Then a worker whose stand-down write fails keeps the eGPU's journal entry at its start and drops it once the stand-down is written
+
+  # L3: a corrupt open journal fails closed: moved aside, never overwritten, every eGPU kept out until a person
+  # re-enables one.
+  Scenario: A corrupt open journal at the worker's start keeps every eGPU out until a person re-enables one
+    Given a farm with a coordinator
+    And a client "alice"
+    And an open journal in the work folder of "mac" that cannot be read
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    Then the coordinator shows the eGPU of "mac" stood down naming "cards_open.json" and "cannot be read"
+    And the corrupt journal of "mac" was moved aside unchanged and the block marker is there
+    When the eGPU is re-enabled as "agent configure --enable-device" does
+    Then the eGPU of "mac" is offered again within 5 seconds
+
+  Scenario: A corrupt open journal keeps an eGPU out by its uuid even when devices.json cannot be read
+    Then a worker with a corrupt open journal and a corrupt devices.json keeps the eGPU uuid out, and a new open moves the journal aside instead of overwriting it

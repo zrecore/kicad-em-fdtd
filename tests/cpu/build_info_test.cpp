@@ -37,3 +37,16 @@ SCENARIO("A binary says which commit it was built from, in one line a script can
     }
   }
 }
+
+SCENARIO("A binary names the TinyGPU card lines it prints on a third line of its own") {
+  // the third line of `emfdtd --build-info`: a farm worker judges a lost eGPU by the card lines only for a
+  // solver that names both (docs/farm.md, "An eGPU lost while open")
+  GIVEN("the card lines this build prints") {
+    THEN("the line is card_lines=open,closed") {
+      REQUIRE(app::cardLinesLine() == "card_lines=open,closed");
+    }
+    AND_THEN("it cannot be mistaken for the build identity or the exit statuses") {
+      REQUIRE_FALSE(std::regex_search(app::cardLinesLine(), std::regex("^(rev|exits)=")));
+    }
+  }
+}

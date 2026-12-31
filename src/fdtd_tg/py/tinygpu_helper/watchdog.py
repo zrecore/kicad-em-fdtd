@@ -25,7 +25,9 @@ import os
 import sys
 
 # "hang:STEP:3" or "crash:STEP:3" (the 3rd STEP request), or "fail:BOOT" (the card's boot fails on purpose,
-# quiesce.force_boot_failure)
+# quiesce.force_boot_failure), or "fail:UNLOAD" / "crash:UNLOAD" (at the card's unload after serving, the
+# helper's finalize_devices: the unload raises as tinygrad's does for a card gone, or the helper SIGKILLs
+# itself there)
 HOOK_VARIABLE = "EMFDTD_TINYGPU_TEST_HOOK"
 TESTING_VARIABLE = "EMFDTD_TINYGPU_TESTING"  # must be "1" for the hook to be accepted
 # How long the watcher lets a worker whose emfdtd died exit by itself before it SIGKILLs it (--orphan-grace).
@@ -198,6 +200,10 @@ def hold_gil(seconds):
     ctypes.PyDLL(None).sleep(int(seconds))
 
 
+# The hooks that name a point, not a request (TestHook.__init__)
+UNLOAD_OR_BOOT_HOOKS = ("fail:BOOT", "fail:UNLOAD", "crash:UNLOAD")
+
+
 class HookRefused(Exception):
     """A test hook that is malformed or set without EMFDTD_TINYGPU_TESTING=1."""
 
@@ -215,8 +221,9 @@ class TestHook:
 
     def __init__(self, spec, names):
         """Parses `spec` against `names` (opcode -> name); raises HookRefused for a malformed spec."""
-        if spec == "fail:BOOT":
-            self.action, self.opcode, self.count, self.seen = "fail", "BOOT", 1, 0
+        if spec in UNLOAD_OR_BOOT_HOOKS:
+            self.action, self.opcode = spec.split(":")
+            self.count, self.seen = 1, 0
             return
         try:
             action, opcode, count = spec.split(":")
@@ -241,10 +248,22 @@ class TestHook:
             raise HookRefused(f"{HOOK_VARIABLE} is a test hook: refused without {TESTING_VARIABLE}=1")
         return cls(spec, names)
 
+    def at_unload(self):
+        """Called just before the card's unload after serving (__main__.finalize_devices): fail:UNLOAD raises
+        RuntimeError (as tinygrad's unload does when the card is gone: "Timeout waiting for RPC response"),
+        crash:UNLOAD SIGKILLs the helper; any other hook does nothing here."""
+        if self.opcode != "UNLOAD":
+            return
+        if self.action == "crash":
+            import signal
+
+            os.kill(os.getpid(), signal.SIGKILL)
+        raise RuntimeError("test hook: the card's unload failed (fail:UNLOAD)")
+
     def reached(self, opcode):
         """Called at the hook's point in every request named `opcode`: hangs or crashes at the Nth (fail:BOOT
-        acts before the open, never here)."""
-        if self.action == "fail" or opcode != self.opcode:
+        acts before the open, and the UNLOAD hooks at the unload, never here)."""
+        if self.action == "fail" or self.opcode == "UNLOAD" or opcode != self.opcode:
             return
         self.seen += 1
         if self.seen != self.count:

@@ -139,6 +139,38 @@ def forget_tinygrad_device(name="NV"):
         mod.Device._opened_devices.discard(name)
 
 
+def finalize_devices(say, hook=None, modules=None):
+    """Gives the card back now, as tinygrad's atexit handler would (tinygrad/device.py:57: finalize() of every
+    opened device, which for the TinyGPU device is the GSP unload and the falcons' fini_hw, with this helper's
+    ordered close inside it: overrides.py's fini_hw paths), and takes each device out of
+    Device._opened_devices so that handler does not repeat it. Called after serving, so the order inside the
+    unload is tinygrad's own; what changes is only that a failure is seen: True when every finalize returned,
+    False (and the error logged) when one raised. `hook` (the test hook) may fail or crash the unload first;
+    `modules` replaces sys.modules in tests. Nothing is done when tinygrad was never imported (the reference
+    device)."""
+    import sys
+
+    ok = True
+    try:
+        if hook is not None:
+            hook.at_unload()
+    except Exception as e:  # noqa: BLE001 (the test hook's failure stands for the unload's)
+        say(f"the card's unload failed ({type(e).__name__}: {e}): the card may not have been given back")
+        ok = False
+    mod = (modules if modules is not None else sys.modules).get("tinygrad.device")
+    if mod is None:
+        return ok
+    for name in list(mod.Device._opened_devices):
+        try:
+            mod.Device[name].finalize()
+        except Exception as e:  # noqa: BLE001 (a card gone mid-unload: tinygrad raises, e.g. an RPC timeout)
+            say(f"the card's unload failed ({type(e).__name__}: {e}): the card may not have been given back")
+            ok = False
+        finally:
+            mod.Device._opened_devices.discard(name)
+    return ok
+
+
 class Guard:
     """The seam between the helper and a card it may have to stop: holds the card's PCI device object and its
     NVDev once tinygrad has made them, and quiesces the card at most once."""

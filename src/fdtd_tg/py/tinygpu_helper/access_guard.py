@@ -190,9 +190,9 @@ def install(system, say=None, at_exit=True):
     hash first) with a new AccessGuard and returns it (also as CURRENT): the five card requests (GUARDED) on
     RemotePCIDevice, and the server requests that are not card registers (REFUSE_ONLY) on it and on
     APLRemotePCIDevice when that class is there. With `at_exit`, its counters are logged when the process
-    exits (atexit runs callbacks last-registered first, and tinygrad's own teardown is registered when its
-    device module is imported, before the card is opened, so that line comes before the unload and leaves the
-    unload's requests out: read in tinygrad 0.14.0, not shown in a run)."""
+    exits. Since 2026-12-30 a serving helper gives the card back before its exit (__main__.finalize_devices),
+    so that line comes after the unload and counts its requests; before, tinygrad's own atexit teardown ran
+    after it (atexit runs callbacks last-registered first; read in tinygrad 0.14.0)."""
     global CURRENT
     cmd = system.RemoteCmd
     guard = AccessGuard((cmd.MMIO_READ, cmd.MMIO_WRITE), say=say)

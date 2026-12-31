@@ -56,3 +56,26 @@ Feature: The TinyGPU helper's watchdog ends a helper that emfdtd can no longer e
     When the helper is told to QUIT
     Then the helper has exited within 10 seconds
     And its watcher has exited within 5 seconds
+
+  # The card is given back explicitly after serving (__main__.finalize_devices), so a failed unload is seen:
+  # tinygrad's own atexit unload prints "Exception ignored" and exits 0 (the 2026-12-30 review, MEDIUM-1).
+  Scenario Outline: A helper whose card's unload fails after a clean QUIT exits with its own status
+    Given a helper on the reference device with the test hook <hook>
+    When the helper is told to QUIT
+    Then the helper exited with status <status> within 10 seconds
+
+    Examples:
+      | hook         | status |
+      | none         | 0      |
+      | fail:UNLOAD  | 71     |
+      | crash:UNLOAD | -9     |
+
+  Scenario: The explicit unload finalizes every opened device once and leaves none for tinygrad's atexit
+    Given a stand-in for tinygrad's device module with two opened devices, the second of which fails to unload
+    When the helper's unload runs
+    Then both devices were finalized, in order, and the unload says it failed
+    And no device is left for tinygrad's atexit handler
+
+  Scenario: Without tinygrad loaded the unload has nothing to do and succeeds
+    When the helper's unload runs with no tinygrad device module
+    Then the unload succeeds

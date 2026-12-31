@@ -167,6 +167,20 @@ EXIT_SIGTERM_ANSWERED = 143
 CLEAN_OPEN_EXITS = (
     0, EXIT_PAUSED, EXIT_CHECKPOINT_REFUSED, EXIT_NO_DISK_ROOM, EXIT_CARD_GUARD, EXIT_SIGTERM_ANSWERED,
 )  # fmt: skip
+# Why a worker whose solver names only some of the card lines offers no eGPU (_half_card_lines)
+HALF_CARD_LINES_WHY = (
+    "the pinned solver names only some of the TinyGPU card lines on its --build-info (card_lines=...): a "
+    "card lost while it is closed could pass, so this worker offers no eGPU until it runs a solver that "
+    "names both (card_lines=open,closed; docs/farm.md, An eGPU lost while open)"
+)
+# Every TinyGPU card's uuid starts so ("7467" + PCI vendor + device + 4 hex: docs/tinygpu.md, "Which card is
+# which"; kCardUuidPrefix in src/fdtd_tg/helper_process.hpp): a corrupt open journal keeps such a device out
+# even when devices.json cannot say which devices are eGPUs (_is_egpu)
+TINYGPU_UUID_PREFIX = "7467"
+# The marker a corrupt open journal leaves (its JSON says why and where the journal was moved): while it is
+# there every eGPU is kept out, until a person runs `agent configure --enable-device` (enable_device removes
+# it)
+JOURNAL_BLOCK_FILE = "cards_open.blocked"
 # Why an eGPU behind a lock command is never offered (_tinygpu_wrapped)
 TINYGPU_WRAPPED_WHY = (
     "the eGPU has a lock command (device_locks or the worker's lock mode), which would turn the solver's "
@@ -315,8 +329,13 @@ def enable_device(work_root, uuid_):
                 f"{path} {problem}: check every eGPU (a card guard stop may be recorded in it), then repair "
                 "or remove the file"
             )
+        marker = Path(work_root) / JOURNAL_BLOCK_FILE
+        unblocked = False
+        if marker.exists():  # a person acted after a corrupt open journal: every eGPU may be offered again
+            marker.unlink()
+            unblocked = True
         if uuid_ not in data:
-            return False
+            return unblocked
         del data[uuid_]
         write_stand_downs(path, data)
         return True
@@ -748,6 +767,7 @@ class Worker:
         # The exit statuses the solver names on its `--build-info` line (probe_build); empty until probed, and
         # for a solver from before 2026-12-29. Without 77 (the card guard's STOP) no eGPU is offered.
         self.solver_exits = frozenset()
+        self.solver_card_lines = frozenset()  # the solver's card_lines= words (probe_build)
         self.agent = solver_rev.agent_build()  # (rev, dirty) of this agent bundle ("source": a checkout)
         self._solver_stamp = None  # (mtime_ns, size) of the solver file when its settings were last read
         self.work_root = Path(work_root)
@@ -785,6 +805,8 @@ class Worker:
         # by this worker (a session end, a cancel) is judged for a lost eGPU once its solver has exited, in
         # its cleanup (_judge_unwound); "judged" once _solve itself has read the exit status
         self._solves = {}
+        self._journal_blocked = None  # why every eGPU is kept out when the block marker could not be written
+        self._was_blocked = False  # the block was on at the last heartbeat (_heartbeat_message)
         self._cleanups = (
             set()
         )  # the runs' cleanups under way (_end_run), which a stop waits for (wait_cleanups)
@@ -1138,6 +1160,9 @@ class Worker:
         rev, dirty = solver_rev.parse_build_info(text) if code == 0 else (None, None)
         self.build = (rev or "unknown", bool(dirty))
         self.solver_exits = solver_rev.parse_exits(text) if code == 0 else frozenset()
+        self.solver_card_lines = solver_rev.parse_card_lines(text) if code == 0 else frozenset()
+        if self._half_card_lines() and self._recorded_egpus():
+            self._status(last_error=HALF_CARD_LINES_WHY)
         if EXIT_CARD_GUARD not in self.solver_exits and self._recorded_egpus():
             self._status(last_error=NO_GUARD_WHY)
 
@@ -1257,6 +1282,7 @@ class Worker:
             or uuid_ in self._ending.values()
             or self._no_card_guard(uuid_)
             or self._tinygpu_wrapped(uuid_)
+            or (self._half_card_lines() and self.recorded_backend(uuid_) == "tinygpu")
         )
 
     # --- connection ---------------------------------------------------------------------------
@@ -1772,6 +1798,11 @@ class Worker:
         re-enable it), and this machine's RAM and memory pressure. The devices in `also` are listed even when
         nothing else would list them (a device back in service after a stuck process exited)."""
         back = self._reload_stand_downs() | self._expire_wedged()
+        # a corrupt open journal's block that a person lifted (enable_device): every eGPU is listed again once
+        blocked = bool(self._journal_block_reason())
+        if self._was_blocked and not blocked:
+            back |= self._recorded_egpus()
+        self._was_blocked = blocked
         down = self._down_set()
         # an eGPU kept out for want of a card guard, and a GPU whose run is still ending, are listed even when
         # nothing else names them
@@ -1823,6 +1854,8 @@ class Worker:
         """Why the device is stood down and what to do (its record's reason), or the failed-open advice when
         the record has none."""
         reason = self._stand_downs.get(uuid_, {}).get("reason")
+        if not reason and self._journal_block_reason() and self._is_egpu(uuid_):
+            return self._journal_block_reason()
         if not reason and self._stand_downs_problem:
             return self._unreadable_why()
         return reason or STAND_DOWN_HOW.format(uuid=uuid_)
@@ -1838,6 +1871,8 @@ class Worker:
         """Whether the device is stood down until a person re-enables it: its record says so, or the record
         cannot be read and it is an eGPU (fail closed)."""
         if self._stand_downs.get(uuid_, {}).get("stood_down"):
+            return True
+        if self._journal_block_reason() and self._is_egpu(uuid_):  # a corrupt open journal: fail closed
             return True
         return bool(self._stand_downs_problem) and self.recorded_backend(uuid_) == "tinygpu"
 
@@ -1883,7 +1918,7 @@ class Worker:
         """The devices stood down now: by their record, and every recorded eGPU while the record cannot be
         read."""
         down = {u for u in self._stand_downs if self._stood_down(u)}
-        if self._stand_downs_problem:
+        if self._stand_downs_problem or self._journal_block_reason():
             down |= self._recorded_egpus()
         return down
 
@@ -1923,7 +1958,7 @@ class Worker:
 
     def _read_journal(self):
         """(entries, problem): the open journal's {device uuid: entry} and None, ({}, None) when there is no
-        file, or ({}, why) when it exists but cannot be read (_stand_down_journaled then fails closed)."""
+        file, or ({}, why) when it exists but cannot be read (_journal_corrupt then fails closed)."""
         path = self._journal_file()
         try:
             data = json.loads(path.read_text())
@@ -1935,13 +1970,69 @@ class Worker:
             return {}, "is not a JSON object"
         return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)}, None
 
+    def _journal_corrupt(self, problem):
+        """A journal that cannot be read (`problem`) may name an eGPU a run had open: it is moved aside (to a
+        new name beside it, never overwritten) and the block marker (JOURNAL_BLOCK_FILE) keeps every eGPU out
+        until a person re-enables one (enable_device removes the marker). Errors are logged; the marker is
+        written even when the move fails."""
+        path = self._journal_file()
+        stem, n = f"{path.name}.corrupt-{int(time.time())}-{os.getpid()}", 0
+        moved = path.with_name(stem)
+        while (
+            moved.exists()
+        ):  # an earlier corrupt journal moved aside in the same second is never overwritten
+            n += 1
+            moved = path.with_name(f"{stem}-{n}")
+        try:
+            os.replace(str(path), str(moved))
+        except OSError as e:
+            moved = None
+            print(f"worker: {path} could not be moved aside ({e})", flush=True)
+        why = (
+            f"{CARDS_OPEN_FILE} {problem} (moved to "
+            f"{moved.name if moved else 'nowhere: it is still there'}): "
+            "an eGPU a run had open may be named in it, so every eGPU is kept out; check the cards, then: "
+            "emfdtd-farm agent configure --enable-device UUID"
+        )
+        try:
+            write_record(self.work_root / JOURNAL_BLOCK_FILE, {"reason": why, "since": time.time()})
+        except OSError as e:  # kept in memory instead (until this worker stops)
+            print(
+                f"worker: {JOURNAL_BLOCK_FILE} NOT RECORDED ({e}); every eGPU is kept out in memory",
+                flush=True,
+            )
+            self._journal_blocked = why
+        print(f"worker: {why}", flush=True)
+        self._status(last_error=why[:300])
+
+    def _journal_block_reason(self):
+        """Why every eGPU is kept out after a corrupt open journal (the marker's reason, or the one recorded
+        in memory when the marker could not be written), or None."""
+        marker = self.work_root / JOURNAL_BLOCK_FILE
+        if marker.exists():
+            try:
+                data = json.loads(marker.read_text())
+                return str(data.get("reason") or "") or f"{JOURNAL_BLOCK_FILE} is there"
+            except (OSError, ValueError, AttributeError):
+                return f"{JOURNAL_BLOCK_FILE} is there (unreadable)"
+        return self._journal_blocked
+
+    def _is_egpu(self, uuid_):
+        """Whether `uuid_` is a TinyGPU card: recorded so, or (when devices.json cannot say) by its uuid's
+        prefix (TINYGPU_UUID_PREFIX)."""
+        return self.recorded_backend(uuid_) == "tinygpu" or str(uuid_).startswith(TINYGPU_UUID_PREFIX)
+
     def _journal_open(self, device, job, running):
         """Records in the open journal that the run of `job` has `device` open (its solver's pid and start
-        time when known), written before this returns; a failed write is said in the log and the status file
-        (the run itself is judged as usual)."""
+        time when known), written before this returns. A journal that cannot be read is moved aside first
+        (_journal_corrupt: never overwritten with only this entry). A failed write is said in the log and the
+        status file (the run itself is judged as usual)."""
         if not device or jobs.is_cpu_device(device):
             return
-        entries, _ = self._read_journal()
+        entries, problem = self._read_journal()
+        if problem:
+            self._journal_corrupt(problem)
+            entries = {}
         pid = running.proc.pid
         entries[device] = {"job": job, "pid": pid, "start": self._starts.get(pid), "since": time.time()}
         try:
@@ -1952,9 +2043,22 @@ class Worker:
             self._status(last_error=why[:300])
 
     def _journal_close(self, device, job):
-        """Drops `device`'s entry from the open journal if it is `job`'s (its end has been judged)."""
+        """Drops `device`'s entry from the open journal if it is `job`'s (its end has been judged), unless the
+        device's stand-down is held in memory only (_unsaved_downs: the journal still stands it down at the
+        next start, until the record is written)."""
+        if device in self._unsaved_downs:
+            return
         entries, problem = self._read_journal()
         if problem or (entries.get(device) or {}).get("job") != job:
+            return
+        entries.pop(device)
+        with contextlib.suppress(OSError):
+            write_record(self._journal_file(), entries)
+
+    def _journal_drop_device(self, device):
+        """Drops `device`'s entry from the open journal, whoever's (its stand-down has just been written)."""
+        entries, problem = self._read_journal()
+        if problem or device not in entries:
             return
         entries.pop(device)
         with contextlib.suppress(OSError):
@@ -1964,26 +2068,29 @@ class Worker:
         """At start: every eGPU the open journal still names had a run whose end was never judged (the
         worker exited first: a stop that did not wait for a slow solver, a crash), so it is stood down until a
         person re-enables it, the reason naming the job and whether its solver is still alive (a solver still
-        running past its worker is one that also outlived the kill). A journal that cannot be read stands
-        every recorded eGPU down (fail closed). The journal is emptied once the stand-downs are written."""
+        running past its worker is one that also outlived the kill). A journal that cannot be read is moved
+        aside and every eGPU kept out (_journal_corrupt). The journal then keeps only the entries whose
+        stand-down could not be written (_unsaved_downs), so a next start still sees them."""
         entries, problem = self._read_journal()
         if problem:
-            entries = {u: {"job": "?", "pid": None} for u in self._recorded_egpus()}
+            self._journal_corrupt(problem)
+            return
         for device, entry in entries.items():
             job, pid, start = str(entry.get("job") or "?"), entry.get("pid"), entry.get("start")
             alive = isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and (
                 procs.start_time(pid) == start if start else _pid_alive(pid)
             )  # fmt: skip
             state = "still running" if alive else "gone"
-            what = f"{CARDS_OPEN_FILE} {problem}" if problem else f"job {job[:8]}, solver pid {pid} {state}"
             self._stand_down(
                 device,
-                f"{LOST_WHY} and its end was never judged: the worker stopped first ({what})",
+                f"{LOST_WHY} and its end was never judged: the worker stopped first (job {job[:8]}, solver "
+                f"pid {pid} {state})",
                 LOST_HOW,
             )
-        if entries or problem:
+        if entries:
+            keep = {d: e for d, e in entries.items() if d in self._unsaved_downs}
             with contextlib.suppress(OSError):
-                write_record(self._journal_file(), {})
+                write_record(self._journal_file(), keep)
 
     def _flush_unsaved_downs(self):
         """Writes again the stand-downs a failed write kept in memory (at each heartbeat and reload)."""
@@ -1993,6 +2100,9 @@ class Worker:
             except (OSError, StandDownsUnreadable):
                 return
             del self._unsaved_downs[device]
+            self._journal_drop_device(
+                device
+            )  # the record keeps it out now: the journal's entry is not needed
             print(f"worker: the stand-down of {device} is recorded on disk now", flush=True)
             self._status_unsaved()
 
@@ -2274,6 +2384,12 @@ class Worker:
                 )
             if not cpu and self._tinygpu_wrapped(device):  # its solver's signals would read as exit statuses
                 await self._refuse_device(ctl, device, TINYGPU_WRAPPED_WHY)
+            if not cpu and self._half_card_lines() and self.recorded_backend(device) == "tinygpu":
+                with contextlib.suppress(
+                    Exception
+                ):  # not marked bad: a solver with both lines brings it back
+                    await self._send(ctl, self._heartbeat_message(also=[device]))
+                raise DeviceGone(HALF_CARD_LINES_WHY)
             if not cpu and self._no_card_guard(device):  # never open an eGPU that nothing would stop
                 # not marked bad (that outlives a switch to a solver with the guard): the heartbeat names it
                 # not ok by _kept_out
@@ -2940,21 +3056,33 @@ class Worker:
         await self._send(ctl, {"type": "fail", "job": job, "lease": lease, "retry": False, "reason": reason})
         return None
 
+    def _card_lines_rules(self):
+        """Whether the solver names both card lines on its `--build-info` (`card_lines=open,closed`): only
+        then are its runs judged by them; a solver without that line is judged the older way (OPENED_LINES
+        and the exit status), and one that names only some of them gets no eGPU work (_half_card_lines)."""
+        return {"open", "closed"} <= set(self.solver_card_lines)
+
+    def _half_card_lines(self):
+        """Whether the solver names some card lines but not both: it could not be judged by them (a card lost
+        while closing would pass), so its worker offers no eGPU (HALF_CARD_LINES_WHY)."""
+        return bool(self.solver_card_lines) and not self._card_lines_rules()
+
     def _watch_card(self, state, line, job, device, running):
-        """Feeds one line of a run to the card watch: CARD_OPEN_LINE sets state["opened"] to "line" and writes
-        the open journal (CARDS_OPEN_FILE) at once, so a worker that exits before judging the run stands the
-        card down at its next start; for a solver from before that line, the first of OPENED_LINES sets it to
-        "fallback" (journaled too); CARD_CLOSED_LINE sets state["closed"]."""
-        if line == CARD_OPEN_LINE and state["opened"] != "line":
-            first = state["opened"] is None
-            state["opened"] = "line"
-            if first:
+        """Feeds one line of a run to the card watch. For a solver that names both card lines
+        (_card_lines_rules): CARD_OPEN_LINE sets state["opened"] to "line" and writes the open journal
+        (CARDS_OPEN_FILE) at once, so a worker that exits before judging the run stands the card down at its
+        next start; CARD_CLOSED_LINE sets state["closed"]. For any other solver the card lines are not read
+        (it may print the open line without the closed one): the first of OPENED_LINES sets state["opened"] to
+        "fallback" (journaled too)."""
+        if self._card_lines_rules():
+            if line == CARD_OPEN_LINE and state["opened"] is None:
+                state["opened"] = "line"
                 self._journal_open(device, job, running)
+            elif line == CARD_CLOSED_LINE:
+                state["closed"] = True
         elif state["opened"] is None and any(p.match(line) for p in OPENED_LINES):
             state["opened"] = "fallback"
             self._journal_open(device, job, running)
-        elif line == CARD_CLOSED_LINE:
-            state["closed"] = True
 
     def _card_lost(self, device, code, state, complete=True):
         """Whether a solve on `device` that ended with exit status `code` (None: no status, a solver that
@@ -2962,22 +3090,24 @@ class Worker:
         never), and never a run whose card guard STOP marker came (state["guard"]: the guard stood the card
         down already, with its own advice, enclosure OFF and check the power plug, which a lost verdict must
         not replace; a STOP's solver killed after a dropped session's grace ends with a signal, not 77).
-        - Opened by CARD_OPEN_LINE: lost unless the end is in CLEAN_OPEN_EXITS and CARD_CLOSED_LINE came (a
-          card lost while the helper gives it back leaves the exit status as it was).
-        - Opened by OPENED_LINES (a solver from before those lines, which never prints the closed line): lost
-          on an end not in CLEAN_OPEN_EXITS.
-        - Not seen open, with the output read to its end (`complete`): a failed open, _wedge_check's.
-        - Not seen open, with the output cut short (a cancel whose reading ended before the solver did): the
-          open is unknown, so any end not in CLEAN_OPEN_EXITS is lost (fail closed)."""
+        For a solver that names both card lines (_card_lines_rules):
+        - opened (CARD_OPEN_LINE), or not seen open with the output cut short (`complete` False: a cancel
+          whose reading ended before the solver did, so the open is unknown): lost unless the end is in
+          CLEAN_OPEN_EXITS and CARD_CLOSED_LINE came (a card lost while the helper gives it back leaves the
+          exit status as it was; the review's L4: 75 and 143 need the closed line too, and a double Ctrl-C's
+          false stand-down is accepted, fail closed);
+        - not seen open with the output read to its end: a failed open, _wedge_check's.
+        For any other solver (from before the card lines): opened by OPENED_LINES, or unknown, is lost on an
+        end not in CLEAN_OPEN_EXITS; never seen open with the output read to its end is a failed open."""
         if not device or jobs.is_cpu_device(device) or self.recorded_backend(device) != "tinygpu":
             return False
         if state.get("guard") is not None:
             return False
         opened = state.get("opened")
-        if opened == "line":
-            return not (code in CLEAN_OPEN_EXITS and state.get("closed"))
         if opened is None and complete:
             return False
+        if self._card_lines_rules():
+            return not (code in CLEAN_OPEN_EXITS and state.get("closed"))
         return code not in CLEAN_OPEN_EXITS
 
     @staticmethod

@@ -32,4 +32,13 @@ inline std::string exitsLine() {
          std::to_string(kExitPaused) + "," + std::to_string(kExitCardGuard);
 }
 
+// The third line of `emfdtd --build-info`: the stderr lines this build prints around a run's use of a TinyGPU
+// card (fdtd_tg::kCardOpenLine and kCardClosedLine, src/fdtd_tg/helper_process.hpp), as
+// "card_lines=open,closed". A farm worker judges a lost eGPU by those lines only for a solver that names
+// both; a solver without the line is judged the older way, and one that names only "open" is refused eGPU
+// work (docs/farm.md, "An eGPU lost while open"). Additive: a reader of the first two lines is unaffected.
+inline std::string cardLinesLine() {
+  return "card_lines=open,closed";
+}
+
 } // namespace app

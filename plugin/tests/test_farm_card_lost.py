@@ -6,6 +6,7 @@ one."""
 
 import asyncio
 import time
+from pathlib import Path
 
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
@@ -390,6 +391,13 @@ def _t_unknown_open(tmp_path):
     assert w._card_lost(EGPU, -9, state, complete=False)
     assert not w._card_lost(EGPU, 75, state, complete=False)
     assert not w._card_lost(GPU_A, 1, state, complete=False)  # a Vulkan GPU never
+    # a solver that names both card lines: with the reading cut short, 75 and 143 need the closed line too
+    w.solver_card_lines = frozenset({"open", "closed"})
+    assert w._card_lost(EGPU, 75, state, complete=False) and w._card_lost(EGPU, 143, state, complete=False)
+    closed = dict(state, closed=True)
+    assert not w._card_lost(EGPU, 75, closed, complete=False) and not w._card_lost(EGPU, 143, closed, False)
+    assert w._card_lost(EGPU, 1, closed, complete=False)
+    assert not w._card_lost(EGPU, 1, state, complete=True)  # never seen open, read to the end: a failed open
 
 
 @when('"alice" submits a long eGPU job that says the card is open')
@@ -900,3 +908,144 @@ def _t_long_reason(step, name, enable, resume, tmp_path):
     assert len(reason) <= 300 and enable in reason and "signal 9" in reason, reason
     assert f"{resume} {Job.id}" in reason and f"step {step}" in reason, reason
     assert worker_mod.LOST_WHY in v["why"], v
+
+
+# --- round 3 of the review: the card-lines capability, the journal's unsaved stand-downs, a corrupt journal
+
+
+def _build_info(card_lines):
+    """The stub's --build-info text for a solver at this checkout's HEAD with exits 65,73,75,77, and the given
+    card_lines= words (None: no such line, a solver from before it)."""
+    import subprocess
+
+    head = subprocess.run(
+        ["git", "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True, cwd=str(Path(STUB).parent)
+    ).stdout.strip()
+    text = f"rev={head or 'unknown'} dirty=0\nexits=65,73,75,77"
+    return text + (f"\ncard_lines={card_lines}" if card_lines else "")
+
+
+def _worker_with_build_info(farm, card_lines):
+    """The worker "mac" (GPU A and the eGPU, its own turn) whose stub solver says `card_lines` on --build-info
+    (the stub reads ./stub-build-info in the worker's folder, written before the worker starts)."""
+    from test_farm_tinygpu import _work
+
+    work = _work(farm.tmp, "mac")
+    (work / "stub-build-info").write_text(_build_info(card_lines))
+    _mac_worker(farm, "mac", MAC_ALLOW, no_lock=True, device_locks={"7467": []})
+
+
+@given('a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose solver names card_lines=open')
+def _g_half_lines(farm):
+    """A solver naming only the open line (card_lines=open)."""
+    _worker_with_build_info(farm, "open")
+
+
+@given('a worker "mac" offering the stub Vulkan GPU A and the eGPU, whose solver names no card lines')
+def _g_no_lines(farm):
+    """A solver from before the card lines (no card_lines= line)."""
+    _worker_with_build_info(farm, None)
+
+
+@then("the worker's hello and heartbeats send the eGPU not ok and the Apple GPU ok")
+def _t_egpu_out(farm):
+    """The coordinator keeps the eGPU not ok and GPU A ok, through a few heartbeats."""
+    time.sleep(1.0)  # past three heartbeats (0.3 s apart)
+    st = farm.call(client.status, "alice")
+    rows = {d["uuid"]: d for d in st["devices"] if d["worker"] == "mac"}
+    assert rows[EGPU].get("ok") is False and rows[GPU_A].get("ok") is True, rows
+
+
+def _fake_running(pid=4242):
+    """A stand-in for procs.Running with a pid (what _journal_open reads)."""
+    import types
+
+    return types.SimpleNamespace(proc=types.SimpleNamespace(pid=pid))
+
+
+def _direct(tmp_path, name):
+    """A Worker (never connected) on a fresh folder with the eGPU and GPU A recorded."""
+    from test_farm_tinygpu import _record, _work
+
+    work = _work(tmp_path, name)
+    _record(work, MAC_ALLOW)
+    return Worker({}, "", 0, STUB, work, MAC_ALLOW, no_lock=True, device_locks={"7467": []}), work
+
+
+@then(
+    "a worker whose stand-down write fails keeps the eGPU's journal entry at its start and drops it once the "
+    "stand-down is written"
+)
+def _t_unsaved_keeps_journal(tmp_path, monkeypatch):
+    """_stand_down_journaled with update_stand_downs failing keeps the stand-down in memory (_unsaved_downs)
+    and the journal's entry; a later flush writes the record and drops the entry."""
+    import json
+
+    w, work = _direct(tmp_path, "unsaved")
+    w._journal_open(EGPU, "a" * 32, _fake_running())
+    real = worker_mod.update_stand_downs
+
+    def failing(*args, **kw):
+        """A full disk."""
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(worker_mod, "update_stand_downs", failing)
+    w._stand_down_journaled()
+    journal = json.loads((work / worker_mod.CARDS_OPEN_FILE).read_text())
+    assert EGPU in w._unsaved_downs and EGPU in journal, (w._unsaved_downs, journal)
+    w._journal_close(EGPU, "a" * 32)  # a judged end while the stand-down is still unsaved keeps the entry
+    assert EGPU in json.loads((work / worker_mod.CARDS_OPEN_FILE).read_text())
+    monkeypatch.setattr(worker_mod, "update_stand_downs", real)
+    w._flush_unsaved_downs()
+    assert EGPU not in w._unsaved_downs, w._unsaved_downs
+    assert json.loads((work / worker_mod.CARDS_OPEN_FILE).read_text()) == {}
+
+
+CORRUPT = '{"746710de28030000": {"job": "aaaa'  # a journal cut short in the middle of a write
+
+
+@given(parsers.parse('an open journal in the work folder of "{name}" that cannot be read'))
+def _g_corrupt_journal(farm, name):
+    """cards_open.json cut short (before the worker starts)."""
+    from test_farm_tinygpu import _work
+
+    (_work(farm.tmp, name) / worker_mod.CARDS_OPEN_FILE).write_text(CORRUPT)
+
+
+@then(
+    parsers.parse('the corrupt journal of "{name}" was moved aside unchanged and the block marker is there')
+)
+def _t_corrupt_moved(farm, name):
+    """A cards_open.json.corrupt-* file holds the corrupt text as it was; the marker (cards_open.blocked) says
+    why."""
+    work = farm.workers[name].work_root
+    moved = list(work.glob(worker_mod.CARDS_OPEN_FILE + ".corrupt-*"))
+    assert len(moved) == 1 and moved[0].read_text() == CORRUPT, moved
+    assert "cannot be read" in (work / worker_mod.JOURNAL_BLOCK_FILE).read_text()
+
+
+@then(
+    "a worker with a corrupt open journal and a corrupt devices.json keeps the eGPU uuid out, and a new open "
+    "moves the journal aside instead of overwriting it"
+)
+def _t_corrupt_no_devices(tmp_path):
+    """With devices.json unreadable the eGPU is kept out by its uuid's prefix (GPU A is not); a card-open
+    write then moves the corrupt journal aside (kept as it was) and writes its own entry in a new one; a
+    person's re-enable removes the block."""
+    import json
+
+    w, work = _direct(tmp_path, "nodevices")
+    (work / "devices.json").write_text("{not json")
+    (work / worker_mod.CARDS_OPEN_FILE).write_text(CORRUPT)
+    w._stand_down_journaled()
+    assert w._stood_down(EGPU) and not w._stood_down(GPU_A)
+    assert "cannot be read" in w._stand_down_reason(EGPU)
+    (work / worker_mod.CARDS_OPEN_FILE).write_text(CORRUPT)  # a second corrupt journal, then a card opens
+    w._journal_open(EGPU, "b" * 32, _fake_running())
+    moved = sorted(work.glob(worker_mod.CARDS_OPEN_FILE + ".corrupt-*"))
+    assert len(moved) == 2 and all(m.read_text() == CORRUPT for m in moved), moved
+    assert json.loads((work / worker_mod.CARDS_OPEN_FILE).read_text())[EGPU]["job"] == "b" * 32
+    assert worker_mod.enable_device(work, EGPU)
+    assert not (work / worker_mod.JOURNAL_BLOCK_FILE).exists()
+    w._journal_blocked = None  # the in-memory note (set only when the marker could not be written)
+    assert not w._stood_down(EGPU)

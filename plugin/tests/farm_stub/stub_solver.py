@@ -121,8 +121,9 @@ if args[:1] == ["--build-info"]:
         except OSError:
             fake = "rev=unknown dirty=0"
         # a current solver's second line (docs/cli-json.md): the exit statuses a worker may act on, 77 the card
-        # guard's STOP (the worker offers an eGPU only to a solver that lists it)
-        fake += "\nexits=65,73,75,77"
+        # guard's STOP (the worker offers an eGPU only to a solver that lists it); its third, the TinyGPU card
+        # lines it prints (the worker judges a lost eGPU by them only for a solver that names both)
+        fake += "\nexits=65,73,75,77\ncard_lines=open,closed"
     print(fake)
     sys.exit(0)
 if args[:1] == ["--version"]:

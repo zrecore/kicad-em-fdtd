@@ -56,6 +56,19 @@ EXITS_LINE = re.compile(r"^exits=(\d{1,3}(?:,\d{1,3})*)\s*$", re.MULTILINE)
 EXIT_CARD_GUARD = 77
 
 
+# The third line of `--build-info` since 2026-12-30 (src/app/exit_codes.hpp, cardLinesLine): the TinyGPU card
+# lines the solver prints around a run's use of the card ("card_lines=open,closed"; docs/farm.md, "An eGPU
+# lost while open").
+CARD_LINES_LINE = re.compile(r"^card_lines=([a-z]{1,16}(?:,[a-z]{1,16})*)\s*$", re.MULTILINE)
+
+
+def parse_card_lines(text):
+    """The card lines the solver names on its `card_lines=` line, as a frozenset of words ("open", "closed");
+    an empty set when the output has no such line (a solver from before 2026-12-30)."""
+    m = CARD_LINES_LINE.search(text or "")
+    return frozenset(m.group(1).split(",")) if m else frozenset()
+
+
 def parse_exits(text):
     """The exit statuses the solver names on its `exits=` line, as a frozenset of ints; an empty set when the
     output has no such line (a solver from before 2026-12-29, or one that does not know --build-info)."""
