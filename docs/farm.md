@@ -266,6 +266,11 @@ job to it like any device (`submit --device WORKER:7467`).
   command prints there. Each device carries its `backend` (`vulkan`, `tinygpu`, or `cpu` for the CPU slot) to the
   coordinator; `queue` prints it and the Farm tab shows it. `devices.json` keeps it (a file recorded before has none and
   reads as Vulkan).
+- **Record the devices again after a card change.** The worker offers the devices recorded by `setup` or `devices --save`
+  (its `devices.json`, no Vulkan call at connect); `agent configure --device` only chooses among them. A card swapped behind
+  the same `7467` prefix stays offered as the old card (2026-12-31: the M1 advertised an RTX 4060 Ti recorded on 12-27 while
+  an RTX 5070 Ti was attached). After any card change: `emfdtd-farm devices --solver PIN --save --device ... [--lock-command ...]`,
+  then `agent restart`, and check `queue` names the card.
 - **Seed its speed with a real job first.** A device's first finished run sets its speed even when it is short (later runs under 3 minutes are ignored), and the scheduler places jobs by that figure. On 2026-12-26 a 7-second test job seeded the eGPU at 281 Mcells/s, below the M1; a benchmark-size job then measured 3044 (the D60 slab case capped at 25 000 steps, about 5 minutes). So make a new device's first farm job one of at least a few minutes on a large grid, or remove a short first sample from the worker's `speed.json` (in its work folder) and restart the idle agent.
 - **Its own turn: `device_locks`.** `emfdtd-farm agent configure --device-lock 7467=none` (or `setup`, which adds it for a
   recorded eGPU). For a device whose uuid starts with a listed prefix, that command replaces the worker's turn: its jobs and
