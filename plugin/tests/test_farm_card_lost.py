@@ -203,16 +203,88 @@ def _w_clean(farm, ends):
 
 
 @when(
-    '"alice" submits an eGPU job with checkpoints whose solver answers a SIGTERM with exit 1, after the card '
-    "opened"
+    parsers.parse(
+        '"alice" submits an eGPU job with checkpoints whose solver answers a SIGTERM with exit {code:d}, '
+        "after the card opened"
+    )
 )
-def _w_term_dirty(farm):
-    """A long run with progress lines whose answer to SIGTERM is the helper's error and exit 1 (a solver whose
-    card has gone cannot write its checkpoint)."""
+def _w_term_answer(farm, code):
+    """A long run with progress lines whose answer to SIGTERM is exit `code`: 1 with the helper's error (a
+    solver whose card has gone cannot write its checkpoint), or 143 (the solver's clean answer with its helper
+    closed, docs/tinygpu.md)."""
+    lines = ["emfdtd: TinyGPU helper: the eGPU is not answering"] if code != 143 else []
     _submit(
-        farm, "mac:7467", lines=2000, sleep=0.02, progress_every=2, checkpoint_lines=5, term_exit=1,
-        die_lines=["emfdtd: TinyGPU helper: the eGPU is not answering"], life_log=str(farm.tmp / "life.log"),
+        farm, "mac:7467", lines=2000, sleep=0.02, progress_every=2, checkpoint_lines=5, term_exit=code,
+        die_lines=lines, life_log=str(farm.tmp / "life.log"),
     )  # fmt: skip
+
+
+@when(
+    parsers.parse(
+        '"alice" submits an eGPU job with progress lines whose card guard stops it at step {n:d} and whose '
+        "solver then takes {s:d} seconds to exit"
+    )
+)
+def _w_guard_slow(farm, n, s):
+    """A card guard STOP (R2) at step n after progress lines, the solver waiting `s` seconds before its exit
+    77 (a SIGTERM meanwhile ends it with a signal: the stub has no handler)."""
+    _submit(
+        farm, "mac:7467", lines=200, sleep=0.02, progress_every=2, checkpoint_lines=5, guard_at=n,
+        guard_exit_wait=s, life_log=str(farm.tmp / "life.log"),
+    )  # fmt: skip
+
+
+@then(parsers.parse("for {n:d} seconds the work folder has no stand-down record of the eGPU"))
+def _t_no_record(farm, n):
+    """stood_down.json never stands the eGPU down for `n` seconds."""
+    end = time.time() + n
+    while time.time() < end:
+        assert not (_records(farm).get(EGPU) or {}).get("stood_down"), _records(farm)
+        time.sleep(0.1)
+
+
+@then(
+    parsers.parse('for {n:d} seconds the work folder\'s stand-down record names "{text}" and not "{other}"')
+)
+def _t_record_stays(farm, n, text, other):
+    """stood_down.json keeps the eGPU stood down with `text` in its reason, never `other`, for `n` seconds."""
+    end = time.time() + n
+    while time.time() < end:
+        entry = _records(farm).get(EGPU) or {}
+        assert entry.get("stood_down") and text in entry["reason"] and other not in entry["reason"], entry
+        time.sleep(0.1)
+
+
+@then("while the resumed run goes on, the job's checkpoint carries no lost mark")
+def _t_mark_cleared(farm):
+    """Once the resumed run has written a checkpoint past its start, the job's checkpoint.json has no "lost"
+    mark: an owner's resume clears it (so a later lost report of that run is not read as this loss)."""
+    import json
+
+    side = farm.workers["mac"].work_root / "jobs" / farm.jobs[0] / "checkpoint.json"
+    end = time.time() + 10
+    while time.time() < end:
+        try:
+            data = json.loads(side.read_text())
+        except (OSError, ValueError):
+            data = {}
+        if data.get("step", 0) > 20:
+            assert "lost" not in data, data
+            return
+        time.sleep(0.02)
+    raise AssertionError("the resumed run wrote no checkpoint past step 20")
+
+
+@then("the job keeps the lost card on its avoid list across a coordinator restart")
+def _t_avoid_restored(sched_ctx):
+    """The scheduler's saved jobs, restored by a new scheduler (a coordinator restart), keep the avoid
+    list."""
+    from emfdtd_plugin.farm.scheduler import Scheduler
+
+    c = sched_ctx
+    s2 = Scheduler()
+    s2.restore(c["s"].snapshot(), c["now"] + 10)
+    assert s2.jobs[c["job"].id].avoid == [f"{c['name']}:{EGPU}"], s2.jobs[c["job"].id].avoid
 
 
 @when("the job is running with the card open")

@@ -42,7 +42,8 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
     Then for 2 seconds the job stays paused and its solver is not started again
     And the eGPU of "mac" is offered again within 5 seconds
     When "alice" resumes the job
-    Then the job finishes within 20 seconds, resumed at step 20
+    Then while the resumed run goes on, the job's checkpoint carries no lost mark
+    And the job finishes within 20 seconds, resumed at step 20
 
   Scenario: The stand-down survives an agent restart
     Given a farm with a coordinator
@@ -70,6 +71,7 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
     And its next offer is for GPU A of "mac"
     And a second job is not offered to the eGPU before the worker's next heartbeat
     And when the eGPU is ok again and GPU A is busy, the job is not offered to the eGPU
+    And the job keeps the lost card on its avoid list across a coordinator restart
 
   Scenario: The scheduler fails a lost card's job that no other device fits
     Given a scheduler whose job without a checkpoint, pinned to the eGPU, runs on the eGPU of worker "mac", which also has GPU A
@@ -148,6 +150,27 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
     And the session of "mac" drops and it reconnects
     Then within 10 seconds the work folder's stand-down record names "lost or failed while a run had it open"
     And the coordinator shows the eGPU of "mac" stood down as lost while open, saying how to re-enable it
+
+  # 143 is the solver's clean answer to a SIGTERM (its helper closed the card): not a loss.
+  Scenario: A run whose session ended does not stand the eGPU down when its solver answers the SIGTERM with 143
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job with checkpoints whose solver answers a SIGTERM with exit 143, after the card opened
+    And the job is running with the card open
+    And the session of "mac" drops and it reconnects
+    Then for 4 seconds the work folder has no stand-down record of the eGPU
+
+  # A card guard STOP stood the card down with its own advice (enclosure OFF, check the power plug); a session that
+  # drops before its solver exits 77 gets the solver killed after the grace, and that kill is not a lost card.
+  Scenario: A card guard stop whose solver is killed after a dropped session keeps the guard's stand-down
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job with progress lines whose card guard stops it at step 10 and whose solver then takes 30 seconds to exit
+    And the work folder's stand-down record names "card guard STOP" within 10 seconds
+    And the session of "mac" drops and it reconnects
+    Then for 4 seconds the work folder's stand-down record names "card guard STOP" and not "lost or failed while a run had it open"
 
   Scenario: A lost card's mark on the job's checkpoint survives a later checkpoint line
     Then a job folder whose checkpoint carries a lost card's mark keeps it when the worker records a later checkpoint

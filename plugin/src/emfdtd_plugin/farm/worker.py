@@ -133,9 +133,11 @@ NO_GUARD_WHY = (
 # open"): a power cut, a brownout, the enclosure switched off or a card that stopped answering. A run has the
 # card open once the solver prints a line only a stepping engine prints, in the solver's own format: its
 # progress line (every 5 s of stepping, apps/emfdtd/main.cpp), a checkpoint line, the TinyGPU wideband kernel
-# line (printed once the engine is built) or a card guard warning (the helper sampled the open card). The
-# solver prints nothing at the moment the card opens (`backend: TinyGPU` comes before it), so a loss in the
-# first seconds, before the first such line, is judged as a failed open (_wedge_check), as before.
+# line (printed once the engine is built) or a card guard warning (the helper sampled the open card). Neither
+# the solver nor its helper prints a line on every successful open (`backend: TinyGPU` comes before it; the
+# helper's own lines at the open are for special switches only), so a loss before the first such line (the
+# engine's setup, a resume's restore and at least 5 s of stepping: minutes on a large model) is judged as a
+# failed open (_wedge_check), as before.
 OPENED_LINES = (
     PROGRESS_PERCENT,
     CKPT_LINE,
@@ -161,7 +163,7 @@ LOST_HOW = (
     "the card), then re-enable it: emfdtd-farm agent configure --enable-device {uuid}"
 )
 # Lines that name the cause best, newest first (the helper's and the TinyGPU engine's words): reason only
-LOST_CAUSE_HINTS = ("left the bus", "0xffff", "TinyGPU", "tinygpu_helper")
+LOST_CAUSE_HINTS = ("left the bus", "0xffff", "TinyGPU helper", "TinyGPU: ", "tinygpu_helper")
 
 
 def read_stand_downs(path):
@@ -2808,12 +2810,16 @@ class Worker:
         """Whether a solve on `device` that ended with exit status `code` (None: no status, a solver that
         vanished) lost its eGPU while it had it open: a TinyGPU device, a run past opening the card
         (state["opened"], OPENED_LINES), and an end not in CLEAN_OPEN_EXITS. Vulkan GPUs and the CPU slot
-        never; a failure before the card opened is _wedge_check's (unchanged)."""
+        never; a failure before the card opened is _wedge_check's (unchanged). Never a run whose card guard
+        STOP marker came (state["guard"]): the guard stood the card down already, with its own advice
+        (enclosure OFF, check the power plug), which a lost verdict must not replace (a STOP's solver killed
+        after the grace of a dropped session ends with a signal, not 77)."""
         return (
             bool(device)
             and not jobs.is_cpu_device(device)
             and self.recorded_backend(device) == "tinygpu"
             and bool(state.get("opened"))
+            and state.get("guard") is None
             and code not in CLEAN_OPEN_EXITS
         )
 
