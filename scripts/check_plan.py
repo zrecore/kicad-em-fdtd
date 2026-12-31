@@ -183,6 +183,9 @@ def _apply_rules(plan, files, mapping, root, exists):
                 names.add(r["name"])
             if r.get("reminder") and r["reminder"] not in plan["reminders"]:
                 plan["reminders"].append(r["reminder"])
+            gpu_note = r.get("reminder_unless_gpu")
+            if gpu_note and not plan["gpu"] and gpu_note not in plan["reminders"]:
+                plan["reminders"].append(gpu_note)
             for s in r["suites"]:
                 spec = catalog[s]
                 if "per_file" in spec:
@@ -253,6 +256,16 @@ def make_plan(files, mapping, gpu=False, root=ROOT, exists=None):
     return plan
 
 
+def _part_ran(part, plan):
+    """Whether a gate part ran: one of its suites is planned and, for a part that names one script
+    ("selftest_script"), that script's own self-test is among the planned ones (another script's does not
+    stand in for it)."""
+    if not set(part["suites"]) & set(plan["suites"]):
+        return False
+    script = part.get("selftest_script")
+    return script is None or script in plan["selftest_scripts"]
+
+
 def final_line(plan, mapping, skipped_suites=()):
     """The last line of a passing --changed run: what changed, which parts of the full gate did not run, what
     was SKIPPED at run time, and that it is not the merge gate. `skipped_suites` names planned suites that
@@ -260,7 +273,7 @@ def final_line(plan, mapping, skipped_suites=()):
     label shown as given (check.sh passes "helper ruff" when only the helper's lint had no venv: its pytest
     still ran)."""
     ran = set(plan["suites"])
-    gone = [g["name"] for g in mapping["gate_parts"] if not set(g["suites"]) & ran]
+    gone = [g["name"] for g in mapping["gate_parts"] if not _part_ran(g, plan)]
     skipped = []
     for s in dict.fromkeys(skipped_suites):
         if s in mapping["suites"]:
@@ -291,10 +304,24 @@ def report(plan, mapping):
             lines.append(f"      and {len(why) - REPORT_TRIGGERS} more")
     if plan["gpu_left_out"]:
         lines.append("  the GPU suite would run with --gpu")
-    gone = [g["name"] for g in mapping["gate_parts"] if not set(g["suites"]) & set(plan["suites"])]
+    gone = [g["name"] for g in mapping["gate_parts"] if not _part_ran(g, plan)]
     lines.append(f"  not run (the full check runs them): {', '.join(gone) or 'nothing'}")
     lines.extend(f"  reminder: {m}" for m in plan["reminders"])
     return "\n".join(lines)
+
+
+def junit_ran(junit, name_part):
+    """Whether the junit XML file `junit` has a test case whose name contains `name_part` and that ran and
+    passed (no skipped, failure or error child). False for a missing or unreadable file: a scenario that skips
+    where no solver is built must not pass for one that ran."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        cases = ET.parse(junit).getroot().iter("testcase")
+    except (OSError, ET.ParseError):
+        return False
+    bad = ("skipped", "failure", "error")
+    return any(name_part in c.get("name", "") and not any(c.find(b) is not None for b in bad) for c in cases)
 
 
 def shell_assignments(plan):
@@ -325,6 +352,9 @@ def main(argv):
     f = sub.add_parser("files")
     f.add_argument("plan_file")
     f.add_argument("kind", choices=["format"])
+    j = sub.add_parser("junit-ran")
+    j.add_argument("junit")
+    j.add_argument("suite")
     fl = sub.add_parser("final")
     fl.add_argument("plan_file")
     fl.add_argument("--skipped", action="append", default=[])
@@ -341,10 +371,25 @@ def main(argv):
         print(report(plan, mapping), file=sys.stderr)
         sys.stdout.write(shell_assignments(plan))
         return 0
+    if a.cmd == "junit-ran":
+        name = mapping["suites"][a.suite]["must_run"]
+        if junit_ran(a.junit, name):
+            return 0
+        print(
+            f"check_plan: {a.junit} shows no test case {name}* that ran and passed (skipped?)",
+            file=sys.stderr,
+        )
+        return 1
     plan = json.loads(pathlib.Path(a.plan_file).read_text())
     if a.cmd == "report":
         print(report(plan, mapping))
     elif a.cmd == "files":
+        if not plan["format_files"]:
+            print(
+                "check_plan: format was planned but no file is listed: nothing would be checked",
+                file=sys.stderr,
+            )
+            return 1
         sys.stdout.write("".join(p + "\0" for p in plan["format_files"]))
     else:
         print(final_line(plan, mapping, a.skipped))
@@ -506,15 +551,28 @@ def _case_changelog(m):
 
 
 def _case_mapping_files(m):
-    """The check's own files run its self-tests."""
-    for f in (
-        "scripts/check_changed.json",
-        "scripts/check_plan.py",
-        "scripts/check.sh",
-        "scripts/check_env.sh",
-        "scripts/test_counts.py",
-    ):
+    """The check's own files run its self-tests; the two that decide every suite's verdict and environment
+    (test_counts.py, check_env.sh) run the full check."""
+    for f in ("scripts/check_changed.json", "scripts/check_plan.py", "scripts/check.sh"):
         assert "selftests" in _suites(_plan(m, [f])), f
+    for f in ("scripts/test_counts.py", "scripts/check_env.sh"):
+        assert _plan(m, [f])["full"], f
+
+
+def _case_review_rules(m):
+    """The review's rules (2026-12-30): the helper builds the TinyGPU kernels and their shared header; the
+    build files change compile_commands.json, so tidy; test_counts.json's allowed skips cover the GPU labels;
+    the plugin package's __init__ files load with solver_rev.py; a shader change without --gpu reminds."""
+    for f in ("src/fdtd_tg/kernels/fdtd_step.cu", "src/shared/fdtd_params.h"):
+        assert {"helper", "ctest_tg_ref"} <= _suites(_plan(m, [f])), f
+    for f in ("CMakeLists.txt", "cmake/BuildRev.cmake", "CMakePresets.json"):
+        assert "tidy" in _suites(_plan(m, [f])), f
+    assert "gpu" in _suites(_plan(m, ["scripts/test_counts.json"], gpu=True))
+    for f in ("plugin/src/emfdtd_plugin/__init__.py", "plugin/src/emfdtd_plugin/farm/__init__.py"):
+        assert "ctest_cpu" in _suites(_plan(m, [f])), f
+    want = "shaders changed: run --changed --gpu, or the full gate, to execute them"
+    assert want in _plan(m, ["shaders/copy.comp"])["reminders"]
+    assert want not in _plan(m, ["shaders/copy.comp"], gpu=True)["reminders"]
 
 
 def _case_deleted(m):
@@ -528,8 +586,10 @@ def _case_final_line(m):
     p = _plan(m, ["plugin/src/emfdtd_plugin/geometry.py", "scripts/fuzz.sh"])
     want = (
         "check: ok (changed: plugin, scripts; skipped: C++ build, CPU ctest, TinyGPU reference ctest, "
-        "release build and window checks, slow suite, GPU, clang-tidy, clang-format, helper suite, tool "
-        "self-tests) "
+        "release build and window checks, slow suite, GPU, clang-tidy, clang-format, doc_check of every "
+        "file, revision check of build/ci, revision check of build/release, test_counts --selftest, helper "
+        "suite, "
+        "antenna self-test, Gerber self-tests, Eagle self-test, NanoVNA self-test, port_record self-test) "
         "— not a merge gate; run scripts/check.sh [--gpu] before merging"
     )
     got = final_line(p, m)
@@ -539,6 +599,10 @@ def _case_final_line(m):
     p = _plan(m, ["src/fdtd_tg/py/tinygpu_helper/server.py"])
     got = final_line(p, m, skipped_suites=["helper ruff"])
     assert "SKIPPED: helper ruff)" in got and "helper suite" not in got, got
+    got = final_line(_plan(m, ["scripts/mesh_compare.py"]), m)
+    assert "port_record self-test" in got, "another script's self-test does not stand in for port_record's"
+    got = final_line(_plan(m, ["scripts/port_record.py"]), m)
+    assert "port_record self-test" not in got and "antenna self-test" in got, got
 
 
 def _case_fast_refused(m):
@@ -556,7 +620,10 @@ def _case_fast_refused(m):
 
 
 def _scratch_git(repo, *args):
-    """Runs git in the scratch repository with a fixed identity and no hooks or signing; its stdout."""
+    """Runs git in the scratch repository with a fixed identity, no hooks or signing, and none of the caller's
+    GIT_* variables (a GIT_DIR from a git hook would point every scratch commit at that repository); its
+    stdout."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     cfg = [
         "-c",
         "user.name=selftest",
@@ -569,7 +636,9 @@ def _scratch_git(repo, *args):
         "-c",
         "init.defaultBranch=work",
     ]
-    return subprocess.run(["git", *cfg, *args], cwd=repo, capture_output=True, text=True, check=True).stdout
+    return subprocess.run(
+        ["git", *cfg, *args], cwd=repo, capture_output=True, text=True, check=True, env=env
+    ).stdout
 
 
 def _case_git(m):
@@ -637,10 +706,93 @@ def _case_ctest_label_forms(m):
         test_counts.label_alternatives(["-L", regex])
 
 
+def _case_git_env_planted(m):
+    """The scratch-repository case leaves a repository named by a caller's GIT_DIR (or GIT_WORK_TREE) alone:
+    ctest check_plan run from a git hook inherits them, and they would point every scratch commit at it."""
+    victim = ROOT / "build" / "check-plan-selftest-victim"
+    shutil.rmtree(victim, ignore_errors=True)  # this function's own folder, made fresh each run
+    victim.mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    cfg = ["-c", "user.name=v", "-c", "user.email=v@example.invalid", "-c", "commit.gpgsign=false"]
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "victim"]):
+        subprocess.run(["git", *cfg, *args], cwd=victim, env=env, check=True, capture_output=True)
+
+    def refs():
+        """The victim's refs and HEAD, as git prints them."""
+        r = subprocess.run(["git", "show-ref", "--head"], cwd=victim, env=env, capture_output=True, text=True)
+        return r.stdout
+
+    before = refs()
+    saved = {k: os.environ.get(k) for k in ("GIT_DIR", "GIT_WORK_TREE")}
+    os.environ["GIT_DIR"] = str(victim / ".git")
+    os.environ["GIT_WORK_TREE"] = str(victim)
+    try:
+        _case_git(m)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    assert refs() == before, f"the victim repository's refs moved:\n{before}->\n{refs()}"
+
+
+def _case_junit_ran(m):
+    """The plugin preflight step passes only when its scenario ran: a junit file where it was skipped (no
+    build/release), failed, or is missing does not count."""
+    work = ROOT / "build" / "check-plan-selftest-junit"
+    shutil.rmtree(work, ignore_errors=True)  # this function's own folder, made fresh each run
+    work.mkdir(parents=True)
+    name = m["suites"]["plugin_solver"]["must_run"]
+
+    def junit(body):
+        """A junit file with one test case `name` whose children are `body`; its path."""
+        f = work / f"j{len(list(work.iterdir()))}.xml"
+        f.write_text(
+            f'<testsuites><testsuite><testcase classname="t" name="{name}_x">{body}</testcase>'
+            '<testcase classname="t" name="test_other"/></testsuite></testsuites>'
+        )
+        return str(f)
+
+    assert junit_ran(junit(""), name)
+    for body in ("<skipped/>", "<failure/>", "<error/>"):
+        assert not junit_ran(junit(body), name), body
+    assert not junit_ran(str(work / "missing.xml"), name)
+
+
+def _case_format_list(m):
+    """`files PLAN format` fails (status 1) when format was planned but the list is empty, and writes the
+    files NUL-separated otherwise, so check.sh never formats nothing and calls it a pass."""
+    work = ROOT / "build" / "check-plan-selftest-format"
+    shutil.rmtree(work, ignore_errors=True)  # this function's own folder, made fresh each run
+    work.mkdir(parents=True)
+    for files, status in ((["src/a.cpp", "src/b.hpp"], 0), ([], 1)):
+        plan = work / "plan.json"
+        plan.write_text(json.dumps({"suites": {"format": []}, "format_files": files}))
+        r = subprocess.run(
+            [sys.executable, "-I", str(HERE / "check_plan.py"), "files", str(plan), "format"],
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == status, (files, r.returncode, r.stderr)
+        if status == 0:
+            assert r.stdout == "src/a.cpp\0src/b.hpp\0", repr(r.stdout)
+
+
+def _case_format_arm(m):
+    """check.sh's format arm writes the list to a file first (a planner failure stops it under set -e) and
+    never pipes the planner into xargs, whose status would hide that failure."""
+    text = CHECK_SH.read_text()
+    arm = text[text.index("      format)") : text.index("      format_all)")]
+    assert "check_plan.py files" in arm and "| xargs" not in arm, arm
+    assert "xargs -0" in arm and "<" in arm, arm
+
+
 def selftest():
-    """Planted file lists against their expected suites, a scratch git repository for the changed-file rules,
-    and the mapping against check.sh and the tracked files: every _case_* function above, each given the
-    mapping. Returns 0 when every case holds; a case that raises (a stub's NotImplementedError too) fails."""
+    """Planted file lists against their expected suites, scratch git repositories for the changed-file rules
+    (one with a planted GIT_DIR), and the mapping against check.sh: every _case_* function above, each given
+    the mapping. Returns 0 when every case holds; a case that raises (a stub's NotImplementedError too)
+    fails."""
     m = load_mapping()
     cases = [f for name, f in globals().items() if name.startswith("_case_")]
     failures = []

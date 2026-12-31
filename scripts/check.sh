@@ -173,14 +173,21 @@ elif [ "$CHANGED" = 1 ]; then
         python3 -I scripts/guard.py --wait --label "check.sh --changed: clang-tidy" -- true
         scripts/with_cpu_lock.sh -l "check.sh --changed: clang-tidy" python3 -I scripts/guard.py --stop-only --label "check.sh --changed: clang-tidy" -- scripts/tidy.sh
         ;;
-      format) python3 -I scripts/check_plan.py files "$PLAN_FILE" format | xargs -0 "$FMT" --dry-run --Werror ;;
+      format)
+        # the list in a file first: a planner failure (or an empty list) stops here under set -e, which a pipe
+        # into xargs would hide behind the status of xargs
+        python3 -I scripts/check_plan.py files "$PLAN_FILE" format >build/check-changed/format-files
+        xargs -0 "$FMT" --dry-run --Werror <build/check-changed/format-files
+        ;;
       format_all) find src apps tests fuzz \( -name '*.cpp' -o -name '*.hpp' \) -print0 | xargs -0 "$FMT" --dry-run --Werror ;;
       plugin) changed_plugin ;;
       plugin_solver)
         # the one plugin test that runs the release solver just built (the whole suite replaces this step)
         if [ -x plugin/.venv/bin/pytest ]; then
           CLEAN_HOME="$PWD/out/cleanhome"; mkdir -p "$CLEAN_HOME"
-          (cd plugin && HOME="$CLEAN_HOME" env -u EMFDTD_FARM_HOME .venv/bin/pytest -q tests/test_farm_preflight.py)
+          (cd plugin && HOME="$CLEAN_HOME" env -u EMFDTD_FARM_HOME .venv/bin/pytest -q tests/test_farm_preflight.py --junitxml=../build/check-changed/preflight-junit.xml)
+          # its scenario must have run, not skipped for a missing build/release (the mapping names it)
+          python3 -I scripts/check_plan.py junit-ran build/check-changed/preflight-junit.xml plugin_solver
         else
           PREFLIGHT_SKIPPED=1
           changed_skip "check.sh: the plugin preflight test is SKIPPED: no plugin/.venv in this checkout"
