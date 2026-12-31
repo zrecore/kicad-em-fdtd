@@ -298,10 +298,10 @@ class FakePowerPage:
 
     created = None  # the keyword arguments of the last page built (a scenario reads `resident` and `send`)
 
-    def __init__(self, dev, say=None, keep=None, resident=False, send=None):
+    def __init__(self, dev, say=None, keep=None, resident=False, send=None, control_timeout_s=None):
         """Remembers the log and how the page was asked for."""
         self.say = say
-        FakePowerPage.created = {"resident": resident, "send": send}
+        FakePowerPage.created = {"resident": resident, "send": send, "control_timeout_s": control_timeout_s}
 
     def start(self):
         """Recorded; raises when told to."""
@@ -323,6 +323,11 @@ class FakePowerPage:
         """Recorded with how it was asked."""
         self.events.append(("page stop", order, confirm))
         return True
+
+    def abandon_failed_start(self):
+        """Recorded; the line power_page's gives the open's refusal (its words, shortened)."""
+        self.events.append(("page abandon",))
+        return "the open fails (stand-in)"
 
 
 @then(parsers.parse('the helper logged "{text}"'))
@@ -402,28 +407,33 @@ def _g_power(st, monkeypatch, error):
 
 
 @given(
-    "a fake card whose install applies card_power_page, gsp_resident_at_exit and bus_master_off_at_exit, "
-    "whose page starts"
+    parsers.re(
+        r"a fake card whose install applies card_power_page, gsp_resident_at_exit and "
+        r'bus_master_off_at_exit, whose page (?:starts|fails to start with "(?P<error>[^"]+)")$'
+    )
 )
-def _g_power_resident(st, monkeypatch):
+def _g_power_resident(st, monkeypatch, error):
     """The fake card of _g_power with an install that names the three switches (the page on a resident
     GSP)."""
-    _g_power(st, monkeypatch, None)
+    _g_power(st, monkeypatch, error)
     applied = ["gsp_resident_at_exit", "bus_master_off_at_exit", "card_power_page"]
     monkeypatch.setattr(D.O, "install", lambda flags, device, say=None: list(applied))
 
 
 @then("the page was built for a resident GSP, with the GSP's status path to send its stop controls")
 def _t_page_resident(st):
-    """PowerPage got resident=True and a send (thermal.tinygpu_send's closure: a callable)."""
+    """PowerPage got resident=True, a send (thermal.tinygpu_send's closure: a callable) and the card guard
+    data's page_control_timeout_s."""
     assert FakePowerPage.created["resident"] is True
     assert callable(FakePowerPage.created["send"])
+    want = G.rules(G.load_data(TQ.GUARD_DATA))["page_control_timeout_s"]
+    assert FakePowerPage.created["control_timeout_s"] == want, FakePowerPage.created
 
 
 @then("the page was built without a resident GSP and without the GSP's status path")
 def _t_page_not_resident(st):
     """An Ada card's page: resident False, no send (its stop goes through tinygrad's rm_control as before)."""
-    assert FakePowerPage.created == {"resident": False, "send": None}
+    assert FakePowerPage.created == {"resident": False, "send": None, "control_timeout_s": None}
 
 
 @when("the server answers 4 requests 0, 0.5, 1 and 6 seconds after the open")
@@ -650,3 +660,16 @@ def _t_drained_first(st):
     assert "late reply drained" in ev, ev
     last_read = len(ev) - 1 - ev[::-1].index("pstate read")
     assert ev.index("late reply drained") < last_read, ev
+
+
+@then(parsers.parse('the open failed naming "{first}" and "{second}"'))
+def _t_open_failed(st, first, second):
+    """The open raised RuntimeError with both texts (the helper then refuses HELLO with it: a failed open)."""
+    e = st["raised"]
+    assert isinstance(e, RuntimeError) and first in str(e) and second in str(e), e
+
+
+@then("the failed page was abandoned, not stopped")
+def _t_abandoned(st):
+    """abandon_failed_start ran once and stop() never did."""
+    assert _kinds(st, "page abandon") and not _kinds(st, "page stop"), st["events"]

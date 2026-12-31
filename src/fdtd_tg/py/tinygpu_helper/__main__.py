@@ -22,7 +22,8 @@ GUARD status). --probe never opens a card: the farm lists
 devices before every job (docs/PLAN.md, "TinyGPU back end", advisor change 5). Exit status 0, or 2 on bad
 arguments, 1 on a failed probe, setup, adoption, override or prefetch (--check exits 0 and says in its JSON);
 --serve exits UNLOAD_FAILED_STATUS (71) when the card's unload after serving raised or a step of its close
-failed (bus_master_off_at_exit could not confirm bus mastering off: quiesce.record_close_failure).
+failed (bus mastering could not be confirmed off: quiesce.record_close_failure; or a part of a resident power
+page's close was not confirmed: power_page.close_failure).
 --setup without --arch opens the card, so it first takes emfdtd's TinyGPU lock (checks.card_turn).
 """
 
@@ -45,6 +46,7 @@ from . import devices as D  # noqa: E402
 from . import guard as G  # noqa: E402
 from . import kernels as K  # noqa: E402
 from . import overrides as O  # noqa: E402
+from . import power_page as PP  # noqa: E402
 from . import protocol as P  # noqa: E402
 from . import quiesce as Q  # noqa: E402
 from . import trace as T  # noqa: E402
@@ -352,7 +354,9 @@ def main(argv):
     with Q.HeldSignals(say=lambda text: Q._stderr_line(CLOSE_WAITING)):
         finish_serving(server, device)
     # Serving is over and tinygrad gives the card back (the GSP unload): a SIGTERM now would raise inside it,
-    # so it is ignored (emfdtd's last resort is SIGKILL, 10 s later).
+    # so it is ignored (emfdtd's last resort is SIGKILL, 10 s later). unload_exit_status first runs the
+    # power page's check for a page still polled (the close steps skipped), here rather than at exit: a
+    # failed unload ends the helper with os._exit below, which skips atexit.
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     status = unload_exit_status(_say, hook)
     if status:
@@ -372,10 +376,27 @@ UNLOAD_FAILED_STATUS = 71
 
 
 def unload_exit_status(say, hook=None, modules=None):
-    """Gives the card back after serving (quiesce.finalize_devices with `say`, the test hook `hook` and, in
-    tests, `modules` for sys.modules) and returns the helper's exit status: 0 when the card was given back,
-    UNLOAD_FAILED_STATUS when its unload raised or a close step failed."""
-    return 0 if Q.finalize_devices(say, hook, modules=modules) else UNLOAD_FAILED_STATUS
+    """Gives the card back after serving and returns the helper's exit status: 0 when the card was given
+    back, UNLOAD_FAILED_STATUS when its unload raised, a close step failed, or a part of a resident power
+    page's close was not confirmed. In order: the page's check before the unload
+    (power_page.check_at_close: a page still polled; here, not at exit, since a failed unload ends the helper
+    with os._exit, which skips atexit: the 2026-12-31 review, finding 3), the unload
+    (quiesce.finalize_devices with `say`, the test hook `hook` and, in tests, `modules` for sys.modules),
+    the page's check after it (power_page.check_after_unload: bus mastering never read back off), then
+    power_page.close_failure, which also holds the page's own stop failure from before the unload
+    (finalize_devices clears quiesce.CLOSE_FAILURES when it starts, so the page keeps its own record: the
+    review's D1)."""
+    PP.check_at_close()
+    ok = Q.finalize_devices(say, hook, modules=modules)
+    PP.check_after_unload()
+    page = PP.close_failure()
+    if page is not None:
+        say(
+            f"the card's close failed (card_power_page: R{PP.CLOSE_RULE} close={page}, the shared data page "
+            "on a GSP that stays running was not confirmed stopped): the card may not have been given back"
+        )
+        ok = False
+    return 0 if ok else UNLOAD_FAILED_STATUS
 
 
 CLOSE_WAITING = (

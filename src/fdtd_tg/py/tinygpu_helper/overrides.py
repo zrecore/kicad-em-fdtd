@@ -502,9 +502,10 @@ def bm_off_at_exit_close(nvdev, say):
     the trace line bm_off_at_exit_failed. When this process started card_power_page's page on the resident
     GSP (power_page.resident_page_used), a failure also raises the card guard's R7 alarm
     (power_page.close_alarm, CLOSE_BUS_MASTER): bus mastering off is what keeps the freed page unwritten
-    there. `say` is the helper's stderr line. Returns whether bus mastering reads back off; never raises (the
-    exit teardown goes on). The falcon's fini_hw calls it through bm_off_at_exit_fini, which records a False
-    as a failed close, so the helper exits 71."""
+    there; a success is recorded for the page's close (power_page.note_bus_master_off, read by
+    check_after_unload). `say` is the helper's stderr line. Returns whether bus mastering reads back off;
+    never raises (the exit teardown goes on). The falcon's fini_hw calls it through bm_off_at_exit_fini,
+    which records a False as a failed close, so the helper exits 71."""
     chip = getattr(nvdev, "chip_name", None)
     if not is_blackwell_chip(chip):
         say(
@@ -523,6 +524,7 @@ def bm_off_at_exit_close(nvdev, say):
     if off:
         say(f"{BM_EXIT}: command at close: {command_bits(after)} (PCI_COMMAND {after:#06x})")
         T.phase("bm_off_at_exit_close", **_bits_fields(after))
+        PP.note_bus_master_off()  # a resident page's close asks (power_page.check_after_unload)
         return True
     if got.get("error"):
         detail = got["error"]

@@ -34,6 +34,7 @@ Feature: The card guard's TEST data file may only tighten the installed one
       | temp_control_timeout_s       | 3.0                                              |
       | temp_control_drain_s         | 9.0                                              |
       | temp_control_drain_s         | 11.0                                             |
+      | page_control_timeout_s       | 11.0                                             |
       | collapse_window_samples      | 599                                              |
       | collapse_window_samples      | 601                                              |
       | power_plausible_factor       | 2.5                                              |

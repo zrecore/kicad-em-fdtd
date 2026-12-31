@@ -1376,7 +1376,11 @@ def _g_resident_page_started(st, capsys):
         ),
     )
     st["exit_checks"] = []
-    PP.PowerPage(dev, resident=True, at_exit=st["exit_checks"].append).start()
+    page = PP.PowerPage(dev, resident=True, at_exit=st["exit_checks"].append)
+    page.start()
+    # as a confirmed stop leaves it (before_close ran; the stop's own checks are power_page.feature's), so
+    # the close's check for a page still polled (power_page.check_at_close) has nothing to say here
+    page.polling = False
     assert PP.resident_page_used()
 
 

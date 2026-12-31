@@ -103,6 +103,16 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     And the helper logged a line starting "the card's close failed"
     And the helper's exit status after serving is 71
 
+  # The same for card_power_page's own close on an Ada card (no flush page, no bus_master_off_at_exit): the
+  # falcon's fini_hw turns bus mastering off for the page, and a close that cannot confirm it fails the close.
+  Scenario: A card_power_page close on an Ada card that cannot turn bus mastering off fails the close: the helper exits 71
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with card_power_page on
+    And the card's PCI_COMMAND reads 0xffff from now on
+    And the helper's unload after serving unloads the card cleanly
+    Then the helper logged a line starting "the card's close failed (card_power_page: bus mastering NOT confirmed off"
+    And the helper's exit status after serving is 71
+
   Scenario: A clean flush-page close through the helper's unload exits 0
     Given a fake Ada card whose flush page is at host address 0x123456789000
     When the card boots with sysmem_flush_page on
@@ -379,6 +389,8 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     And tinygrad closes the card at exit with its GSP left resident
     Then the helper logged a line starting "bus_master_off_at_exit: FAILED at close: bus mastering NOT confirmed off"
     And stderr has the R7 marker "emfdtd card-guard: rule=R7 close=3" once, then a line starting "CARD GUARD STOP (R7)"
+    And the helper logged a line starting "the card's close failed"
+    And the helper's exit status after serving is 71
 
   Scenario Outline: A bus_master_off_at_exit close prints no R7 marker unless it failed with the page used on the resident GSP
     Given a fake Blackwell card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
@@ -387,11 +399,12 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     When the card boots with gsp_resident_at_exit and bus_master_off_at_exit on
     And tinygrad closes the card at exit with its GSP left resident
     Then stderr has no R7 marker
+    And the helper's exit status after serving is <status>
 
     Examples:
-      | writes                              | page                                                  |
-      | its PCI_COMMAND ignores writes      | this helper never started the power page              |
-      | its PCI_COMMAND takes writes        | this helper started the power page on a resident GSP  |
+      | writes                              | page                                                  | status |
+      | its PCI_COMMAND ignores writes      | this helper never started the power page              | 71     |
+      | its PCI_COMMAND takes writes        | this helper started the power page on a resident GSP  | 0      |
 
   # setup's default (2026-12-30): the post-close DART faults were measured only with the GSP resident and bus
   # mastering on, so turning gsp_resident_at_exit on for a GB20x card records bus_master_off_at_exit on with it,

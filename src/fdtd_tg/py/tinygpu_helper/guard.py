@@ -21,8 +21,9 @@ is provisional):
 - R7 (2026-12-31; not judged here, raised by the close): on a card whose GSP stays running at exit
   (card_power_page with gsp_resident_at_exit and bus_master_off_at_exit), a close that did not confirm the
   page stopped and bus mastering off: STOP. It comes after QUIT's reply, so the helper prints the marker
-  itself on emfdtd's stderr (power_page.close_alarm: "emfdtd card-guard: rule=R7 close=N"), where a farm
-  worker stands the card down; emfdtd's exit status and the run's results are unchanged.
+  itself on emfdtd's stderr (power_page.close_alarm: "emfdtd card-guard: rule=R7 close=N"; power_page's
+  CLOSE_RULE is the number's one definition here) and fails the card's close: the helper exits 71, emfdtd
+  prints no card-closed line, and a farm worker stands the card down as a lost card with R7's advice.
 
 What it cannot see: a melting power connector. One 12 V pin can overheat while the board's total power and
 the GPU temperature stay normal; only a meter or probe at the plug sees that (docs/hazards.md, H6). And a
@@ -101,6 +102,7 @@ RULE_NAMES = (
     "stop_grace_s",
     "temp_control_timeout_s",
     "temp_control_drain_s",
+    "page_control_timeout_s",
     "collapse_window_samples",
     "power_plausible_factor",
     "limit_clamp_factor",
@@ -165,6 +167,7 @@ RULE_CHECKS = {
     "stop_grace_s": _number(0, 600, lo_open=True),
     "temp_control_timeout_s": _number(0, 30, lo_open=True),
     "temp_control_drain_s": _number(0, 30, lo_open=True),
+    "page_control_timeout_s": _number(0, 30, lo_open=True),
     "collapse_window_samples": _number(1, 100000, integer=True),
     "power_plausible_factor": _number(1, 10),
     "limit_clamp_factor": _number(1, 3),
@@ -192,6 +195,7 @@ TEST_DIRECTIONS = {
     "temp_control_timeout_s": "at most",  # a silent temperature control counts as no reading sooner
     # equal: a shorter drain lets a late reply land in a later control, a longer one delays the samples
     "temp_control_drain_s": "equal",
+    "page_control_timeout_s": "at most",  # a silent GSP fails the page's stop (R7) sooner
     # equal: the window bounds memory and sets R5's median; neither way is plainly tighter
     "collapse_window_samples": "equal",
     "power_plausible_factor": "at most",  # fewer readings taken as plausible (the rest are no reading: R4)

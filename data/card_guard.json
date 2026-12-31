@@ -73,6 +73,11 @@
       "source": "added for card_temp_control after the 2026-12-29 review: after a timed-out temperature control, how long the helper waits once, between requests, for its late reply, so no later control (the close's P-state, the page's stop, the unload) reads it; tinygrad's own default wait is 10 s",
       "provisional": true
     },
+    "page_control_timeout_s": {
+      "value": 10.0,
+      "source": "added for card_power_page on a GSP that stays running (2026-12-31): how long each of the page's start and stop controls, sent through the GSP's status path, waits for its answer; tinygrad's own wait for any control (wait_resp's default, tinygrad 0.14.0 ip.py:87), so a resident card's stop waits no longer than an Ada card's; a silent GSP fails the stop and the close (R7)",
+      "provisional": true
+    },
     "collapse_window_samples": {
       "value": 600,
       "source": "added for rule R5 after the 2026-12-29 review: the run's median power is taken over this many latest stepping samples (10 minutes at one a second), a bounded window",

@@ -5,14 +5,19 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
   gives the card's GSP a zeroed 4 KiB host page (RM user shared data, class NV00DE) and asks it to refresh the power,
   thermal and perf sections every second (NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA 0x20800afe and
   _USER_SHARED_DATA_SET_DATA_POLL 0x20800aff, open-gpu-kernel-modules 570.144). Reading it then costs no request to the
-  card. The layout was read with clang's offsetof against NVIDIA's own headers (cl00de.h at 570.144, identical at
-  570.190). A section whose timestamp is 0, all ones or an odd sequence number is not read as data. Before the page may
+  card. The layout was read with clang's offsetof against NVIDIA's own headers (cl00de.h at 570.144; a local copy
+  kept as 570.190's is byte-identical, its origin not recorded). A section whose timestamp is 0, all ones or an odd sequence number is not read as data. Before the page may
   be freed the helper stops the GSP's writes and checks that the timestamps stand still (tinygpu_helper/power_page.py,
   docs/tinygpu.md "Card sensors"). These scenarios use a fake page and a fake card; no card is opened.
 
   Scenario: The layout and the control blocks are NVIDIA's
     Then the sections sit at NVIDIA's offsets: throttle 96, utilization 112, P-state 264, power limit 280, temperature 296, average power 368, instant power 392
     And the link block is 8 bytes and the poll block 16 bytes with the interval at offset 8
+
+  # Written from clang's sizeof and offsetof against cl00de.h at 570.144 (out/telemetry-20261228/build/offsets.c's
+  # run), not from the code: every section of NV00DE_SHARED_DATA, the last one ending at the struct's size.
+  Scenario: Every section of the shared data struct and its size are cl00de.h's
+    Then the struct is 464 bytes and its sections start at cl00de.h's offsets, the last ending at 464
 
   Scenario: The start zeroes the page, links it by its bus address, then asks for power, thermal and perf every second
     Given a fake card whose page is at bus address 0x123456789000 and starts full of other bytes
@@ -150,7 +155,8 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
   # bus_master_off_at_exit; out/power-page-gb20x/DESIGN.md) nothing unloads the GSP. The stop is detection there:
   # it always checks, reads the GSP's status word for each stop control (the reply's control header, which
   # tinygrad's rm_control drops), and after the timestamps a second window must find the whole 464-byte struct
-  # unchanged. A close it cannot confirm prints the card guard's R7 STOP marker once on stderr.
+  # unchanged. A close it cannot confirm prints the card guard's R7 STOP marker on stderr (again only for a more
+  # serious part of the close) and fails the card's close: the helper exits 71, as for a failed unload.
   Scenario: On a resident GSP the stop checks the timestamps, then the whole page, and reads polling off's status
     Given a started page on a fake card whose GSP is writing, on a resident GSP
     When the page is stopped
@@ -226,11 +232,93 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
       | serving ends with no stop      | stderr has the R7 marker "emfdtd card-guard: rule=R7 close=2" once, then a line starting "CARD GUARD STOP (R7)" |
       | the page is stopped            | stderr has no R7 marker                                                                                      |
 
-  Scenario: The R7 marker is printed once per helper, however many parts of the close fail
+  Scenario: The R7 marker is not printed again for the same part of the close
     Given a started page on a fake card whose GSP keeps writing, on a resident GSP
     When the page is stopped
     And the helper process exits
     Then stderr has the R7 marker "emfdtd card-guard: rule=R7 close=1" once, then a line starting "CARD GUARD STOP (R7)"
+
+  # The 2026-12-31 review (finding 4): one marker per process let a failed stop (close 1) hide a later bus mastering
+  # failure (close 3). The parts rank stop < steps skipped < bus mastering; a marker is printed again only for a
+  # more serious part, and the close failure is the most serious part recorded.
+  Scenario Outline: The R7 marker is printed again only for a part of the close more serious than one printed before
+    Given a helper with no close alarm yet
+    When the close alarms for close <first>, then close <second>
+    Then stderr has R7 markers for <printed>, each once, in that order
+    And the card's close failure is close <worst>
+
+    Examples:
+      | first | second | printed  | worst |
+      | 1     | 3      | 1 then 3 | 3     |
+      | 1     | 2      | 1 then 2 | 2     |
+      | 2     | 3      | 2 then 3 | 3     |
+      | 3     | 1      | 3        | 3     |
+      | 3     | 2      | 3        | 3     |
+      | 1     | 1      | 1        | 1     |
+
+  # The 2026-12-31 review (D1): a close the page cannot confirm fails the card's close exactly as a failed unload
+  # does (the helper exits 71, emfdtd prints no card-closed line), even when bus mastering then reads back off. The
+  # page's stop runs before the unload, and the unload clears quiesce's record of close failures when it starts, so
+  # the page keeps its own record (these scenarios run the helper's real unload_exit_status after the stop).
+  Scenario Outline: A resident page's close that is not confirmed fails the card's close although bus mastering went off
+    Given a started page on a fake card whose GSP <gsp>, on a resident GSP
+    When <before>
+    And the helper's unload after serving turns bus mastering off and reads it back off
+    Then the helper's exit status after serving is 71
+    And the helper logged a line starting "the card's close failed (card_power_page: R7 close=<code>"
+    And stderr has the R7 marker "emfdtd card-guard: rule=R7 close=<code>" once, then a line starting "CARD GUARD STOP (R7)"
+
+    Examples:
+      | gsp           | before                    | code |
+      | keeps writing | the page is stopped       | 1    |
+      | never writes  | the page is stopped       | 1    |
+      | is writing    | serving ends with no stop | 2    |
+
+  Scenario: A resident page stopped and confirmed, with bus mastering off at the close, closes the card: exit 0, no marker
+    Given a started page on a fake card whose GSP is writing, on a resident GSP
+    When the page is stopped
+    And the helper's unload after serving turns bus mastering off and reads it back off
+    Then the helper's exit status after serving is 0
+    And stderr has no R7 marker
+
+  # The review's finding 3: the check for a page still polled runs before the unload, not at exit, since a failed
+  # unload ends the helper with os._exit (no atexit). An unload that raises before the falcon's fini_hw never turns
+  # bus mastering off, so close 3 follows; no exit check runs in these scenarios.
+  Scenario Outline: An unload that raises with the resident page still polled prints the page's marker, then close 3, and exits 71
+    Given a started page on a fake card whose GSP <gsp>, on a resident GSP
+    When <before>
+    And the helper's unload after serving raises before bus mastering goes off
+    Then the helper's exit status after serving is 71
+    And stderr has R7 markers for <printed>, each once, in that order
+
+    Examples:
+      | gsp           | before                    | printed  |
+      | keeps writing | the page is stopped       | 1 then 3 |
+      | is writing    | serving ends with no stop | 2 then 3 |
+      | is writing    | the page is stopped       | 3        |
+
+  Scenario: After the helper's close has checked the page, the exit check adds nothing
+    Given a started page on a fake card whose GSP is writing, on a resident GSP
+    When the helper's unload after serving turns bus mastering off and reads it back off
+    And the helper process exits
+    Then stderr has R7 markers for 2, each once, in that order
+
+  # The review's finding 4: a start that fails on a resident GSP fails the open (devices.py); its undo sends the
+  # stop's controls once, without the close's waits (they would run under the open's deadline) and without the
+  # close's R7 marker, and no later check alarms for that page.
+  Scenario: A start that fails on a resident GSP is abandoned without waits or the R7 marker, and no later check alarms for it
+    Given a page on a fake card whose GSP is writing, on a resident GSP, not yet started
+    And the card fails the poll control with "RPC call 76 failed"
+    When the page is started
+    And the card stops failing controls
+    And the failed start is abandoned
+    And the helper's unload after serving turns bus mastering off and reads it back off
+    And the helper process exits
+    Then the abandon's line says "the open fails" and "polling off and the unlink were sent, not confirmed"
+    And the controls after the start were: poll mask 0, then link 0x0
+    And nothing waited
+    And stderr has no R7 marker
+    And the helper's exit status after serving is 0
 
   Scenario Outline: An Ada card's page (no resident GSP) never prints the R7 marker and keeps its old stop
     Given a started page on a fake card whose GSP <gsp>
@@ -244,5 +332,5 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
       | is writing    | the page is stopped without confirming  |
       | never writes  | the page is stopped                     |
 
-  Scenario: The R7 marker has the card guard's marker form, integers only, the farm worker's pattern
-    Then the R7 marker for close 2 matches the farm worker's card guard marker pattern with rule 7 and close 2
+  Scenario: The R7 marker has the card guard's documented marker form, integers only
+    Then the R7 marker for close 2 has the documented card guard marker form with rule 7 and close 2
