@@ -417,6 +417,10 @@ class ThermalControl:
             if code is not None:
                 raise ControlFailed(f"{cmd:#x}: the RPC failed: {status_name(code)}", code) from e
             if "Timeout" in str(e):
+                # Load-bearing: two reading requests are identical byte for byte, so no echo can tell a late
+                # reply of an earlier reading from the answer to this one (a scenario pins it). A timeout must
+                # therefore end the path for the run (read() turns it off) and its late reply is only ever
+                # drained, never accepted.
                 self.late = True
                 raise ControlFailed(f"{cmd:#x}: no answer within {self.timeout_ms} ms") from e
             raise ControlFailed(f"{cmd:#x}: {type(e).__name__}: {e}") from e
@@ -529,6 +533,8 @@ class ThermalControl:
                 self.discover()
             return self._reading()
         except ControlFailed as e:
+            # off for the run on ANY failure, a timeout included: see _ask on why a late reply must never be
+            # taken (identical reading requests cannot be told apart by their echoes)
             self.off, self.why = True, str(e)
             self.say(
                 f"card_temp_control: off for this run ({e}); the card guard sees no temperature from it now"

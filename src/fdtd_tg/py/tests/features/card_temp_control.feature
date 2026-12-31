@@ -62,18 +62,18 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
     Then the sample reads -5.0 degC
 
   Scenario: Several sensors on the GPU target are all read, and the guard gets the hottest
-    Given a fake firmware with targets "gpu, memory" and sensors on targets "0, 1, 0" reading "45, 70, 52"
+    Given a fake firmware with targets "gpu, memory" and sensors on targets "0, 1, 0" reading "52, 70, 45"
     When the temperature is read twice
     Then both samples read 52.0 degC with a fresh timestamp each time
     And the helper logged "reading sensors 0, 2 (target 0, the GPU; the hottest each time)"
-    And the helper logged "first reading 52 degC, the hottest of sensor 0 at 45, sensor 2 at 52"
+    And the helper logged "first reading 52 degC, the hottest of sensor 0 at 52, sensor 2 at 45"
     And the third request lists 0x520 for sensor 0, then 0x520 for sensor 2, then 0x101 for target 0, then 0x1500 for sensor 0, then 0x1500 for sensor 2
 
   Scenario: One bad sensor on the GPU target fails the whole reading (R4 decides)
-    Given a fake firmware with targets "gpu" and sensors on targets "0, 0" reading "45, 400"
+    Given a fake firmware with targets "gpu" and sensors on targets "0, 0" reading "45, -100"
     When the temperature is read 2 times
     Then no sample has a temperature
-    And the helper logged once that the temperature control is off for this run, naming "sensor 1 read 400 degC, outside"
+    And the helper logged once that the temperature control is off for this run, naming "sensor 1 read -100 degC, outside"
 
   Scenario Outline: GPU sensors that would not fit one reading list are refused at the open
     Given a fake firmware with a GPU target and <n> sensors, all on it
@@ -153,6 +153,27 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
       | 0x520  | echo sensorIndex 7 | echoes sensorIndex 7, not 0         |
       | 0x101  | echo targetIndex 3 | echoes targetIndex 3, not 0         |
       | 0x1500 | echo opcode 0x520  | echoes opcode 0x520, not 0x1500     |
+      | 0x1500 | echo sensorIndex 7 | (0x1500) echoes sensorIndex 7, not 0 |
+
+  Scenario Outline: A malformed READING reply is refused after a discovery that passed
+    Given a fake firmware with targets "gpu" and sensors on targets "0" reading "47" whose <opcode> instructions in the reading only <fault>
+    When the temperature is read 2 times
+    Then no sample has a temperature
+    And the helper logged "reading sensor 0 (target 0, the GPU)"
+    And the helper logged once that the temperature control is off for this run, naming "<why>"
+
+    Examples:
+      | opcode | fault              | why                                          |
+      | 0x520  | echo sensorIndex 7 | instruction 0 (0x520) echoes sensorIndex 7, not 0 |
+      | 0x101  | echo targetIndex 3 | instruction 1 (0x101) echoes targetIndex 3, not 0 |
+      | 0x520  | write nothing      | instruction 0 (0x520) left targetIndex unwritten  |
+      | 0x101  | write nothing      | target 0 is unknown: no longer the GPU            |
+
+  Scenario: A stale reply to an identical reading request cannot be told apart, so a timeout turns the path off for good
+    Given a fake firmware with targets "gpu" and sensors on targets "0" whose readings go "45, 50" and whose second reading is answered with the first reading's reply
+    When the temperature is read twice
+    Then the samples read 45.0 and 45.0 degC
+    And a reading request is identical to the one before it, byte for byte
 
   Scenario Outline: A reply that is not the answer to this request is refused
     Given a fake firmware with targets "gpu" and sensors on targets "0" reading "47" that <fault>

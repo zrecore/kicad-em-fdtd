@@ -500,7 +500,9 @@ check the power plug.*
   line names which sensor gave it. **Every reply is tied to its request:** its control header names this control
   and a 1432-byte block, the block's instruction count is the request's, each instruction echoes the request's
   opcode and client field (a stale reply to an earlier request fails), every instruction ran with result 0, and the
-  successful count equals the list's length. **Every output is pre-filled with a sentinel** (a type `TARGET_UNKNOWN`,
+  successful count equals the list's length. Two reading requests are identical byte for byte, so a late reply of
+  an earlier reading would pass every echo check: that is why any timeout turns the path off for the run and its
+  late reply is only drained, never taken (a scenario pins both). **Every output is pre-filled with a sentinel** (a type `TARGET_UNKNOWN`,
   an index or count `0xFFFFFFFF`, a reading `INT32_MIN`), so an instruction that comes back "executed, OK" but wrote
   nothing is refused instead of read as 0 degC or target 0. Each discovery reply and the first reading's are logged
   with their raw words in hex (stderr: `card_temp_control: counts reply to 0x20808513: [0] 0x100 result 0 executed

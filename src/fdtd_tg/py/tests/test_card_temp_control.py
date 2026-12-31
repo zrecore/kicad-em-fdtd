@@ -43,7 +43,8 @@ class FakeFirmware:
     readings were asked so far). `counts` replaces the reported (targets, sensors); `faults` maps an opcode
     to what every instruction with that opcode does wrong: ("fail", NV status), ("skip",) (not executed),
     ("silent",) (executed and OK, but writes no output), ("echo", field, value) (the reply's copy of a client
-    field, or of the opcode, changed)."""
+    field, or of the opcode, changed). A key (opcode, "reading") applies only in a request that reads a value
+    (one with 0x1500), so a fault can pass the discovery and spoil the reading alone."""
 
     def __init__(self, types, sensors, readings, counts=None, faults=None):
         """The firmware's state."""
@@ -62,6 +63,10 @@ class FakeFirmware:
         buf = bytearray(params)
         n = struct.unpack_from("<I", buf, 20)[0]
         targets, sensors = self.counts or (len(self.types), len(self.sensors))
+        listed = [
+            struct.unpack_from("<I", buf, H_LIST + H_INSTR * i + H_OPCODE)[0] for i in range(min(n, H_COUNT))
+        ]
+        reading = 0x1500 in listed
         ok = 0
         for i in range(min(n, H_COUNT)):
             base = H_LIST + H_INSTR * i
@@ -69,7 +74,8 @@ class FakeFirmware:
             ops = base + H_OPERANDS
             index = struct.unpack_from("<I", buf, ops)[0]
             result = 0
-            fault = self.faults.get(opcode)
+            fault = self.faults.get((opcode, "reading")) if reading else None
+            fault = fault or self.faults.get(opcode)
             if fault and fault[0] == "silent":
                 pass  # executed and OK below, but nothing written: the request's bytes stay as sent
             elif opcode == 0x100:
@@ -343,7 +349,11 @@ def _g_firmware(st, targets, sensors, readings):
 )
 def _g_firmware_fault(st, targets, sensors, readings, opcode, fault):
     """As above, with every instruction of `opcode` failing ("fail with N"), not executed, executed and OK but
-    writing nothing ("write nothing"), or echoing a changed field ("echo FIELD VALUE")."""
+    writing nothing ("write nothing"), or echoing a changed field ("echo FIELD VALUE"); "in the reading only
+    ..." spoils only the reading's instructions, after a discovery that passed."""
+    key = int(opcode, 16)
+    if fault.startswith("in the reading only "):
+        fault, key = fault[len("in the reading only ") :], (key, "reading")
     words = fault.split()
     if fault.startswith("fail with"):
         how = ("fail", int(words[-1]))
@@ -353,7 +363,7 @@ def _g_firmware_fault(st, targets, sensors, readings, opcode, fault):
         how = ("echo", words[1], int(words[2], 0))
     else:
         how = ("skip",)
-    _firmware(st, targets, sensors, readings, faults={int(opcode, 16): how})
+    _firmware(st, targets, sensors, readings, faults={key: how})
 
 
 @given(
@@ -370,6 +380,48 @@ def _g_firmware_reply_fault(st, targets, sensors, readings, fault):
         [int(v) for v in _words(readings)],
     )
     _control(st, faulty_answer(st["fw"], fault))
+
+
+@given(
+    parsers.parse(
+        'a fake firmware with targets "{targets}" and sensors on targets "{sensors}" whose readings go '
+        '"{readings}" and whose second reading is answered with the first reading\'s reply'
+    )
+)
+def _g_stale_reading(st, targets, sensors, readings):
+    """Readings that change from one request to the next; the second reading request is answered with the
+    first reading's reply (a late reply of an identical request, as after a timeout)."""
+    values = [int(v) for v in _words(readings)]
+    st["fw"] = FakeFirmware(
+        [TYPES[t] for t in _words(targets)],
+        [int(x) for x in _words(sensors)],
+        lambda k: values[min(k, len(values) - 1)],
+    )
+    replies = []
+
+    def answer(cmd, params):
+        """Executes the list; the second reading gets the first reading's reply."""
+        reply = st["fw"].execute(params)
+        n = struct.unpack_from("<I", params, H_LIST_SIZE)[0]
+        opcodes = [struct.unpack_from("<I", params, H_LIST + H_INSTR * i + H_OPCODE)[0] for i in range(n)]
+        if 0x1500 in opcodes:
+            replies.append(reply)
+            reply = replies[0]
+        return 0, reply, cmd
+
+    _control(st, answer)
+
+
+@then(parsers.parse("the samples read {a:g} and {b:g} degC"))
+def _t_two_values(st, a, b):
+    """Two readings, these values."""
+    assert [r for r, _ in st["samples"]] == [{"temperature_c": a}, {"temperature_c": b}], st["samples"]
+
+
+@then("a reading request is identical to the one before it, byte for byte")
+def _t_identical_requests(st):
+    """Requests 2 and 3 (the two readings) are the same bytes: no echo can tell their replies apart."""
+    assert st["fw"].requests[2] == st["fw"].requests[3]
 
 
 @given(parsers.parse("a fake firmware with a GPU target and {n:d} sensors, all on it"))
