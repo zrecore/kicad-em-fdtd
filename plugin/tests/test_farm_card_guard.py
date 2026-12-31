@@ -5,6 +5,7 @@ opened, and the eGPU's uuid is the stub's synthetic one."""
 import asyncio
 import importlib.util
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -145,17 +146,39 @@ def _w_warn(farm, n):
 
 
 @when(
-    parsers.parse(
-        '"alice" submits an eGPU job that finishes and whose TinyGPU helper then prints the close marker for '
-        "close {code:d}, {times:d} times"
+    parsers.re(
+        r'"alice" submits an eGPU job with checkpoints that finishes after the card opened, its TinyGPU '
+        r"helper's close printing the close marker for close (?P<code>\d+) (?P<times>\d+) times, "
+        r"(?P<closed>with no card-closed line|and then the card-closed line all the same)$"
     )
 )
-def _w_close_marker(farm, code, times):
-    """A run that finishes (results written, exit 0), with the helper's R7 close marker and its line for
-    people on stderr after the results, as tinygpu_helper/power_page.py close_alarm prints them at the
-    close; `times` of them (a run that started more than one helper)."""
-    marker = f"emfdtd card-guard: rule=R7 close={code}"
-    _egpu_job(farm, lines=30, sleep=0.01, close_marker=marker, close_markers=times)
+def _w_close_marker(farm, code, times, closed):
+    """A run that finishes (results written, exit 0, a checkpoint every 5 of its 30 steps) after the card-open
+    line, whose helper's close prints the R7 close marker and its line for people `times` times, as
+    tinygpu_helper/power_page.py close_alarm prints them during the close; then no card-closed line (the
+    helper exited 71: the real order since the review's D1) or, which should no longer happen, the line all
+    the same."""
+    marker = f"emfdtd card-guard: rule=R{worker_mod.GUARD_CLOSE_RULE} close={int(code)}"
+    _egpu_job(
+        farm, lines=30, sleep=0.01, checkpoint_lines=5, card_open=True, close_marker=marker,
+        close_markers=int(times), no_close=closed.startswith("with no"),
+    )  # fmt: skip
+
+
+@then(parsers.parse('the job\'s reason names "{text}"'))
+def _t_reason_names(farm, text):
+    """The job's reason has `text`."""
+    info = farm.job_info("alice", farm.jobs[0])
+    assert text in info["reason"], info
+
+
+@then("the worker's GUARD_CLOSE_RULE equals the helper's power_page.CLOSE_RULE")
+def _t_close_rule_pinned():
+    """The helper's CLOSE_RULE, read from its source (the plugin cannot import the helper: one definition per
+    side, pinned here, so a change on one side fails this)."""
+    text = (REPO / "src" / "fdtd_tg" / "py" / "tinygpu_helper" / "power_page.py").read_text()
+    m = re.search(r"^CLOSE_RULE = (\d+)$", text, re.MULTILINE)
+    assert m and int(m.group(1)) == worker_mod.GUARD_CLOSE_RULE, m
 
 
 @then(parsers.re(r'the line "(?P<line>[^"]+)" (?P<verdict>is|is not) the TinyGPU helper\'s close marker'))

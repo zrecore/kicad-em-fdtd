@@ -366,6 +366,12 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
   Scenario: The card-open lines are counted against the card-closed lines, the open journal written at the first open only
     Then a worker judging two card-open lines and one card-closed line stands the eGPU down for exit 0, and not with two closed lines
 
+  # The power page review (D2, 2026-12-31): the TinyGPU helper's R7 close marker means its close was not confirmed,
+  # so the run is a lost card whatever its exit status and card lines (fail closed), with R7's advice; a card guard
+  # STOP keeps its own path.
+  Scenario: The TinyGPU helper's R7 close marker is a lost card with every card-closed line, or with no card-open line
+    Then a worker judging the helper's R7 close marker stands the eGPU down for exit 0 with each card-closed line and with no card-open line, with R7's advice, and leaves a card guard STOP to its own path
+
   # The 2026-12-31 review (LOW): a journal nested too deeply for the parser, or with an entry that is not an object,
   # is a corrupt journal; a block marker that cannot be written fails the worker's start loudly.
   Scenario Outline: An open journal the worker cannot use is a corrupt journal: every eGPU is kept out

@@ -122,23 +122,33 @@ Feature: A card guard STOP pauses the job and stands its eGPU down until a perso
     Then the job finishes within 15 seconds on the eGPU
     And the eGPU of "mac" is not stood down
 
-  # On a GB20x card whose GSP stays running at exit the TinyGPU helper prints its own R7 marker at the close when
-  # it could not confirm the shared data page stopped (tinygpu_helper/power_page.py close_alarm). The close comes
-  # after the run's last request, so the run's results stand and emfdtd exits 0; the eGPU is stood down at once.
-  Scenario Outline: The TinyGPU helper's close marker after a finished run stands the eGPU down and keeps the job's result
+  # On a GB20x card whose GSP stays running at exit the TinyGPU helper prints its own R7 marker at the close when it
+  # could not confirm the shared data page stopped or bus mastering off (tinygpu_helper/power_page.py close_alarm),
+  # and that fails the card's close: the helper exits 71, so emfdtd prints no card-closed line (emfdtd itself still
+  # exits 0 for a finished run). The 2026-12-31 review (D2): the worker judges the run a lost card, with R7's advice
+  # in the stand-down record and the job's reason instead of the lost card's; the job pauses at its checkpoint (so
+  # its results are not delivered). A closed line after the marker should not happen any more; it changes nothing.
+  Scenario Outline: The TinyGPU helper's close marker stands the eGPU down with R7's advice and pauses the job at its checkpoint
     Given a farm with a coordinator
     And a client "alice"
     And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
-    When "alice" submits an eGPU job that finishes and whose TinyGPU helper then prints the close marker for close 1, <times> times
-    Then the job finishes within 15 seconds on the eGPU
+    When "alice" submits an eGPU job with checkpoints that finishes after the card opened, its TinyGPU helper's close printing the close marker for close <code> <times> times, <closed>
+    Then within 15 seconds the job is paused at step 30, its reason naming "card guard STOP R7 at the close" and "--enable-device 746710de28030000"
+    And the job's reason names "switch the enclosure OFF"
     And the coordinator shows the eGPU of "mac" stood down by the card guard, saying how to re-enable it
     And the work folder's stand-down record names "switch the enclosure OFF"
+    And the work folder's stand-down record names "emfdtd card-guard: rule=R7 close=<code>"
     And the job's solver ran once
 
     Examples:
-      | times |
-      | 1     |
-      | 2     |
+      | code | times | closed                                     |
+      | 1    | 1     | with no card-closed line                   |
+      | 3    | 1     | with no card-closed line                   |
+      | 1    | 2     | with no card-closed line                   |
+      | 1    | 1     | and then the card-closed line all the same |
+
+  Scenario: The worker's close rule is the TinyGPU helper's
+    Then the worker's GUARD_CLOSE_RULE equals the helper's power_page.CLOSE_RULE
 
   Scenario Outline: Only a well-formed R7 marker with a close field is the helper's close marker
     Then the line "<line>" <is> the TinyGPU helper's close marker

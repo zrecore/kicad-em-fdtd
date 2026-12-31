@@ -367,11 +367,22 @@ CLOSES = stub.get("closes", [not stub.get("no_close")] * ENGINES)
 
 
 def closed(engine=0):
-    """Ends engine `engine`'s hold on the card as the scenario says (see above): the card-closed line, as the
-    real solver prints once its helper has quit cleanly (exit 0), or the helper's close_fail_lines and no
-    closed line."""
+    """Ends engine `engine`'s hold on the card as the scenario says (see above): first, for the first engine,
+    the TinyGPU helper's R7 close marker when the scenario has one ("close_marker", "close_markers" times, each
+    with its line for people: tinygpu_helper/power_page.py close_alarm prints them during the helper's close,
+    before it exits and so before the real solver's card-closed line would come); then the card-closed line,
+    as the real solver prints once its helper has quit cleanly (exit 0), or the helper's close_fail_lines and
+    no closed line."""
     if not stub.get("card_open"):
         return
+    for _ in range(int(stub.get("close_markers", 1)) if stub.get("close_marker") and engine == 0 else 0):
+        print(stub["close_marker"], file=sys.stderr, flush=True)
+        print(
+            "CARD GUARD STOP (R7): the eGPU's shared data page was not confirmed stopped at the close (stub); "
+            "its GSP stays running, so switch the enclosure OFF before the card is used again",
+            file=sys.stderr,
+            flush=True,
+        )
     if engine < len(CLOSES) and CLOSES[engine]:
         print("emfdtd tinygpu: card closed", file=sys.stderr, flush=True)
         return
@@ -546,15 +557,4 @@ if "--keep-fields" in opts:  # what the real solver leaves for --keep-fields (do
     open(os.path.join(run, "summary.txt"), "a").write(f"fields: kept, {2 * size} bytes\n")
 open(os.path.join(run, "settings.json"), "w").write(json.dumps({"set": opts.get("--set", [])}))
 print("12448 steps of 1.03 ps in 3.2 s (1185 Mcells/s)", flush=True)
-# "close_marker": the TinyGPU helper's R7 marker at its close, after the results (tinygpu_helper/power_page.py
-# close_alarm: the marker, then the line for people), on the solver's stderr, which the helper shares;
-# "close_markers" times (default 1: a run that starts more than one helper prints one per helper)
-for _ in range(int(stub.get("close_markers", 1)) if stub.get("close_marker") else 0):
-    print(stub["close_marker"], file=sys.stderr, flush=True)
-    print(
-        "CARD GUARD STOP (R7): the eGPU's shared data page was not confirmed stopped at the close (stub); its "
-        "GSP stays running, so switch the enclosure OFF before the card is used again",
-        file=sys.stderr,
-        flush=True,
-    )
 print("best match -6.043 dB at 2.2195 GHz", flush=True)
