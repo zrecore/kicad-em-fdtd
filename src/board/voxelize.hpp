@@ -3,12 +3,14 @@
 // own thickness is not modelled and the stackup's dielectric thickness is used as given. Vias are PEC
 // columns.
 #pragma once
+#include <array>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "board/mesh.hpp"
 #include "board/parts.hpp"
 #include "board/snapshot.hpp"
 #include "fdtd/solver.hpp"
@@ -137,6 +139,15 @@ struct MeshBridge {
   double rank = 0;                // the notes' order: size over distance to the nearest port
 };
 
+// Long copper edges inside a refinement box closer together than half its cell, which became one snap target
+// at the mean the voxelizer computed (each edge segment counts once, so a position drawn twice weighs twice).
+// Board coordinates, metres: the distinct positions in increasing order, the mean used, and the box's cell.
+struct SnapMerge {
+  std::vector<double> sources;
+  double mean = 0;
+  double boxCell = 0;
+};
+
 struct Model {
   fdtd::Grid grid;
   std::vector<fdtd::Material> materials; // id 0 is air
@@ -167,6 +178,12 @@ struct Model {
   // copper at both ends and all that its width spans; the plan keeps only the live ones, with the port's
   // impedance and source spread over them, unless none is live (then the plan is left as it was).
   std::map<std::string, std::pair<std::size_t, std::size_t>> portStrips;
+  // What snapping did not do, per lateral axis (0: x, 1: y; board coordinates, metres), as reports only (the
+  // lines are made the same way without them): the targets that got no line (gradedEdges) and the edges
+  // merged into one target. Those inside a --fixed-lines box are left out: its lines replace the snapped ones
+  // there and its own note counts the targets that sit off a line.
+  std::array<std::vector<SnapDrop>, 2> snapDropped;
+  std::array<std::vector<SnapMerge>, 2> snapMerged;
 };
 
 // centreFrequencyHz sets the conductivity that represents dielectric loss tangent. Throws MeshLimit

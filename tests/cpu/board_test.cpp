@@ -973,6 +973,74 @@ SCENARIO("Grid lines snap to the long edges of a traced shape inside a refinemen
   }
 }
 
+SCENARIO("The voxelizer reports the snap targets it merged and those it left without a line") {
+  GIVEN("two traced traces 0.03 mm apart in a 0.1 mm box (closer than half its cell), and a ground 0.2 mm "
+        "inside the outline on the 1 mm coarse cells") {
+    std::string text = fixture();
+    const std::string patch =
+        R"({"layer":"F.Cu","owner":"AE1","net":"FEED","polygon":[[0.0036,0.0036],[0.0064,0.0036],[0.0064,0.0064],[0.0036,0.0064]]})";
+    // Ten vertices each, as a traced vendor Gerber draws a trace: x 4.5 to 5.0 mm and 5.03 to 5.5 mm, y 3
+    // to 7.
+    auto trace = [](const std::string& x0, const std::string& x1) {
+      return R"({"layer":"F.Cu","owner":"","net":"FEED","polygon":[[)" + x0 + ",0.003],[" + x1 + ",0.003],[" +
+             x1 + ",0.0045],[" + x1 + ",0.005],[" + x1 + ",0.0055],[" + x1 + ",0.007],[" + x0 + ",0.007],[" +
+             x0 + ",0.0055],[" + x0 + ",0.005],[" + x0 + ",0.0045]]}";
+    };
+    text.replace(text.find(patch), patch.size(), trace("0.0045", "0.005") + "," + trace("0.00503", "0.0055"));
+    board::GridPlan plan = kPlan;
+    plan.snapToGeometry = true;
+    plan.refine = {{0.004, 0.002, 0.006, 0.008, 0.1e-3}};
+    const auto model = board::voxelize(board::parseSnapshot(text), board::Selection{}, plan, kF0);
+    // Distance (metres) from a board position to the nearest line of an axis (0: x, 1: y).
+    auto toLine = [&](int axis, double v) {
+      const std::vector<double>& lines = axis == 0 ? model.boardX : model.boardY;
+      double d = std::numeric_limits<double>::infinity();
+      for (double e : lines)
+        d = std::min(d, std::abs(e - v));
+      return d;
+    };
+    THEN("x lists one merge: the edges at 5.0 and 5.03 mm, at their mean 5.015 mm; y lists none (its edges "
+         "coincide)") {
+      REQUIRE(model.snapMerged[0].size() == 1);
+      const board::SnapMerge& g = model.snapMerged[0].front();
+      REQUIRE(g.sources.size() == 2);
+      REQUIRE(std::abs(g.sources[0] - 0.005) < 1e-15);
+      REQUIRE(std::abs(g.sources[1] - 0.00503) < 1e-15);
+      REQUIRE(std::abs(g.mean - 0.005015) < 1e-12);
+      REQUIRE(g.boxCell == 0.1e-3);
+      REQUIRE(model.snapMerged[1].empty());
+      AND_THEN("the mean is a line and neither source is") {
+        REQUIRE(toLine(0, g.mean) < 1e-12);
+        REQUIRE(toLine(0, 0.005) > 1e-6);
+        REQUIRE(toLine(0, 0.00503) > 1e-6);
+      }
+    }
+    THEN("on both axes the ground edge 0.2 mm from the outline is reported, squeezed by the outline's line") {
+      for (int a = 0; a < 2; ++a) {
+        const auto& d = model.snapDropped[a];
+        const auto at = std::find_if(d.begin(), d.end(), [](const auto& e) { return e.target == 0.0002; });
+        REQUIRE(at != d.end());
+        REQUIRE(at->reason == board::SnapDropReason::Squeeze);
+        REQUIRE(at->limit == board::SnapLimit::SnappedLine);
+        REQUIRE(at->limitAt == 0.0);
+      }
+    }
+    THEN("every snap target of the board is a line or reported, and every reported one is no line") {
+      const std::vector<double> targets[2] = {{0, 0.01, 0.0002, 0.0098, 0.0045, 0.0055, 0.005015},
+                                              {0, 0.01, 0.0002, 0.0098, 0.003, 0.007}};
+      for (int a = 0; a < 2; ++a) {
+        for (double t : targets[a]) {
+          const bool listed = std::any_of(model.snapDropped[a].begin(), model.snapDropped[a].end(),
+                                          [&](const auto& e) { return std::abs(e.target - t) < 1e-12; });
+          REQUIRE((listed || toLine(a, t) < 1e-12));
+        }
+        for (const board::SnapDrop& e : model.snapDropped[a])
+          REQUIRE(toLine(a, e.target) >= 1e-12);
+      }
+    }
+  }
+}
+
 SCENARIO("A via can span only some of the copper layers, as a blind or micro via does") {
   GIVEN("a three-layer board with a via drilled from the top layer to the first inner layer only") {
     auto text = [](const std::string& via) {

@@ -1033,6 +1033,24 @@ SCENARIO("The mesh report says what every refinement box got, from the grid the 
     THEN("a board without bridges lists none") {
       REQUIRE(j.at("bridges").empty());
     }
+    THEN("the snap report comes last and lists every target the model says got no line, and every merge") {
+      const auto ordered = nlohmann::ordered_json::parse(app::meshReport(p));
+      REQUIRE(std::prev(ordered.end()).key() == "snap");
+      const auto& dropped = j.at("snap").at("dropped");
+      REQUIRE(dropped.size() == p.model.snapDropped[0].size() + p.model.snapDropped[1].size());
+      REQUIRE(j.at("snap").at("merged").size() ==
+              p.model.snapMerged[0].size() + p.model.snapMerged[1].size());
+      for (const auto& d : dropped) {
+        REQUIRE((d.at("axis") == "x" || d.at("axis") == "y"));
+        REQUIRE(d.contains("reason"));
+      }
+      AND_THEN("the summary line counts them, and the stderr line is there exactly when any are") {
+        const std::string count = app::snapCountLine(p.model);
+        REQUIRE(count.starts_with("mesh snap: " + std::to_string(dropped.size()) + " edge positions"));
+        REQUIRE(app::snapNotice(p.model).empty() == (dropped.empty() && j.at("snap").at("merged").empty()));
+        REQUIRE(app::snapLines(p.model, 0).size() == dropped.size() + j.at("snap").at("merged").size());
+      }
+    }
   }
 }
 

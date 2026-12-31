@@ -274,3 +274,94 @@ SCENARIO("A line that lay on a copper edge before any was moved stays there unde
     }
   }
 }
+
+namespace {
+
+// A gradedEdges call with a report: its lines and the targets it says got none.
+struct Reported {
+  std::vector<double> edges;
+  std::vector<board::SnapDrop> dropped;
+};
+
+// gradedEdges from 0 to hi (metres) with coarse cell hMax, no refinement and the given targets, reporting.
+Reported reported(const std::vector<double>& snap, double hMax = 0.05, double hi = 1.0) {
+  Reported r;
+  r.edges = board::gradedEdges(0.0, hi, hMax, {}, 1.3, snap, false, 0, &r.dropped);
+  return r;
+}
+
+} // namespace
+
+SCENARIO("A snap target the mesher leaves without a line is reported with the reason and the limit") {
+  GIVEN("0.05 cells and two targets 0.01 apart, as the two sides of a 0.01 gap") {
+    const Reported r = reported({0.52, 0.53});
+    THEN("the lines are exactly those of the same call without a report") {
+      REQUIRE(r.edges == board::gradedEdges(0.0, 1.0, 0.05, {}, 1.3, {0.52, 0.53}));
+    }
+    THEN("0.52 is a line, 0.53 is not, and only 0.53 is reported: the 60 % rule, held by the line at 0.52") {
+      REQUIRE(toLine(r.edges, 0.52) < 1e-12);
+      REQUIRE(toLine(r.edges, 0.53) > 1e-3);
+      REQUIRE(r.dropped.size() == 1);
+      const board::SnapDrop& d = r.dropped.front();
+      REQUIRE(d.target == 0.53);
+      REQUIRE(d.reason == board::SnapDropReason::Squeeze);
+      REQUIRE(d.limit == board::SnapLimit::SnappedLine);
+      REQUIRE(std::abs(d.limitAt - 0.52) < 1e-12);
+      AND_THEN(
+          "the cell that would have shrunk is a 0.05 cell within a cell of the target, left under 60 %") {
+        REQUIRE(d.shrink < board::kSnapMinShrink);
+        REQUIRE(d.shrink >= 0);
+        REQUIRE(std::abs(d.cellHi - d.cellLo - 0.05) < 1e-3);
+        REQUIRE(std::abs(0.5 * (d.cellLo + d.cellHi) - 0.53) <= 0.05 + 1e-12);
+        REQUIRE(toLine(r.edges, d.nearest) < 1e-12);
+      }
+    }
+  }
+  GIVEN("a target 0.01 inside the end of the line") {
+    const Reported r = reported({0.99});
+    THEN("it is reported, held by the end at 1.0") {
+      REQUIRE(r.dropped.size() == 1);
+      REQUIRE(r.dropped.front().reason == board::SnapDropReason::Squeeze);
+      REQUIRE(r.dropped.front().limit == board::SnapLimit::DomainEnd);
+      REQUIRE(r.dropped.front().limitAt == 1.0);
+    }
+  }
+  GIVEN("a line of four lines, too few to snap, and a target in it") {
+    const Reported r = reported({0.0015}, 1e-3, 0.003);
+    THEN("the target is reported as unsnapped for that reason") {
+      REQUIRE(r.edges.size() < 5);
+      REQUIRE(r.dropped.size() == 1);
+      REQUIRE(r.dropped.front().reason == board::SnapDropReason::TooFewLines);
+    }
+  }
+  GIVEN("the same target position twice (two shapes share a corner)") {
+    const Reported r = reported({0.53, 0.52, 0.53});
+    THEN("it is reported once") {
+      REQUIRE(r.dropped.size() == 1);
+    }
+  }
+  GIVEN("targets that all fit, 0.2 apart") {
+    const Reported r = reported({0.2, 0.4, 0.6});
+    THEN("nothing is reported and every target is a line") {
+      REQUIRE(r.dropped.empty());
+      REQUIRE(toLine(r.edges, 0.2) < 1e-12);
+      REQUIRE(toLine(r.edges, 0.4) < 1e-12);
+      REQUIRE(toLine(r.edges, 0.6) < 1e-12);
+    }
+  }
+}
+
+SCENARIO("A target on a line that a later snap moves off is reported as displaced") {
+  GIVEN("1/16 cells (exact in binary), a target on the line at 0.25 and one at 0.28, nearer that line than "
+        "to any other") {
+    const Reported r = reported({0.25, 0.28}, 0.0625);
+    THEN("0.28 took the line that lay on 0.25, and 0.25 is reported as displaced") {
+      REQUIRE(toLine(r.edges, 0.28) < 1e-12);
+      REQUIRE(toLine(r.edges, 0.25) > 1e-3);
+      REQUIRE(r.dropped.size() == 1);
+      REQUIRE(r.dropped.front().target == 0.25);
+      REQUIRE(r.dropped.front().reason == board::SnapDropReason::Displaced);
+      REQUIRE(toLine(r.edges, r.dropped.front().nearest) < 1e-12);
+    }
+  }
+}

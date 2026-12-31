@@ -13,6 +13,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
   run with two solves that closes the card only once. The job waits at its last checkpoint for you to resume it,
   or runs on another device if it has none. (#40)
 
+### Added (the mesh says which edges it could not put a grid line on, 2026-12-31)
+- A run now reports the copper and outline edges that got no grid line and the close edges that were merged into one
+  line: a line on stderr, a count in `summary.txt`, the full list in `mesh.json` (`snap`) and in a dry run. The mesh
+  itself is unchanged. (#TBD)
+
 ### Fixed (the card guard reads the RTX 5070 Ti's temperature, 2026-12-30)
 - The card guard now asks the card which temperature sensor is the GPU's instead of misreading the first one, which
   had left the RTX 5070 Ti with no temperature and every run refused (it still refuses when the answer is unclear),

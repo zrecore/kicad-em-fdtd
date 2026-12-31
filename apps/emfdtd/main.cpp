@@ -1424,6 +1424,14 @@ int main(int argc, char** argv) {
       std::printf("note: %s\n", n.c_str());
     for (const auto& n : refineNotes)
       std::printf("note: %s\n", n.c_str());
+    // What snapping did not do (docs/trust.md): one line on stderr per run when there is any, the list on a
+    // dry run (every one in the JSON's mesh.snap)
+    if (const std::string notice = app::snapNotice(prepared.model); !notice.empty())
+      std::fprintf(stderr, "%s\n", notice.c_str());
+    if (dryRun)
+      for (const std::string& l :
+           app::snapLines(prepared.model, static_cast<std::size_t>(settings.number("check_lines_per_kind"))))
+        std::printf("%s\n", l.c_str());
 #ifdef FDTD_HAVE_TINYGPU
     const std::string deviceName = tinygpu ? tgCard->name : (ctx ? ctx->properties().deviceName : "");
 #else
@@ -1885,6 +1893,7 @@ int main(int argc, char** argv) {
       }
       for (const auto& n : prepared.model.notes)
         sum << "note: " << n << "\n";
+      sum << app::snapCountLine(prepared.model) << "\n";
       app::writeDeviceNotes(sum,
                             r); // the device's own lines (the TinyGPU card sensors), as writeResults does
       for (const auto& n : r.deviceNotes)

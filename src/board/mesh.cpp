@@ -93,11 +93,35 @@ std::vector<double> limitCells(const std::vector<double>& edges, const std::vect
   return out;
 }
 
+// Appends to `out` each distinct target of `targets` (sorted; positions within kOnLineM are one) that has no
+// line of `edges` (sorted) within kOnLineM, with the reason the snap loop recorded for it in `passed`; one it
+// recorded none for lay on a line that a later snap's taper moved off (Displaced). Metres.
+void reportUnsnapped(const std::vector<double>& edges, const std::vector<double>& targets,
+                     const std::vector<SnapDrop>& passed, std::vector<SnapDrop>& out) {
+  for (std::size_t t = 0; t < targets.size(); ++t) {
+    const double target = targets[t];
+    if (t > 0 && std::abs(target - targets[t - 1]) < kOnLineM)
+      continue;
+    const auto above = std::ranges::lower_bound(edges, target);
+    double nearest = above == edges.end() ? edges.back() : *above;
+    if (above != edges.begin() && std::abs(*(above - 1) - target) < std::abs(nearest - target))
+      nearest = *(above - 1);
+    if (std::abs(nearest - target) < kOnLineM)
+      continue;
+    const auto why = std::ranges::find_if(
+        passed, [&](const SnapDrop& d) { return std::abs(d.target - target) < kOnLineM; });
+    if (why != passed.end())
+      out.push_back(*why);
+    else
+      out.push_back({.target = target, .reason = SnapDropReason::Displaced, .nearest = nearest});
+  }
+}
+
 } // namespace
 
 std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::vector<Refinement>& fine,
                                 double ratio, const std::vector<double>& snap, bool hardLimit,
-                                std::size_t maxLines) {
+                                std::size_t maxLines, std::vector<SnapDrop>* dropped) {
   if (!std::isfinite(lo) || !std::isfinite(hi) || !(hi > lo) || !std::isfinite(hMax) || !(hMax > 0) ||
       !(ratio > 1))
     throw std::invalid_argument("gradedEdges: need finite lo < hi, hMax > 0, ratio > 1");
@@ -169,14 +193,28 @@ std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::ve
   std::vector<bool> fixed(edges.size(), false);
   std::vector<double> targets = snap;
   std::sort(targets.begin(), targets.end());
+  // Why each target was passed over, for `dropped` (written only, so the lines are the same without it); the
+  // final grid decides which are reported, below.
+  std::vector<SnapDrop> passed;
+  auto passOver = [&](const SnapDrop& d) {
+    if (dropped && (passed.empty() || !(std::abs(passed.back().target - d.target) < kOnLineM)))
+      passed.push_back(d);
+  };
   for (double target : targets) {
-    if (!(target > lo && target < hi) || edges.size() < 5)
+    if (!(target > lo && target < hi) || edges.size() < 5) {
+      if (!(target >= lo && target <= hi)) // at lo or hi a target is on the end line
+        passOver({.target = target, .reason = SnapDropReason::Outside});
+      else if (target != lo && target != hi)
+        passOver({.target = target, .reason = SnapDropReason::TooFewLines});
       continue;
+    }
     // the nearest edge that no earlier target has claimed (two targets a cell apart need two edges)
     std::size_t i = 0;
     for (std::size_t e = 1; e + 1 < edges.size(); ++e)
       if (!fixed[e] && (i == 0 || std::abs(edges[e] - target) < std::abs(edges[i] - target)))
         i = e;
+    if (i == 0)
+      passOver({.target = target, .reason = SnapDropReason::NoFreeLine});
     if (i == 0 || std::abs(edges[i] - target) < 1e-15)
       continue;
     {
@@ -189,6 +227,7 @@ std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::ve
     const double shift = target - edges[i];
     constexpr std::size_t kTaper = 3;
     std::vector<double> trial = edges;
+    std::size_t reachOf[2] = {0, 0}; // per side (below, above), for the report
     for (int dir : {-1, 1}) {
       std::size_t reach =
           0; // how many neighbouring edges on this side can move before a fixed edge or the end
@@ -198,33 +237,55 @@ std::vector<double> gradedEdges(double lo, double hi, double hMax, const std::ve
           break;
         ++reach;
       }
+      reachOf[dir > 0 ? 1 : 0] = reach;
       for (std::size_t d = 1; d <= reach; ++d)
         trial[static_cast<std::size_t>(static_cast<long>(i) + dir * static_cast<long>(d))] +=
             shift * (1.0 - static_cast<double>(d) / static_cast<double>(reach + 1));
     }
     trial[i] = target;
-    bool ok = true;
-    for (std::size_t e = 1; e < trial.size() && ok; ++e)
-      ok = trial[e] - trial[e - 1] >= 0.6 * (original[e] - original[e - 1]);
-    if (!ok)
-      continue; // a neighbouring snap or the end is too close; leave this one unsnapped
+    std::size_t squeezed = 0; // the first cell (by its upper line) the move leaves under the 60 % rule
+    for (std::size_t e = 1; e < trial.size() && squeezed == 0; ++e)
+      if (!(trial[e] - trial[e - 1] >= kSnapMinShrink * (original[e] - original[e - 1])))
+        squeezed = e;
+    if (squeezed != 0) { // a neighbouring snap or the end is too close; leave this one unsnapped
+      if (dropped) {
+        // the line that held the taper back on the squeezed cell's side: one past the lines that moved
+        const bool above = squeezed > i;
+        const std::size_t reach = reachOf[above ? 1 : 0];
+        const std::size_t stop = above ? i + reach + 1 : i - reach - 1;
+        passOver({.target = target,
+                  .reason = SnapDropReason::Squeeze,
+                  .nearest = edges[i],
+                  .cellLo = original[squeezed - 1],
+                  .cellHi = original[squeezed],
+                  .shrink =
+                      (trial[squeezed] - trial[squeezed - 1]) / (original[squeezed] - original[squeezed - 1]),
+                  .limit = stop == 0 || stop + 1 == edges.size() ? SnapLimit::DomainEnd
+                           : fixed[stop]                         ? SnapLimit::SnappedLine
+                                                                 : SnapLimit::Taper,
+                  .limitAt = edges[stop]});
+      }
+      continue;
+    }
     edges = std::move(trial);
     fixed[i] = true;
   }
   if (maxLines > 0 && edges.size() > maxLines)
     throw tooMany(edges.size());
-  if (!hardLimit)
-    return edges;
-  // The lines that stay: those on a target. `fixed` does not do: a line that lay on one was never moved.
-  std::vector<bool> keep(edges.size(), false);
-  for (std::size_t e = 1; e + 1 < edges.size(); ++e)
-    for (double target : targets)
-      if (std::abs(edges[e] - target) < 1e-12)
-        keep[e] = true;
-  std::vector<double> limited = limitCells(edges, keep, SizeField(lo, ds, size), hMax, fine);
-  if (maxLines > 0 && limited.size() > maxLines)
-    throw tooMany(limited.size());
-  return limited;
+  if (hardLimit) {
+    // The lines that stay: those on a target. `fixed` does not do: a line that lay on one was never moved.
+    std::vector<bool> keep(edges.size(), false);
+    for (std::size_t e = 1; e + 1 < edges.size(); ++e)
+      for (double target : targets)
+        if (std::abs(edges[e] - target) < kOnLineM)
+          keep[e] = true;
+    edges = limitCells(edges, keep, SizeField(lo, ds, size), hMax, fine);
+    if (maxLines > 0 && edges.size() > maxLines)
+      throw tooMany(edges.size());
+  }
+  if (dropped)
+    reportUnsnapped(edges, targets, passed, *dropped);
+  return edges;
 }
 
 std::vector<double> spliceFixedLines(const std::vector<double>& edges, const std::vector<double>& lines) {

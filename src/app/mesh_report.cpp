@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <stdexcept>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -42,7 +43,166 @@ Json cellsIn(const fdtd::Grid& g, fdtd::Axis a, double lo, double hi) {
   return {{"cells", count}, {"largest_mm", mm(largest)}, {"smallest_mm", mm(smallest)}};
 }
 
+// The JSON name of a drop's reason (docs/cli-json.md, "mesh").
+const char* reasonName(board::SnapDropReason r) {
+  switch (r) {
+  case board::SnapDropReason::Squeeze:
+    return "squeeze";
+  case board::SnapDropReason::NoFreeLine:
+    return "no_free_line";
+  case board::SnapDropReason::TooFewLines:
+    return "too_few_lines";
+  case board::SnapDropReason::Outside:
+    return "outside";
+  case board::SnapDropReason::Displaced:
+    return "displaced";
+  }
+  return "unknown";
+}
+
+// The JSON name of what held a squeeze back (docs/cli-json.md, "mesh"); "none" for the other reasons.
+const char* limitName(board::SnapLimit l) {
+  switch (l) {
+  case board::SnapLimit::SnappedLine:
+    return "snapped_line";
+  case board::SnapLimit::DomainEnd:
+    return "domain_end";
+  case board::SnapLimit::Taper:
+    return "taper";
+  case board::SnapLimit::None:
+    break;
+  }
+  return "none";
+}
+
+// A ratio rounded to 0.001, so two equal reports print alike.
+double ratio3(double r) {
+  return std::round(r * 1e3) / 1e3;
+}
+
+// Metres to "12.3450" (mm, 4 decimals), for the text lines.
+std::string mmText(double metres) {
+  char b[32];
+  std::snprintf(b, sizeof b, "%.4f", metres * 1e3);
+  return b;
+}
+
+// How many targets got no line and how many groups were merged, both axes.
+std::pair<std::size_t, std::size_t> snapCounts(const board::Model& m) {
+  return {m.snapDropped[0].size() + m.snapDropped[1].size(), m.snapMerged[0].size() + m.snapMerged[1].size()};
+}
+
+// The "snap" object of the report: every target without a line and every merge, x then y.
+Json snapJson(const board::Model& m) {
+  Json dropped = Json::array(), merged = Json::array();
+  const char* axis[2] = {"x", "y"};
+  for (int a = 0; a < 2; ++a) {
+    for (const board::SnapDrop& d : m.snapDropped[a]) {
+      Json e = {{"axis", axis[a]}, {"at_mm", mm(d.target)}, {"reason", reasonName(d.reason)}};
+      if (d.reason == board::SnapDropReason::Squeeze || d.reason == board::SnapDropReason::Displaced)
+        e["nearest_line_mm"] = mm(d.nearest);
+      if (d.reason == board::SnapDropReason::Squeeze) {
+        e["cell_mm"] = {mm(d.cellLo), mm(d.cellHi)};
+        e["shrink"] = ratio3(d.shrink);
+        e["held_by"] = limitName(d.limit);
+        e["held_by_mm"] = mm(d.limitAt);
+      }
+      dropped.push_back(std::move(e));
+    }
+    for (const board::SnapMerge& g : m.snapMerged[a]) {
+      Json sources = Json::array();
+      for (double s : g.sources)
+        sources.push_back(mm(s));
+      merged.push_back({{"axis", axis[a]},
+                        {"sources_mm", std::move(sources)},
+                        {"mean_mm", mm(g.mean)},
+                        {"box_cell_mm", mm(g.boxCell)}});
+    }
+  }
+  return {{"dropped", std::move(dropped)}, {"merged", std::move(merged)}};
+}
+
+// One target without a line, in words.
+std::string dropText(char axis, const board::SnapDrop& d) {
+  std::string s = std::string("snap: ") + axis + " " + mmText(d.target) + " mm got no grid line: ";
+  switch (d.reason) {
+  case board::SnapDropReason::Squeeze: {
+    const char* by = d.limit == board::SnapLimit::SnappedLine ? "a line already on another edge"
+                     : d.limit == board::SnapLimit::DomainEnd ? "the end of the model"
+                                                              : "the lines beyond the shift";
+    char pct[16];
+    std::snprintf(pct, sizeof pct, "%.0f", d.shrink * 100);
+    return s + "moving the line at " + mmText(d.nearest) + " mm there would shrink the cell " +
+           mmText(d.cellLo) + " to " + mmText(d.cellHi) + " mm to " + pct + " % of its size (the limit is " +
+           std::to_string(static_cast<int>(std::lround(board::kSnapMinShrink * 100))) + " %), held by " + by +
+           " at " + mmText(d.limitAt) + " mm";
+  }
+  case board::SnapDropReason::NoFreeLine:
+    return s + "every line near it was already on another edge";
+  case board::SnapDropReason::TooFewLines:
+    return s + "this axis has too few lines to move any";
+  case board::SnapDropReason::Outside:
+    return s + "it lies outside the model";
+  case board::SnapDropReason::Displaced:
+    return s + "it was on a line that a later snap moved; the nearest line is now at " + mmText(d.nearest) +
+           " mm";
+  }
+  return s;
+}
+
+// One merge, in words.
+std::string mergeText(char axis, const board::SnapMerge& g) {
+  std::string s = std::string("snap: ") + axis + " edges at ";
+  for (std::size_t i = 0; i < g.sources.size(); ++i)
+    s += (i ? ", " : "") + mmText(g.sources[i]);
+  return s + " mm are closer than half the " + mmText(g.boxCell) +
+         " mm box cell: they share one line target at their mean, " + mmText(g.mean) + " mm";
+}
+
 } // namespace
+
+std::string snapCountLine(const board::Model& model) {
+  const auto [dropped, merged] = snapCounts(model);
+  return "mesh snap: " + std::to_string(dropped) + " edge positions without a grid line, " +
+         std::to_string(merged) + " groups of close edges merged into one line (mesh.json \"snap\")";
+}
+
+std::string snapNotice(const board::Model& model) {
+  const auto [dropped, merged] = snapCounts(model);
+  if (dropped == 0 && merged == 0)
+    return {};
+  return "note: the mesh put no grid line on " + std::to_string(dropped) +
+         " copper or outline edge position(s) and merged " + std::to_string(merged) +
+         " group(s) of close edges into one line; copper there can be up to half a cell wider or narrower in "
+         "the model than on the board (the list: --dry-run, or \"snap\" in the run's mesh.json)";
+}
+
+std::vector<std::string> snapLines(const board::Model& model, std::size_t shown) {
+  std::vector<std::string> out;
+  const char axis[2] = {'x', 'y'};
+  std::size_t listed = 0;
+  // `text` for the next item of a kind, or a count of those past the limit
+  auto add = [&](const std::string& text) {
+    if (shown == 0 || listed < shown)
+      out.push_back(text);
+    ++listed;
+  };
+  auto rest = [&](const char* what) {
+    if (shown > 0 && listed > shown)
+      out.push_back("snap: " + std::to_string(listed - shown) + " more " + what +
+                    " (check_lines_per_kind; all in the JSON's mesh.snap)");
+    listed = 0;
+  };
+  for (int a = 0; a < 2; ++a)
+    for (const board::SnapDrop& d : model.snapDropped[a])
+      add(dropText(axis[a], d));
+  rest("edge positions without a grid line");
+  for (int a = 0; a < 2; ++a)
+    for (const board::SnapMerge& g : model.snapMerged[a])
+      add(mergeText(axis[a], g));
+  rest("merged groups of edges");
+  return out;
+}
 
 std::string meshReport(const Prepared& p) {
   const board::Model& m = p.model;
@@ -105,6 +265,7 @@ std::string meshReport(const Prepared& p) {
                        {"extent_mm", mm(w.extent)},
                        {"direct", w.direct}});
   j["bridges"] = std::move(bridges);
+  j["snap"] = snapJson(m); // last, and always (empty lists when snapping did all it was asked)
   return j.dump();
 }
 
