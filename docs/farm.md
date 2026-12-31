@@ -374,17 +374,18 @@ job to it like any device (`submit --device WORKER:7467`).
   cut, a brownout, the enclosure switched off, a card that stops answering) is stood down at once, with no retry
   on it, until a person re-enables it: the farm never makes an unattended cold start of a card that came back by
   itself. This is unconditional, not behind a setting.
-  - **When a run has the card open.** Neither the solver nor its helper prints a line on every successful open
-    (`backend: TinyGPU` comes before the open; the helper's lines there are for special switches only), so the
-    worker counts a run as past the open from the first line only a stepping engine
-    prints: its `progress:` line (every 5 s of stepping), a `checkpoint: step N written` line, the wideband
-    `GPU step kernel: fdtd_e_disp` line (printed once the engine is built) or a card guard warning marker. Before
-    that, a failure is a failed open, handled as before (the wedge words: the 15-minute wait, then the stand-down
-    after a second failure; any other failure: the job fails, the card stays in). So a card lost before the
-    run's first such line (the engine's setup, a resume's restore and at least 5 s of stepping: minutes on a large
-    model) is judged as a failed open (a line from the solver at the open would close this window; not added: a
-    solver change). A run whose card guard STOP marker came is the guard's (above), never a lost card, even when
-    its solver is killed after a dropped session's grace.
+  - **When a run has the card open.** The solver prints `emfdtd tinygpu: card open` on stderr the moment its
+    TinyGPU helper has accepted HELLO (the helper opens the card before it answers), before the engine's setup
+    upload or a checkpoint restore (`kCardOpenLine` in `src/fdtd_tg/tinygpu_engine.hpp`; the line names no card).
+    The worker counts a run as past the open from that line, so a loss during the setup or a resume's restore is
+    a lost card too, never the two-failure rule. Before it, a failure is a failed open, handled as before (the
+    wedge words: the 15-minute wait, then the stand-down after a second failure; any other failure: the job
+    fails, the card stays in). A solver pinned from before the line never prints it; for it the worker falls
+    back to the first line only a stepping engine prints (its `progress:` line, a `checkpoint: step N written`
+    line, the wideband `GPU step kernel: fdtd_e_disp` line or a card guard warning marker), which leaves a
+    window (setup, restore and at least 5 s of stepping): re-pin a solver with the line. A run whose card guard
+    STOP marker came is the guard's (above), never a lost card, even when its solver is killed after a dropped
+    session's grace.
   - **What counts.** After the open, any end other than 0 (finished), 75 (paused), 65 (checkpoint refused), 73
     (no disk room), 77 (the card guard, its own path) and 143 (the solver's answer to a SIGTERM with no
     checkpoint folder, the card closed) is the card lost or failed while open: a failed exit, a signal (SIGKILL
@@ -416,10 +417,11 @@ job to it like any device (`submit --device WORKER:7467`).
     for any lost worker, never on the stood-down card (every hello and heartbeat lists it not ok). Update the
     coordinator first: an older one reads `card_lost` as "stopped" and resumes the job by itself once the card is
     offered again.
-  - Not covered: a loss before the first progress line (above); a job with no checkpoint whose report was lost
-    is queued again without the avoid mark, so once a person re-enables the card it may run there again; a
-    gone-card line with exit 0 (the results are delivered, the card stays in: only the exit status decides); a dropped session whose solver ends dirty after
-    the reconnect's hello (the card is stood down when the solver has exited; the coordinator's hold for the
+  - Not covered: on a solver pinned from before the card-open line, a loss between the open and its first
+    progress line (above); a job with no checkpoint whose report was lost is queued again without the avoid
+    mark, so once a person re-enables the card it may run there again; a gone-card line with exit 0 (the
+    results are delivered, the card stays in: only the exit status decides); a dropped session whose solver
+    ends dirty after the reconnect's hello (the card is stood down when the solver has exited; the coordinator's hold for the
     checkpoint then runs out, or the job resumes once a person re-enables the card); a power loss of the worker's
     own machine (nothing is recorded: the recorder that will mark it comes later).
 - **One card per Mac, each by its own uuid.** Since 2026-12-26 a TinyGPU uuid is `7467` + vendor + device + 4 hex digits of

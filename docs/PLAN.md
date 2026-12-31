@@ -1960,8 +1960,9 @@ well"; `scripts/check.sh` runs the helper's pytest suite (`scripts/helper_suite.
 **A card lost while a run has it open (the user's decision, 2026-12-30, unconditional):** stood down until a person
 re-enables it, with no retry on it, so the farm never cold-starts a card that came back by itself; the job pauses at
 its checkpoint or goes to another device. Built against stand-in solvers on fix/egpu-lost-mid-run (docs/farm.md, "An
-eGPU lost while open"); the worker cannot see the open itself (the solver prints no line at it), so it counts a run
-as past the open from its first progress line (setup, restore and at least 5 s of stepping: minutes on a large model), and a solver line at the open would close that window.
+eGPU lost while open"); the solver prints `emfdtd tinygpu: card open` once its helper has accepted HELLO (before
+the engine's setup and a restore), and the worker counts the card open from that line, so a loss during setup or a
+restore is a lost card too; a solver pinned from before the line falls back to its first progress line.
 
 ### Card identity and the RTX 50 preparations (built 2026-12-26, late; the user approved the overrides and the uuid change the same day)
 
