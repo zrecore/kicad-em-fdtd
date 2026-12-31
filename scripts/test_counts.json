@@ -1,0 +1,64 @@
+{
+ "_comment": "scripts/test_counts.py (docs/lessons.md 66). catch2_allowed_skips: Catch2 cases that may skip, per ctest entry, with the reason. ctest_allowed_skips: ctest entries that may end other than run, with the reason and the ctest statuses allowed (notrun = exited its SKIP_RETURN_CODE, disabled, missing); a not-run Catch2 entry also needs every case skipped; each one is repeated at the end of check.sh. ctest_label_platforms: labels that exist on these platforms only. catch2_floors: the fewest cases each entry's filter may list (raise with `test_counts.py ctest --update ...`). pytest_floors: the fewest tests run (collected minus skipped) per suite and platform (raise with `test_counts.py pytest JUNIT --suite NAME --update`). Lower a floor only in the change that removes tests.",
+ "catch2_allowed_skips": {
+  "cpu": {
+   "Scenario: The process's thread choice reads the CPU lock's grant from the environment": "skips on a machine with one logical processor: no request can be above a grant of 1"
+  },
+  "tg_ref": {
+   "Scenario: A second eGPU engine in the same process is refused at once instead of waiting on itself": "the reference device takes no lock: the scenario is the eGPU's (tg_card)"
+  },
+  "tg_card": {
+   "Scenario: A card guard STOP from the helper ends a TinyGPU run at a quiet point with its checkpoint": "the fake sensor hook runs on the reference device only (tg_ref)",
+   "Scenario: The TinyGPU engine learns from HELLO whether the helper's card guard watches the card": "the fake sensor hook runs on the reference device only (tg_ref)",
+   "Scenario: A TinyGPU helper that refuses the run for the card guard raises sim::DeviceStop, not a failure": "the fake sensor hook runs on the reference device only (tg_ref)"
+  }
+ },
+ "ctest_allowed_skips": {
+  "tg_card": {
+   "reason": "no eGPU configured: every case skips and Catch2 exits 4 (the tg_card label is run by hand, never by check.sh)",
+   "allow": [
+    "notrun"
+   ]
+  },
+  "tg_card_watchdog": {
+   "reason": "no eGPU configured: every case skips and Catch2 exits 4 (the tg_card label is run by hand, never by check.sh)",
+   "allow": [
+    "notrun"
+   ]
+  }
+ },
+ "ctest_label_platforms": {
+  "_why": "tests/CMakeLists.txt registers these labels inside if(APPLE): elsewhere a selection of them is empty, which prints a SKIPPED line there and still fails on macOS",
+  "tg_ref": [
+   "darwin"
+  ],
+  "tg_cross": [
+   "darwin"
+  ],
+  "tg_card": [
+   "darwin"
+  ]
+ },
+ "catch2_floors": {
+  "_measured": "2026-12-30, macOS 27 arm64 (M1 Pro), build/ci, Catch2 3.16.1 --list-tests of each entry's filter",
+  "cpu": 421,
+  "cpu_slow": 30,
+  "gpu": 32,
+  "tg_ref": 22,
+  "tg_ref_watchdog": 6,
+  "tg_cross": 5,
+  "tg_card": 20,
+  "tg_card_watchdog": 6
+ },
+ "pytest_floors": {
+  "_measured": "2026-12-30: darwin = macOS 27 arm64, Python 3.12 (the main checkout's venvs); linux = python:3.9 in Docker with CI's pins",
+  "plugin": {
+   "darwin": 971,
+   "linux": 969
+  },
+  "helper": {
+   "darwin": 381,
+   "linux": 381
+  }
+ }
+}

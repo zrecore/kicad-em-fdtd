@@ -24,6 +24,8 @@ export FAST
 cd "$(dirname "$0")/.."
 . scripts/check_env.sh
 check_env_clean
+# every SKIPPED line repeated at the end comes from this run: the suites write build/*-skipped.txt afresh
+rm -f build/*-skipped.txt
 FMT=${CLANG_FORMAT:-/opt/homebrew/opt/llvm/bin/clang-format}
 LOCK=/Volumes/CrucialX9/Projects/mongo/poc/gpu/tools/with_gpu_lock.sh
 # The memory guard (the farm's, plugin/src/emfdtd_plugin/farm/memguard.py; docs/farm.md "Memory pressure"): each
@@ -58,14 +60,15 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" $GUARD --stop-only 
   CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$(python3 -I scripts/guard.py jobs --per-job-gib 1.0)}
   export CMAKE_BUILD_PARALLEL_LEVEL
   echo "check.sh: $CMAKE_BUILD_PARALLEL_LEVEL compiles at once (memory guard)"
-  cmake --preset ci -DFDTD_CCACHE=$FDTD_CCACHE >/dev/null
+  cmake --preset ci -DFDTD_CCACHE="$FDTD_CCACHE" >/dev/null
   cmake --build --preset ci
-  env EMFDTD_TINYGPU_BACKEND=reference ctest --preset ci -L "^(cpu|tg_ref)$" # anchored: -L is a regex and would also match cpu_slow (minutes under ASan); tg_ref: the TinyGPU engine on its reference device (macOS only, no GPU)
-  cmake --preset release -DFDTD_CCACHE=$FDTD_CCACHE >/dev/null
+  # through scripts/test_counts.py: ctest itself, then each Catch2 entry must have run every case its filter lists, and at least one (docs/lessons.md 66)
+  env EMFDTD_TINYGPU_BACKEND=reference python3 -I scripts/test_counts.py ctest --preset ci -L "^(cpu|tg_ref)$" # anchored: -L is a regex and would also match cpu_slow (minutes under ASan); tg_ref: the TinyGPU engine on its reference device (macOS only, no GPU)
+  cmake --preset release -DFDTD_CCACHE="$FDTD_CCACHE" >/dev/null
   cmake --build --preset release
   # hit counts since the last ccache -z, all worktrees on this machine together (the cache is shared)
   if [ "$FDTD_CCACHE" = ON ]; then ccache -s; fi
-  if [ "$FAST" = 1 ]; then echo "check.sh --fast: the [slow] suite is skipped"; else env EMFDTD_TINYGPU_BACKEND=reference ctest --preset release -L cpu_slow; fi
+  if [ "$FAST" = 1 ]; then echo "check.sh --fast: the [slow] suite is skipped"; else env EMFDTD_TINYGPU_BACKEND=reference python3 -I scripts/test_counts.py ctest --preset release -L cpu_slow; fi
   scripts/ui_farm_check.sh # the Farm tab renders against a stand-in tool, every control named
   scripts/ui_drc_check.sh # the dialog on the DRC result: what it stops, waits for and writes down (no apostrophe here: this block is quoted)
   scripts/ui_font_check.sh # the same tabs with the system font at 100 % and 150 % text size
@@ -77,7 +80,7 @@ if [ "$GPU" = 1 ]; then
   # tg_cross: the TinyGPU engine on its reference device against the Vulkan engine (macOS; needs this GPU, no eGPU).
   # Its ctest entry sets no device (a hand run with EMFDTD_TINYGPU_BACKEND=tinygpu compares the card), so this line
   # forces the reference device itself, besides the cleaning above: check.sh never opens a card (docs/lessons.md 65)
-  "$LOCK" nice -n 10 $GUARD --stop-only --label "check.sh: GPU tests" -- env EMFDTD_TINYGPU_BACKEND=reference ctest --preset ci -L "^(gpu|tg_cross)$"
+  "$LOCK" nice -n 10 $GUARD --stop-only --label "check.sh: GPU tests" -- env EMFDTD_TINYGPU_BACKEND=reference python3 -I scripts/test_counts.py ctest --preset ci -L "^(gpu|tg_cross)$"
 fi
 
 # A binary built from older sources than the last solver change must not pass for a healthy tree (a stale pinned
@@ -118,7 +121,8 @@ if [ -x plugin/.venv/bin/pytest ]; then
   # pytest runs with an empty HOME and no farm home variable, as on CI: a test that reads the farm state of the
   # machine it runs on (the farm enabled here, not on CI) passed locally and failed on CI once
   CLEAN_HOME="$PWD/out/cleanhome"; mkdir -p "$CLEAN_HOME"
-  (cd plugin && .venv/bin/ruff check . && .venv/bin/ruff format --check . && HOME="$CLEAN_HOME" env -u EMFDTD_FARM_HOME .venv/bin/pytest -q --cov=emfdtd_plugin --cov-fail-under=72)
+  (cd plugin && .venv/bin/ruff check . && .venv/bin/ruff format --check . && HOME="$CLEAN_HOME" env -u EMFDTD_FARM_HOME .venv/bin/pytest -q --cov=emfdtd_plugin --cov-fail-under=72 --junitxml=../build/plugin-junit.xml)
+  python3 -I scripts/test_counts.py pytest build/plugin-junit.xml --suite plugin # its floor (docs/lessons.md 66)
   # the TinyGPU helper lints as the plugin (Python 3.9), from its own folder as CI does (import sorting depends on
   # the folder ruff runs in)
   (cd src/fdtd_tg/py && ../../../plugin/.venv/bin/ruff check --config ../../../plugin/pyproject.toml . && ../../../plugin/.venv/bin/ruff format --config ../../../plugin/pyproject.toml --check .)
@@ -136,6 +140,13 @@ python3 scripts/bdd_check.py # BDD conformance: every scenario has a Then, no ne
 # two lines, not `a && b`: under set -e a failing `a` in an && list does not stop the script (lessons 64)
 python3 scripts/catch2_loop_lint.py --selftest # the lint's own examples and gates (cheap)
 python3 scripts/catch2_loop_lint.py # a section in a loop names the loop's value (cheap; docs/lessons.md 64)
+# Test counts and shell scripts (docs/lessons.md 66), each on its own line: the count check's planted mismatches
+# must fail; every shell script parses with its shebang's shell (/bin/bash is bash 3.2 on macOS), then the ratchet
+# of shellcheck findings (scripts/shellcheck_baseline.json). --require-version: while GitHub CI is paused this run
+# is the gate, so a missing shellcheck or another version than the baseline's fails here too (cheap)
+python3 -I scripts/test_counts.py --selftest >/dev/null
+python3 -I scripts/shell_lint.py --selftest >/dev/null
+python3 -I scripts/shell_lint.py --require-version
 python3 scripts/antenna/selftest.py >/dev/null # closed-form checks of the antenna helper scripts
 python3 scripts/gerber/selftest.py >/dev/null # Gerber and Excellon tools (skipped without numpy)
 python3 scripts/gerber/fab_check_selftest.py >/dev/null # the fab files against the model (skipped without numpy)
@@ -144,10 +155,12 @@ if [ -x .venv/bin/python ]; then .venv/bin/python scripts/eagle/selftest.py >/de
 python3 scripts/vna/nanovna_selftest.py >/dev/null # the NanoVNA V2 reader against a fake device (POSIX)
 python3 scripts/port_record.py --selftest >/dev/null # the port voltage record reader (scan skipped without numpy)
 # every skipped suite again at the end, so it cannot be missed in the last lines of the output
-if [ -f build/helper-suite-skipped.txt ]; then
-  SKIPPED_LINES="${SKIPPED_LINES:+$SKIPPED_LINES
-}$(cat build/helper-suite-skipped.txt)"
-fi
+for f in build/*-skipped.txt; do # helper suite, shell lint, each ctest line's allowed skips
+  if [ -f "$f" ]; then
+    SKIPPED_LINES="${SKIPPED_LINES:+$SKIPPED_LINES
+}$(cat "$f")"
+  fi
+done
 if [ -n "$SKIPPED_LINES" ]; then echo "$SKIPPED_LINES"; fi
 if [ "$AGENT_STALE" = 1 ]; then
   echo "check: FAILED: the farm agent's pinned solver is stale (the STALE line above says how to fix it); every other step passed"

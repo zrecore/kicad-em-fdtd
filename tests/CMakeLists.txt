@@ -33,8 +33,18 @@ endif()
 target_sources(tests_cpu PRIVATE cpu/card_guard_test.cpp)
 # Test scratch files live in the build tree, not in the system temp folder (which is ephemeral).
 target_link_libraries(tests_cpu PRIVATE vkcore fdtd_solver board sim viz viz_vk viz_ui appcore fdtd_options nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
+# Registers the Catch2 ctest entry NAME (BINARY FILTER...): the console output as before, plus Catch2's XML report
+# in <build>/test-counts/NAME.xml, which scripts/test_counts.py compares with --list-tests for the same filter, so a
+# filter that matches nothing, or a run with fewer cases than its filter lists, fails check.sh (docs/lessons.md 66).
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-counts)
+# --warn UnmatchedTestSpec: Catch2 3.16.1 then exits 3 when any part of the filter matches no case, so a dead half
+# of an "or" filter ("[threads],[nosuchtag]") fails instead of quietly running the live half.
+function(fdtd_catch2_test name binary)
+  add_test(NAME ${name} COMMAND ${binary} ${ARGN} --warn UnmatchedTestSpec --reporter console
+           --reporter "XML::out=${CMAKE_BINARY_DIR}/test-counts/${name}.xml")
+endfunction()
 # Long numerical scenarios are tagged [slow] and run from the optimised preset (the sanitizer build is ~50x slower).
-add_test(NAME cpu COMMAND tests_cpu "~[slow]")
+fdtd_catch2_test(cpu tests_cpu "~[slow]")
 set_tests_properties(cpu PROPERTIES LABELS cpu)
 # Windows cannot start a .sh file (ctest reports BAD_COMMAND), so there the shell tests run through Git's
 # bin/sh.exe, the launcher that puts Git's tools on PATH: found next to git.exe, never a bare `sh` or `bash`
@@ -91,7 +101,7 @@ fdtd_sh_test(keep_fields_cli cpu_slow ${CMAKE_SOURCE_DIR}/scripts/keep_fields_ch
 # the port voltage record on and off: the same S11, mesh and field files (several solver runs, as above)
 fdtd_sh_test(port_record_cli cpu_slow ${CMAKE_SOURCE_DIR}/scripts/port_record_check.sh $<TARGET_FILE:emfdtd>
              ${CMAKE_BINARY_DIR}/test-tmp/port_record_e2e)
-add_test(NAME cpu_slow COMMAND tests_cpu "[slow]")
+fdtd_catch2_test(cpu_slow tests_cpu "[slow]")
 set_tests_properties(cpu_slow PROPERTIES LABELS cpu_slow)
 
 # requirement (f) on the Vulkan GPU: a resume SIGKILLed twice still finishes with the uninterrupted S11 (the CPU
@@ -102,7 +112,7 @@ fdtd_sh_test(checkpoint_kill_gpu gpu ${CMAKE_SOURCE_DIR}/scripts/checkpoint_kill
 set_tests_properties(checkpoint_kill_gpu PROPERTIES TIMEOUT 2400 SKIP_RETURN_CODE 77)
 add_executable(tests_gpu gpu/vkcore_test.cpp gpu/gpu_solver_test.cpp gpu/sweep_gpu_test.cpp gpu/volume_gpu_test.cpp gpu/slice_gpu_test.cpp gpu/line2d_gpu_test.cpp gpu/checkpoint_gpu_test.cpp gpu/dispersion_gpu_test.cpp)
 target_link_libraries(tests_gpu PRIVATE fdtd_vk viz_vk vkcore appcore fdtd_options fdtd_shaders Catch2::Catch2WithMain)
-add_test(NAME gpu COMMAND tests_gpu)
+fdtd_catch2_test(gpu tests_gpu)
 set_tests_properties(gpu PROPERTIES LABELS gpu)
 
 target_compile_definitions(tests_cpu PRIVATE FDTD_TEST_TMP="${CMAKE_BINARY_DIR}/test-tmp"
@@ -138,28 +148,28 @@ if(APPLE)
   # RTX 4060 Ti, mostly the card's GSP boot (about 6 s per engine); tg_cross 13 s on the reference device, 53 s
   # on the card. A ctest timeout also counts the wait for emfdtd's TinyGPU lock, and killing a card test
   # mid-kernel is what leaves the card unopenable (docs/tinygpu.md), so the card's margin is the wider one.
-  add_test(NAME tg_ref COMMAND tests_tinygpu "~[cross]~[watchdog]")
+  fdtd_catch2_test(tg_ref tests_tinygpu "~[cross]~[watchdog]")
   set_tests_properties(tg_ref PROPERTIES LABELS tg_ref TIMEOUT 1200 ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=reference")
   # tg_card leaves out [card]: those scenarios are card-selection logic that needs no card (tg_ref runs them), and
   # one of them passing made an unconfigured tg_card report a pass with everything else skipped (2026-12-27)
-  add_test(NAME tg_card COMMAND tests_tinygpu "~[cross]~[watchdog]~[card]")
+  fdtd_catch2_test(tg_card tests_tinygpu "~[cross]~[watchdog]~[card]")
   # Catch2 exits with 4 when every test case was skipped (no eGPU configured): ctest shows that as skipped
   set_tests_properties(tg_card PROPERTIES LABELS tg_card TIMEOUT 2400 SKIP_RETURN_CODE 4
                        ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=tinygpu")
   # The helper watchdog's scenarios (tag watchdog: they kill and hang helpers) in entries of their own under the
   # same labels, so a killed helper never runs between the bit-identical scenarios above. Each scenario waits
   # at most 180 s for its helper to start and 10 s for a hang to end (docs/PLAN.md, "Helper watchdog").
-  add_test(NAME tg_ref_watchdog COMMAND tests_tinygpu "[watchdog]")
+  fdtd_catch2_test(tg_ref_watchdog tests_tinygpu "[watchdog]")
   set_tests_properties(tg_ref_watchdog PROPERTIES LABELS tg_ref TIMEOUT 600
                        ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=reference")
-  add_test(NAME tg_card_watchdog COMMAND tests_tinygpu "[watchdog]")
+  fdtd_catch2_test(tg_card_watchdog tests_tinygpu "[watchdog]")
   set_tests_properties(tg_card_watchdog PROPERTIES LABELS tg_card TIMEOUT 900 SKIP_RETURN_CODE 4
                        ENVIRONMENT "EMFDTD_TINYGPU_BACKEND=tinygpu")
   # Label tg_cross: the TinyGPU engine against the Vulkan one (tag cross): needs this Mac's GPU, so run it under
   # the GPU lock; the TinyGPU side runs on EMFDTD_TINYGPU_BACKEND's device (reference by default, tinygpu = card,
   # attended only). No ENVIRONMENT here, so a hand run can name the card; check.sh forces reference itself
   # (scripts/check_env.sh and its ctest line: docs/lessons.md 65).
-  add_test(NAME tg_cross COMMAND tests_tinygpu "[cross]")
+  fdtd_catch2_test(tg_cross tests_tinygpu "[cross]")
   set_tests_properties(tg_cross PROPERTIES LABELS tg_cross TIMEOUT 900)
   # How emfdtd chooses a TinyGPU card (docs/tinygpu.md, "Which card is which"), against a stand-in for the helper
   # that lists two identical cards: no card, no GPU (label tg_ref, so check.sh runs it)

@@ -1,0 +1,75 @@
+{
+ "shellcheck_version": "0.12.0",
+ "findings": {
+  "plugin/tools/install.sh": {
+   "SC2209": 1
+  },
+  "scripts/check.sh": {
+   "SC2038": 1,
+   "SC2086": 3
+  },
+  "scripts/checkpoint_check.sh": {
+   "SC2010": 1,
+   "SC2012": 1,
+   "SC2015": 2,
+   "SC2086": 18,
+   "SC2143": 1
+  },
+  "scripts/checkpoint_kill_check.sh": {
+   "SC2012": 1,
+   "SC2016": 4,
+   "SC2086": 5
+  },
+  "scripts/disk_safety_check.sh": {
+   "SC1010": 1,
+   "SC2086": 6
+  },
+  "scripts/keep_fields_check.sh": {
+   "SC2012": 2,
+   "SC2086": 14
+  },
+  "scripts/package_farm_agent.sh": {
+   "SC1003": 1,
+   "SC2012": 1,
+   "SC2018": 2,
+   "SC2019": 2,
+   "SC2094": 2
+  },
+  "scripts/port_record_check.sh": {
+   "SC2012": 4,
+   "SC2086": 6
+  },
+  "scripts/tinygpu/cli_card_check.sh": {
+   "SC2015": 4
+  },
+  "scripts/tinygpu/cli_card_guard_check.sh": {
+   "SC2015": 1
+  },
+  "scripts/ui_drc_check.sh": {
+   "SC1010": 16,
+   "SC2016": 1
+  },
+  "scripts/ui_farm_check.sh": {
+   "SC2016": 1
+  },
+  "scripts/with_cpu_lock.sh": {
+   "SC1007": 1,
+   "SC2012": 1,
+   "SC2045": 4,
+   "SC2329": 1
+  },
+  "scripts/with_cpu_lock_selftest.sh": {
+   "SC2086": 1,
+   "SC2116": 1,
+   "SC2154": 1
+  },
+  "tests/data/with_cpu_lock_v1.sh": {
+   "SC2012": 1,
+   "SC2045": 2,
+   "SC2329": 1
+  },
+  "tests/farm_stub/farm_ui_stub.sh": {
+   "SC2016": 1
+  }
+ }
+}

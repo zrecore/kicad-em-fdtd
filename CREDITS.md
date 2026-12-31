@@ -40,7 +40,8 @@ The experimental Intel Mac TinyGPU path keeps three patches to tinygrad's TinyGP
 tiny corp) in that folder; the user applies them to their own tinygrad checkout and builds the driver, and no
 TinyGPU.app or built binary is shipped.
 Local builds use [ccache](https://ccache.dev) (GPL-3.0-or-later) as a compiler cache when it is installed; it only
-runs the compiler and is never linked or shipped.
+runs the compiler and is never linked or shipped. [ShellCheck](https://www.shellcheck.net) (GPL-3.0) lints our shell
+scripts in development and CI; it only reads them and is never linked or shipped.
 Fuzz testing (`docs/fuzzing.md`) uses [libFuzzer](https://llvm.org/docs/LibFuzzer.html), part of LLVM's compiler-rt
 (Apache-2.0 with LLVM Exceptions), linked only into the hand-built `fuzz_*` executables, and
 [Hypothesis](https://hypothesis.works) (MPL-2.0) for the farm protocol's property tests; neither is shipped.

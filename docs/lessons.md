@@ -584,3 +584,29 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     `scripts/check_env_selftest.sh` (ctest `check_env`, label cpu), which plants the card selectors, test opt-ins,
     sanitizer options and compiler flags, checks each is gone or forced in what a child sees, checks the CPU queue's
     variables survive, and fails if check.sh stops calling the cleaner first or a ctest line loses the force.
+
+66. **A Catch2 filter with a comma ran nothing (2026-12-30).** A Catch2 filter containing a comma matched no test
+    case: Catch2 reads a comma in a filter as "or", so `"Scenario: a, b"` is the two patterns `Scenario: a` and `b`
+    (shown on tests_cpu with a real scenario name that has a comma). The binary printed "No tests ran" and exited 2;
+    nothing compared what a run ran with what it was meant to run, and `--list-tests` of such a filter lists nothing
+    and exits 0, so "the list and the run agree" alone passes it too. Lesson 64 was the same class (a section in a
+    loop ran once and passed). *Rule:* a test run states what it ran and that is compared with what it was asked to
+    run; a filter that lists nothing is a failure, never an empty pass. Escape a comma in a filter as `\,`, or select
+    by tag. *Enforced:* `scripts/test_counts.py` (the user, 2026-12-30) runs check.sh's and CI's ctest and fails
+    when a Catch2 entry ran a different set of cases than its filter lists, listed none, wrote no XML report, or
+    skipped a case `scripts/test_counts.json` does not name; the plugin and helper pytest suites fail on nothing
+    collected (pytest's exit 5) or fewer run than their per-platform floor; its `--selftest` plants each mismatch.
+    ctest had the same holes one level up, found in review: `ctest -L LABEL` printed "No tests were found!!!" and
+    exited 0 for a label that matched nothing (cmake 4.4.4, measured), and counted a DISABLED entry and one that
+    exited its SKIP_RETURN_CODE as passes. Every test preset now sets `"noTestsAction": "error"` (exit 8); the
+    wrapper reads each entry's outcome from `--output-junit` and fails a disabled or skipped one that
+    `scripts/test_counts.json` does not allow, and an `-L` alternative that selects nothing. A dead half of an
+    "or" (`"[threads],[nosuchtag]"` lists the 21 live cases and exits 0) fails through `--warn UnmatchedTestSpec`
+    (exit 3) and per-entry case floors. A second review closed the rest: an allowance names the ctest statuses it
+    covers, a skipped Catch2 entry must show every case skipped, a label that exists on one platform only is a
+    SKIPPED line elsewhere, a `-L` form that cannot be split is refused, and shellcheck's ratchet moves an entry
+    only on rename evidence. A by-hand filter
+    goes through `scripts/test_counts.py catch2 BINARY FILTER`. Shell scripts got the same treatment in the same
+    change (`scripts/shell_lint.py`: each parses with its shebang's shell, macOS bash 3.2 for bash, and shellcheck
+    findings must equal a baseline that only falls); the /bin/sh leak of `VAR=x func` (VAR stays set after the
+    call) is not seen by either check and stays a review rule.
