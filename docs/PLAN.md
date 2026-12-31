@@ -1959,8 +1959,9 @@ test-only gate, and bus mastering off at a resident close) were parked on the lo
 `wip/card-guard-experiments-ab` (the user, 2026-12-29: "I don't care to advance TinyGPU more than we need to"); bus
 mastering off at close then landed (PR #39, 2026-12-30), and on 2026-12-31 (the user wants power and temperature on
 the RTX 5070 Ti as soon as safely possible) the page was allowed with the resident GSP only together with
-`bus_master_off_at_exit`, with a stricter close and an R7 stand-down for a close that is not confirmed, built against
-fakes (branch feat/power-page-gb20x; docs/tinygpu.md "The page on a resident GSP"; due diligence and the attended
+`bus_master_off_at_exit`, with a stricter close, and a close that is not confirmed fails the card's close (R7: the
+helper exits 71, the farm stands the eGPU down as a lost card with R7's advice and pauses the job; the review round of
+2026-12-31, D1 and D2), built against fakes (branches feat/power-page-gb20x, then feat/power-page-gb20x-r2 on develop; docs/tinygpu.md "The page on a resident GSP"; due diligence and the attended
 check in out/power-page-gb20x/, private). The guard's GB20x hint stays `card_temp_control` until that check passes. The farm worker's side (exit 77 to a paused job and a
 stood-down card; no eGPU offers without exit 77) is built against stand-in solvers on feat/card-guard-worker
 (docs/farm.md, "A card guard stop"). Not shown on a card: everything (trust.md, Open). The 2026-12-30 review's decisions: the

@@ -589,21 +589,30 @@ costs about 5 s (7.5 s when no sample saw the page written yet). Log: `card_powe
 still over 2.5 s, then the whole page unchanged over 2.5 s more)`; trace: the stop's `card_power_page` line gains
 `whole_still` and `statuses`.
 
-**A close that is not confirmed is a stand-down (card guard rule R7).** The stop not confirmed (a timestamp moved, the
-struct changed, a control refused, failed or timed out, the page never seen written), the process leaving with the
-page still polled (a device error, a closed reply pipe, a signal: the close steps never ran), or bus mastering not
-confirmed off at the close of a card whose page was used: each prints once, on stderr,
+**A close that is not confirmed fails the card's close (card guard rule R7).** The stop not confirmed (a timestamp
+moved, the struct changed, a control refused, failed or timed out, the page never seen written), the helper reaching
+its close with the page still polled (a device error or a closed reply pipe: the close steps never ran; checked before
+the unload, so a failed unload cannot skip it), or bus mastering not confirmed off by the end of the unload on a card
+whose page was used (its close failed, or the unload raised before it): each prints, on stderr,
 
 ```
 emfdtd card-guard: rule=R7 close=<1|2|3>
 CARD GUARD STOP (R7): the eGPU's shared data page was not confirmed stopped at the close (...); its GSP stays running, so switch the enclosure OFF before the card is used again
 ```
 
-(`close` 1 the stop, 2 the close steps skipped, 3 bus mastering). The helper prints it itself because the close comes
-after the run's last request, where no reply reaches emfdtd: emfdtd's exit status and the run's results are unchanged.
-A farm worker stands the eGPU down on that line at once and lets the finished job's result through (an older worker
-treats it as a malformed STOP: it stands the eGPU down too and pauses or fails the job). A person running by hand sees
-the two lines: switch the enclosure off.
+(`close` 1 the stop, 2 the close steps skipped, 3 bus mastering; ranked in that order, and a marker is printed again
+only for a part more serious than one already printed, so a failed stop never hides a later bus mastering failure).
+The helper prints it itself because the close comes after the run's last request, where no reply reaches emfdtd. The
+card's close then fails exactly like a failed unload (2026-12-31 review, D1): the helper exits 71, so emfdtd prints no
+`emfdtd tinygpu: card closed` line (its own exit status stays 0 for a finished run). A farm worker judges the run a
+lost card whatever its exit status, with R7's advice (switch the enclosure OFF) in the stand-down record and the job's
+reason; the job pauses at its checkpoint, or goes to another device if it has none, and its results are not delivered
+(docs/farm.md, "An eGPU lost while open"). A person running by hand sees the two lines: switch the enclosure off. A
+page whose start fails on such a card fails the open instead: polling off and the unlink are sent once, without the
+close's waits or marker, and the open's refusal says so; bus mastering goes off at the helper's exit as usual.
+
+How long each of the page's controls on a resident GSP waits for the GSP's answer is the card guard data's
+`page_control_timeout_s` (`data/card_guard.json`, 10 s: tinygrad's own wait for any control).
 
 **Not covered:** a helper killed outright (SIGKILL, the deadline's `_exit`) runs none of this, as on Ada; the TinyGPU
 driver turns bus mastering on by itself when it starts (a restart between sessions, a sleep and wake, a reinstall),
@@ -709,7 +718,7 @@ there is provisional, for the advisor and then the user):
 | R5 | power under 10 % of the run's median for 3 s while the solver steps | WARN |
 | R6 | temperature rise, °C/s | recorded only |
 | R0 | no data file or no entry for the card model | the run does not start |
-| R7 | at the close of a GB20x card whose GSP stays running, its shared data page not confirmed stopped or bus mastering not confirmed off ("The page on a resident GSP") | the eGPU stood down (the run's results stand) |
+| R7 | at the close of a GB20x card whose GSP stays running, its shared data page not confirmed stopped or bus mastering not confirmed off ("The page on a resident GSP") | the card's close fails (the helper exits 71, no card-closed line); a farm worker stands the eGPU down as a lost card, with R7's advice, and pauses the job |
 
 R4 is judged on the firmware's own timestamps, on every sample once the run has started (a checkpoint's save as well
 as a step), so a long request is not a stale page; the guard is blind for the length of one request (it samples
