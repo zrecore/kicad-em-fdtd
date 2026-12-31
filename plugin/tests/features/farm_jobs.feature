@@ -5,9 +5,9 @@ Feature: A job is validated data and the worker builds the command line
 
   Scenario: A normal job becomes a command line with the farm's own flags
     When the job has profile "bluetooth", setting mesh_preset "medium", setting decay_threshold 0.001 and one refine box
-    And the argv is built for device "99cbe8b6" in "/jobs/j1"
+    And the argv is built for device "aaaaaaaa" in "/jobs/j1"
     Then the argv starts with the solver and the snapshot
-    And it contains "--gpu" and "--device 99cbe8b6" and "--project-dir /jobs/j1"
+    And it contains "--gpu" and "--device aaaaaaaa" and "--project-dir /jobs/j1"
     And it contains "--set mesh_preset=medium"
 
   Scenario Outline: A job that tries to reach outside is refused
@@ -50,7 +50,7 @@ Feature: A job is validated data and the worker builds the command line
       | device     |
       | ; rm -rf   |
       | -1         |
-      | 99cbe8b6 x |
+      | aaaaaaaa x |
       | (empty)    |
 
   Scenario: A far-field list keeps its commas and stays one argument

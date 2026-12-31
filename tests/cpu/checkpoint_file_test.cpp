@@ -213,7 +213,7 @@ SCENARIO("A checkpoint that does not belong to this run is refused with the reas
     }
     WHEN("the device differs") {
       Identity other = identity();
-      other.deviceUuid = "99cbe8b64e12b2f55c408e988415f423";
+      other.deviceUuid = "aaaaaaaa00000000000000000000aaaa";
       other.deviceName = "NVIDIA GeForce RTX 4060 Ti";
       THEN("it names both devices") {
         REQUIRE_THROWS_WITH(store.load(other), ContainsSubstring("only on the device that wrote it"));

@@ -24,7 +24,7 @@ the commands still work.
 |---|---|
 | **Python 3.9 or newer with TLS 1.3.** The farm refuses to run without TLS 1.3 and does not fall back to an older version. | `python3 -c "import ssl; print(ssl.OPENSSL_VERSION, ssl.HAS_TLSv1_3)"` must end with `True`. On Windows use `python -c ...`. The launcher in this folder looks for a suitable Python itself; if it finds none it tells you what to install. |
 | **The `emfdtd` program for your machine** (a build for your operating system, from the coordinator owner or a release archive). | `emfdtd --version` prints `emfdtd 0.1.0` (or newer). On Windows run `emfdtd.exe --version`. |
-| **A GPU with Vulkan 1.2 or newer and its driver.** | `emfdtd --list-devices` prints one line per GPU, for example `0  NVIDIA GeForce RTX 4060 Ti  uuid 99cbe8b6...  discrete  15.7 GiB  vulkan 1.4  driver NVIDIA 621.24`. A GPU marked `(below Vulkan 1.2: not usable)` cannot be offered. This command makes a Vulkan instance: run it when nobody is using the GPU. |
+| **A GPU with Vulkan 1.2 or newer and its driver.** | `emfdtd --list-devices` prints one line per GPU, for example `0  NVIDIA GeForce RTX 4060 Ti  uuid aaaaaaaa...  discrete  15.7 GiB  vulkan 1.4  driver NVIDIA 621.24`. A GPU marked `(below Vulkan 1.2: not usable)` cannot be offered. This command makes a Vulkan instance: run it when nobody is using the GPU. |
 | **A network path out** to the coordinator's farm port (default `7420`). | Nothing to open on your side: no inbound firewall rule is needed. If your network blocks outgoing connections to that port, ask the coordinator owner for the address and port to use. |
 | **A correct clock.** Certificates last 90 days and are checked against your clock. | Check the date and time, and the time zone. |
 
