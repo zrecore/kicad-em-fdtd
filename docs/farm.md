@@ -377,8 +377,13 @@ job to it like any device (`submit --device WORKER:7467`).
   - **The solver's two card lines.** emfdtd prints `emfdtd tinygpu: card open` on stderr the moment its TinyGPU
     helper has accepted HELLO (the helper opens the card before it answers), before the engine's setup upload or
     a checkpoint restore, and `emfdtd tinygpu: card closed` only once the helper acknowledged QUIT, its exit was
-    seen and it exited with status 0 (tinygrad gives the card back during that exit). Never after a failed QUIT,
-    a timeout or a helper that had to be killed. Both are defined once (`kCardOpenLine`, `kCardClosedLine` in
+    seen and it exited with status 0. Never after a failed QUIT, a timeout or a helper that had to be killed.
+    The helper gives the card back (tinygrad's finalize: the GSP unload, with the overrides' fini_hw paths in
+    their usual order) explicitly after serving and exits 71 when that raises: tinygrad's own atexit unload
+    would print "Exception ignored" and still exit 0, so a card lost during the unload would have passed
+    (the 2026-12-30 re-review). The solver names both lines on its `--build-info` (`card_lines=open,closed`);
+    the worker uses them only for a solver that does, judges one without that line the older way (below),
+    and offers no eGPU to one that names only some of them. Both are defined once (`kCardOpenLine`, `kCardClosedLine` in
     `src/fdtd_tg/helper_process.hpp`) and name no card.
   - **What counts.** After the open line, the run's end is clean only with the closed line and an exit status of
     0 (finished), 75 (paused), 65 (checkpoint refused), 73 (no disk room) or 143 (the solver's answer to a SIGTERM
@@ -400,14 +405,19 @@ job to it like any device (`submit --device WORKER:7467`).
   - **A run this worker cut short** (a cancel, critical memory, its time limit, a dropped session, the
     watchdog) is judged the same way once its solver has exited. The worker keeps reading the solver's output
     after its SIGTERM until it exits (up to its grace and the reap's wait), so a card-open line printed while it
-    stops is seen; if the reading still ended before the solver did, the open is unknown and any end but those
-    clean statuses stands the card down. The job's own report stays the stop's.
+    stops is seen; if the reading still ended before the solver did, the open is unknown and any end without the
+    closed line stands the card down (75 and 143 included; a false stand-down after a double Ctrl-C is
+    accepted: fail closed). The job's own report stays the stop's.
   - **The open journal.** When the card-open line arrives the worker writes `cards_open.json` in its work folder
     (the job, the solver's pid and start time), and drops the entry only once that run's end has been judged and
     recorded. A worker that exits before (a stop that does not wait for a slow solver, a crash) stands every eGPU
     still named there down at its next start, the reason naming the job and whether its solver is still running.
     A stop waits for the runs' cleanups first (their reaps and judgments: the grace, the reap's wait and a margin).
-    A crashed worker with a healthy card therefore also stands it down (fail closed).
+    A crashed worker with a healthy card therefore also stands it down (fail closed). An entry stays while its
+    device's stand-down is held in memory only (a failed write), until the record is written. A journal that
+    cannot be read is moved aside (never overwritten: `cards_open.json.corrupt-...`) and `cards_open.blocked`
+    keeps every eGPU out (by its record, or by its `7467` uuid when `devices.json` cannot be read either) until a
+    person runs `agent configure --enable-device`, which removes the block.
   - **No lock command around an eGPU.** An eGPU whose solver would run behind a lock command (its device_locks
     entry, or the worker's lock command in lock mode) is never offered and is refused if offered: the wrapper
     turns the solver's signals into exit statuses. Its turn is emfdtd's own TinyGPU lock (`agent configure

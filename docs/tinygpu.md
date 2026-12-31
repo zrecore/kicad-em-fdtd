@@ -173,8 +173,10 @@ A Mac worker offers its eGPU as a device of its own beside its Apple GPU, with i
   after the helper acknowledged QUIT and exited with status 0 (`kCardOpenLine`, `kCardClosedLine` in
   `src/fdtd_tg/helper_process.hpp`, no ids). The farm worker counts the card open from the first and given back
   only with the second: a card lost at any point after the open is stood down until a person re-enables it
-  (docs/farm.md, "An eGPU lost while open"). Before the open line, a failure is a failed open (below). The test
-  hook's `crash:QUIT:1` makes a helper die as it closes the card (no closed line).
+  (docs/farm.md, "An eGPU lost while open"). Before the open line, a failure is a failed open (below). The helper
+  gives the card back explicitly after serving and exits 71 when that unload raises (tinygrad's own atexit
+  unload exits 0 whatever happens). The test hook's `crash:QUIT:1` makes a helper die as it closes the card,
+  `fail:UNLOAD` makes the unload raise and `crash:UNLOAD` kills the helper there (no closed line for any).
 - **A card that will not open** (the next section): the run fails with "No interface for NV:0 is available"; the
   worker takes the eGPU offline for 15 minutes and puts the job back in the queue (the time is kept in `wedged.json`
   in its work folder, so a reconnect or an agent restart inside it does not offer the card: docs/farm.md). **If it fails to open again** (the
