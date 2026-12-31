@@ -115,8 +115,11 @@ std::vector<SweepPoint> runSweep(const SweepEnv& env, const Settings& base, cons
         env.beforeRun(prepared);
       prepared.options.shouldStop = env.shouldStop;
       const sim::RunResult r = sim::runOnePort(prepared.model, prepared.options, env.factory);
-      if (r.deviceStop) // the card guard stopped this point: the whole sweep stops (emfdtd exits 77)
-        throw sim::DeviceStop(*r.deviceStop, "the card guard stopped the sweep");
+      if (r.deviceStop) { // the card guard stopped this point: the whole sweep stops (emfdtd exits 77)
+        sim::DeviceStop stop(*r.deviceStop, "the card guard stopped the sweep");
+        stop.steps = r.steps; // the point's own steps: its words must not say no step ran
+        throw stop;
+      }
       fs::create_directories(pt.dir);
       writeResults(pt.dir, env.boardText, geom ? changed : env.snapshot, s, prepared, est, r,
                    env.backendName);

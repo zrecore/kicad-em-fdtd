@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -15,6 +16,8 @@
 #include "app/card_guard.hpp"
 #include "app/cli_json.hpp"
 #include "app/exit_codes.hpp"
+#include "app/paths.hpp"
+#include "app/sweep.hpp"
 #include "sim/simulation.hpp"
 
 using Catch::Matchers::ContainsSubstring;
@@ -629,6 +632,83 @@ SCENARIO(
           "once the card is checked)");
       REQUIRE(app::cardGuardStateLine("failed: disk full", 7, "/runs/ck", true) ==
               "card guard: the run stopped at step 7; checkpoint failed: disk full (nothing new was saved)");
+    }
+  }
+  GIVEN("a stop whose step count is not known (a STEP the helper refused after its grace)") {
+    THEN("it never says no step ran, with or without --checkpoint-dir") {
+      for (const bool given : {false, true}) {
+        INFO("--checkpoint-dir given: " << given);
+        const std::string line = app::cardGuardStateLine("none", std::nullopt, "", given);
+        REQUIRE(line.find("no step ran") == std::string::npos);
+        REQUIRE_THAT(line, ContainsSubstring("after some steps"));
+      }
+    }
+  }
+}
+
+SCENARIO("Only a refusal of the run's set-up counts as no step run; other device stops keep their step count",
+         "[card_guard]") {
+  GIVEN("the stops emfdtd's last catch can receive") {
+    sim::DeviceStop setUp(stopAlarm(4, std::nullopt, std::nullopt), "the guard refused INIT");
+    setUp.setUp = true;
+    sim::DeviceStop step(stopAlarm(2, std::nullopt, 900), "the guard refused STEP");
+    sim::DeviceStop counted(stopAlarm(2, std::nullopt, 900), "the card guard stopped the sweep");
+    counted.steps = 48;
+    THEN("a set-up refusal is step 0, a refused STEP is unknown, a counted stop keeps its count") {
+      REQUIRE(app::stepsAtStop(setUp) == std::optional<std::size_t>(0));
+      REQUIRE_FALSE(app::stepsAtStop(step).has_value());
+      REQUIRE(app::stepsAtStop(counted) == std::optional<std::size_t>(48));
+    }
+    THEN("only the set-up refusal's line says no step ran") {
+      REQUIRE_THAT(app::cardGuardStateLine("none", app::stepsAtStop(setUp), "/ck", true),
+                   ContainsSubstring("no step ran"));
+      REQUIRE(app::cardGuardStateLine("none", app::stepsAtStop(step), "/ck", true).find("no step ran") ==
+              std::string::npos);
+      REQUIRE(app::cardGuardStateLine("none", app::stepsAtStop(counted), "", false).find("no step ran") ==
+              std::string::npos);
+    }
+  }
+}
+
+SCENARIO("A card guard STOP in a sweep point stops the sweep with that point's step count, not as a set-up "
+         "refusal",
+         "[card_guard][sweep]") {
+  GIVEN("a sweep over two values on a device that raises a STOP (R2) after step 16 of the first point") {
+    const auto snap = checkpoint_test::snapshot();
+    const auto dir = std::filesystem::path(FDTD_TEST_TMP) / "card-guard-sweep";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "board");
+    std::ofstream(dir / "board" / "board.json") << "{}";
+    const app::ProjectPaths paths(dir / "board");
+    const board::Selection selection;
+    static const app::Catalog catalog =
+        app::Catalog::load(std::string(FDTD_DATA_DIR) + "/radio_profiles.json");
+    app::Settings base(catalog);
+    base.set("backend", std::string("cpu"));
+    base.set("boundary_distance_wavelengths", 0.05); // a small domain: only the stop is checked
+    base.set("refine_copper_edges_mm", 0.0);
+    base.set("max_steps", 150.0);
+    app::SweepEnv env{snap,           "board",   catalog,
+                      paths,          selection, alarming(stopAlarm(2, std::nullopt, 900), 16),
+                      "CPU reference"};
+    env.stamp = "test";
+    WHEN("the sweep runs") {
+      std::optional<sim::DeviceStop> caught;
+      try {
+        app::runSweep(env, base, {"sweep_points", {"11", "21"}});
+      } catch (const sim::DeviceStop& e) {
+        caught = e;
+      }
+      THEN("it stops with the point's steps (at least 16), not as a set-up refusal, and its line never says "
+           "no "
+           "step ran") {
+        REQUIRE(caught.has_value());
+        REQUIRE_FALSE(caught->setUp);
+        REQUIRE(caught->steps.has_value());
+        REQUIRE(*caught->steps >= 16);
+        const std::string line = app::cardGuardStateLine("none", app::stepsAtStop(*caught), "", false);
+        REQUIRE(line.find("no step ran") == std::string::npos);
+      }
     }
   }
 }

@@ -5,6 +5,7 @@
 #pragma once
 #include <cstddef>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 #include "sim/engine.hpp"
@@ -35,12 +36,18 @@ std::string cardGuardText(const sim::DeviceAlarm& alarm, const std::string& card
 
 // The line saying what became of a stopped run's state, for stdout after the alarm. `state` is "written" (a
 // checkpoint at the stop, in `checkpointDir`), "kept" (an earlier checkpoint left as it was), "failed: WHY",
-// or anything else for nothing saved; `steps` is the step the run stopped at (0: no step ran);
-// `checkpointDirGiven` says whether --checkpoint-dir was on the command line. Nothing saved before the first
-// step says "no step ran, so nothing was saved", and --checkpoint-dir is named only when it was absent (the
-// 2026-12-30 card session: an INIT refusal blamed a missing --checkpoint-dir that had been given).
-std::string cardGuardStateLine(const std::string& state, std::size_t steps, const std::string& checkpointDir,
-                               bool checkpointDirGiven);
+// or anything else for nothing saved; `steps` is the step the run stopped at (0: no step ran; empty: not
+// known, some steps ran); `checkpointDirGiven` says whether --checkpoint-dir was on the command line. Nothing
+// saved before the first step says "no step ran, so nothing was saved", and --checkpoint-dir is named only
+// when it was absent (the 2026-12-30 card session: an INIT refusal blamed a missing --checkpoint-dir that had
+// been given).
+std::string cardGuardStateLine(const std::string& state, std::optional<std::size_t> steps,
+                               const std::string& checkpointDir, bool checkpointDirGiven);
+
+// The step count a device stop that reached emfdtd's last catch stands for: 0 for a refusal of the run's
+// set-up (HELLO or INIT: no step ran), the count it carries for a stop after steps (a sweep point), else
+// empty (a STEP refused after its grace: some steps ran, how many is not known there).
+std::optional<std::size_t> stepsAtStop(const sim::DeviceStop& stop);
 
 // The variable naming a TEST copy of the card guard's data file, for an attended forced STOP (a lowered
 // maximum temperature makes R2 stop on an ordinary warm-up); honoured only with EMFDTD_TINYGPU_TESTING=1,

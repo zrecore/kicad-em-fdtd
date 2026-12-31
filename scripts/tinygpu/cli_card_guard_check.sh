@@ -14,7 +14,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 BOARD="$HERE/../../tests/data/bit_identical/patch_2g45.json"
 PY=$(command -v python3)
 rm -rf "$SCRATCH"
-mkdir -p "$SCRATCH/cache" "$SCRATCH/project" "$SCRATCH/ckpt" "$SCRATCH/ckpt2"
+mkdir -p "$SCRATCH/cache" "$SCRATCH/project" "$SCRATCH/ckpt" "$SCRATCH/ckpt2" "$SCRATCH/ckpt4"
 # The stand-in "python": --probe lists one set-up card (a synthetic uuid); --serve runs the real helper with
 # --backend reference instead of tinygpu and without --card (the reference device has no card record).
 cat > "$SCRATCH/python" <<EOF
@@ -88,6 +88,24 @@ run resumenone "$SCRATCH/empty.json" --checkpoint-dir "$SCRATCH/ckpt" --resume
 grep -q "its saved state in $SCRATCH/ckpt is kept" "$SCRATCH/resumenone.out" ||
   fail "the kept state is not named: $(cat "$SCRATCH/resumenone.out")"
 ls "$SCRATCH/ckpt"/ckpt.[ab] > /dev/null 2>&1 || fail "the checkpoint is gone after a refused resume"
+
+# 3c. what an INIT refusal says of the saved state (the 2026-12-30 card session): with --checkpoint-dir given and
+#     nothing in it, "no step ran, so nothing was saved" and the flag is not blamed; without it (run 3 above) the
+#     line names the missing flag
+run initnone "$SCRATCH/empty.json" --checkpoint-dir "$SCRATCH/ckpt4"
+[ "$(cat "$SCRATCH/initnone.code")" = 77 ] || fail "an INIT refusal exited $(cat "$SCRATCH/initnone.code")"
+grep -q "no step ran, so nothing was saved$" "$SCRATCH/initnone.out" ||
+  fail "the INIT refusal's state line: $(cat "$SCRATCH/initnone.out")"
+! grep -q -e "--checkpoint-dir" "$SCRATCH/initnone.out" || fail "an INIT refusal blamed a --checkpoint-dir that was given"
+grep -q "no step ran, so nothing was saved (no --checkpoint-dir)$" "$SCRATCH/none.out" ||
+  fail "a refusal without --checkpoint-dir does not name it: $(cat "$SCRATCH/none.out")"
+
+# 3d. a sweep whose point the guard stops after some steps: exit 77, and never "no step ran" (a stop with steps
+#     behind it is not a set-up refusal)
+run sweepstop "$SCRATCH/hot.json" --sweep sweep_points=11,21
+[ "$(cat "$SCRATCH/sweepstop.code")" = 77 ] || fail "the stopped sweep exited $(cat "$SCRATCH/sweepstop.code")"
+grep -q "^card guard: the run stopped" "$SCRATCH/sweepstop.out" || fail "no state line: $(cat "$SCRATCH/sweepstop.out")"
+! grep -q "no step ran" "$SCRATCH/sweepstop.out" || fail "a sweep stopped after its steps says no step ran"
 
 # 4. the stopped run resumes from its checkpoint once the readings are normal (a short run: max_steps)
 hook "$SCRATCH/ok.json" '{"card_power_page": true}' "$normal"

@@ -400,9 +400,10 @@ void emitJson(const std::string& document) {
 // text for people on stderr (in both modes: with --json stdout stays one document), a line saying where the
 // run stopped, the --json document, and exit status 77 (app::kExitCardGuard: lesson 63, an outcome is a
 // code). `checkpointDir` is empty when no checkpoint was written; `steps` the step the run stopped at (0
-// before the first); `checkpointDirGiven` whether --checkpoint-dir was given (app::cardGuardStateLine). The
-// card may still be powered: the text says to switch the enclosure off.
-int cardGuardExit(const sim::DeviceAlarm& a, std::size_t steps, const std::string& runDir,
+// before the first; empty when not known: the --json document then says 0, its schema has no "unknown");
+// `checkpointDirGiven` whether --checkpoint-dir was given (app::cardGuardStateLine). The card may still be
+// powered: the text says to switch the enclosure off.
+int cardGuardExit(const sim::DeviceAlarm& a, std::optional<std::size_t> steps, const std::string& runDir,
                   const std::string& checkpointDir, const std::string& state, const std::string& card,
                   bool json, const std::string& testData, bool checkpointDirGiven) {
   if (!testData.empty()) // the marker's context: a stop from a TEST data file never passes for a real one
@@ -412,8 +413,8 @@ int cardGuardExit(const sim::DeviceAlarm& a, std::size_t steps, const std::strin
                app::cardGuardText(a, card, testData).c_str());
   std::printf("%s\n", app::cardGuardStateLine(state, steps, checkpointDir, checkpointDirGiven).c_str());
   if (json)
-    emitJson(
-        app::clijson::cardGuardStopped(FDTD_VERSION, runDir, steps, checkpointDir, state, a, card, testData));
+    emitJson(app::clijson::cardGuardStopped(FDTD_VERSION, runDir, steps.value_or(0), checkpointDir, state, a,
+                                            card, testData));
   return app::kExitCardGuard;
 }
 
@@ -2016,8 +2017,9 @@ int main(int argc, char** argv) {
     return fail(app::kExitDiskRefused, e.what());
   } catch (const sim::DeviceStop& e) { // the card guard refused the run where no quiet point was reached
     std::fprintf(stderr, "emfdtd: %s\n", e.what());
-    return cardGuardExit(e.alarm, 0, "", guardCheckpointDir, std::string(savedStateIn(guardCheckpointDir)),
-                         guardCard, jsonMode, guardTestData, guardCheckpointGiven);
+    return cardGuardExit(e.alarm, app::stepsAtStop(e), "", guardCheckpointDir,
+                         std::string(savedStateIn(guardCheckpointDir)), guardCard, jsonMode, guardTestData,
+                         guardCheckpointGiven);
 #ifdef FDTD_HAVE_TINYGPU
   } catch (const fdtd_tg::CardSelectionError& e) { // --device names no single TinyGPU card: a usage error
     return fail(2, e.what());

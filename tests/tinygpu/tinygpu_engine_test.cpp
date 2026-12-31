@@ -734,14 +734,18 @@ SCENARIO("A TinyGPU helper that refuses the run for the card guard raises sim::D
     const SensorHook hook("never", R"({"pci_device": "10de:2c05", "overrides": {"card_power_page": true},
       "tick_s": 1.0, "samples": [], "empty": true})");
     fdtd::Solver<float> s(fdtd::Grid(gradedEdges(8, 1.0)), 0.95);
-    THEN("building the engine (its INIT) raises sim::DeviceStop by R4") {
+    THEN("building the engine (its INIT) raises sim::DeviceStop by R4, marked a set-up refusal (no step "
+         "ran)") {
       std::optional<int> rule;
+      bool setUp = false;
       try {
         fdtd_tg::TinyGpuEngine eng(cfg, s);
       } catch (const sim::DeviceStop& e) {
         rule = e.alarm.rule;
+        setUp = e.setUp;
       }
       REQUIRE(rule == 4);
+      REQUIRE(setUp);
     }
   }
   GIVEN("the reference device standing for a card whose record has no sensor source and no opt-in") {
@@ -749,14 +753,18 @@ SCENARIO("A TinyGPU helper that refuses the run for the card guard raises sim::D
       "tick_s": 1.0, "samples": [)" + normalSamples(2) +
                                           "]}");
     fdtd::Solver<float> s(fdtd::Grid(gradedEdges(8, 1.0)), 0.95);
-    THEN("building the engine (its HELLO) raises sim::DeviceStop by R4") {
+    THEN("building the engine (its HELLO) raises sim::DeviceStop by R4, marked a set-up refusal (no step "
+         "ran)") {
       std::optional<int> rule;
+      bool setUp = false;
       try {
         fdtd_tg::TinyGpuEngine eng(cfg, s);
       } catch (const sim::DeviceStop& e) {
         rule = e.alarm.rule;
+        setUp = e.setUp;
       }
       REQUIRE(rule == 4);
+      REQUIRE(setUp);
     }
   }
 }

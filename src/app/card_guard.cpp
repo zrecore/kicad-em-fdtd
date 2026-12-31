@@ -116,9 +116,17 @@ std::string cardGuardText(const sim::DeviceAlarm& a, const std::string& card, co
 }
 
 // See the header.
-std::string cardGuardStateLine(const std::string& state, std::size_t steps, const std::string& checkpointDir,
-                               bool checkpointDirGiven) {
-  const std::string at = "card guard: the run stopped at step " + std::to_string(steps);
+std::optional<std::size_t> stepsAtStop(const sim::DeviceStop& stop) {
+  if (stop.setUp)
+    return 0;
+  return stop.steps;
+}
+
+// See the header.
+std::string cardGuardStateLine(const std::string& state, std::optional<std::size_t> steps,
+                               const std::string& checkpointDir, bool checkpointDirGiven) {
+  const std::string at = steps ? "card guard: the run stopped at step " + std::to_string(*steps)
+                               : std::string("card guard: the run stopped after some steps");
   if (state == "written")
     return at + "; its state is saved in " + checkpointDir + " (--resume once the card is checked)";
   if (state == "kept")
@@ -127,7 +135,9 @@ std::string cardGuardStateLine(const std::string& state, std::size_t steps, cons
   if (state.starts_with("failed: "))
     return at + "; checkpoint failed: " + state.substr(8) + " (nothing new was saved)";
   const std::string absent = checkpointDirGiven ? "" : " (no --checkpoint-dir)";
-  if (steps == 0)
+  if (!steps) // a STEP refused after its grace: steps ran, and nothing new was saved by this stop
+    return at + ", with no new saved state" + absent;
+  if (*steps == 0)
     return "card guard: the run stopped before its first step; no step ran, so nothing was saved" + absent;
   if (checkpointDirGiven) // e.g. the far-field run's first solve, which writes no checkpoint
     return at + ", with no saved state";
