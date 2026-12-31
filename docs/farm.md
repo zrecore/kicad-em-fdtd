@@ -241,6 +241,10 @@ log only while the Log tab is showing. Everything it does goes through the comma
   (three choices with a sentence each), the limits and the watchdog; Save goes through `agent configure`, which validates.
   **Start when I log in** is off by default; switching it on asks first and names what it installs (a launchd agent, a systemd
   user unit or a Windows scheduled task).
+  **A solver or work folder on an external drive (macOS):** after a restart, macOS may ask "Allow accessory to
+  connect?" for the drive at login (System Settings, Privacy & Security, "Allow accessories to connect"). Until you
+  allow it the drive is not mounted, so an agent that starts at login cannot start; once it is allowed, run
+  `emfdtd-farm agent start` (and `agent doctor`). Seen 2026-12-31 on the M1 after a reboot.
 - **Set up this machine:** the same steps as `emfdtd-farm setup`, one at a time, each opening only after the one before
   succeeded: check Python, turn the worker role on, join the farm (invitation address, fingerprint, one-time code,
   coordinator address; the code is cleared from the screen after use and is never written to any file or history), record the
