@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <poll.h>
 #include <spawn.h>
@@ -32,6 +33,37 @@ namespace {
 
 // Whether this process has an eGPU helper (see the constructor).
 std::atomic<bool> gEgpuHelperInProcess{false};
+
+// Why a helper's close of an open card failed earlier in this process (no clean QUIT, or an exit other than
+// 0, e.g. 71 for a close the helper could not confirm); empty when none did. Once set, no later helper opens
+// a card in this process (the constructor refuses): a far-field run's second engine would otherwise reopen a
+// card whose close was not confirmed (the second review of 2026-12-31, finding 2; fail closed). Guarded by
+// gFailedCloseMutex.
+std::mutex gFailedCloseMutex;
+std::string gFailedClose;
+
+// gFailedClose, read under its mutex.
+std::string failedCloseInProcess() {
+  const std::lock_guard<std::mutex> lock(gFailedCloseMutex);
+  return gFailedClose;
+}
+
+// Records the first failed close of this process (`why`); later ones keep the first reason.
+void recordFailedClose(const std::string& why) {
+  const std::lock_guard<std::mutex> lock(gFailedCloseMutex);
+  if (gFailedClose.empty())
+    gFailedClose = why;
+}
+
+// What a helper's end says, from its wait status (-1: never reaped): "its helper exited with status 71",
+// "its helper was killed by signal 9" or "its helper did not quit cleanly".
+std::string describeHelperEnd(int status) {
+  if (status >= 0 && WIFEXITED(status))
+    return "its helper exited with status " + std::to_string(WEXITSTATUS(status));
+  if (status >= 0 && WIFSIGNALED(status))
+    return "its helper was killed by signal " + std::to_string(WTERMSIG(status));
+  return "its helper did not quit cleanly";
+}
 
 // This user's temporary folder as macOS gives it (confstr), whatever TMPDIR the caller has: every helper then
 // shares tinygrad's lock file and TinyGPU socket (both live in TMPDIR) and our own lock.
@@ -452,6 +484,13 @@ bool isCardSelector(const std::string& selector) {
 // See the header.
 HelperProcess::HelperProcess(const HelperConfig& config, void (*onWait)(const std::string&))
     : timeoutSeconds_(config.requestTimeoutSeconds) {
+  // Fail closed: no card opens again in a process where an earlier close failed (gFailedClose). Before the
+  // lock and the spawn, so nothing is left to undo.
+  if (const std::string why = failedCloseInProcess(); !why.empty())
+    throw HelperError("refusing to open the card again in this process: an earlier engine's close failed (" +
+                      why +
+                      "), so the card may not have been given back; switch the enclosure off and check it "
+                      "before it is used again (docs/farm.md, \"An eGPU lost while open\")");
   if (config.backend == "tinygpu") {
     // One eGPU helper per process: a second would wait on the lock this process holds and never get it
     // (flock locks belong to the open file, so the same process blocks itself). Found 2026-12-25, when a
@@ -559,6 +598,7 @@ HelperProcess::HelperProcess(const HelperConfig& config, void (*onWait)(const st
 
 // See the header.
 HelperProcess::~HelperProcess() {
+  bool clean = false; // the helper acknowledged QUIT and exited with status 0
   if (pid_ > 0) {
     try {
       timeoutSeconds_ = 30;
@@ -569,7 +609,8 @@ HelperProcess::~HelperProcess() {
       waitForExit(60);
       // the card was given back only if the helper's own exit went through (status 0): the farm worker
       // counts any end without this line, after kCardOpenLine, as a card lost while open
-      if (cardOpen_ && WIFEXITED(exitStatus_) && WEXITSTATUS(exitStatus_) == 0) {
+      clean = WIFEXITED(exitStatus_) && WEXITSTATUS(exitStatus_) == 0;
+      if (cardOpen_ && clean) {
         std::fprintf(stderr, "%s\n", kCardClosedLine);
         std::fflush(stderr);
       }
@@ -578,8 +619,19 @@ HelperProcess::~HelperProcess() {
     }
     abandon();
   }
+  // a card this helper opened and did not give back cleanly (a failed QUIT, an exit other than 0 such as 71
+  // for a close it could not confirm, or a helper already killed after a device error): no later helper of
+  // this process opens a card (the constructor refuses)
+  if (cardOpen_ && !clean)
+    recordFailedClose(describeHelperEnd(exitStatus_));
   closeLifeline();
   releaseLock();
+}
+
+// See the header.
+void forgetFailedCloseForTests() {
+  const std::lock_guard<std::mutex> lock(gFailedCloseMutex);
+  gFailedClose.clear();
 }
 
 // See the header.

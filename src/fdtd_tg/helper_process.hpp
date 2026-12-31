@@ -26,6 +26,11 @@ namespace fdtd_tg {
 inline constexpr char kCardOpenLine[] = "emfdtd tinygpu: card open";
 inline constexpr char kCardClosedLine[] = "emfdtd tinygpu: card closed";
 
+// Forgets that a helper's close failed earlier in this process (HelperProcess refuses every later open once
+// one has: the second review of 2026-12-31, finding 2). For tests only: each scenario stands for a fresh
+// emfdtd process (tinygpu_test_support.hpp's testConfig calls it).
+void forgetFailedCloseForTests();
+
 // A failure of the helper: it could not start, refused a request (its message), timed out or died.
 struct HelperError : std::runtime_error {
   using std::runtime_error::runtime_error;
@@ -162,9 +167,12 @@ public:
   // Starts the helper serving `config.backend`. For the eGPU it first takes the machine-wide TinyGPU lock,
   // waiting for another process's run that holds it (tinygrad's own lock fails at once instead of waiting);
   // `onWait` is called once with the holder's description if it has to wait. Throws HelperError if the
-  // helper cannot start, or at once if this process already has an eGPU helper (it would wait on itself).
+  // helper cannot start, or at once if this process already has an eGPU helper (it would wait on itself) or
+  // an earlier helper's close of an open card failed in this process (see the destructor).
   explicit HelperProcess(const HelperConfig& config, void (*onWait)(const std::string&) = nullptr);
-  // Asks the helper to quit, waits for it, releases the lock.
+  // Asks the helper to quit, waits for it, releases the lock. A card it had open (markCardOpen) that was not
+  // given back cleanly (no acknowledged QUIT, or an exit other than 0) is recorded for the process: every
+  // later HelperProcess of this process then throws HelperError in its constructor, naming that close.
   ~HelperProcess();
   HelperProcess(const HelperProcess&) = delete;
   HelperProcess& operator=(const HelperProcess&) = delete;

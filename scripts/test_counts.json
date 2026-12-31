@@ -46,7 +46,7 @@
   "cpu": 429,
   "cpu_slow": 30,
   "gpu": 32,
-  "tg_ref": 24,
+  "tg_ref": 25,
   "tg_ref_watchdog": 6,
   "tg_cross": 5,
   "tg_card": 22,
@@ -59,7 +59,7 @@
    "linux": 1023
   },
   "helper": {
-   "darwin": 504,
+   "darwin": 508,
    "linux": 381
   }
  }

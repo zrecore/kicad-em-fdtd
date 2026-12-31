@@ -1121,3 +1121,58 @@ SCENARIO("The TinyGPU engine says the card is closed only after a clean QUIT and
     }
   }
 }
+
+// The second review of 2026-12-31 (finding 2): a far-field run builds a second engine in the same process
+// (apps/emfdtd/main.cpp); once an engine's close failed, emfdtd must not open the card again (fail closed).
+SCENARIO(
+    "After an engine's close failed, a later engine in the same process is refused before it opens a card",
+    "[tinygpu][card_open]") {
+  auto cfg = testConfig();
+  if (cfg.backend != "reference")
+    SKIP("the helper's test hook runs on the reference device here: a real card is never crashed on purpose");
+  fdtd::Solver<float> s(fdtd::Grid(gradedEdges(10, 1.0)), 0.95);
+  for (const char* end : {"fail:UNLOAD", "crash:QUIT:1"}) {
+    GIVEN(std::string("a first engine whose close fails (the test hook ") + end + ")") {
+      {
+        const EnvVar hook("EMFDTD_TINYGPU_TEST_HOOK", end);
+        const EnvVar testing("EMFDTD_TINYGPU_TESTING", "1");
+        fdtd_tg::TinyGpuEngine first(cfg, s);
+      }
+      WHEN("a second engine starts with no test hook") {
+        StderrCapture cap(std::string("tinygpu_reopen_refused_") + (end[0] == 'f' ? "unload" : "quit"));
+        std::string message;
+        try {
+          fdtd_tg::TinyGpuEngine second(cfg, s);
+        } catch (const fdtd_tg::HelperError& e) {
+          message = e.what();
+        }
+        const std::string err = cap.take();
+        THEN("it is refused naming the earlier failed close, and says no card-open line") {
+          INFO(message);
+          INFO(err);
+          REQUIRE_THAT(message, Catch::Matchers::ContainsSubstring("refusing to open the card again"));
+          REQUIRE_THAT(message, Catch::Matchers::ContainsSubstring("an earlier engine's close failed"));
+          REQUIRE(countLines(err, fdtd_tg::kCardOpenLine) == 0);
+        }
+      }
+    }
+  }
+  GIVEN("a first engine closed cleanly") {
+    {
+      fdtd_tg::TinyGpuEngine first(cfg, s);
+    }
+    WHEN("a second engine starts") {
+      StderrCapture cap("tinygpu_reopen_after_clean_close");
+      fdtd::Solver<float> s2(fdtd::Grid(gradedEdges(10, 1.0)), 0.95); // the first engine took s's arrays
+      {
+        fdtd_tg::TinyGpuEngine second(cfg, s2);
+      }
+      const std::string err = cap.take();
+      THEN("it opens and closes as usual") {
+        INFO(err);
+        REQUIRE(countLines(err, fdtd_tg::kCardOpenLine) == 1);
+        REQUIRE(countLines(err, fdtd_tg::kCardClosedLine) == 1);
+      }
+    }
+  }
+}

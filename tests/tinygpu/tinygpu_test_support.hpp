@@ -16,8 +16,11 @@ namespace tg_test {
 // (fdtd_tg::loadHelperConfig: $EMFDTD_TINYGPU_PYTHON and $EMFDTD_TINYGPU_CACHE, else the setup's
 // tinygpu.json; it throws on a broken file). Until 2026-12-27 only the variables counted: `ctest -L tg_card`
 // on a set-up Mac without them reported a pass in 0.01 s with 13 of 14 scenarios skipped, the one left
-// needing no card (out/repin-20261227/NOTES.md).
+// needing no card (out/repin-20261227/NOTES.md). Each scenario stands for a fresh emfdtd process, so the
+// memory of an earlier failed close (a scenario that crashes its helper on purpose) is forgotten here: it
+// would refuse every later scenario's engine (fdtd_tg::forgetFailedCloseForTests; clean tests, CLAUDE.md).
 inline fdtd_tg::HelperConfig testConfig() {
+  fdtd_tg::forgetFailedCloseForTests();
   fdtd_tg::HelperConfig c;
   const char* backend = std::getenv("EMFDTD_TINYGPU_BACKEND");
   c.backend = backend && *backend ? backend : "reference";
