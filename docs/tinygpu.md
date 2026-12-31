@@ -509,9 +509,12 @@ check the power plug.*
   (the first-sample wait is 5 s), which fails closed. **Not yet measured:** `GET_INFO_TARGETS_AVAILABLE` (0x100) and
   `GET_INFO_TARGET_TYPE` (0x101) have never been sent to the RTX 5070 Ti's firmware (the 2026-12-30 session sent
   only 0x500, 0x520 and 0x1500, all answered with result 0), so the first attended run is the measurement; a refusal
-  of either fails closed. Why: the first version (2026-12-29) read sensor 0 and took `GET_INFO_SENSOR_TARGET`'s
+  of either fails closed. Also never yet seen from this firmware, each failing closed if it differs: outputs
+  pre-filled with sentinels rather than zeros (`left ... unwritten` if it leaves one), a reply header naming 1432
+  bytes (`a reply of N bytes, not 1432`, before any hex is logged), the echoed instruction count, opcodes and client
+  fields (`... a reply to another request`) and an exact successful count (`N successful instructions, not M`). Why: the first version (2026-12-29) read sensor 0 and took `GET_INFO_SENSOR_TARGET`'s
   answer, a target *index*, for a target *type*; on the RTX 5070 Ti (2026-12-30) it said "sensor 0 targets none, not
-  the GPU", most likely meaning sensor 0 names target 0, and R4 refused the run (docs/lessons.md 66).
+  the GPU", most likely meaning sensor 0 names target 0, and R4 refused the run (docs/lessons.md 67).
 - `guard_unwatched`: the last resort for a card with no sensors at all; it runs without the guard, and its summary
   and `--json` document say `card guard: OFF (guard_unwatched)`. Refused, at the setup command already, together
   with either sensor switch. **A card with no sensor switch and no `guard_unwatched` is refused before it is opened**

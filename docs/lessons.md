@@ -610,3 +610,20 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     change (`scripts/shell_lint.py`: each parses with its shebang's shell, macOS bash 3.2 for bash, and shellcheck
     findings must equal a baseline that only falls); the /bin/sh leak of `VAR=x func` (VAR stays set after the
     call) is not seen by either check and stays a review rule.
+
+67. **The RTX 5070 Ti's card guard read a target index as a target type, and the tests agreed (2026-12-30).** The
+    temperature control asked `GET_INFO_SENSOR_TARGET` (0x520) for sensor 0 and compared its answer with
+    `TARGET_GPU`. That answer is a target *index* (`ctrl2080thermal.h` at 610.43.03, lines 278-296: "Returns a
+    sensor's target index"); a type comes only from `GET_INFO_TARGET_TYPE` (0x101). On the card the line read
+    "sensor 0 targets none, not the GPU" (most likely: sensor 0 names target 0) and R4 refused the run, fail-closed,
+    costing an attended session. The offsets were right; the field's meaning had been assumed from its name, and
+    the fake firmware was written from the same reading, so every scenario passed. The review of the fix found the
+    same class twice more: an output the firmware never wrote read as 0 (0 degC is plausible; index 0 is a real
+    target), and a reply was never tied to its request. *Rule:* confirm what a value means from its source (the
+    header's own words, not the field's name), and write a fake from the source independently of the code under
+    test; pre-fill every output with a sentinel no real answer can equal, and check that a reply echoes its
+    request. *Enforced:* the layout scenario in `card_temp_control.feature` pins each field's offset, size,
+    signedness and header line; the fake firmware in `test_card_temp_control.py` decodes requests with the header's
+    numbers written out (never `thermal.py`'s layouts) and has "writes nothing", "stale reply" and "wrong echo"
+    faults; revert checks of the discovery, sentinel and echo checks are caught (out/temp-control-fix/mutants.py,
+    by hand). A matching correction of the CLAUDE.md "No hard coding" example waits for the user.
