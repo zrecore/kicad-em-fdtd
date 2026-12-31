@@ -5,8 +5,8 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
   gives the card's GSP a zeroed 4 KiB host page (RM user shared data, class NV00DE) and asks it to refresh the power,
   thermal and perf sections every second (NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA 0x20800afe and
   _USER_SHARED_DATA_SET_DATA_POLL 0x20800aff, open-gpu-kernel-modules 570.144). Reading it then costs no request to the
-  card. The layout was read with clang's offsetof against NVIDIA's own headers (cl00de.h at 570.144; a local copy
-  kept as 570.190's is byte-identical, its origin not recorded). A section whose timestamp is 0, all ones or an odd sequence number is not read as data. Before the page may
+  card. The layout was read with clang's offsetof against NVIDIA's own headers (cl00de.h at 570.144; at the tag
+  570.190 of NVIDIA/open-gpu-kernel-modules it is byte-identical, SHA-256 3c2ab679...ff7771). A section whose timestamp is 0, all ones or an odd sequence number is not read as data. Before the page may
   be freed the helper stops the GSP's writes and checks that the timestamps stand still (tinygpu_helper/power_page.py,
   docs/tinygpu.md "Card sensors"). These scenarios use a fake page and a fake card; no card is opened.
 

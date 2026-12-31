@@ -35,9 +35,10 @@ with R7's advice. A start that fails on such a card fails the open instead (aban
 
 Layout (464 bytes, every section a volatile NvU64 lastModifiedTimestamp then its data): read with clang's
 offsetof against NVIDIA's own headers (cl00de.h, nvfixedtypes.h at 570.144; out/telemetry-20261228/build/
-offsets.c; LAYOUT). At 570.190, the firmware gsp_fw_570_190 boots: a local copy kept as its cl00de.h
-(out/telemetry-20261228/src190) is byte-identical to 570.144's, but where that copy came from is not
-recorded, so the layout there is not independently confirmed. A timestamp of 0 means
+offsets.c; LAYOUT). At 570.190, the firmware gsp_fw_570_190 boots, the layout is the same: cl00de.h at the
+tag 570.190 of NVIDIA/open-gpu-kernel-modules (SHA-256 3c2ab679...ff7771) is byte-identical to 570.144's,
+and ctrl2080internal.h differs by one line that neither control uses (NV2080_CTRL_INTERNAL_GRMGR_PARTITION_
+MAX_TYPES); checked 2026-12-31 (out/nvidia-570.190-headers/RESULT.md, private). A timestamp of 0 means
 "not available", all ones "being written: read again"; values at or above RUSD_SEQ_START are sequence numbers
 whose low bit is set while written. A section is read as NVIDIA's RUSD_READ_DATA does: timestamp, data,
 timestamp again, up to 10 tries. A zeroed page is never read as 0 W or 0 degrees: such a section is "not
@@ -583,11 +584,12 @@ class PowerPage:
         succeeded; False otherwise (logged loudly: the close then relies on bus mastering going off after the
         unload, overrides.bus_master_off_at_close). With `confirm` False (emfdtd has gone: no time to wait)
         only the controls are sent, nothing is checked, and None is returned. With `resident` (the GSP stays
-        running at exit): `confirm` is always True (the check fits the watcher's 30 s grace after end of
-        file), and once the timestamps were still a second `settle` window must read the whole struct
-        (SHARED_DATA_BYTES) byte for byte the same; a result that is not True then raises the R7 alarm
-        (close_alarm, CLOSE_STOP_UNCONFIRMED), which fails the card's close (the helper exits 71). Never
-        raises."""
+        running at exit): `confirm` is always True (after end of file it runs inside the watcher's 30 s grace,
+        but not always with room: the worst case is 2.5 + 2 x page_control_timeout_s (10) + 2.5 + 2.5 = 27.5
+        s before the unload; docs/tinygpu.md, "The page on a resident GSP"), and once the timestamps were
+        still a second `settle` window must read the whole struct (SHARED_DATA_BYTES) byte for byte the same;
+        a result that is not True then raises the R7 alarm (close_alarm, CLOSE_STOP_UNCONFIRMED), which fails
+        the card's close (the helper exits 71). Never raises."""
         if not self.polling:
             return True
         confirm = confirm or self.resident

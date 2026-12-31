@@ -371,7 +371,9 @@ job to it like any device (`submit --device WORKER:7467`).
     `card guard STOP R7 at the close (job ..., exit 0 without the card-closed line): emfdtd card-guard: rule=R7
     close=N; ...; its GSP stays running and its shared data page may still be written: switch the enclosure OFF,
     then re-enable it`, and the job's reason starts `card guard STOP R7 at the close`. The job pauses at its
-    checkpoint, or goes to another device if it has none, and its results are not delivered. A worker from
+    checkpoint, or goes to another device if it has none, and its results are not delivered. Of several markers
+    the most serious (the highest close number) is kept, and a far-field run whose first engine's close failed
+    is refused its second open by emfdtd itself, so it ends with 1 and is judged the same way. A worker from
     before this treats the line as a malformed STOP (fail closed), so update the workers before a resident card
     gets the page.
   - **A solver without the card guard gets no eGPU offers.** The worker reads `--build-info` when it connects (and

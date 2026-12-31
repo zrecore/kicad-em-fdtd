@@ -584,8 +584,15 @@ instead of trusted): polling off, then the unlink, sent so the GSP's own status 
 header, which tinygrad's `rm_control` drops; polling off must answer 0, as NVIDIA's driver requires; the unlink's
 answer is logged and not relied on); then the watched timestamps must stand still for 2.5 s; then the **whole 464-byte
 struct** must stay byte for byte the same for 2.5 s more (a section the firmware writes outside polling, such as
-`shadowErrCont`, fails it). It runs after end of file too (the GSP stays up; it fits the watcher's 30 s grace). The close
-costs about 5 s (7.5 s when no sample saw the page written yet). Log: `card_power_page: polling stopped (timestamps
+`shadowErrCont`, fails it). It runs after end of file too (the GSP stays up), inside the watcher's 30 s grace
+(`watchdog.DEFAULT_GRACE_SECONDS`). The close costs about 5 s (7.5 s when no sample saw the page written yet). It does
+**not** always fit that grace with room to spare: the worst case before the unload starts is 2.5 s (the wait to see the
+page written) + 10 s + 10 s (polling off and the unlink, each answered just inside `page_control_timeout_s`; after a
+timeout the rest are skipped) + 2.5 s (timestamps still) + 2.5 s (the whole struct) = 27.5 s, which leaves about 2.5 s
+for bus mastering off before the watcher's SIGKILL. A GSP that slow after end of file could be killed before bus
+mastering goes off (the next open's reset still comes before bus mastering returns). Fitting with margin needs a
+shorter `page_control_timeout_s`; no measurement of the GSP's answer times supports one yet, so it stays at
+tinygrad's 10 s (open). Log: `card_power_page: polling stopped (timestamps
 still over 2.5 s, then the whole page unchanged over 2.5 s more)`; trace: the stop's `card_power_page` line gains
 `whole_still` and `statuses`.
 
@@ -609,7 +616,17 @@ lost card whatever its exit status, with R7's advice (switch the enclosure OFF) 
 reason; the job pauses at its checkpoint, or goes to another device if it has none, and its results are not delivered
 (docs/farm.md, "An eGPU lost while open"). A person running by hand sees the two lines: switch the enclosure off. A
 page whose start fails on such a card fails the open instead: polling off and the unlink are sent once, without the
-close's waits or marker, and the open's refusal says so; bus mastering goes off at the helper's exit as usual.
+close's waits, and the start's failure prints no marker (the open's refusal says what happened); bus mastering goes
+off at the helper's exit as usual, and if it is not confirmed off there, the exit prints `close=3` and the helper
+exits 71 like any close.
+
+**Exits that never reach the helper's close** (a failed open's exit, a SIGTERM while serving or held during the close
+steps) go through Python's atexit, where tinygrad's own unload turns bus mastering off. A backstop registered when
+`power_page` is imported (before tinygrad, which is imported lazily, so it runs after tinygrad's unload) checks
+bus mastering then: not confirmed off on a card whose page was used, it prints `close=3` and ends the helper with
+exit 71 (2026-12-31, second review). **emfdtd never reopens a card whose close failed**: once a helper of the
+process ended without a clean QUIT and exit 0 (71 included), a later engine of the same process (a far-field
+run's second solve) is refused before it opens the card, naming the earlier close, and the run ends with 1.
 
 How long each of the page's controls on a resident GSP waits for the GSP's answer is the card guard data's
 `page_control_timeout_s` (`data/card_guard.json`, 10 s: tinygrad's own wait for any control).
