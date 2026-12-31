@@ -426,21 +426,19 @@ def _t_journal_empty(farm):
 
 @given(
     parsers.parse(
-        'an open journal left by a worker that stopped while job "{job}" had the eGPU open, its solver '
+        'an open journal in the work folder of "{name}" left while job "{job}" had the eGPU open, its solver '
         "{state}"
-    ),
-    target_fixture="journal_ctx",
+    )
 )
-def _g_journal_left(tmp_path, job, state):
-    """A work folder with the eGPU recorded and a cards_open.json entry for it: the solver's pid is this test
-    process (still running) or one that cannot exist (gone)."""
+def _g_journal_left(farm, name, job, state):
+    """The worker's folder (before its worker starts) with a cards_open.json entry for the eGPU: the solver's
+    pid is this test process (still running) or one that cannot exist (gone)."""
     import json
     import os
 
-    from test_farm_tinygpu import _record, _work
+    from test_farm_tinygpu import _work
 
-    work = _work(tmp_path, "journal")
-    _record(work, MAC_ALLOW)
+    work = _work(farm.tmp, name)
     if state == "still running":
         pid = os.getpid()
         start = worker_mod.procs.start_time(pid)
@@ -448,40 +446,37 @@ def _g_journal_left(tmp_path, job, state):
         pid, start = 999999, "Thu Jan  1 00:00:00 1970"
     entry = {"job": job, "pid": pid, "start": start, "since": time.time()}
     (work / worker_mod.CARDS_OPEN_FILE).write_text(json.dumps({EGPU: entry}))
-    return {"work": work, "state": state}
 
 
-@then(
+@then(parsers.parse('the coordinator shows the eGPU of "{worker}" stood down naming "{a}" and "{b}"'))
+def _t_journal_start(farm, worker, a, b):
+    """The coordinator's row of the eGPU (from the started worker's hello and heartbeats): not ok, stood down
+    with both texts in its reason; GPU A stays ok."""
+    end, row = time.time() + 5, None
+    while time.time() < end:
+        row = _egpu_row(farm, worker)
+        why = row.get("stood_down") or ""
+        if row.get("ok") is False and a in why and b in why:
+            st = farm.call(client.status, "alice")
+            gpu_a = next(d for d in st["devices"] if d["worker"] == worker and d["uuid"] == GPU_A)
+            assert gpu_a.get("ok") is not False, gpu_a
+            return
+        time.sleep(0.05)
+    raise AssertionError(row)
+
+
+@when(
     parsers.parse(
-        "a worker started on that folder sends the eGPU not ok in its hello, stood down naming "
-        '"{a}" and "{b}"'
+        '"alice" submits an eGPU job whose solver ignores SIGTERM, says the card is open {s:d} seconds in, '
+        "then pauses without the card-closed line"
     )
 )
-def _t_journal_start(journal_ctx, a, b):
-    """A new Worker on the folder does what run_forever does at its start (the stand-down reload, then the
-    open journal), then its hello has the eGPU not ok and its heartbeat the stand-down's reason."""
-    w = Worker({}, "", 0, STUB, journal_ctx["work"], MAC_ALLOW, no_lock=True, device_locks={"7467": []})
-
-    async def start():
-        """run_forever's first steps, then the hello and the first heartbeat."""
-        await w.probe_build()
-        w._reload_stand_downs()
-        w._stand_down_journaled()
-        return w.hello(w.recorded_devices()), w._heartbeat_message()
-
-    hello, beat = asyncio.run(start())
-    rows = {d["uuid"]: d for d in hello["devices"]}
-    assert rows[EGPU].get("ok") is False and rows[GPU_A].get("ok") is not False, hello
-    why = next(d for d in beat["devices"] if d["uuid"] == EGPU).get("stood_down", "")
-    assert a in why and b in why, why
-
-
-@then("the open journal is empty afterwards")
-def _t_journal_emptied(journal_ctx):
-    """cards_open.json was emptied once the stand-down was written."""
-    import json
-
-    assert json.loads((journal_ctx["work"] / worker_mod.CARDS_OPEN_FILE).read_text()) == {}
+def _w_late_open_pause(farm, s):
+    """As the late-open run above, ending with exit 75 (a clean status) and no card-closed line."""
+    _submit(
+        farm, "mac:7467", lines=50, sleep=0.01, card_open=True, open_after=s, term_ignore=True, die_at=0,
+        die_code=75, no_close=True, life_log=str(farm.tmp / "life.log"),
+    )  # fmt: skip
 
 
 @then(

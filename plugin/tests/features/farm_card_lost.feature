@@ -162,6 +162,18 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
     Then within 20 seconds the work folder's stand-down record names "lost or failed while a run had it open"
     And the job's solver ran once
 
+  # Only the line read through the stop tells this one: a clean status (75) with no card-closed line after the
+  # open is a loss, while an unread open with a clean status is not.
+  Scenario: A card-open line read through the stop makes a pause without the card-closed line a loss
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU and a grace of 12 seconds
+    When "alice" submits an eGPU job whose solver ignores SIGTERM, says the card is open 7 seconds in, then pauses without the card-closed line
+    And the job is running
+    And the session of "mac" drops and it reconnects
+    Then within 20 seconds the work folder's stand-down record names "without the card-closed line"
+    And the job's solver ran once
+
   Scenario: A run cut short whose output was not read to the end counts as open: a dirty end stands the eGPU down
     Then a worker judging a cut-short eGPU run with no card line seen and its output unread to the end stands the eGPU down for exit 1 but not for 75
 
@@ -178,9 +190,12 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
     And the eGPU of "mac" is not stood down
 
   Scenario Outline: A worker that finds the open journal at its start stands the eGPU down
-    Given an open journal left by a worker that stopped while job "<job>" had the eGPU open, its solver <state>
-    Then a worker started on that folder sends the eGPU not ok in its hello, stood down naming "never judged" and "<state>"
-    And the open journal is empty afterwards
+    Given a farm with a coordinator
+    And a client "alice"
+    And an open journal in the work folder of "mac" left while job "<job>" had the eGPU open, its solver <state>
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    Then the coordinator shows the eGPU of "mac" stood down naming "never judged" and "<state>"
+    And the open journal is empty
 
     Examples:
       | job                              | state         |
