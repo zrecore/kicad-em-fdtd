@@ -126,6 +126,40 @@ SECTIONS = {
     "inst_power": (392, "<III"),  # instGpuPower, instModulePower, instCpuPower (mW)
 }
 WATCHED = ("clk_throttle", "pstate", "temperature_gpu", "avg_power", "inst_power")  # POLL_MASK's sections
+# Every section of NV00DE_SHARED_DATA by the offset where it starts (offsets.c's run against cl00de.h at
+# 570.144), so a change the resident stop's whole-struct check finds is named by section ("shadowErrCont@40"):
+# whether it is a section written outside polling or a late write to a polled one tells an attended session
+# what failed.
+ALL_SECTIONS = (
+    (0, "bar1MemoryInfo"),
+    (16, "pmaMemoryInfo"),
+    (40, "shadowErrCont"),
+    (56, "grInfo"),
+    (72, "clkPublicDomainInfos"),
+    (96, "clkThrottleReason"),
+    (112, "perfDevUtil"),
+    (160, "memEcc"),
+    (264, "perfCurrentPstate"),
+    (280, "powerLimitGpu"),
+    (296, "temperatures"),
+    (328, "memRowRemap"),
+    (368, "avgPowerUsage"),
+    (392, "instPowerUsage"),
+    (416, "pciBusData"),
+)
+
+
+def changed_sections(first, second):
+    """The sections whose bytes differ between two reads of the struct, as "name@offset" in offset order
+    (ALL_SECTIONS: the section a changed byte falls in)."""
+    out = []
+    for i, (start, name) in enumerate(ALL_SECTIONS):
+        end = ALL_SECTIONS[i + 1][0] if i + 1 < len(ALL_SECTIONS) else SHARED_DATA_BYTES
+        if first[start:end] != second[start:end]:
+            out.append(f"{name}@{start}")
+    return out
+
+
 THROTTLE_REASONS = {  # RUSD_CLK_THROTTLE_REASON_* (cl00de.h)
     0x1: "gpu idle",
     0x2: "application clocks",
@@ -284,6 +318,8 @@ class PowerPage:
         self.keep, self.sleep, self.clock = keep or (lambda view: None), sleep, clock
         self.resident, self.at_exit, self.send = resident, at_exit, send
         self.statuses = {}  # the GSP's status word for each stop control sent through `send` (cmd -> int)
+        self.start_statuses = {}  # the same for the start's controls (control hex -> answer; with `send`)
+        self.changed = []  # the sections the resident stop's whole-struct window found changed (name@offset)
         self.stops = 0  # how many times stop() ran its controls (the exit check tells skipped from failed)
         self.view = self.addr = None
         self.polling = False
@@ -355,13 +391,30 @@ class PowerPage:
             self.at_exit(self.exit_check)
         self.polling = True  # from the link on the firmware may write the page: stop() must run, even if the
         # link control itself fails (it may have linked before failing)
-        self._control(NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA, InitParams(physAddr=addr))
-        self._control(
+        self._start_control(NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA, InitParams(physAddr=addr))
+        self._start_control(
             NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL,
             PollParams(polledDataMask=POLL_MASK, pollFrequencyMs=POLL_MS),
         )
-        T.phase("card_power_page", step="start", page=addr, mask=POLL_MASK, poll_ms=POLL_MS)
+        extra = {"statuses": dict(self.start_statuses)} if self.send is not None else {}
+        T.phase("card_power_page", step="start", page=addr, mask=POLL_MASK, poll_ms=POLL_MS, **extra)
         self.say(f"card_power_page: polling requested (page {addr:#x}, every {POLL_MS} ms)")
+
+    def _start_control(self, cmd, params):
+        """One of the start's controls: through tinygrad's rm_control without `send`; with it, through `send`,
+        recording the GSP's answer in `start_statuses` ({control hex: status word, or "reply for 0x..." when
+        the reply names another control}) and logging one that is not 0. Nothing more: the start goes on as
+        without `send` (what the answers mean for this firmware is what an attended session reads; whether the
+        page fills shows in its timestamps). Raises what tinygrad raises for a failed RPC."""
+        if self.send is None:
+            return self._control(cmd, params)
+        status, _body, reply_cmd, _size = self.send(cmd, bytes(params), STOP_TIMEOUT_MS)
+        answer = status if reply_cmd == cmd else f"reply for {reply_cmd:#x}"
+        self.start_statuses[f"{cmd:#x}"] = answer
+        if answer != 0:
+            what = TH.status_name(answer) if isinstance(answer, int) else answer
+            self.say(f"card_power_page: the GSP answered the start's control {cmd:#x} with {what}")
+        return params
 
     def poll(self, log_every=60.0):
         """A sample now (no request to the card: the page is read in place), kept for the peaks; a log line
@@ -474,10 +527,14 @@ class PowerPage:
             order=order,
             alive=self.alive,
             still=still,
-            # an Ada card's line stays as it was; a resident one adds the whole-struct check and the GSP's
-            # status words ({control hex: status}, only for controls sent through `send`)
+            # an Ada card's line stays as it was; a resident one adds the whole-struct check (with the
+            # sections it found changed) and the GSP's status words ({control hex: status}, through `send`)
             **(
-                {"whole_still": whole_still, "statuses": {f"{c:#x}": s for c, s in self.statuses.items()}}
+                {
+                    "whole_still": whole_still,
+                    "changed": list(self.changed),
+                    "statuses": {f"{c:#x}": s for c, s in self.statuses.items()},
+                }
                 if self.resident
                 else {}
             ),
@@ -525,10 +582,11 @@ class PowerPage:
         elif ok:
             self.say(f"card_power_page: {what} (timestamps still over {settle:.1f} s)")
         else:
+            changed = f" ({', '.join(self.changed)})" if self.changed else ""
             moved = (
                 "moved"
                 if not still
-                else ("still, then the page changed" if whole_still is False else "still")
+                else (f"still, then the page changed{changed}" if whole_still is False else "still")
             )
             self.say(
                 f"card_power_page: WARNING: the page may still be written ({what} not shown: "
@@ -543,11 +601,13 @@ class PowerPage:
 
     def _whole_still(self, settle, failed):
         """Reads the whole struct, waits `settle` seconds and reads it again: True when every byte is the
-        same, False when one changed or a read raised (the error appended to `failed`)."""
+        same, False when one changed (the changed sections kept in `changed`, for the log and the trace) or a
+        read raised (the error appended to `failed`)."""
         try:
             first = self._read(0, SHARED_DATA_BYTES)
             self.sleep(settle)
-            return self._read(0, SHARED_DATA_BYTES) == first
+            self.changed = changed_sections(first, self._read(0, SHARED_DATA_BYTES))
+            return not self.changed
         except Exception as e:  # noqa: BLE001 (logged by the caller through `failed`)
             failed.append(f"reading the whole page: {type(e).__name__}: {e}")
             return False
