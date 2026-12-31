@@ -557,16 +557,16 @@ stopped it. So the close relies on polling off and the stillness check, then bus
 NVIDIA's documented de-init, not as a guarantee (whether the firmware rejected it or ignored it cannot be told: the
 controls' status is not visible to the helper). Sources and the verified layout: out/telemetry-20261228 (private).
 
-### The page on a resident GSP (built 2026-12-31; its attended check on a card did not pass, see below)
+### The page on a resident GSP (built 2026-12-31; run on an RTX 5070 Ti, see below)
 
-**Attended, 2026-12-31 (the M1's RTX 5070 Ti, build 974cef7, three power cycles):** the page filled and every close
-stopped it cleanly, and a forced R1 stop worked, but warm opens failed in all three power cycles, the last with the
-page OFF (the first warm open, 60 s after the cold one): the GSP boot timed out (`Timeout waiting for RPC response for
-command 4097`), the card left the bus (config reads 0xffff), and the helper said to switch the enclosure off. The same
-card's warm opens that morning on build 8500d3f were clean. Not yet told apart: the build or the Mac's state (50
-TinyGPU driver instances had piled up, one per enclosure power-on, and the Mac had not rebooted in six weeks). Until
-that is settled the RTX 5070 Ti stays off the farm on 974cef7, page or not (trust.md has the row; the evidence is in
-git-ignored out/power-session-20261231/).
+**Attended, 2026-12-31 (the M1's RTX 5070 Ti, build 974cef7):** the page filled (38 to 219 W, up to 65 degC, limit 300
+W), every close stopped it (polling off answered 0, timestamps and the whole struct still; the unlink answers
+INVALID_ARGUMENT every time), and a TEST rating forced a real R1 stop (exit 77, checkpoint, clean close). Warm opens
+then failed in three power cycles, the last with the page off (the GSP boot timed out, RPC 4097, and the card left the
+bus): the Mac's state, not the build or the page. After a reboot (50 stale TinyGPU driver instances gone) 15 page-off
+and 15 page-on warm opens passed, the real record took `card_power_page=on`, and a farm job ran with power and
+temperature watched (S11 byte-identical to the earlier build's). The host-state failure's cause is unknown; after a
+lost card, reboot the Mac (farm.md, "An eGPU lost while open"). Evidence: git-ignored out/power-session-20261231/.
 
 An RTX 50 card needs `gsp_resident_at_exit` to reopen, and nothing unloads a resident GSP, so the page used to be
 refused there. It is now allowed on a GB20x card **only with `gsp_resident_at_exit` and `bus_master_off_at_exit`
