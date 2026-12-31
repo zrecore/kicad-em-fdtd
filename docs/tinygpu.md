@@ -168,10 +168,13 @@ A Mac worker offers its eGPU as a device of its own beside its Apple GPU, with i
   default), then SIGKILL. A cancel writes the checkpoint stop file first (exit 75); emfdtd stops a TinyGPU run
   without a checkpoint folder cleanly on SIGTERM (exit 143). If emfdtd dies anyway, the watcher's 30 s grace
   lets the helper exit by itself (below).
-- **The card-open line (2026-12-30).** emfdtd prints `emfdtd tinygpu: card open` on stderr once the helper has
-  accepted HELLO, before the run's setup upload or a checkpoint restore (`kCardOpenLine`, no ids). The farm worker
-  counts the card open from it: a card lost at any point after it is stood down until a person re-enables it
-  (docs/farm.md, "An eGPU lost while open"). Before it, a failure is a failed open (below).
+- **The card lines (2026-12-30).** emfdtd prints `emfdtd tinygpu: card open` on stderr once the helper has
+  accepted HELLO, before the run's setup upload or a checkpoint restore, and `emfdtd tinygpu: card closed` only
+  after the helper acknowledged QUIT and exited with status 0 (`kCardOpenLine`, `kCardClosedLine` in
+  `src/fdtd_tg/helper_process.hpp`, no ids). The farm worker counts the card open from the first and given back
+  only with the second: a card lost at any point after the open is stood down until a person re-enables it
+  (docs/farm.md, "An eGPU lost while open"). Before the open line, a failure is a failed open (below). The test
+  hook's `crash:QUIT:1` makes a helper die as it closes the card (no closed line).
 - **A card that will not open** (the next section): the run fails with "No interface for NV:0 is available"; the
   worker takes the eGPU offline for 15 minutes and puts the job back in the queue (the time is kept in `wedged.json`
   in its work folder, so a reconnect or an agent restart inside it does not offer the card: docs/farm.md). **If it fails to open again** (the

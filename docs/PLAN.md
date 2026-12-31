@@ -1962,7 +1962,7 @@ re-enables it, with no retry on it, so the farm never cold-starts a card that ca
 its checkpoint or goes to another device. Built against stand-in solvers on fix/egpu-lost-mid-run (docs/farm.md, "An
 eGPU lost while open"); the solver prints `emfdtd tinygpu: card open` once its helper has accepted HELLO (before
 the engine's setup and a restore), and the worker counts the card open from that line, so a loss during setup or a
-restore is a lost card too; a solver pinned from before the line falls back to its first progress line.
+restore is a lost card too; `emfdtd tinygpu: card closed` (after a clean QUIT only) is required for any clean end; an open journal covers a worker that exits before judging; a solver pinned from before the lines falls back to its first progress line. The 2026-12-30 review's three fail-open paths (a lost close, a reader stopped by a cancel, a worker that exits first) are closed this way.
 
 ### Card identity and the RTX 50 preparations (built 2026-12-26, late; the user approved the overrides and the uuid change the same day)
 

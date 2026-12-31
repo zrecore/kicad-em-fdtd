@@ -8,8 +8,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 ### Fixed (an eGPU lost during a run, 2026-12-30)
 - If an eGPU is lost while a run is using it (a power cut, the enclosure switched off, a card that stops
   answering), the farm now takes it out of use until you check it and re-enable it, instead of opening it again
-  for the next job; the solver now says when the card is open, so a loss during a run's setup counts too. The
-  job waits at its last checkpoint for you to resume it, or runs on another device if it has none. (#TBD)
+  for the next job; the solver now says when it opens the card and when it has given it back cleanly, so a loss
+  during setup or while closing counts too. The job waits at its last checkpoint for you to resume it, or runs on
+  another device if it has none. (#TBD)
 
 ### Fixed (the card guard reads the RTX 5070 Ti's temperature, 2026-12-30)
 - The card guard now asks the card which temperature sensor is the GPU's instead of misreading the first one, which

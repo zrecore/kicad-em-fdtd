@@ -374,27 +374,44 @@ job to it like any device (`submit --device WORKER:7467`).
   cut, a brownout, the enclosure switched off, a card that stops answering) is stood down at once, with no retry
   on it, until a person re-enables it: the farm never makes an unattended cold start of a card that came back by
   itself. This is unconditional, not behind a setting.
-  - **When a run has the card open.** The solver prints `emfdtd tinygpu: card open` on stderr the moment its
-    TinyGPU helper has accepted HELLO (the helper opens the card before it answers), before the engine's setup
-    upload or a checkpoint restore (`kCardOpenLine` in `src/fdtd_tg/tinygpu_engine.hpp`; the line names no card).
-    The worker counts a run as past the open from that line, so a loss during the setup or a resume's restore is
-    a lost card too, never the two-failure rule. Before it, a failure is a failed open, handled as before (the
-    wedge words: the 15-minute wait, then the stand-down after a second failure; any other failure: the job
-    fails, the card stays in). A solver pinned from before the line never prints it; for it the worker falls
-    back to the first line only a stepping engine prints (its `progress:` line, a `checkpoint: step N written`
-    line, the wideband `GPU step kernel: fdtd_e_disp` line or a card guard warning marker), which leaves a
-    window (setup, restore and at least 5 s of stepping): re-pin a solver with the line. A run whose card guard
-    STOP marker came is the guard's (above), never a lost card, even when its solver is killed after a dropped
-    session's grace.
-  - **What counts.** After the open, any end other than 0 (finished), 75 (paused), 65 (checkpoint refused), 73
-    (no disk room), 77 (the card guard, its own path) and 143 (the solver's answer to a SIGTERM with no
-    checkpoint folder, the card closed) is the card lost or failed while open: a failed exit, a signal (SIGKILL
-    from anywhere), a solver that vanished. Only the exit status decides (docs/lessons.md 63); the last lines
-    (`TinyGPU helper: ...`, `the card has left the bus`, `reads 0xffff`) only name the cause. **A solver bug on
-    the eGPU stands the card down too**: that false positive is accepted (fail closed), and a person re-enables
-    the card. A run this worker stopped (a cancel, critical memory, its time limit, a dropped session) is judged
-    the same way once its solver has exited: a clean answer (75 or 143) is not a loss, a failed exit or a kill
-    after the grace is (the job's own report stays the stop's). Vulkan GPUs and the CPU slot are unchanged.
+  - **The solver's two card lines.** emfdtd prints `emfdtd tinygpu: card open` on stderr the moment its TinyGPU
+    helper has accepted HELLO (the helper opens the card before it answers), before the engine's setup upload or
+    a checkpoint restore, and `emfdtd tinygpu: card closed` only once the helper acknowledged QUIT, its exit was
+    seen and it exited with status 0 (tinygrad gives the card back during that exit). Never after a failed QUIT,
+    a timeout or a helper that had to be killed. Both are defined once (`kCardOpenLine`, `kCardClosedLine` in
+    `src/fdtd_tg/helper_process.hpp`) and name no card.
+  - **What counts.** After the open line, the run's end is clean only with the closed line and an exit status of
+    0 (finished), 75 (paused), 65 (checkpoint refused), 73 (no disk room) or 143 (the solver's answer to a SIGTERM
+    with no checkpoint folder); 77 is the card guard's own path. Anything else is the card lost or failed while
+    open: a failed exit, a signal (SIGKILL from anywhere), a solver that vanished, and a clean status without the
+    closed line (a card lost while the helper gives it back: QUIT or the GSP unload). Only the exit status and
+    the solver's own two lines decide (docs/lessons.md 63); the other last lines (`TinyGPU helper: ...`, `the card
+    has left the bus`, `reads 0xffff`) only name the cause. **A solver bug on the eGPU stands the card down too**:
+    that false positive is accepted (fail closed), and a person re-enables the card. Before the open line, a
+    failure is a failed open, handled as before (the wedge words: the 15-minute wait, then the stand-down after a
+    second failure; any other failure: the job fails, the card stays in). A run whose card guard STOP marker came
+    is the guard's (above), never a lost card, even when its solver is killed after a dropped session's grace.
+    Vulkan GPUs and the CPU slot are unchanged.
+  - **A solver from before the card lines** never prints them: for it the worker counts the first line only a
+    stepping engine prints (its `progress:` line, a `checkpoint: step N written` line, the wideband `GPU step
+    kernel: fdtd_e_disp` line or a card guard warning marker) as the open and judges by the exit status alone,
+    which leaves a window (setup, restore and at least 5 s of stepping) and misses a loss during the close:
+    re-pin a solver with the lines.
+  - **A run this worker cut short** (a cancel, critical memory, its time limit, a dropped session, the
+    watchdog) is judged the same way once its solver has exited. The worker keeps reading the solver's output
+    after its SIGTERM until it exits (up to its grace and the reap's wait), so a card-open line printed while it
+    stops is seen; if the reading still ended before the solver did, the open is unknown and any end but those
+    clean statuses stands the card down. The job's own report stays the stop's.
+  - **The open journal.** When the card-open line arrives the worker writes `cards_open.json` in its work folder
+    (the job, the solver's pid and start time), and drops the entry only once that run's end has been judged and
+    recorded. A worker that exits before (a stop that does not wait for a slow solver, a crash) stands every eGPU
+    still named there down at its next start, the reason naming the job and whether its solver is still running.
+    A stop waits for the runs' cleanups first (their reaps and judgments: the grace, the reap's wait and a margin).
+    A crashed worker with a healthy card therefore also stands it down (fail closed).
+  - **No lock command around an eGPU.** An eGPU whose solver would run behind a lock command (its device_locks
+    entry, or the worker's lock command in lock mode) is never offered and is refused if offered: the wrapper
+    turns the solver's signals into exit statuses. Its turn is emfdtd's own TinyGPU lock (`agent configure
+    --device-lock UUID=none`, which `setup` gives a recorded eGPU).
   - **The stand-down** is recorded in `stood_down.json` before anything is sent (the same locked path as the
     other stand-downs), then a heartbeat says the card is not ok; hellos keep it out. `queue` prints `STOOD DOWN:
     lost or failed while a run had it open (job ..., exit 1): <cause>; a solver fault on the eGPU stands it down
@@ -402,28 +419,33 @@ job to it like any device (`submit --device WORKER:7467`).
     configure --enable-device <uuid>`, and `agent doctor` fails its `tinygpu` check with that line (a warning at
     `agent start`). Re-enabling it is `--enable-device`, as for every stand-down; the next open after that is the
     card's cold start (the farm keeps no warm state of a card).
-  - **The job.** With a checkpoint in its folder (this run's, or the one a resumed run started from) it is
-    **paused** there, `paused at step N on WORKER (eGPU lost); emfdtd-farm resume JOB; eGPU lost (exit 1); stood
-    down, check its power, then: emfdtd-farm agent configure --enable-device <uuid>; <cause>`: never resumed by
-    itself, not even after the re-enable (a checkpoint resumes only on the card that wrote it), and not a failed
-    attempt; its owner resumes it once the card is checked. With no checkpoint it is **queued again for any other
-    device that fits it** and never for that card, not even after the re-enable (the coordinator keeps the card
-    on the job's avoid list); this costs an attempt, so a solver fault on eGPUs fails the job after two and stands
-    down at most one more card. With no other device that fits it now (a job pinned to that card) it **fails
-    without a retry** (`no other device fits this job, so it fails (resubmit it once the card is checked): ...`).
+  - **The job.** A failed end with a checkpoint in the job's folder (this run's, or the one a resumed run started
+    from) is **paused** there, `paused at step N on WORKER (eGPU lost); emfdtd-farm resume JOB; eGPU lost (exit
+    1); stood down, check its power, then: emfdtd-farm agent configure --enable-device <uuid>; <cause>`: never
+    resumed by itself, not even after the re-enable (a checkpoint resumes only on the card that wrote it), and not
+    a failed attempt; its owner resumes it once the card is checked. A pause (75) without the closed line is paused
+    the same way. A finished run (0) without it delivers its results (the solve was complete). With no checkpoint a
+    failed end is **queued again for any other device that fits it** and never for that card, not even after the
+    re-enable (the coordinator keeps the card on the job's avoid list); this costs an attempt. With no other device
+    that fits it now (a job pinned to that card) it **fails without a retry** (`no other device fits this job, so
+    it fails (resubmit it once the card is checked): ...`).
   - **A lost report** (the agent restarted or the session dropped right after the loss): the worker marks the
     job's checkpoint (`lost` in `checkpoint.json`, listed in its hello) before its report, and the coordinator
     turns its hold for that checkpoint into the same pause. With no checkpoint, the coordinator queues the job as
-    for any lost worker, never on the stood-down card (every hello and heartbeat lists it not ok). Update the
-    coordinator first: an older one reads `card_lost` as "stopped" and resumes the job by itself once the card is
-    offered again.
-  - Not covered: on a solver pinned from before the card-open line, a loss between the open and its first
-    progress line (above); a job with no checkpoint whose report was lost is queued again without the avoid
-    mark, so once a person re-enables the card it may run there again; a gone-card line with exit 0 (the
-    results are delivered, the card stays in: only the exit status decides); a dropped session whose solver
-    ends dirty after the reconnect's hello (the card is stood down when the solver has exited; the coordinator's hold for the
-    checkpoint then runs out, or the job resumes once a person re-enables the card); a power loss of the worker's
-    own machine (nothing is recorded: the recorder that will mark it comes later).
+    for any lost worker, never on the stood-down card (every hello and heartbeat lists it not ok). An owner's
+    resume clears the mark only once the device passed its checks. Update the coordinator first: an older one
+    reads `card_lost` as "stopped" and resumes the job by itself once the card is offered again.
+  - **Accepted (availability, not safety).** A failure of the run itself after the open (fields that became
+    infinite, a result that cannot be written on a full disk) exits 1 and stands the card down; the avoid-list
+    requeue of a job with no checkpoint can stand down a second card on a solver fault. Both are bounded by the
+    job's two attempts, and a person re-enables the card. No new exit status is added for them.
+  - Not covered: on a solver pinned from before the card lines, a loss between the open and its first progress
+    line, or during the close (above); a job with no checkpoint whose report was lost is queued again without the
+    avoid mark, so once a person re-enables the card it may run there again; a gone-card line with exit 0 and the
+    closed line (the results are delivered, the card stays in); a dropped session whose solver ends dirty after the
+    reconnect's hello (the card is stood down when the solver has exited; the coordinator's hold for the checkpoint
+    then runs out, or the job resumes once a person re-enables the card); a power loss of the worker's own machine
+    (the journal stands the card down at its next start; the recorder that will label it comes later).
 - **One card per Mac, each by its own uuid.** Since 2026-12-26 a TinyGPU uuid is `7467` + vendor + device + 4 hex digits of
   its enclosure (docs/tinygpu.md, "Which card is which"), so two cards of one model on two Macs, or one after the other on
   one Mac, are told apart. `--tinygpu-check` (and so the doctor) fails while more than one TinyGPU card is attached to one
