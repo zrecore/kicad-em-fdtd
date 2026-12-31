@@ -147,6 +147,10 @@ def forget_tinygrad_device(name="NV"):
 # fails when one was recorded (the 2026-12-31 review, HIGH: the False of the close was dropped, so the
 # helper exited 0 and emfdtd said the card closed).
 CLOSE_FAILURES = []
+# The helper's exit status when the card's close failed (its unload raised, a close step failed, or a resident
+# power page's close was not confirmed): EX_OSERR (sysexits.h), not 0, so emfdtd (HelperProcess's destructor)
+# prints no card-closed line. One definition: __main__.UNLOAD_FAILED_STATUS and power_page's exit backstop.
+CLOSE_FAILED_STATUS = 71
 
 
 def record_close_failure(text):

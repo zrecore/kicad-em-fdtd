@@ -372,7 +372,7 @@ def main(argv):
 # (finalize_devices): EX_OSERR, not 0, so emfdtd (HelperProcess's destructor) prints no card-closed line.
 # tinygrad's own atexit unload cannot say this: an exception in an atexit callback is printed ("Exception
 # ignored") and the process still exits 0.
-UNLOAD_FAILED_STATUS = 71
+UNLOAD_FAILED_STATUS = Q.CLOSE_FAILED_STATUS
 
 
 def unload_exit_status(say, hook=None, modules=None):

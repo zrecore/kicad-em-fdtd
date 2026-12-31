@@ -4,16 +4,22 @@ control sent to its subdevice; "the GSP" is the scenario writing sections into t
 them out, with a polled timestamp that advances at each write."""
 
 import ctypes
+import os
 import pathlib
 import struct
+import subprocess
+import sys
 import types
 
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 from tinygpu_helper import __main__ as M
 from tinygpu_helper import guard as G
+from tinygpu_helper import overrides as O
 from tinygpu_helper import power_page as PP
 from tinygpu_helper import trace as T
+
+import fake_pci_card as F
 
 scenarios("features/power_page.feature")
 
@@ -640,19 +646,20 @@ class _DeviceTable(dict):
 
 class _ResidentCard:
     """A stand-in for the opened TinyGPU device of a GB20x card with bus_master_off_at_exit: its finalize is
-    NVDev.fini's order (nvdev.py:89) reduced to its outcome for the page: bus mastering read back off
-    (overrides.bm_off_at_exit_close's success records it: power_page.note_bus_master_off), or an unload that
-    raises before the falcon's fini_hw is reached."""
+    NVDev.fini's order (nvdev.py:89) with the GSP left resident, so only the falcon's fini_hw acts, through
+    the helper's real bus_master_off_at_exit close (overrides.bm_off_at_exit_fini) on fake_pci_card's
+    configuration space; or an unload that raises before fini_hw is reached."""
 
-    def __init__(self, raises):
-        """`raises`: the unload raises (as tinygrad's does for a card gone) before bus mastering goes off."""
-        self.raises = raises
+    def __init__(self, raises, log):
+        """`raises`: the unload raises (as tinygrad's does for a card gone) before bus mastering goes off;
+        `log` gets the close's lines."""
+        self.raises, self.log, self.pci = raises, log, F.ConfigSpace()
 
     def finalize(self):
-        """Raises, or records bus mastering off as the falcon's close would."""
+        """Raises, or runs the falcon's close on the fake card."""
         if self.raises:
             raise RuntimeError("RPC call 76 timed out")
-        PP.note_bus_master_off()
+        O.bm_off_at_exit_fini(F.nvdev(self.pci), self.log.append)
 
 
 @when(
@@ -665,10 +672,52 @@ def _w_helper_unload(st, how):
     """The helper's real unload after serving (__main__.unload_exit_status, as main() runs it after
     finish_serving) on a stand-in for tinygrad's device module holding one opened resident card; keeps the
     exit status and the log."""
-    table = _DeviceTable(NV=_ResidentCard(raises=how.startswith("raises")))
+    card = _ResidentCard(raises=how.startswith("raises"), log=st["log"])
+    table = _DeviceTable(NV=card)
     table._opened_devices = {"NV"}
     modules = {"tinygrad.device": types.SimpleNamespace(Device=table)}
     st["exit_status"] = M.unload_exit_status(st["log"].append, None, modules=modules)
+    # the fake card's own state agrees with what the close reported
+    assert card.pci.bus_master_on() is how.startswith("raises"), card.pci.regs
+
+
+# ---- the exit backstop (the second review of 2026-12-31, finding 1) -------------------------------------
+CHILD = pathlib.Path(__file__).resolve().parent / "exit_backstop_child.py"
+PACKAGE = pathlib.Path(__file__).resolve().parents[1]
+
+
+@when(
+    parsers.re(
+        r"a helper process whose (?P<case>resident page's start fails at the open|close steps are cut by a "
+        r"held SIGTERM) exits through atexit, tinygrad's unload (?P<unload>raising before bus mastering goes "
+        r"off|turning bus mastering off)$"
+    )
+)
+def _w_child(st, tmp_path, case, unload):
+    """exit_backstop_child.py in a process of its own (atexit's order is the point), with a fresh HOME and
+    TMPDIR and none of the helper's variables; keeps its exit status and stderr."""
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}
+    args = [
+        sys.executable,
+        "-I",
+        str(CHILD),
+        str(PACKAGE),
+        "failed-open" if case.startswith("resident") else "sigterm-held",
+        "raises" if unload.startswith("raising") else "bus-master-off",
+    ]
+    done = subprocess.run(args, capture_output=True, text=True, env=env, timeout=60)
+    st["child"] = (done.returncode, done.stderr)
+
+
+@then(parsers.parse("the process exits with {status:d} and its stderr has R7 markers for {printed}"))
+def _t_child(st, status, printed):
+    """The child's exit status, and its markers' close codes in order ("none" for no marker)."""
+    code, err = st["child"]
+    lines = err.splitlines()
+    got = [parse_documented_marker(x) for x in lines]
+    codes = [p[1]["close"] for p in got if p is not None]
+    want = [] if printed == "none" else [int(x) for x in printed.split(" then ")]
+    assert (code, codes) == (status, want), err
 
 
 @then(parsers.parse("the helper's exit status after serving is {status:d}"))

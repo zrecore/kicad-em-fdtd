@@ -303,6 +303,22 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
     And the helper process exits
     Then stderr has R7 markers for 2, each once, in that order
 
+  # The second review of 2026-12-31 (finding 1): an exit through atexit (a failed open's return 1, a SIGTERM held
+  # during the close steps) never reaches the helper's own close, and the exit check runs before tinygrad's atexit
+  # unload. A backstop registered when power_page is imported (before tinygrad's lazy import, so it runs after
+  # tinygrad's unload) checks bus mastering then: not confirmed off, it prints close 3 and exits 71. Each scenario
+  # runs a process of its own with a fake card (exit_backstop_child.py).
+  Scenario Outline: An exit through atexit with a resident page fails the close when tinygrad's unload left bus mastering on
+    When a helper process whose <case> exits through atexit, tinygrad's unload <unload>
+    Then the process exits with <status> and its stderr has R7 markers for <printed>
+
+    Examples:
+      | case                                       | unload                                      | status | printed |
+      | resident page's start fails at the open    | raising before bus mastering goes off       | 71     | 3       |
+      | resident page's start fails at the open    | turning bus mastering off                   | 1      | none    |
+      | close steps are cut by a held SIGTERM      | raising before bus mastering goes off       | 71     | 3       |
+      | close steps are cut by a held SIGTERM      | turning bus mastering off                   | 143    | none    |
+
   # The review's finding 4: a start that fails on a resident GSP fails the open (devices.py); its undo sends the
   # stop's controls once, without the close's waits (they would run under the open's deadline) and without the
   # close's R7 marker, and no later check alarms for that page.

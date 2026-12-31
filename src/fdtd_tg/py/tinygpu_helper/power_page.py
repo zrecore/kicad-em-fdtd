@@ -52,6 +52,7 @@ import struct
 import sys
 import time
 
+from . import quiesce as Q
 from . import thermal as TH
 from . import trace as T
 
@@ -111,8 +112,8 @@ CLOSE_TEXT = (
 # clears that list when the unload starts, after the page's stop has run (the 2026-12-31 review, D1):
 # the most serious part recorded (`worst`) and printed (`printed`), whether a page was ever started on a
 # resident GSP (`resident_used`), whether bus mastering read back off since (`bus_master_off`), the resident
-# pages started (`pages`, for check_at_close) and whether that check ran (`checked`: the exit check is then a
-# no-op).
+# pages started (`pages`, for check_at_close), whether that check ran (`checked`: the exit check is then a
+# no-op) and whether check_after_unload ran (`unloaded`: the exit backstop is then a no-op).
 _CLOSE = {}
 
 
@@ -120,7 +121,13 @@ def reset_close_state():
     """Forgets this process's close state (at import; in tests, each scenario is a fresh helper)."""
     _CLOSE.clear()
     _CLOSE.update(
-        worst=None, printed=None, resident_used=False, bus_master_off=False, pages=[], checked=False
+        worst=None,
+        printed=None,
+        resident_used=False,
+        bus_master_off=False,
+        pages=[],
+        checked=False,
+        unloaded=False,
     )
 
 
@@ -181,11 +188,36 @@ def check_at_close():
 def check_after_unload():
     """After the card's unload: when a page was started on a resident GSP and bus mastering never read back
     off (its close failed, or the unload raised before the falcon's fini_hw reached it), the R7 alarm
-    CLOSE_BUS_MASTER. Never raises."""
+    CLOSE_BUS_MASTER. The exit backstop is a no-op from then on. Never raises."""
+    _CLOSE["unloaded"] = True
     if _CLOSE["resident_used"] and not _CLOSE["bus_master_off"]:
         close_alarm(
             CLOSE_BUS_MASTER, "bus mastering was not confirmed off: the unload failed or did not reach it"
         )
+
+
+def exit_backstop(exit=os._exit, streams=None):
+    """At the process's exit when the helper's own close never ran check_after_unload (an exit through atexit:
+    a failed open's `return 1`, a SIGTERM's SystemExit while serving or held during the close steps):
+    check_after_unload, and when any part of a resident page's close failed, flushes `streams` (default
+    sys.stdout and sys.stderr) and ends the
+    process with quiesce.CLOSE_FAILED_STATUS (71) through `exit` (os._exit; a stand-in in tests), as the
+    helper's own close does. Registered with atexit when this module is imported, which is before tinygrad's
+    device module is (it is imported lazily, devices.py), and atexit runs the last registered first: so this
+    runs after tinygrad's own atexit unload, whose falcon fini_hw turns bus mastering off (the 2026-12-31
+    second review, finding 1). Never raises."""
+    if _CLOSE["unloaded"]:
+        return
+    check_after_unload()
+    if close_failure() is None:
+        return
+    for stream in (sys.stdout, sys.stderr) if streams is None else streams:
+        with contextlib.suppress(Exception):
+            stream.flush()
+    exit(Q.CLOSE_FAILED_STATUS)
+
+
+atexit.register(exit_backstop)
 
 
 TIMESTAMP_INVALID = 0
