@@ -247,12 +247,19 @@ def make_plan(files, mapping, gpu=False, root=ROOT, exists=None):
 
 
 def final_line(plan, mapping, skipped_suites=()):
-    """The last line of a passing --changed run: what changed, which parts of the full gate did not run, which
-    planned suites were SKIPPED at run time (`skipped_suites`, e.g. no plugin/.venv), and that it is not the
-    merge gate."""
+    """The last line of a passing --changed run: what changed, which parts of the full gate did not run, what
+    was SKIPPED at run time, and that it is not the merge gate. `skipped_suites` names planned suites that
+    skipped whole (shown by their gate part, e.g. "plugin" as "plugin suite") or, for a part of a suite, a
+    label shown as given (check.sh passes "helper ruff" when only the helper's lint had no venv: its pytest
+    still ran)."""
     ran = set(plan["suites"])
     gone = [g["name"] for g in mapping["gate_parts"] if not set(g["suites"]) & ran]
-    skipped = [g["name"] for g in mapping["gate_parts"] if set(g["suites"]) & ran & set(skipped_suites)]
+    skipped = []
+    for s in dict.fromkeys(skipped_suites):
+        if s in mapping["suites"]:
+            skipped += [g["name"] for g in mapping["gate_parts"] if s in g["suites"] and s in ran]
+        else:
+            skipped.append(s)
     changed = ", ".join(plan["changed"]) or "nothing"
     text = f"check: ok (changed: {changed}; skipped: {', '.join(gone) or 'nothing'}"
     if skipped:
@@ -506,8 +513,11 @@ def _case_final_line(m):
     )
     got = final_line(p, m)
     assert got == want, f"\n got: {got}\nwant: {want}"
-    got = final_line(p, m, skipped_suites={"plugin"})
-    assert "SKIPPED: plugin suite" in got and "not a merge gate" in got, got
+    got = final_line(p, m, skipped_suites=["plugin", "helper ruff"])
+    assert "SKIPPED: plugin suite, helper ruff)" in got and "not a merge gate" in got, got
+    p = _plan(m, ["src/fdtd_tg/py/tinygpu_helper/server.py"])
+    got = final_line(p, m, skipped_suites=["helper ruff"])
+    assert "SKIPPED: helper ruff)" in got and "helper suite" not in got, got
 
 
 def _case_fast_refused(m):

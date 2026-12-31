@@ -226,7 +226,8 @@ elif [ "$CHANGED" = 1 ]; then
   fi
   set --
   if [ "$PLUGIN_SKIPPED" = 1 ]; then set -- "$@" --skipped plugin; fi
-  if [ "$HELPER_SKIPPED" = 1 ] || [ -f build/helper-suite-skipped.txt ]; then set -- "$@" --skipped helper; fi
+  if [ "$HELPER_SKIPPED" = 1 ]; then set -- "$@" --skipped "helper ruff"; fi
+  if [ -f build/helper-suite-skipped.txt ]; then set -- "$@" --skipped helper; fi
   python3 -I scripts/check_plan.py final "$PLAN_FILE" "$@"
   exit 0
 fi
