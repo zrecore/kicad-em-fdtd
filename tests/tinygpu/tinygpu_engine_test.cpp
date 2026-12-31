@@ -1057,7 +1057,7 @@ SCENARIO("The TinyGPU engine says the card is open once HELLO is accepted and be
   }
 }
 
-SCENARIO("The TinyGPU engine says the card is closed only after a clean QUIT, and open only after HELLO",
+SCENARIO("The TinyGPU engine says the card is closed only after a clean QUIT and open only after HELLO",
          "[tinygpu][card_open]") {
   auto cfg = testConfig();
   if (cfg.backend != "reference")

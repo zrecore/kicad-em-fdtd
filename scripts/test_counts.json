@@ -11,7 +11,8 @@
    "Scenario: A card guard STOP from the helper ends a TinyGPU run at a quiet point with its checkpoint": "the fake sensor hook runs on the reference device only (tg_ref)",
    "Scenario: The TinyGPU engine learns from HELLO whether the helper's card guard watches the card": "the fake sensor hook runs on the reference device only (tg_ref)",
    "Scenario: A TinyGPU helper that refuses the run for the card guard raises sim::DeviceStop, not a failure": "the fake sensor hook runs on the reference device only (tg_ref)",
-   "Scenario: The TinyGPU engine says the card is open once HELLO is accepted and before its setup can fail": "the helper's test hook crashes the helper on purpose: run on the reference device only (tg_ref), never on a real card"
+   "Scenario: The TinyGPU engine says the card is open once HELLO is accepted and before its setup can fail": "the helper's test hook crashes the helper on purpose: run on the reference device only (tg_ref), never on a real card",
+   "Scenario: The TinyGPU engine says the card is closed only after a clean QUIT and open only after HELLO": "the helper's test hook crashes the helper on purpose: run on the reference device only (tg_ref), never on a real card"
   }
  },
  "ctest_allowed_skips": {
@@ -45,10 +46,10 @@
   "cpu": 427,
   "cpu_slow": 30,
   "gpu": 32,
-  "tg_ref": 23,
+  "tg_ref": 24,
   "tg_ref_watchdog": 6,
   "tg_cross": 5,
-  "tg_card": 21,
+  "tg_card": 22,
   "tg_card_watchdog": 6
  },
  "pytest_floors": {
