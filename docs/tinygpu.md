@@ -557,13 +557,15 @@ stopped it. So the close relies on polling off and the stillness check, then bus
 NVIDIA's documented de-init, not as a guarantee (whether the firmware rejected it or ignored it cannot be told: the
 controls' status is not visible to the helper). Sources and the verified layout: out/telemetry-20261228 (private).
 
-### The page on a resident GSP (built 2026-12-31; an attended check on a card FAILED, see below)
+### The page on a resident GSP (built 2026-12-31; its attended check on a card did not pass, see below)
 
-**Attended, 2026-12-31 (the M1's RTX 5070 Ti, build 974cef7, two power cycles):** the page filled and every close
-stopped it cleanly, and a forced R1 stop worked, but in both power cycles a warm open failed about 570 s after the
-cycle's first open: the GSP boot timed out (`Timeout waiting for RPC response for command 4097`), the card left the
-bus (config reads 0xffff), and the helper said to switch the enclosure off. Until a page-off control on the same build
-tells the page and the build apart, do not turn the page on for a GB20x card (trust.md has the row; the evidence is in
+**Attended, 2026-12-31 (the M1's RTX 5070 Ti, build 974cef7, three power cycles):** the page filled and every close
+stopped it cleanly, and a forced R1 stop worked, but warm opens failed in all three power cycles, the last with the
+page OFF (the first warm open, 60 s after the cold one): the GSP boot timed out (`Timeout waiting for RPC response for
+command 4097`), the card left the bus (config reads 0xffff), and the helper said to switch the enclosure off. The same
+card's warm opens that morning on build 8500d3f were clean. Not yet told apart: the build or the Mac's state (50
+TinyGPU driver instances had piled up, one per enclosure power-on, and the Mac had not rebooted in six weeks). Until
+that is settled the RTX 5070 Ti stays off the farm on 974cef7, page or not (trust.md has the row; the evidence is in
 git-ignored out/power-session-20261231/).
 
 An RTX 50 card needs `gsp_resident_at_exit` to reopen, and nothing unloads a resident GSP, so the page used to be
