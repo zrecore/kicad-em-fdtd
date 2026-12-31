@@ -615,6 +615,28 @@ def _case_steps_match_check_sh(m):
     assert arms == steps, f"arms without a step: {arms - steps}; steps without an arm: {steps - arms}"
 
 
+def _case_ctest_label_forms(m):
+    """Every ctest -L check.sh's --changed arms can pass is a form scripts/test_counts.py accepts (^(a|b)$;
+    PR #36 refuses others): each non-empty set of the mapping's ctest labels, and the GPU arm's literal, read
+    from check.sh itself."""
+    import itertools
+
+    sys.path.insert(0, str(HERE))
+    import test_counts
+
+    labels = [s["ctest_label"] for s in m["suites"].values() if "ctest_label" in s]
+    for n in range(1, len(labels) + 1):
+        for combo in itertools.combinations(labels, n):
+            got = [a for a, _ in test_counts.label_alternatives(["-L", "^(" + "|".join(combo) + ")$"])]
+            assert got == list(combo), (combo, got)
+    text = CHECK_SH.read_text()
+    block = text[text.index("# The --changed path") : text.index("# --changed steps: end")]
+    literal = re.findall(r'-L "(\^\([a-z_|]+\)\$)"', block)
+    assert literal, "the GPU arm's -L literal should be found in check.sh's --changed block"
+    for regex in literal:
+        test_counts.label_alternatives(["-L", regex])
+
+
 def selftest():
     """Planted file lists against their expected suites, a scratch git repository for the changed-file rules,
     and the mapping against check.sh and the tracked files: every _case_* function above, each given the

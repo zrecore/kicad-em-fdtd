@@ -203,7 +203,7 @@ elif [ "$CHANGED" = 1 ]; then
         ;;
       shell_lint)
         python3 -I scripts/shell_lint.py --selftest >/dev/null
-        python3 -I scripts/shell_lint.py
+        python3 -I scripts/shell_lint.py --require-version # as the full path: no shellcheck, or another version, fails
         ;;
       script_selftest)
         # plain python3, as the full path runs these: a script may import its neighbors
