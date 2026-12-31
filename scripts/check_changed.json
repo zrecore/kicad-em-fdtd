@@ -75,11 +75,8 @@
   {"name": "changelog", "globs": ["CHANGELOG.md"], "suites": ["version"], "example": "CHANGELOG.md", "reason": "scripts/version.sh check reads its sections"},
   {"name": "docs", "globs": ["docs/**", "**/*.md", "LICENSE", ".github/FUNDING.yml"], "suites": [], "example": "docs/PLAN.md", "reason": "read by people, not by a check (the always-on lints still run); a Markdown file another suite reads is matched by that suite's rule too"},
   {"name": "CI", "globs": [".github/workflows/**"], "suites": ["selftests"], "example": ".github/workflows/ci.yml", "reason": "CI cannot run here; the steps it mirrors (version, lints, the count and shell self-tests) run"},
+  {"name": "repository settings", "globs": [".gitignore", ".gitattributes"], "suites": ["full"], "example": ".gitattributes", "reason": "they decide which files are untracked (so what --changed sees) and how every file is checked out: the full check"},
+  {"name": "memory guard", "globs": ["scripts/guard.py"], "suites": ["full"], "example": "scripts/guard.py", "reason": "the memory guard every heavy phase runs under: the full check"},
   {"name": "skills and boards", "globs": [".claude/**", "boards/**"], "suites": [], "example": "boards/patch-coupon/generate.py", "reason": "by-hand helpers no check runs (doc_check --changed covers boards/*.py)"}
- ],
- "unmatched_expected": {
-  ".gitignore": "decides which files are untracked, so what --changed sees: the full check",
-  ".gitattributes": "line endings and diffs of every file: the full check",
-  "scripts/guard.py": "the memory guard every heavy phase runs under: the full check"
- }
+ ]
 }

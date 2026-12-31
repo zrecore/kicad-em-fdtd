@@ -46,6 +46,8 @@ FAST_REFUSED = (
 NOT_A_GATE = "not a merge gate; run scripts/check.sh [--gpu] before merging"
 # How many triggering files the report names per suite before it says "and N more"
 REPORT_TRIGGERS = 3
+# How many files no rule matches the full-check line names (the coordinator, 2026-12-30: "first few")
+UNKNOWN_SHOWN = 5
 
 
 def load_mapping(path=MAPPING):
@@ -162,6 +164,7 @@ def _new_plan(files, gpu):
         "format_files": [],
         "selftest_scripts": [],
         "changed": [],
+        "unknown": [],
         "reminders": [],
     }
 
@@ -234,10 +237,14 @@ def make_plan(files, mapping, gpu=False, root=ROOT, exists=None):
     for s in mapping["always"]:
         plan["suites"][s] = [{"file": "", "rule": "always on", "reason": mapping["suites"][s]["what"]}]
     unknown = _apply_rules(plan, files, mapping, root, exists)
+    plan["unknown"] = unknown
     if unknown:
-        more = f" and {len(unknown) - 5} more" if len(unknown) > 5 else ""
         plan["full"] = True
-        plan["full_why"] = f"no rule in scripts/check_changed.json knows {', '.join(unknown[:5])}{more}"
+        plan["full_why"] = (
+            f"{len(unknown)} file(s) match no rule in scripts/check_changed.json (first few: "
+            f"{', '.join(unknown[:UNKNOWN_SHOWN])}): running the full check. "
+            "Add a rule to make --changed cheaper."
+        )
     elif "full" in plan["suites"]:
         t = plan["suites"]["full"][0]
         plan["full"] = True
@@ -270,6 +277,8 @@ def final_line(plan, mapping, skipped_suites=()):
 def report(plan, mapping):
     """The human plan: each suite that runs with the files and rules that triggered it, what is left out, and
     any reminder."""
+    if plan["full"] and plan.get("unknown"):
+        return plan["full_why"]  # the line for files no rule matches, as it stands
     if plan["full"]:
         return f"check.sh --changed: the FULL check runs: {plan['full_why']}"
     lines = [f"check.sh --changed: {len(plan['files'])} changed file(s); suites that run, and why:"]
@@ -454,10 +463,20 @@ def _case_script_selftest(m):
 
 
 def _case_unknown(m):
-    """A path no rule knows runs everything, named in the reason; so does .gitignore."""
+    """A path no rule knows runs everything, named in the reason; so does .gitignore. The report's first line
+    says how many files no rule matches, names the first few and asks for a rule (a missing rule costs time,
+    never safety, so it is a line, not a failure)."""
     for f in ("mystery/new.txt", ".gitignore"):
         p = _plan(m, ["docs/PLAN.md", f])
         assert p["full"] and f in p["full_why"], (f, p["full"], p["full_why"])
+    files = [f"mystery/{i}.txt" for i in range(7)]
+    got = report(_plan(m, ["docs/PLAN.md", *files]), m).split("\n")[0]
+    want = (
+        "7 file(s) match no rule in scripts/check_changed.json (first few: mystery/0.txt, mystery/1.txt, "
+        "mystery/2.txt, mystery/3.txt, mystery/4.txt): running the full check. Add a rule to make --changed "
+        "cheaper."
+    )
+    assert got == want, f"\n got: {got}\nwant: {want}"
 
 
 def _case_no_base(m):
@@ -594,21 +613,6 @@ def _case_steps_match_check_sh(m):
     arms = set(re.findall(r"^\s+([a-z_0-9]+)\)", text[start:end], re.M))
     steps = {s["step"] for s in m["suites"].values()} - {"full"}
     assert arms == steps, f"arms without a step: {arms - steps}; steps without an arm: {steps - arms}"
-
-
-def _case_tracked_unmatched(m):
-    """The tracked files no rule knows are exactly the ones the mapping lists as running the full check."""
-    r = _git(ROOT, "ls-files", "-z")
-    if r.returncode != 0:
-        print("check_plan selftest: not a git checkout, the tracked-file case is skipped")
-        return
-    unknown = {
-        f for f in r.stdout.split("\0") if f and not any(x.get("known", True) for x in matching_rules(f, m))
-    }
-    want = set(m["unmatched_expected"])
-    assert unknown == want, (
-        f"unexpected: {sorted(unknown - want)}; listed but known: {sorted(want - unknown)}"
-    )
 
 
 def selftest():
