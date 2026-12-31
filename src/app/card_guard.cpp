@@ -115,4 +115,23 @@ std::string cardGuardText(const sim::DeviceAlarm& a, const std::string& card, co
   return head + "The run goes on; if this persists, " + kCardGuardAdvice + ".";
 }
 
+// See the header.
+std::string cardGuardStateLine(const std::string& state, std::size_t steps, const std::string& checkpointDir,
+                               bool checkpointDirGiven) {
+  const std::string at = "card guard: the run stopped at step " + std::to_string(steps);
+  if (state == "written")
+    return at + "; its state is saved in " + checkpointDir + " (--resume once the card is checked)";
+  if (state == "kept")
+    return "card guard: the run stopped before a quiet point; its saved state in " + checkpointDir +
+           " is kept (--resume once the card is checked)";
+  if (state.starts_with("failed: "))
+    return at + "; checkpoint failed: " + state.substr(8) + " (nothing new was saved)";
+  const std::string absent = checkpointDirGiven ? "" : " (no --checkpoint-dir)";
+  if (steps == 0)
+    return "card guard: the run stopped before its first step; no step ran, so nothing was saved" + absent;
+  if (checkpointDirGiven) // e.g. the far-field run's first solve, which writes no checkpoint
+    return at + ", with no saved state";
+  return "card guard: the run stopped, with no saved state" + absent;
+}
+
 } // namespace app

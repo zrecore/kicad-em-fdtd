@@ -587,3 +587,48 @@ SCENARIO("A card guard stop with a TEST data file says so in its --json document
     }
   }
 }
+
+SCENARIO(
+    "A card guard stop says what became of the run's state, naming --checkpoint-dir only when it was absent",
+    "[card_guard]") {
+  GIVEN("an INIT refusal (no step ran) with --checkpoint-dir given and no checkpoint in it") {
+    const std::string line = app::cardGuardStateLine("none", 0, "/runs/ck", true);
+    THEN("it says no step ran, so nothing was saved, and does not blame a missing --checkpoint-dir") {
+      REQUIRE_THAT(line, ContainsSubstring("no step ran, so nothing was saved"));
+      REQUIRE(line.find("--checkpoint-dir") == std::string::npos);
+    }
+  }
+  GIVEN("an INIT refusal (no step ran) without --checkpoint-dir") {
+    const std::string line = app::cardGuardStateLine("none", 0, "", false);
+    THEN("it says no step ran, so nothing was saved, and that no --checkpoint-dir was given") {
+      REQUIRE_THAT(line, ContainsSubstring("no step ran, so nothing was saved"));
+      REQUIRE_THAT(line, ContainsSubstring("(no --checkpoint-dir)"));
+    }
+  }
+  GIVEN("a stop after some steps without --checkpoint-dir") {
+    THEN("it says there is no saved state because no --checkpoint-dir was given") {
+      REQUIRE(app::cardGuardStateLine("none", 120, "", false) ==
+              "card guard: the run stopped, with no saved state (no --checkpoint-dir)");
+    }
+  }
+  GIVEN("a stop after some steps with --checkpoint-dir given but nothing written (the far field's first "
+        "solve)") {
+    const std::string line = app::cardGuardStateLine("none", 120, "", true);
+    THEN("it names the step and says nothing was saved, without blaming the flag") {
+      REQUIRE(line == "card guard: the run stopped at step 120, with no saved state");
+    }
+  }
+  GIVEN("a written, a kept and a failed checkpoint") {
+    THEN("each says where the state is, or why there is none new") {
+      REQUIRE(app::cardGuardStateLine("written", 7, "/runs/ck", true) ==
+              "card guard: the run stopped at step 7; its state is saved in /runs/ck (--resume once the card "
+              "is checked)");
+      REQUIRE(
+          app::cardGuardStateLine("kept", 0, "/runs/ck", true) ==
+          "card guard: the run stopped before a quiet point; its saved state in /runs/ck is kept (--resume "
+          "once the card is checked)");
+      REQUIRE(app::cardGuardStateLine("failed: disk full", 7, "/runs/ck", true) ==
+              "card guard: the run stopped at step 7; checkpoint failed: disk full (nothing new was saved)");
+    }
+  }
+}
