@@ -5,8 +5,9 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
-### Fixed (a real card identifier in a test and the docs, 2026-12-30)
-- A test and a docs example used a real card identifier; it is now a synthetic one. (#TBD)
+### Fixed (real card identifiers in tests and the docs, 2026-12-30)
+- Some tests, docs examples and code comments used two real identifiers of a graphics card; they are now
+  synthetic. (#TBD)
 
 ### Added (test counts and shell script checks, 2026-12-30)
 - `scripts/check.sh` now fails when a test run ran nothing, ran fewer tests than it selects, or skipped or disabled
