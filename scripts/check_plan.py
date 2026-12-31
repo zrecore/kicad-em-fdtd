@@ -393,10 +393,11 @@ def _case_every_rule(m):
 
 
 def _case_solver_cpp(m):
-    """A solver source: build, CPU and tg_ref ctest, window checks, tidy, format; GPU only with --gpu."""
+    """A solver source: build, CPU and tg_ref ctest, window checks, the plugin test that dry-runs the release
+    solver (test_farm_preflight.py), tidy, format; GPU only with --gpu; not the whole plugin suite."""
     p = _plan(m, ["src/fdtd/solver.cpp"])
     assert not p["full"]
-    need = {"build", "ctest_cpu", "ctest_tg_ref", "ui", "tidy", "format"}
+    need = {"build", "ctest_cpu", "ctest_tg_ref", "ui", "plugin_solver", "tidy", "format"}
     assert need <= _suites(p), f"missing {need - _suites(p)}"
     assert not {"plugin", "helper", "gpu"} & _suites(p), _suites(p)
     assert p["ctest_labels"] == ["cpu", "tg_ref"], p["ctest_labels"]
@@ -430,6 +431,7 @@ def _case_data(m):
     """data/: the solver, the window, the plugin and the helper all read it."""
     p = _plan(m, ["data/fab_profiles.json"])
     assert {"build", "ctest_cpu", "ui", "plugin", "helper"} <= _suites(p), _suites(p)
+    assert "plugin_solver" not in _suites(p), "the whole plugin suite already runs test_farm_preflight.py"
 
 
 def _case_window_check(m):

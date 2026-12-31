@@ -81,6 +81,7 @@ elif [ "$CHANGED" = 1 ]; then
   AGENT_STALE=0
   PLUGIN_SKIPPED=0
   HELPER_SKIPPED=0
+  PREFLIGHT_SKIPPED=0
   SKIPPED_LINES=""
 
   # Records a SKIPPED line ($1), repeated before the last line so it cannot be missed.
@@ -175,6 +176,16 @@ elif [ "$CHANGED" = 1 ]; then
       format) python3 -I scripts/check_plan.py files "$PLAN_FILE" format | xargs -0 "$FMT" --dry-run --Werror ;;
       format_all) find src apps tests fuzz \( -name '*.cpp' -o -name '*.hpp' \) -print0 | xargs -0 "$FMT" --dry-run --Werror ;;
       plugin) changed_plugin ;;
+      plugin_solver)
+        # the one plugin test that runs the release solver just built (the whole suite replaces this step)
+        if [ -x plugin/.venv/bin/pytest ]; then
+          CLEAN_HOME="$PWD/out/cleanhome"; mkdir -p "$CLEAN_HOME"
+          (cd plugin && HOME="$CLEAN_HOME" env -u EMFDTD_FARM_HOME .venv/bin/pytest -q tests/test_farm_preflight.py)
+        else
+          PREFLIGHT_SKIPPED=1
+          changed_skip "check.sh: the plugin preflight test is SKIPPED: no plugin/.venv in this checkout"
+        fi
+        ;;
       helper) changed_helper ;;
       doc_check) python3 scripts/doc_check.py --changed ;; # the changed files only: cheap, so outside the CPU queue
       doc_check_full) scripts/with_cpu_lock.sh -l "check.sh --changed: doc_check" python3 scripts/doc_check.py ;;
@@ -226,6 +237,7 @@ elif [ "$CHANGED" = 1 ]; then
   fi
   set --
   if [ "$PLUGIN_SKIPPED" = 1 ]; then set -- "$@" --skipped plugin; fi
+  if [ "$PREFLIGHT_SKIPPED" = 1 ]; then set -- "$@" --skipped "plugin preflight test"; fi
   if [ "$HELPER_SKIPPED" = 1 ]; then set -- "$@" --skipped "helper ruff"; fi
   if [ -f build/helper-suite-skipped.txt ]; then set -- "$@" --skipped helper; fi
   python3 -I scripts/check_plan.py final "$PLAN_FILE" "$@"

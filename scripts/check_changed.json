@@ -12,7 +12,8 @@
   "tidy": {"step": "tidy", "needs": ["build"], "what": "clang-tidy (scripts/tidy.sh, the ratchet)"},
   "format": {"step": "format", "per_file": "format", "what": "clang-format on the changed C++ files"},
   "format_all": {"step": "format_all", "what": "clang-format on every C++ file"},
-  "plugin": {"step": "plugin", "what": "the plugin suite: ruff, pytest (clean HOME), its test count floor"},
+  "plugin": {"step": "plugin", "replaces": "plugin_solver", "what": "the plugin suite: ruff, pytest (clean HOME), its test count floor"},
+  "plugin_solver": {"step": "plugin_solver", "needs": ["ui"], "what": "the one plugin test that dry-runs the release solver this run built (plugin/tests/test_farm_preflight.py: its notes and grid must match the captured ones)"},
   "helper": {"step": "helper", "what": "the TinyGPU helper: ruff and its pytest suite (scripts/helper_suite.py)"},
   "doc_check": {"step": "doc_check", "what": "every changed function has a comment (scripts/doc_check.py --changed)"},
   "doc_check_full": {"step": "doc_check_full", "needs": ["build"], "replaces": "doc_check", "what": "every function has a comment, every file (scripts/doc_check.py)"},
@@ -44,7 +45,7 @@
   {"name": "tool self-tests", "suites": ["antenna_selftest", "gerber_selftest", "eagle_selftest", "vna_selftest", "script_selftest"]}
  ],
  "rules": [
-  {"name": "C++", "globs": ["src/**", "apps/**", "shaders/**", "cmake/**", "CMakeLists.txt", "CMakePresets.json", "VERSION"], "except": ["src/fdtd_tg/py/**"], "suites": ["build", "ctest_cpu", "ctest_tg_ref", "ui", "gpu"], "example": "src/fdtd/solver.cpp", "reason": "compiled into emfdtd and the test binaries, or configures their build (cmake/BuildRev.cmake and solver_rev.py count the same paths as the solver)"},
+  {"name": "C++", "globs": ["src/**", "apps/**", "shaders/**", "cmake/**", "CMakeLists.txt", "CMakePresets.json", "VERSION"], "except": ["src/fdtd_tg/py/**"], "suites": ["build", "ctest_cpu", "ctest_tg_ref", "ui", "plugin_solver", "gpu"], "example": "src/fdtd/solver.cpp", "reason": "compiled into emfdtd and the test binaries, or configures their build (cmake/BuildRev.cmake and solver_rev.py count the same paths as the solver); the plugin's preflight test dry-runs the release build"},
   {"name": "C++ tests", "globs": ["tests/**", "fuzz/**"], "suites": ["build", "ctest_cpu", "ctest_tg_ref", "gpu"], "example": "tests/cpu/build_info_test.cpp", "reason": "the test binaries, their data and the fuzz corpus replay (ctest label cpu)"},
   {"name": "C++ format", "globs": ["src/**/*.cpp", "src/**/*.hpp", "apps/**/*.cpp", "apps/**/*.hpp", "tests/**/*.cpp", "tests/**/*.hpp", "fuzz/**/*.cpp", "fuzz/**/*.hpp"], "suites": ["format"], "example": "apps/emfdtd/ui.cpp", "reason": "the files the full check formats (find src apps tests fuzz -name '*.cpp' -o -name '*.hpp')"},
   {"name": "C++ tidy", "globs": ["src/**/*.cpp", "src/**/*.hpp", "src/**/*.mm", "apps/**/*.cpp", "apps/**/*.hpp", "apps/**/*.mm", ".clang-tidy", "scripts/tidy.sh", "scripts/tidy_counts.py", "scripts/tidy_baseline.json", "scripts/tidy_canary/**"], "suites": ["tidy"], "example": "src/viz/a11y_mac.mm", "reason": "what clang-tidy reads (the --fast rule: C++ under src/ or apps/), its configuration and its ratchet"},
