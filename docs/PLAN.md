@@ -1952,11 +1952,16 @@ in the sysexits range away from 65, 69, 73 and 75; to be reconciled with the pla
 integer marker line, after a checkpoint, never a word in a message (lesson 63), and never a kill of the helper (H1); a
 card with no sensor source and no explicit `guard_unwatched` is refused (an unwatched card on an unattended farm is
 the hazard). Temperature can be asked of the GSP on demand (`card_temp_control`, which works with the resident GSP
-the RTX 5070 Ti needs); board power exists only on the shared page, which is refused with the resident GSP, so on the
+the RTX 5070 Ti needs); board power exists only on the shared page, which was refused with the resident GSP, so on the
 RTX 5070 Ti the guard is temperature only, and the RTX 4060 Ti (Ada, where the page is allowed and measured) gets the
 full guard through `card_power_page`. The two experiments planned beside it (the page with a resident GSP behind a
 test-only gate, and bus mastering off at a resident close) were parked on the local branch
-`wip/card-guard-experiments-ab` (the user, 2026-12-29: "I don't care to advance TinyGPU more than we need to"). The farm worker's side (exit 77 to a paused job and a
+`wip/card-guard-experiments-ab` (the user, 2026-12-29: "I don't care to advance TinyGPU more than we need to"); bus
+mastering off at close then landed (PR #39, 2026-12-30), and on 2026-12-31 (the user wants power and temperature on
+the RTX 5070 Ti as soon as safely possible) the page was allowed with the resident GSP only together with
+`bus_master_off_at_exit`, with a stricter close and an R7 stand-down for a close that is not confirmed, built against
+fakes (branch feat/power-page-gb20x; docs/tinygpu.md "The page on a resident GSP"; due diligence and the attended
+check in out/power-page-gb20x/, private). The guard's GB20x hint stays `card_temp_control` until that check passes. The farm worker's side (exit 77 to a paused job and a
 stood-down card; no eGPU offers without exit 77) is built against stand-in solvers on feat/card-guard-worker
 (docs/farm.md, "A card guard stop"). Not shown on a card: everything (trust.md, Open). The 2026-12-30 review's decisions: the
 forced-STOP TEST data file may only tighten the installed one (a direction per value in `guard.TEST_DIRECTIONS`, the

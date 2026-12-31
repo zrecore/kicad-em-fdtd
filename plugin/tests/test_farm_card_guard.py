@@ -147,14 +147,15 @@ def _w_warn(farm, n):
 @when(
     parsers.parse(
         '"alice" submits an eGPU job that finishes and whose TinyGPU helper then prints the close marker for '
-        "close {code:d}"
+        "close {code:d}, {times:d} times"
     )
 )
-def _w_close_marker(farm, code):
+def _w_close_marker(farm, code, times):
     """A run that finishes (results written, exit 0), with the helper's R7 close marker and its line for
     people on stderr after the results, as tinygpu_helper/power_page.py close_alarm prints them at the
-    close."""
-    _egpu_job(farm, lines=30, sleep=0.01, close_marker=f"emfdtd card-guard: rule=R7 close={code}")
+    close; `times` of them (a run that started more than one helper)."""
+    marker = f"emfdtd card-guard: rule=R7 close={code}"
+    _egpu_job(farm, lines=30, sleep=0.01, close_marker=marker, close_markers=times)
 
 
 @then(parsers.re(r'the line "(?P<line>[^"]+)" (?P<verdict>is|is not) the TinyGPU helper\'s close marker'))

@@ -208,6 +208,19 @@ def _g_started(st, rest, capsys):
     writes" (or nothing said): it never writes by itself (the scenario may write); ", on a resident GSP": the
     page is built with `resident` and the card's status path as `send`. `capsys` is taken here so stderr is
     captured from the start (the R7 marker steps read it)."""
+    _make_page(st, rest)
+    st["page"].start()
+    st["start_controls"] = len(st["card"].controls)
+
+
+@given(parsers.re(r"a page on a fake card(?P<rest>.*), not yet started$"))
+def _g_not_started(st, rest, capsys):
+    """The page of _g_started (the same words), built but not started: the scenario starts it."""
+    _make_page(st, rest)
+
+
+def _make_page(st, rest):
+    """The card at 0x123456789000 and its page, as the words in `rest` say (see _g_started)."""
     st["resident"] = ", on a resident GSP" in rest
     st["card"] = FakeCard(0x123456789000)
     st["card"].ignores_stop = "keeps writing" in rest
@@ -215,8 +228,6 @@ def _g_started(st, rest, capsys):
     st["firmware_writes"] = "is writing" in rest or "keeps writing" in rest
     st["gsp"] = Gsp(st["card"].view)
     st["page"] = _page(st)
-    st["page"].start()
-    st["start_controls"] = len(st["card"].controls)
 
 
 @given(
@@ -435,10 +446,10 @@ def _g_poll_status(st, status):
     st["card"].status_for[POLL] = status
 
 
-@given(parsers.parse("the GSP answers the unlink with status {status:d}"))
+@given(parsers.re(r"the GSP answers the (?:un)?link with status (?P<status>\d+)$"))
 def _g_link_status(st, status):
-    """The status word of the link control's reply."""
-    st["card"].status_for[LINK] = status
+    """The status word of the link control's reply (the start's link and the stop's unlink: one control)."""
+    st["card"].status_for[LINK] = int(status)
 
 
 @given(parsers.parse("the GSP's reply to polling off names the control {cmd}"))
@@ -461,8 +472,9 @@ def _w_exit(st):
 
 @then("the stop's controls went through the status path, and the GSP answered each with status 0")
 def _t_status_path(st):
-    """Both stop controls through `send`, each status kept as 0."""
-    assert st["card"].via_send == [POLL, LINK], st["card"].via_send
+    """The start's two controls, then both stop controls, through `send`; each status kept as 0."""
+    assert st["card"].via_send == [LINK, POLL, POLL, LINK], st["card"].via_send
+    assert st["page"].start_statuses == {f"{LINK:#x}": 0, f"{POLL:#x}": 0}, st["page"].start_statuses
     assert st["page"].statuses == {POLL: 0, LINK: 0}, st["page"].statuses
 
 
@@ -500,3 +512,14 @@ def _t_marker_form(code, rule, close):
     m = WORKER_MARKER.match(line)
     assert m and int(m.group(1)) == rule, line
     assert m.group(2).split() == [f"close={close}"], line
+
+
+@then(
+    "the start raised nothing, its controls went through the status path, and it recorded the link's 86 and "
+    "the poll's 0"
+)
+def _t_start_statuses(st):
+    """start() went on as without `send`; both controls through it, their answers kept by control."""
+    assert st.get("raised") is None, st.get("raised")
+    assert st["card"].via_send == [LINK, POLL], st["card"].via_send
+    assert st["page"].start_statuses == {f"{LINK:#x}": 86, f"{POLL:#x}": 0}, st["page"].start_statuses

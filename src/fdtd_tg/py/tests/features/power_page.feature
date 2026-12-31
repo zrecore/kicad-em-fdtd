@@ -1,6 +1,7 @@
 Feature: The card's power, temperature and P-state from its GSP's shared data page (card_power_page)
 
-  With card_power_page on (per card, off by default; refused on an Intel Mac and with gsp_resident_at_exit) the helper
+  With card_power_page on (per card, off by default; on an Intel Mac only with its guards; with gsp_resident_at_exit
+  only when bus_master_off_at_exit is on too, see the resident scenarios at the end) the helper
   gives the card's GSP a zeroed 4 KiB host page (RM user shared data, class NV00DE) and asks it to refresh the power,
   thermal and perf sections every second (NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA 0x20800afe and
   _USER_SHARED_DATA_SET_DATA_POLL 0x20800aff, open-gpu-kernel-modules 570.144). Reading it then costs no request to the
@@ -163,9 +164,17 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
     Given a started page on a fake card whose GSP is writing, on a resident GSP
     And the GSP also writes the non-polled shadowErrCont section at every wait
     When the page is stopped
-    Then the stop returned false and the helper logged "timestamps still, then the page changed"
+    Then the stop returned false and the helper logged "timestamps still, then the page changed (shadowErrCont@40)"
     And the page still counts as polled
     And stderr has the R7 marker "emfdtd card-guard: rule=R7 close=1" once, then a line starting "CARD GUARD STOP (R7)"
+
+  Scenario: On a resident GSP the start's controls go through the status path too, and their answers are recorded, not acted on
+    Given a page on a fake card whose GSP is writing, on a resident GSP, not yet started
+    And the GSP answers the link with status 86
+    When the page is started
+    Then the start raised nothing, its controls went through the status path, and it recorded the link's 86 and the poll's 0
+    And the helper logged "card_power_page: the GSP answered the start's control 0x20800afe with NOT_SUPPORTED (86)"
+    And the helper logged "card_power_page: polling requested (page 0x123456789000, every 1000 ms)"
 
   Scenario: On a resident GSP a GSP that keeps writing fails the stop with the R7 marker
     Given a started page on a fake card whose GSP keeps writing, on a resident GSP

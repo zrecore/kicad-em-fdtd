@@ -3003,10 +3003,12 @@ class Worker:
         The stand-down is rewritten with the final verdict when the run has ended (_guard_end). The TinyGPU
         helper's close marker (rule GUARD_CLOSE_RULE, well formed) is not a STOP of the run: it goes in
         state["close"] and stands the device down at once (_close_stand_down), and the job's result is left
-        alone."""
-        if state.get("close") is None and _is_close_marker(line):
-            state["close"] = line[:500]
-            self._close_stand_down(line, job, device, ctl)
+        alone; a later close marker of the same run (one per helper: a run may start more than one) changes
+        nothing."""
+        if _is_close_marker(line):
+            if state.get("close") is None:
+                state["close"] = line[:500]
+                self._close_stand_down(line, job, device, ctl)
             return
         if state["guard"] is None and line.startswith(GUARD_PREFIX):
             state["guard"] = line[:500]

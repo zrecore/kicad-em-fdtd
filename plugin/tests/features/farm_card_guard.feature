@@ -125,15 +125,20 @@ Feature: A card guard STOP pauses the job and stands its eGPU down until a perso
   # On a GB20x card whose GSP stays running at exit the TinyGPU helper prints its own R7 marker at the close when
   # it could not confirm the shared data page stopped (tinygpu_helper/power_page.py close_alarm). The close comes
   # after the run's last request, so the run's results stand and emfdtd exits 0; the eGPU is stood down at once.
-  Scenario: The TinyGPU helper's close marker after a finished run stands the eGPU down and keeps the job's result
+  Scenario Outline: The TinyGPU helper's close marker after a finished run stands the eGPU down and keeps the job's result
     Given a farm with a coordinator
     And a client "alice"
     And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
-    When "alice" submits an eGPU job that finishes and whose TinyGPU helper then prints the close marker for close 1
+    When "alice" submits an eGPU job that finishes and whose TinyGPU helper then prints the close marker for close 1, <times> times
     Then the job finishes within 15 seconds on the eGPU
     And the coordinator shows the eGPU of "mac" stood down by the card guard, saying how to re-enable it
     And the work folder's stand-down record names "switch the enclosure OFF"
     And the job's solver ran once
+
+    Examples:
+      | times |
+      | 1     |
+      | 2     |
 
   Scenario Outline: Only a well-formed R7 marker with a close field is the helper's close marker
     Then the line "<line>" <is> the TinyGPU helper's close marker
