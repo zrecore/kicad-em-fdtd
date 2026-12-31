@@ -18,7 +18,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 - An RTX 50 card whose GSP is left running between runs now has its bus mastering switched off at each close, which
   stopped the stream of memory faults the Mac logged after every close (measured on an RTX 5070 Ti). Setting up such a
   card turns it on together with the resident GSP, and `--tinygpu-check` and the farm doctor warn when it is off. A
-  card record with the new switch is refused by older solvers, so re-pin them before writing it. (#TBD)
+  card record with the new switch is refused by older solvers, so re-pin them before writing it. (#39)
 
 ### Added (test counts and shell script checks, 2026-12-30)
 - `scripts/check.sh` now fails when a test run ran nothing, ran fewer tests than it selects, or skipped or disabled
