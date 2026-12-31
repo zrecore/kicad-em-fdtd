@@ -28,6 +28,11 @@ ROOT, SUBDEVICE = 0xC1D00001, 0xCAFE0002  # synthetic handles
 # (lines 407-415), then 32 instructions (line 404) of 44 bytes: result, executed, opcode, a 32-byte operand
 # union (lines 345, 397-402); a target's type (lines 73-80).
 H_LIST, H_INSTR, H_OPCODE, H_OPERANDS, H_COUNT, H_PARAMS = 24, 44, 8, 12, 32, 1432
+H_SUCCESSFUL, H_LIST_SIZE = 16, 20  # successfulInstructions, instructionListSize (lines 412-413)
+# The client field of each opcode's operands (byte 0 of the union, lines 184-186, 293-295, 272-274): what a
+# reply must echo; the output word sits at byte 4 (0x101 type, 0x520 targetIndex, 0x1500 value) or byte 0
+# (the counts).
+H_INPUT = {0x101: "targetIndex", 0x520: "sensorIndex", 0x1500: "sensorIndex"}
 TYPES = {"none": 0, "gpu": 1, "memory": 2, "power supply": 4, "board": 8, "unknown": 0xFFFFFFFF}
 NV_ERR_INVALID_ARGUMENT = 31
 
@@ -36,7 +41,9 @@ class FakeFirmware:
     """The GSP's thermal system as the header describes it: `types` (one target type per target), `sensors`
     (each sensor's target index) and `readings` (each sensor's value in whole degC, or a function of how many
     readings were asked so far). `counts` replaces the reported (targets, sensors); `faults` maps an opcode
-    to ("fail", NV status) or ("skip",) for every instruction with that opcode."""
+    to what every instruction with that opcode does wrong: ("fail", NV status), ("skip",) (not executed),
+    ("silent",) (executed and OK, but writes no output), ("echo", field, value) (the reply's copy of a client
+    field, or of the opcode, changed)."""
 
     def __init__(self, types, sensors, readings, counts=None, faults=None):
         """The firmware's state."""
@@ -62,7 +69,10 @@ class FakeFirmware:
             ops = base + H_OPERANDS
             index = struct.unpack_from("<I", buf, ops)[0]
             result = 0
-            if opcode == 0x100:
+            fault = self.faults.get(opcode)
+            if fault and fault[0] == "silent":
+                pass  # executed and OK below, but nothing written: the request's bytes stay as sent
+            elif opcode == 0x100:
                 struct.pack_into("<I", buf, ops, targets)
             elif opcode == 0x500:
                 struct.pack_into("<I", buf, ops, sensors)
@@ -75,16 +85,31 @@ class FakeFirmware:
                 self.asked_readings += 1
             else:
                 result = NV_ERR_INVALID_ARGUMENT
-            fault = self.faults.get(opcode)
             executed = 1
             if fault and fault[0] == "fail":
                 result = fault[1]
-            elif fault:
+            elif fault and fault[0] == "skip":
                 executed = 0
+            elif fault and fault[0] == "echo" and fault[1] == "opcode":
+                struct.pack_into("<I", buf, base + H_OPCODE, fault[2])
+            elif fault and fault[0] == "echo":
+                struct.pack_into("<I", buf, ops, fault[2])  # every client field here is at byte 0
             struct.pack_into("<II", buf, base, result, executed)
             ok += executed and not result
         struct.pack_into("<I", buf, 16, ok)
         return bytes(buf)
+
+    def outputs(self, k):
+        """The output words of request `k` as sent (byte 0 for the counts, byte 4 otherwise)."""
+        req = self.requests[k]
+        n = struct.unpack_from("<I", req, H_LIST_SIZE)[0]
+        out = []
+        for i in range(n):
+            base = H_LIST + H_INSTR * i
+            opcode = struct.unpack_from("<I", req, base + H_OPCODE)[0]
+            at = base + H_OPERANDS + (4 if opcode in H_INPUT else 0)
+            out.append(struct.unpack_from("<I", req, at)[0])
+        return out
 
     def opcodes(self, k):
         """The (opcode, first operand word) pairs of request `k`."""
@@ -113,8 +138,39 @@ class FakeGsp:
     def _wait(self, func, timeout=10000):
         """The answer to the last RPC as reply bytes; records the wait asked for (ms)."""
         self.waits.append((func, timeout))
-        status, params, cmd = self.answer(*self.last)
-        return struct.pack("<IIIIII", ROOT, SUBDEVICE, cmd, status, len(params), 0) + params
+        status, params, cmd, *size = self.answer(*self.last)  # a fourth item: the header's paramsSize
+        size = size[0] if size else len(params)
+        return struct.pack("<IIIIII", ROOT, SUBDEVICE, cmd, status, size, 0) + params
+
+
+def faulty_answer(fw, fault):
+    """answer(cmd, params) for FakeGsp: the firmware's reply, then spoilt as `fault` says (the scenario's
+    words): the map's reply given back to the reading, the successful count one off, the instruction count
+    changed, a reply cut to 1000 bytes, or a whole reply whose control header says 1000 bytes."""
+    replies = []
+
+    def answer(cmd, params):
+        """Executes the list, then spoils the reply."""
+        reply = bytearray(fw.execute(params))
+        n = struct.unpack_from("<I", params, H_LIST_SIZE)[0]
+        opcodes = [struct.unpack_from("<I", params, H_LIST + H_INSTR * i + H_OPCODE)[0] for i in range(n)]
+        if fault == "answers the reading with the map's reply" and 0x1500 in opcodes:
+            return 0, replies[-1], cmd  # a stale reply of the same control, to another request
+        replies.append(bytes(reply))
+        ok = struct.unpack_from("<I", reply, H_SUCCESSFUL)[0]
+        if fault == "reports one more successful instruction than ran":
+            struct.pack_into("<I", reply, H_SUCCESSFUL, ok + 1)
+        elif fault == "reports one fewer successful instruction than ran":
+            struct.pack_into("<I", reply, H_SUCCESSFUL, ok - 1)
+        elif fault == "changes the instruction count in its reply":
+            struct.pack_into("<I", reply, H_LIST_SIZE, n + 1)
+        elif fault == "sends a short reply":
+            reply = reply[:1000]
+        elif fault == "names a wrong size in its control header":
+            return 0, bytes(reply), cmd, 1000
+        return 0, bytes(reply), cmd
+
+    return answer
 
 
 def firmware_answer(fw, refuse=None):
@@ -199,12 +255,16 @@ LAYOUTS = {
 
 @then("the thermal layouts match ctrl2080thermal.h at 610.43.03")
 def _t_layouts(st, datatable):
-    """Every row's field at its documented offset with its documented size (the header's numbers)."""
-    for name, field, offset, size in datatable[1:]:
+    """Every row's field at its documented offset with its documented size and signedness (U32: struct "I",
+    S32: "i", raw: bytes); the line column names the header line it was read from (0: tinygrad's nv.py:3594,
+    the RPC control header), for the reader."""
+    kinds = {"U32": "I", "S32": "i"}
+    for name, field, offset, size, kind, _line in datatable[1:]:
         layout = LAYOUTS[name]()
         assert layout.offset(field) == int(offset), (name, field, layout.offset(field))
         fmt = layout.fields[field][1]
         assert struct.calcsize("<" + fmt) == int(size), (name, field, fmt)
+        assert fmt == kinds.get(kind, f"{size}s"), (name, field, fmt, kind)
 
 
 @then("the parameter block is 1432 bytes, an instruction 44, the list holds 32 and TARGET_GPU is 1")
@@ -228,27 +288,40 @@ def _t_header(st, n):
     assert struct.unpack_from("<IIIIII", req, 0) == (1, 0, 44, 1, 0, n)
 
 
-@then("its instructions are 0x100, then 0x500, and every other byte is 0")
+@then(
+    "its instructions are 0x100, then 0x500, their outputs hold the unwritten sentinel, and every other byte "
+    "is 0"
+)
 def _t_counts_request(st):
-    """The two count opcodes; zeros elsewhere."""
+    """The two count opcodes; each count pre-filled with 0xFFFFFFFF (no list can hold that many); zeros
+    elsewhere."""
     req = bytearray(st["fw"].requests[0])
-    assert st["fw"].opcodes(0) == [(0x100, 0), (0x500, 0)]
+    assert st["fw"].opcodes(0) == [(0x100, 0xFFFFFFFF), (0x500, 0xFFFFFFFF)]
     for i in range(2):
-        struct.pack_into("<I", req, H_LIST + H_INSTR * i + H_OPCODE, 0)
+        struct.pack_into("<II", req, H_LIST + H_INSTR * i + H_OPCODE, 0, 0)
     struct.pack_into("<IIIIII", req, 0, 0, 0, 0, 0, 0, 0)
     assert not any(req)
 
 
-@then("the second request lists 0x101 for target 0, then 0x520 for sensor 0")
-def _t_map_request(st):
-    """Every target's type, then every sensor's target."""
-    assert st["fw"].opcodes(1) == [(0x101, 0), (0x520, 0)]
+ORDINALS = {"first": 0, "second": 1, "third": 2}
 
 
-@then("the third request lists 0x520 for sensor 0, then 0x101 for target 0, then 0x1500 for sensor 0")
-def _t_reading_request(st):
-    """The re-verification and the reading, in one list."""
-    assert st["fw"].opcodes(2) == [(0x520, 0), (0x101, 0), (0x1500, 0)]
+@then(parsers.re(r"the (?P<nth>second|third) request lists (?P<items>.+)"))
+def _t_request_lists(st, nth, items):
+    """The request's opcodes and their client field in order ("0x520 for sensor 0, then 0x101 for target 0");
+    every output field pre-filled with its unwritten sentinel (type: TARGET_UNKNOWN; index: 0xFFFFFFFF; value:
+    INT32_MIN)."""
+    want = []
+    for item in items.split(", then "):
+        opcode, _, _, index = item.split()
+        want.append((int(opcode, 16), int(index)))
+    k = ORDINALS[nth]
+    got = st["fw"].opcodes(k)
+    req = st["fw"].requests[k]
+    inputs = [struct.unpack_from("<I", req, H_LIST + H_INSTR * i + H_OPERANDS)[0] for i in range(len(got))]
+    assert [(op, idx) for (op, _), idx in zip(got, inputs)] == want, got
+    sentinels = {0x101: 0xFFFFFFFF, 0x520: 0xFFFFFFFF, 0x1500: 0x80000000}
+    assert st["fw"].outputs(k) == [sentinels[op] for op, _ in want]
 
 
 # ---- fake firmwares ----------------------------------------------------------------------------------------
@@ -269,9 +342,41 @@ def _g_firmware(st, targets, sensors, readings):
     )
 )
 def _g_firmware_fault(st, targets, sensors, readings, opcode, fault):
-    """As above, with every instruction of `opcode` failing ("fail with N") or not executed."""
-    how = ("fail", int(fault.split()[-1])) if fault.startswith("fail with") else ("skip",)
+    """As above, with every instruction of `opcode` failing ("fail with N"), not executed, executed and OK but
+    writing nothing ("write nothing"), or echoing a changed field ("echo FIELD VALUE")."""
+    words = fault.split()
+    if fault.startswith("fail with"):
+        how = ("fail", int(words[-1]))
+    elif fault == "write nothing":
+        how = ("silent",)
+    elif words[0] == "echo":
+        how = ("echo", words[1], int(words[2], 0))
+    else:
+        how = ("skip",)
     _firmware(st, targets, sensors, readings, faults={int(opcode, 16): how})
+
+
+@given(
+    parsers.parse(
+        'a fake firmware with targets "{targets}" and sensors on targets "{sensors}" reading "{readings}" '
+        "that {fault}"
+    )
+)
+def _g_firmware_reply_fault(st, targets, sensors, readings, fault):
+    """As above, with every reply spoilt as `fault` says (faulty_answer)."""
+    st["fw"] = FakeFirmware(
+        [TYPES[t] for t in _words(targets)],
+        [int(x) for x in _words(sensors)],
+        [int(v) for v in _words(readings)],
+    )
+    _control(st, faulty_answer(st["fw"], fault))
+
+
+@given(parsers.parse("a fake firmware with a GPU target and {n:d} sensors, all on it"))
+def _g_all_on_gpu(st, n):
+    """One GPU target; every sensor names it and reads 40 degC."""
+    st["fw"] = FakeFirmware([TYPES["gpu"]], [0] * n, [40] * n)
+    _control(st, firmware_answer(st["fw"]))
 
 
 @given(parsers.parse("a fake firmware that reports {targets:d} targets and {sensors:d} sensors"))
@@ -294,12 +399,17 @@ def _g_full_list(st, n, s, d):
     _control(st, firmware_answer(st["fw"]))
 
 
-@given("a fake firmware whose GPU sensor reads the data file's plausible maximum, then one degree more")
-def _g_plausible(st):
-    """One GPU sensor reading temperature_plausible_c's top, then one above."""
-    hi = int(_rules()["temperature_plausible_c"][1])
-    st["hi"] = hi
-    st["fw"] = FakeFirmware([TYPES["gpu"]], [0], lambda k: hi if k == 0 else hi + 1)
+@given(
+    parsers.parse(
+        "a fake firmware whose GPU sensor reads the data file's plausible {edge}, then one degree {beyond}"
+    )
+)
+def _g_plausible(st, edge, beyond):
+    """One GPU sensor reading temperature_plausible_c's top (or bottom), then one beyond it."""
+    lo, hi = (int(v) for v in _rules()["temperature_plausible_c"])
+    at, step = (hi, 1) if edge == "maximum" else (lo, -1)
+    st["edge"] = at
+    st["fw"] = FakeFirmware([TYPES["gpu"]], [0], lambda k: at if k == 0 else at + step)
     _control(st, firmware_answer(st["fw"]))
 
 
@@ -438,10 +548,10 @@ def _t_first_only(st, d):
     assert all(r == {} and s == {} for r, s in st["samples"][1:]), st["samples"]
 
 
-@then("the first sample reads the plausible maximum and the others have no temperature")
-def _t_plausible(st):
-    """The range's top is taken; one degree above it is not."""
-    _t_first_only(st, float(st["hi"]))
+@then(parsers.parse("the first sample reads the plausible {edge} and the others have no temperature"))
+def _t_plausible(st, edge):
+    """The range's edge is taken; one degree beyond it is not."""
+    _t_first_only(st, float(st["edge"]))
 
 
 @then(
@@ -451,8 +561,8 @@ def _t_plausible(st):
 def _t_sent(st):
     """GSP_RM_CONTROL (76), the iface's root client, the subdevice, 1432 bytes, the bounded wait."""
     timeout = _rules()["temp_control_timeout_s"]
-    for s in st["gsp"].sent:
-        assert s == {"func": 76, "client": ROOT, "object": SUBDEVICE, "cmd": TH.CMD_PHYSICAL, "size": 1432}
+    for s in st["gsp"].sent:  # the literal the step names, not thermal.py's constant
+        assert s == {"func": 76, "client": ROOT, "object": SUBDEVICE, "cmd": 0x20808513, "size": 1432}
     assert st["gsp"].waits and all(w == (76, int(timeout * 1000)) for w in st["gsp"].waits)
 
 
@@ -493,7 +603,7 @@ def _t_no_reading(st):
 @then("only the counts request was sent")
 def _t_counts_only(st):
     """One request, the counts."""
-    assert len(st["fw"].requests) == 1 and st["fw"].opcodes(0) == [(0x100, 0), (0x500, 0)]
+    assert len(st["fw"].requests) == 1 and [op for op, _ in st["fw"].opcodes(0)] == [0x100, 0x500]
 
 
 @then("the helper logged the reading reply once")

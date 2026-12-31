@@ -488,19 +488,30 @@ check the power plug.*
   the control first asks how many thermal targets and sensors there are (`GET_INFO_TARGETS_AVAILABLE` 0x100,
   `GET_INFO_SENSORS_AVAILABLE` 0x500), then, in one instruction list, every target's type (`GET_INFO_TARGET_TYPE`
   0x101) and every sensor's target index (`GET_INFO_SENSOR_TARGET` 0x520); both counts together must fit the
-  list's 32 instructions. Exactly one target must be the GPU and exactly one sensor must name it; no count, too many,
-  a sensor naming a target that does not exist, no GPU target or several, no sensor on it or several, or a failed
-  instruction turns the path off with a line that lists what was found (`targets: 0 none, 1 memory; sensors: 0 ->
-  target 0, 1 -> target 1`), and R4 refuses the run at INIT. On success one line names the chosen sensor
-  (`reading sensor 0 (target 0, the GPU)`). Every reading asks again, in the same reply as the value, that the
-  sensor still names that target and that the target is still the GPU; the value must lie inside
-  `temperature_plausible_c` in `data/card_guard.json`. Each discovery reply and the first reading's are logged with
-  their raw words in hex (stderr: `card_temp_control: counts reply to 0x20808513: [0] 0x100 result 0 executed 1
-  operands ...`; with `EMFDTD_TINYGPU_TRACE`, a `temp_control_reply` line with all eight operand words). Three
+  list's 32 instructions. Exactly one target must be the GPU and at least one sensor must name it; no count, too
+  many, a sensor naming a target that does not exist, no GPU target or several, no sensor on it, more GPU sensors
+  than one reading list holds (each costs two instructions), or a failed instruction turns the path off with a line
+  that lists what was found (`targets: 0 none, 1 memory; sensors: 0 -> target 0, 1 -> target 1`), and R4 refuses
+  the run at INIT. On success one line names the sensors read (`reading sensor 0 (target 0, the GPU)`, or
+  `reading sensors 0, 2 (target 0, the GPU; the hottest each time)` when several sensors, e.g. core and hotspot,
+  name the GPU). Every reading asks again, in the same reply as the values, that each sensor still names that
+  target and that the target is still the GPU; every value must lie inside `temperature_plausible_c` in
+  `data/card_guard.json` (one bad value fails the reading), and the guard gets the **hottest**; the first reading's
+  line names which sensor gave it. **Every reply is tied to its request:** its control header names this control
+  and a 1432-byte block, the block's instruction count is the request's, each instruction echoes the request's
+  opcode and client field (a stale reply to an earlier request fails), every instruction ran with result 0, and the
+  successful count equals the list's length. **Every output is pre-filled with a sentinel** (a type `TARGET_UNKNOWN`,
+  an index or count `0xFFFFFFFF`, a reading `INT32_MIN`), so an instruction that comes back "executed, OK" but wrote
+  nothing is refused instead of read as 0 degC or target 0. Each discovery reply and the first reading's are logged
+  with their raw words in hex (stderr: `card_temp_control: counts reply to 0x20808513: [0] 0x100 result 0 executed
+  1 operands ...`; with `EMFDTD_TINYGPU_TRACE`, a `temp_control_reply` line with all eight operand words). Three
   controls go out before the first reading; with the 2 s timeout a GSP that stalls on them refuses the run at INIT
-  (the first-sample wait is 5 s), which fails closed. Why: the first version (2026-12-29) read sensor 0 and took
-  `GET_INFO_SENSOR_TARGET`'s answer, a target *index*, for a target *type*; on the RTX 5070 Ti (2026-12-30) it said
-  "sensor 0 targets none, not the GPU", most likely meaning sensor 0 names target 0, and R4 refused the run.
+  (the first-sample wait is 5 s), which fails closed. **Not yet measured:** `GET_INFO_TARGETS_AVAILABLE` (0x100) and
+  `GET_INFO_TARGET_TYPE` (0x101) have never been sent to the RTX 5070 Ti's firmware (the 2026-12-30 session sent
+  only 0x500, 0x520 and 0x1500, all answered with result 0), so the first attended run is the measurement; a refusal
+  of either fails closed. Why: the first version (2026-12-29) read sensor 0 and took `GET_INFO_SENSOR_TARGET`'s
+  answer, a target *index*, for a target *type*; on the RTX 5070 Ti (2026-12-30) it said "sensor 0 targets none, not
+  the GPU", most likely meaning sensor 0 names target 0, and R4 refused the run (docs/lessons.md 66).
 - `guard_unwatched`: the last resort for a card with no sensors at all; it runs without the guard, and its summary
   and `--json` document say `card guard: OFF (guard_unwatched)`. Refused, at the setup command already, together
   with either sensor switch. **A card with no sensor switch and no `guard_unwatched` is refused before it is opened**

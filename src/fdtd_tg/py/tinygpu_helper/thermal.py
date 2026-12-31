@@ -10,23 +10,32 @@ tinygrad 0.14.0's autogen nv_610.py:13508-13596 holds the same in generated form
 The plain 0x20800513 is tried only when the physical one answers NOT_SUPPORTED.
 
 Which sensor is the GPU's is asked, never assumed (the 2026-12-30 card session: the first version compared
-GET_INFO_SENSOR_TARGET's answer, a target INDEX (header lines 280-296), with TARGET_GPU, a target TYPE, and
+GET_INFO_SENSOR_TARGET's answer, a target INDEX (header lines 278-296), with TARGET_GPU, a target TYPE, and
 so read "sensor 0 targets none" where sensor 0 most likely names target 0). At every open of the card:
   1. GET_INFO_TARGETS_AVAILABLE (0x100) and GET_INFO_SENSORS_AVAILABLE (0x500): the counts;
   2. GET_INFO_TARGET_TYPE (0x101) for every target and GET_INFO_SENSOR_TARGET (0x520) for every sensor, in one
      list, so both counts together must fit the instruction list's capacity (INSTRUCTION_MAX_COUNT);
-  3. the one target whose type is TARGET_GPU, and the one sensor that names it. Anything else (no count, a
-     count beyond the capacity, a sensor naming a target that does not exist, no GPU target or several, no
-     sensor on it or several, a failed instruction) is refused: the path turns off, naming the targets and
-     sensors it found, and the guard's R4 decides.
-Every reading then asks GET_INFO_SENSOR_TARGET for that sensor, GET_INFO_TARGET_TYPE for its target and
-GET_STATUS_SENSOR_READING (0x1500) in one list, and is taken only when the same reply still says the sensor
-names that target and the target is the GPU. The value is whole degrees C (inferred: 610's kernel RM fills it
-with NV_TYPES_NV_TEMP_TO_CELSIUS_ROUNDED) and must lie inside the card guard data file's
-temperature_plausible_c (passed in; this file holds no policy number). Each discovery reply, and the first
-reading's, is logged with its raw words in hex (stderr: result, executed, opcode and the first two operand
-words, all that any opcode here uses; the trace, EMFDTD_TINYGPU_TRACE: all eight operand words, phase
-temp_control_reply), so an attended session sees exactly what the firmware returned.
+  3. the one target whose type is TARGET_GPU, and every sensor that names it (a GPU may have several, e.g.
+     core and hotspot: the coordinator's decision, 2026-12-30). Anything else (no count, a count beyond the
+     capacity, a sensor naming a target that does not exist, no GPU target or several, no sensor on it, more
+     GPU sensors than one reading list holds, a failed instruction) is refused: the path turns off, naming
+     the targets and sensors it found, and the guard's R4 decides.
+Every reading then asks GET_INFO_SENSOR_TARGET for each GPU sensor, GET_INFO_TARGET_TYPE for the target and
+GET_STATUS_SENSOR_READING (0x1500) for each sensor in one list. It is taken only when the same reply still
+says every sensor names that target and the target is the GPU, and every value is valid; the guard gets the
+HOTTEST. A value is whole degrees C (inferred: 610's kernel RM fills it with
+NV_TYPES_NV_TEMP_TO_CELSIUS_ROUNDED) and must lie inside the card guard data file's temperature_plausible_c
+(passed in; this file holds no policy number); one invalid value fails the whole reading.
+
+Every reply is tied to its request (the 2026-12-30 review): its control header names this control and the
+block's size; the block's instruction count is the request's; each instruction echoes the request's opcode
+and client fields (a stale reply to another request fails here); every instruction ran with result 0, and
+the successful count equals the list's length. Every field the firmware should write is pre-filled with a
+sentinel (UNWRITTEN_*), so an instruction that comes back executed and OK but wrote nothing is caught instead
+of read as 0 degC or target index 0. Each discovery reply, and the first reading's, is logged with its raw
+words in hex (stderr: result, executed, opcode and the first two operand words, all that any opcode here
+uses; the trace, EMFDTD_TINYGPU_TRACE: all eight operand words, phase temp_control_reply), so an attended
+session sees exactly what the firmware returned.
 
 Why: the power page (power_page.py) is refused with gsp_resident_at_exit, which the RTX 5070 Ti needs to
 reopen; a control shares no memory with the card, so nothing is left for a resident GSP to write. It gives no
@@ -97,29 +106,58 @@ PARAMS = Layout(
     ("instructionListSize", "I"),
     ("instructionList", f"{INSTRUCTION.size * INSTRUCTION_MAX_COUNT}s"),
 )
-# The opcodes sent, each with its operand struct (fields from byte 0 of the union) and the fields the client
-# sets; every other field is the firmware's answer.
-GET_INFO_TARGETS_AVAILABLE = 0x100  # lines 145-159
-GET_INFO_TARGET_TYPE = 0x101  # lines 161-187
-GET_INFO_SENSORS_AVAILABLE = 0x500  # lines 214-228
-GET_INFO_SENSOR_TARGET = 0x520  # lines 278-296
-GET_STATUS_SENSOR_READING = 0x1500  # lines 256-275
-OPERANDS = {
-    GET_INFO_TARGETS_AVAILABLE: (Layout(("availableTargets", "I")), ()),
-    GET_INFO_TARGET_TYPE: (Layout(("targetIndex", "I"), ("type", "I")), ("targetIndex",)),
-    GET_INFO_SENSORS_AVAILABLE: (Layout(("availableSensors", "I")), ()),
-    GET_INFO_SENSOR_TARGET: (Layout(("sensorIndex", "I"), ("targetIndex", "I")), ("sensorIndex",)),
-    GET_STATUS_SENSOR_READING: (Layout(("sensorIndex", "I"), ("value", "i")), ("sensorIndex",)),
-}
 # NV2080_CTRL_THERMAL_SYSTEM_TARGET_*, lines 73-80: a target's type
 TARGET_GPU = 0x1
+TARGET_UNKNOWN = 0xFFFFFFFF
 TARGET_NAMES = {
     0x0: "none",
     TARGET_GPU: "gpu",
     0x2: "memory",
     0x4: "power supply",
     0x8: "board",
-    0xFFFFFFFF: "unknown",
+    TARGET_UNKNOWN: "unknown",
+}
+# What every output field holds before the firmware writes it (build_request): an answer the firmware never
+# wrote must not read as data (the 2026-12-30 review: a zero-filled block read 0 degC, inside the plausible
+# range, and target index 0, the same class of mistake as the first version's).
+UNWRITTEN_TYPE = TARGET_UNKNOWN  # the header's own "unknown" (line 80): never the GPU, so never chosen
+UNWRITTEN_INDEX = 0xFFFFFFFF  # a count or target index no 32-instruction list can hold or name
+UNWRITTEN_VALUE = -(2**31)  # INT32_MIN for the NvS32 reading: never a temperature, refused by name
+# The opcodes sent, each with its operand struct (fields from byte 0 of the union), the fields the client sets
+# (the reply must echo them), and the fields the firmware writes, each with its unwritten sentinel and whether
+# a reply still holding it is refused outright (True: no real answer equals it) or left to the meaning (False:
+# a real target may report TARGET_UNKNOWN, and an unwritten type is then simply not the GPU).
+GET_INFO_TARGETS_AVAILABLE = 0x100  # lines 145-159
+GET_INFO_TARGET_TYPE = 0x101  # lines 161-187
+GET_INFO_SENSORS_AVAILABLE = 0x500  # lines 214-228
+GET_INFO_SENSOR_TARGET = 0x520  # lines 278-296
+GET_STATUS_SENSOR_READING = 0x1500  # lines 256-275
+OPERANDS = {
+    GET_INFO_TARGETS_AVAILABLE: (
+        Layout(("availableTargets", "I")),
+        (),
+        {"availableTargets": (UNWRITTEN_INDEX, True)},
+    ),
+    GET_INFO_TARGET_TYPE: (
+        Layout(("targetIndex", "I"), ("type", "I")),
+        ("targetIndex",),
+        {"type": (UNWRITTEN_TYPE, False)},
+    ),
+    GET_INFO_SENSORS_AVAILABLE: (
+        Layout(("availableSensors", "I")),
+        (),
+        {"availableSensors": (UNWRITTEN_INDEX, True)},
+    ),
+    GET_INFO_SENSOR_TARGET: (
+        Layout(("sensorIndex", "I"), ("targetIndex", "I")),
+        ("sensorIndex",),
+        {"targetIndex": (UNWRITTEN_INDEX, True)},
+    ),
+    GET_STATUS_SENSOR_READING: (
+        Layout(("sensorIndex", "I"), ("value", "i")),
+        ("sensorIndex",),
+        {"value": (UNWRITTEN_VALUE, True)},
+    ),
 }
 # The GSP_RM_CONTROL RPC (tinygrad 0.14.0 autogen nv.py: NV_VGPU_MSG_FUNCTION_GSP_RM_CONTROL in rpc_fns, line
 # 226) and its header, rpc_gsp_rm_control_v03_00 (nv.py:3594): the reply names its control in `cmd`, and the
@@ -162,9 +200,9 @@ def operands_base(i):
 
 def build_request(program):
     """The 1432-byte parameter block for `program`, a list of (opcode, {input field: value}): version 1,
-    revision 0, the instruction size, IGNORE_FAIL, the list's length, each opcode and its inputs; every other
-    byte 0. Raises ControlFailed when the list is longer than INSTRUCTION_MAX_COUNT or an input is not one of
-    its opcode's client fields."""
+    revision 0, the instruction size, IGNORE_FAIL, the list's length, each opcode and its inputs, each output
+    field pre-filled with its unwritten sentinel; every other byte 0. Raises ControlFailed when the list is
+    longer than INSTRUCTION_MAX_COUNT or an input is not one of its opcode's client fields."""
     if len(program) > INSTRUCTION_MAX_COUNT:
         raise ControlFailed(f"{len(program)} instructions; one list holds {INSTRUCTION_MAX_COUNT}")
     buf = bytearray(PARAMS.size)
@@ -178,34 +216,60 @@ def build_request(program):
     for name, value in head.items():
         PARAMS.put(buf, name, value)
     for i, (opcode, inputs) in enumerate(program):
-        layout, client = OPERANDS[opcode]
+        layout, client, outputs = OPERANDS[opcode]
         INSTRUCTION.put(buf, "opcode", opcode, instruction_base(i))
         for name, value in inputs.items():
             if name not in client:
                 raise ControlFailed(f"{name} is not set by the client for opcode {opcode:#x}")
             layout.put(buf, name, value, operands_base(i))
+        for name, (sentinel, _) in outputs.items():
+            layout.put(buf, name, sentinel, operands_base(i))
     return bytes(buf)
 
 
+ANOTHER_REQUEST = "a reply to another request"
+
+
 def parse_reply(params, program):
-    """Each instruction's operand fields (a dict per instruction, in order) from the reply's parameter block;
-    raises ControlFailed naming why when the reply is short, an instruction failed or did not run, or fewer
-    instructions succeeded than were sent."""
+    """Each instruction's operand fields (a dict per instruction, in order) from the reply's parameter block,
+    once the reply is shown to answer `program`; raises ControlFailed naming why when the reply is short, its
+    instruction count is not the request's, an instruction does not echo the request's opcode or client
+    fields, an instruction failed or did not run, the successful count is not the list's length, or a field
+    the firmware should have written still holds its unwritten sentinel."""
     if len(params) < PARAMS.size:
         raise ControlFailed(f"a reply of {len(params)} bytes, not {PARAMS.size}")
-    for i, (opcode, _) in enumerate(program):
+    count = PARAMS.get(params, "instructionListSize")
+    if count != len(program):
+        raise ControlFailed(f"{count} instructions in the reply, not {len(program)}: {ANOTHER_REQUEST}")
+    for i, (opcode, inputs) in enumerate(program):
+        echoed = INSTRUCTION.get(params, "opcode", instruction_base(i))
+        if echoed != opcode:
+            raise ControlFailed(
+                f"instruction {i} echoes opcode {echoed:#x}, not {opcode:#x}: {ANOTHER_REQUEST}"
+            )
+        layout = OPERANDS[opcode][0]
+        for name, value in inputs.items():
+            got = layout.get(params, name, operands_base(i))
+            if got != value:
+                raise ControlFailed(
+                    f"instruction {i} ({opcode:#x}) echoes {name} {got}, not {value}: {ANOTHER_REQUEST}"
+                )
         result = INSTRUCTION.get(params, "result", instruction_base(i))
         executed = INSTRUCTION.get(params, "executed", instruction_base(i))
         if result or not executed:
             why = status_name(result) if result else "not executed"
             raise ControlFailed(f"instruction {i} ({opcode:#x}) failed: {why}")
     successful = PARAMS.get(params, "successfulInstructions")
-    if successful < len(program):
-        raise ControlFailed(f"{successful} of {len(program)} instructions succeeded")
+    if successful != len(program):
+        raise ControlFailed(f"{successful} successful instructions, not {len(program)}")
     out = []
     for i, (opcode, _) in enumerate(program):
-        layout = OPERANDS[opcode][0]
-        out.append({name: layout.get(params, name, operands_base(i)) for name in layout.fields})
+        layout, _, outputs = OPERANDS[opcode]
+        fields = {name: layout.get(params, name, operands_base(i)) for name in layout.fields}
+        for name, (sentinel, refuse) in outputs.items():
+            if refuse and fields[name] == sentinel:
+                raise ControlFailed(f"instruction {i} ({opcode:#x}) left {name} unwritten")
+        out.append(fields)
     return out
 
 
@@ -240,15 +304,16 @@ def rpc_result(error):
 
 
 def tinygpu_send(dev):
-    """send(cmd, params, timeout_ms) -> (status word, reply params, the reply's control) for the card `dev`
+    """send(cmd, params, timeout_ms) -> (status word, reply params, the reply's control, the reply's
+    paramsSize) for the card `dev`
     (tinygrad's NVDevice through TinyGPU): one GSP_RM_CONTROL RPC on dev.subdevice with the iface's root
     client, as tinygrad's rpc_rm_control sends it (ip.py:582-586, read as the interface), waiting at most
     timeout_ms for the answer (tinygrad's wait_resp raises after it). tinygrad matches a reply by its RPC
-    function only, so the reply's own control is returned for the caller to check. Raises what tinygrad
-    raises (a non-zero RPC result, a timeout)."""
+    function only, so the reply's own control and size are returned for the caller to check. Raises what
+    tinygrad raises (a non-zero RPC result, a timeout)."""
 
     def send(cmd, params, timeout_ms):
-        """One control; its status word, parameter block and the control the reply names."""
+        """One control; its status word, parameter block, the control the reply names and its size."""
         gsp = dev.iface.dev_impl.gsp
         head = bytearray(CONTROL_HEADER.size)
         for name, value in (("hClient", dev.iface.root), ("hObject", dev.subdevice), ("cmd", cmd)):
@@ -257,7 +322,8 @@ def tinygpu_send(dev):
         gsp.cmd_q.send_rpc(RPC_GSP_RM_CONTROL, bytes(head) + params)
         res = gsp.stat_q.wait_resp(RPC_GSP_RM_CONTROL, timeout=timeout_ms)
         body = bytes(res[CONTROL_HEADER.size : CONTROL_HEADER.size + len(params)])
-        return CONTROL_HEADER.get(res, "status"), body, CONTROL_HEADER.get(res, "cmd")
+        size = CONTROL_HEADER.get(res, "paramsSize")
+        return CONTROL_HEADER.get(res, "status"), body, CONTROL_HEADER.get(res, "cmd"), size
 
     return send
 
@@ -293,7 +359,7 @@ class ThermalControl:
         self.say = say or (lambda text: None)
         self.cmd, self.off, self.why = CMD_PHYSICAL, False, None
         self.late = False  # a control timed out: its reply may still come, and must not reach a later control
-        self.chosen = None  # (sensor index, target index) of the GPU, found at the first read of this open
+        self.chosen = None  # (GPU sensor indices, GPU target index), found at the first read of this open
         self.recorded = set()  # the stages whose raw reply has been logged in this open
 
     def drain(self):
@@ -343,7 +409,7 @@ class ThermalControl:
         """One control carrying `program`: each instruction's operand fields, or ControlFailed (with the NV
         status when there is one)."""
         try:
-            status, params, reply_cmd = self.send(cmd, build_request(program), self.timeout_ms)
+            status, params, reply_cmd, size = self.send(cmd, build_request(program), self.timeout_ms)
         except ControlFailed:
             raise
         except Exception as e:  # noqa: BLE001 (every way the RPC can fail ends here)
@@ -358,6 +424,8 @@ class ThermalControl:
             raise ControlFailed(f"{cmd:#x}: a reply for control {reply_cmd:#x}, not this one")
         if status:
             raise ControlFailed(f"{cmd:#x}: the control's status word is {status_name(status)}", status)
+        if size != PARAMS.size:  # the header's own size of the block that came back
+            raise ControlFailed(f"{cmd:#x}: a reply of {size} bytes, not {PARAMS.size}")
         self._record(stage, cmd, program, params)
         return parse_reply(params, program)
 
@@ -373,9 +441,9 @@ class ThermalControl:
             return self._ask(self.cmd, program, stage)
 
     def discover(self):
-        """Finds the GPU's sensor (see the module's docstring): sets self.chosen to (sensor, target) and logs
-        the targets and sensors found; raises ControlFailed naming them when the answer is not exactly one
-        sensor on exactly one GPU target."""
+        """Finds the GPU's sensors (see the module's docstring): sets self.chosen to (sensors, target) and
+        logs the targets and sensors found; raises ControlFailed naming them when the answer is not exactly
+        one GPU target with at least one sensor on it, or its sensors would not fit one reading list."""
         counts = self._execute([(GET_INFO_TARGETS_AVAILABLE, {}), (GET_INFO_SENSORS_AVAILABLE, {})], "counts")
         targets, sensors = counts[0]["availableTargets"], counts[1]["availableSensors"]
         if not targets or not sensors:
@@ -400,32 +468,56 @@ class ThermalControl:
             which = "no target is the GPU" if not gpu else "several targets are the GPU"
             raise ControlFailed(f"{which} ({found})")
         on_gpu = [s for s, t in enumerate(names) if t == gpu[0]]
-        if len(on_gpu) != 1:
-            which = "no sensor names" if not on_gpu else "several sensors name"
-            raise ControlFailed(f"{which} the GPU target {gpu[0]} ({found})")
-        self.chosen = (on_gpu[0], gpu[0])
-        self.say(f"card_temp_control: {found}; reading sensor {on_gpu[0]} (target {gpu[0]}, the GPU)")
+        if not on_gpu:
+            raise ControlFailed(f"no sensor names the GPU target {gpu[0]} ({found})")
+        if len(self._reading_program(on_gpu, gpu[0])) > INSTRUCTION_MAX_COUNT:
+            raise ControlFailed(
+                f"{len(on_gpu)} sensors name the GPU target {gpu[0]}; one reading list holds "
+                f"{INSTRUCTION_MAX_COUNT} instructions ({found})"
+            )
+        self.chosen = (tuple(on_gpu), gpu[0])
+        if len(on_gpu) == 1:
+            which = f"reading sensor {on_gpu[0]} (target {gpu[0]}, the GPU)"
+        else:
+            listed = ", ".join(str(x) for x in on_gpu)
+            which = f"reading sensors {listed} (target {gpu[0]}, the GPU; the hottest each time)"
+        self.say(f"card_temp_control: {found}; {which}")
+
+    @staticmethod
+    def _reading_program(sensors, target):
+        """The reading's instruction list: every GPU sensor's target, the target's type, every sensor's
+        value."""
+        program = [(GET_INFO_SENSOR_TARGET, {"sensorIndex": s}) for s in sensors]
+        program.append((GET_INFO_TARGET_TYPE, {"targetIndex": target}))
+        return program + [(GET_STATUS_SENSOR_READING, {"sensorIndex": s}) for s in sensors]
 
     def _reading(self):
-        """One reading of the chosen sensor, re-verified in the same reply: whole degC, or ControlFailed when
-        the sensor no longer names its GPU target or the value is not plausible."""
-        sensor, target = self.chosen
-        program = [
-            (GET_INFO_SENSOR_TARGET, {"sensorIndex": sensor}),
-            (GET_INFO_TARGET_TYPE, {"targetIndex": target}),
-            (GET_STATUS_SENSOR_READING, {"sensorIndex": sensor}),
-        ]
-        names, kind, reading = self._execute(program, "reading")
-        if names["targetIndex"] != target or kind["type"] != TARGET_GPU:
-            raise ControlFailed(
-                f"sensor {sensor} now names target {names['targetIndex']}, and target {target} is "
-                f"{target_name(kind['type'])}: no longer the GPU found at the open"
-            )
-        value = reading["value"]
+        """One reading of every GPU sensor, re-verified in the same reply: the hottest in whole degC, or
+        ControlFailed when a sensor no longer names the GPU target, the target is no longer the GPU, or any
+        one value is not plausible."""
+        sensors, target = self.chosen
+        answer = self._execute(self._reading_program(sensors, target), "reading")
+        names, kind = answer[: len(sensors)], answer[len(sensors)]
+        values = [a["value"] for a in answer[len(sensors) + 1 :]]
+        for sensor, named in zip(sensors, names):
+            if named["targetIndex"] != target or kind["type"] != TARGET_GPU:
+                raise ControlFailed(
+                    f"sensor {sensor} now names target {named['targetIndex']}, and target {target} is "
+                    f"{target_name(kind['type'])}: no longer the GPU found at the open"
+                )
         lo, hi = self.plausible
-        if not lo <= value <= hi:
-            raise ControlFailed(f"a reading of {value} degC is outside {lo:g}..{hi:g} degC")
-        return value
+        for sensor, value in zip(sensors, values):
+            if not lo <= value <= hi:
+                raise ControlFailed(f"sensor {sensor} read {value} degC, outside {lo:g}..{hi:g} degC")
+        hottest = max(values)
+        if "first reading" not in self.recorded:  # once per open: which sensor gave the guard its value
+            self.recorded.add("first reading")
+            if len(sensors) == 1:
+                self.say(f"card_temp_control: first reading {hottest} degC from sensor {sensors[0]}")
+            else:
+                each = ", ".join(f"sensor {s} at {v}" for s, v in zip(sensors, values))
+                self.say(f"card_temp_control: first reading {hottest} degC, the hottest of {each}")
+        return hottest
 
     def read(self):
         """The GPU temperature in whole degC, or None when the path is off; the first call finds the GPU's

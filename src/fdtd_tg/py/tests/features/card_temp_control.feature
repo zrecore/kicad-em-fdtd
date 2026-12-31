@@ -17,35 +17,36 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
 
   Scenario: The parameter layouts are the header's: every offset the helper uses is pinned
     Then the thermal layouts match ctrl2080thermal.h at 610.43.03
-      | struct                     | field                  | offset | size |
-      | EXECUTE_V2_PARAMS          | clientAPIVersion       | 0      | 4    |
-      | EXECUTE_V2_PARAMS          | clientAPIRevision      | 4      | 4    |
-      | EXECUTE_V2_PARAMS          | clientInstructionSizeOf | 8     | 4    |
-      | EXECUTE_V2_PARAMS          | executeFlags           | 12     | 4    |
-      | EXECUTE_V2_PARAMS          | successfulInstructions | 16     | 4    |
-      | EXECUTE_V2_PARAMS          | instructionListSize    | 20     | 4    |
-      | EXECUTE_V2_PARAMS          | instructionList        | 24     | 1408 |
-      | INSTRUCTION                | result                 | 0      | 4    |
-      | INSTRUCTION                | executed               | 4      | 4    |
-      | INSTRUCTION                | opcode                 | 8      | 4    |
-      | INSTRUCTION                | operands               | 12     | 32   |
-      | TARGETS_AVAILABLE_OPERANDS | availableTargets       | 0      | 4    |
-      | TARGET_TYPE_OPERANDS       | targetIndex            | 0      | 4    |
-      | TARGET_TYPE_OPERANDS       | type                   | 4      | 4    |
-      | SENSORS_AVAILABLE_OPERANDS | availableSensors       | 0      | 4    |
-      | SENSOR_TARGET_OPERANDS     | sensorIndex            | 0      | 4    |
-      | SENSOR_TARGET_OPERANDS     | targetIndex            | 4      | 4    |
-      | SENSOR_READING_OPERANDS    | sensorIndex            | 0      | 4    |
-      | SENSOR_READING_OPERANDS    | value                  | 4      | 4    |
-      | CONTROL_HEADER             | cmd                    | 8      | 4    |
-      | CONTROL_HEADER             | status                 | 12     | 4    |
+      | struct                     | field                   | offset | size | kind | line |
+      | EXECUTE_V2_PARAMS          | clientAPIVersion        | 0      | 4    | U32  | 408  |
+      | EXECUTE_V2_PARAMS          | clientAPIRevision       | 4      | 4    | U32  | 409  |
+      | EXECUTE_V2_PARAMS          | clientInstructionSizeOf | 8      | 4    | U32  | 410  |
+      | EXECUTE_V2_PARAMS          | executeFlags            | 12     | 4    | U32  | 411  |
+      | EXECUTE_V2_PARAMS          | successfulInstructions  | 16     | 4    | U32  | 412  |
+      | EXECUTE_V2_PARAMS          | instructionListSize     | 20     | 4    | U32  | 413  |
+      | EXECUTE_V2_PARAMS          | instructionList         | 24     | 1408 | raw  | 414  |
+      | INSTRUCTION                | result                  | 0      | 4    | U32  | 398  |
+      | INSTRUCTION                | executed                | 4      | 4    | U32  | 399  |
+      | INSTRUCTION                | opcode                  | 8      | 4    | U32  | 400  |
+      | INSTRUCTION                | operands                | 12     | 32   | raw  | 401  |
+      | TARGETS_AVAILABLE_OPERANDS | availableTargets        | 0      | 4    | U32  | 158  |
+      | TARGET_TYPE_OPERANDS       | targetIndex             | 0      | 4    | U32  | 185  |
+      | TARGET_TYPE_OPERANDS       | type                    | 4      | 4    | U32  | 186  |
+      | SENSORS_AVAILABLE_OPERANDS | availableSensors        | 0      | 4    | U32  | 227  |
+      | SENSOR_TARGET_OPERANDS     | sensorIndex             | 0      | 4    | U32  | 294  |
+      | SENSOR_TARGET_OPERANDS     | targetIndex             | 4      | 4    | U32  | 295  |
+      | SENSOR_READING_OPERANDS    | sensorIndex             | 0      | 4    | U32  | 273  |
+      | SENSOR_READING_OPERANDS    | value                   | 4      | 4    | S32  | 274  |
+      | CONTROL_HEADER             | cmd                     | 8      | 4    | U32  | 0    |
+      | CONTROL_HEADER             | status                  | 12     | 4    | U32  | 0    |
+      | CONTROL_HEADER             | paramsSize              | 16     | 4    | U32  | 0    |
     And the parameter block is 1432 bytes, an instruction 44, the list holds 32 and TARGET_GPU is 1
 
   Scenario: The first request asks for the counts only, then the map, then the re-verified reading
     Given a fake firmware with targets "gpu" and sensors on targets "0" reading "47"
     When the temperature is read once
     Then the first request is 1432 bytes with version 1, revision 0, instruction size 44, flags IGNORE_FAIL and 2 instructions
-    And its instructions are 0x100, then 0x500, and every other byte is 0
+    And its instructions are 0x100, then 0x500, their outputs hold the unwritten sentinel, and every other byte is 0
     And the second request lists 0x101 for target 0, then 0x520 for sensor 0
     And the third request lists 0x520 for sensor 0, then 0x101 for target 0, then 0x1500 for sensor 0
 
@@ -54,6 +55,35 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
     When the temperature is read twice
     Then both samples read 47.0 degC with a fresh timestamp each time
     And every control sent was 0x20808513 on the subdevice, waiting at most the data file's temp_control_timeout_s
+
+  Scenario: A GPU below freezing reads negative: the reading is signed
+    Given a fake firmware with targets "gpu" and sensors on targets "0" reading "-5"
+    When the temperature is read once
+    Then the sample reads -5.0 degC
+
+  Scenario: Several sensors on the GPU target are all read, and the guard gets the hottest
+    Given a fake firmware with targets "gpu, memory" and sensors on targets "0, 1, 0" reading "45, 70, 52"
+    When the temperature is read twice
+    Then both samples read 52.0 degC with a fresh timestamp each time
+    And the helper logged "reading sensors 0, 2 (target 0, the GPU; the hottest each time)"
+    And the helper logged "first reading 52 degC, the hottest of sensor 0 at 45, sensor 2 at 52"
+    And the third request lists 0x520 for sensor 0, then 0x520 for sensor 2, then 0x101 for target 0, then 0x1500 for sensor 0, then 0x1500 for sensor 2
+
+  Scenario: One bad sensor on the GPU target fails the whole reading (R4 decides)
+    Given a fake firmware with targets "gpu" and sensors on targets "0, 0" reading "45, 400"
+    When the temperature is read 2 times
+    Then no sample has a temperature
+    And the helper logged once that the temperature control is off for this run, naming "sensor 1 read 400 degC, outside"
+
+  Scenario Outline: GPU sensors that would not fit one reading list are refused at the open
+    Given a fake firmware with a GPU target and <n> sensors, all on it
+    When the temperature is read once
+    Then <outcome>
+
+    Examples:
+      | n  | outcome                                                                                                   |
+      | 15 | the sample reads 40.0 degC                                                                                |
+      | 16 | the helper logged once that the temperature control is off for this run, naming "16 sensors name the GPU target 0; one reading list holds 32" |
 
   Scenario Outline: The GPU's sensor is found from the targets' types and the sensors' target indices
     Given a fake firmware with targets "<targets>" and sensors on targets "<sensors>" reading "<readings>"
@@ -68,7 +98,7 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
       | none, gpu          | 0, 1    | 30, 52     | 52.0 | targets: 0 none, 1 gpu; sensors: 0 -> target 0, 1 -> target 1                            | 1      | 1      |
       | memory, board, gpu | 2, 1, 0 | 61, 35, 44 | 61.0 | targets: 0 memory, 1 board, 2 gpu; sensors: 0 -> target 2, 1 -> target 1, 2 -> target 0  | 0      | 2      |
 
-  Scenario Outline: An answer that is not exactly one sensor on exactly one GPU target is refused, naming what was found
+  Scenario Outline: An answer that is not one GPU target with a sensor on it is refused, naming what was found
     Given a fake firmware with targets "<targets>" and sensors on targets "<sensors>" reading "<readings>"
     When the temperature is read 2 times
     Then no sample has a temperature
@@ -80,7 +110,6 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
       | none, memory | 0, 1    | 30, 40   | no target is the GPU (targets: 0 none, 1 memory; sensors: 0 -> target 0, 1 -> target 1)  |
       | gpu, gpu     | 0, 1    | 30, 40   | several targets are the GPU (targets: 0 gpu, 1 gpu                                       |
       | gpu, memory  | 1       | 40       | no sensor names the GPU target 0                                                         |
-      | gpu          | 0, 0    | 30, 40   | several sensors name the GPU target 0                                                    |
       | gpu          | 1       | 40       | sensor 0 names a target that does not exist                                              |
       | unknown      | 0       | 40       | no target is the GPU (targets: 0 unknown                                                 |
 
@@ -97,7 +126,7 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
       | 1          | 0       | the card reports 1 thermal targets and 0 sensors                 |
       | 1          | 32      | 1 thermal targets and 32 sensors; one instruction list holds 32  |
       | 40         | 1       | 40 thermal targets and 1 sensors; one instruction list holds 32  |
-      | 4294967295 | 1       | one instruction list holds 32                                    |
+      | 4294967294 | 1       | one instruction list holds 32                                    |
 
   Scenario: Counts that just fill one instruction list are accepted
     Given a fake firmware with a GPU target, a board target and 30 sensors, only sensor 29 on the GPU, reading 45
@@ -116,6 +145,29 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
       | 0x101  | are not executed | (0x101) failed: not executed          |
       | 0x520  | fail with 31     | (0x520) failed: INVALID_ARGUMENT (31) |
       | 0x100  | fail with 31     | (0x100) failed: INVALID_ARGUMENT (31) |
+      | 0x100  | write nothing    | (0x100) left availableTargets unwritten |
+      | 0x500  | write nothing    | (0x500) left availableSensors unwritten |
+      | 0x520  | write nothing    | (0x520) left targetIndex unwritten    |
+      | 0x101  | write nothing    | no target is the GPU (targets: 0 unknown |
+      | 0x1500 | write nothing    | (0x1500) left value unwritten         |
+      | 0x520  | echo sensorIndex 7 | echoes sensorIndex 7, not 0         |
+      | 0x101  | echo targetIndex 3 | echoes targetIndex 3, not 0         |
+      | 0x1500 | echo opcode 0x520  | echoes opcode 0x520, not 0x1500     |
+
+  Scenario Outline: A reply that is not the answer to this request is refused
+    Given a fake firmware with targets "gpu" and sensors on targets "0" reading "47" that <fault>
+    When the temperature is read 2 times
+    Then no sample has a temperature
+    And the helper logged once that the temperature control is off for this run, naming "<why>"
+
+    Examples:
+      | fault                                                     | why                                         |
+      | answers the reading with the map's reply                  | a reply to another request                  |
+      | reports one more successful instruction than ran          | 3 successful instructions, not 2            |
+      | reports one fewer successful instruction than ran         | 1 successful instructions, not 2            |
+      | changes the instruction count in its reply                | 3 instructions in the reply, not 2          |
+      | sends a short reply                                       | a reply of 1000 bytes, not 1432             |
+      | names a wrong size in its control header                  | 0x20808513: a reply of 1000 bytes, not 1432 |
 
   Scenario: A firmware whose target types change after the open is caught at the next reading
     Given a fake firmware with targets "gpu, memory" and sensors on targets "0, 1" reading "47, 30"
@@ -133,11 +185,16 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
     Then the first sample read 47.0 degC and the others have no temperature
     And the helper logged once that the temperature control is off for this run, naming "sensor 0 now names target 1"
 
-  Scenario: A reading is taken only inside the data file's temperature_plausible_c
-    Given a fake firmware whose GPU sensor reads the data file's plausible maximum, then one degree more
+  Scenario Outline: A reading is taken only inside the data file's temperature_plausible_c, edges included
+    Given a fake firmware whose GPU sensor reads the data file's plausible <edge>, then one degree <beyond>
     When the temperature is read 3 times
-    Then the first sample reads the plausible maximum and the others have no temperature
+    Then the first sample reads the plausible <edge> and the others have no temperature
     And the helper logged once that the temperature control is off for this run, naming "outside"
+
+    Examples:
+      | edge    | beyond |
+      | maximum | more   |
+      | minimum | less   |
 
   Scenario: The discovery's raw replies are logged in hex, on stderr and in the trace
     Given a trace file
