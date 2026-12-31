@@ -361,10 +361,10 @@ std::string paused(const std::string& version, const std::string& runDir, std::s
   return j.dump(2);
 }
 
-std::string cardGuardStopped(const std::string& version, const std::string& runDir, std::size_t steps,
-                             const std::string& checkpointDir, const std::string& checkpointState,
-                             const sim::DeviceAlarm& alarm, const std::string& card,
-                             const std::string& testData) {
+std::string cardGuardStopped(const std::string& version, const std::string& runDir,
+                             std::optional<std::size_t> steps, const std::string& checkpointDir,
+                             const std::string& checkpointState, const sim::DeviceAlarm& alarm,
+                             const std::string& card, const std::string& testData) {
   Json j = header(version);
   j["mode"] = "run";
   j["card_guard"] = {{"rule", "R" + std::to_string(alarm.rule)},
@@ -372,10 +372,10 @@ std::string cardGuardStopped(const std::string& version, const std::string& runD
                      {"degc_x10", alarm.degcX10 ? Json(*alarm.degcX10) : Json(nullptr)},
                      {"before_open", alarm.beforeOpen},
                      {"text", cardGuardText(alarm, card, testData)}};
-  j["steps"] = steps;
+  j["steps"] = steps ? Json(*steps) : Json(nullptr); // null: not known (a STEP refused after its grace)
   j["checkpoint_state"] = checkpointState;
   j["test_data_file"] = testData.empty() ? Json(nullptr) : Json(testData);
-  j["checkpoint_step"] = checkpointState == "written" ? Json(steps) : Json(nullptr);
+  j["checkpoint_step"] = checkpointState == "written" && steps ? Json(*steps) : Json(nullptr);
   j["checkpoint_dir"] = checkpointDir.empty() ? Json(nullptr) : Json(checkpointDir);
   j["results_dir"] = runDir;
   j["exit_status"] = kExitCardGuard;

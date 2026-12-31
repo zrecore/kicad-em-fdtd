@@ -400,21 +400,23 @@ void emitJson(const std::string& document) {
 // text for people on stderr (in both modes: with --json stdout stays one document), a line saying where the
 // run stopped, the --json document, and exit status 77 (app::kExitCardGuard: lesson 63, an outcome is a
 // code). `checkpointDir` is empty when no checkpoint was written; `steps` the step the run stopped at (0
-// before the first; empty when not known: the --json document then says 0, its schema has no "unknown");
-// `checkpointDirGiven` whether --checkpoint-dir was given (app::cardGuardStateLine). The card may still be
-// powered: the text says to switch the enclosure off.
+// before the first; empty when not known: the --json document then says null); `checkpointDirGiven` whether
+// --checkpoint-dir was given; `earlier` what finished before this solve (app::cardGuardStateLine). The card
+// may still be powered: the text says to switch the enclosure off.
 int cardGuardExit(const sim::DeviceAlarm& a, std::optional<std::size_t> steps, const std::string& runDir,
                   const std::string& checkpointDir, const std::string& state, const std::string& card,
-                  bool json, const std::string& testData, bool checkpointDirGiven) {
+                  bool json, const std::string& testData, bool checkpointDirGiven,
+                  app::EarlierWork earlier = {}) {
   if (!testData.empty()) // the marker's context: a stop from a TEST data file never passes for a real one
     std::fprintf(stderr, "card guard: TEST data file: %s (its limits may only tighten the installed ones)\n",
                  testData.c_str());
   std::fprintf(stderr, "%s\n%s\n", app::cardGuardMarker(a).c_str(),
                app::cardGuardText(a, card, testData).c_str());
-  std::printf("%s\n", app::cardGuardStateLine(state, steps, checkpointDir, checkpointDirGiven).c_str());
+  std::printf("%s\n",
+              app::cardGuardStateLine(state, steps, checkpointDir, checkpointDirGiven, earlier).c_str());
   if (json)
-    emitJson(app::clijson::cardGuardStopped(FDTD_VERSION, runDir, steps.value_or(0), checkpointDir, state, a,
-                                            card, testData));
+    emitJson(
+        app::clijson::cardGuardStopped(FDTD_VERSION, runDir, steps, checkpointDir, state, a, card, testData));
   return app::kExitCardGuard;
 }
 
@@ -497,6 +499,7 @@ int main(int argc, char** argv) {
   // and the card guard's TEST data file ("" for a normal run: app::chooseGuardData)
   std::string guardCard, guardCheckpointDir, guardTestData;
   bool guardCheckpointGiven = false; // --checkpoint-dir was on the command line
+  bool guardFirstSolveDone = false;  // the far field's first solve finished (a later refusal's words say so)
   try {
     if (argc < 2) {
       usage();
@@ -1689,6 +1692,7 @@ int main(int argc, char** argv) {
           return cardGuardExit(*firstRun.deviceStop, firstRun.steps, runDir.string(), "", "none", guardCard,
                                jsonMode, guardTestData, guardCheckpointGiven);
         firstPass = firstRun.s;
+        guardFirstSolveDone = true;
         recorder.resolveFar(prepared, firstPass);
         for (double f : recorder.ntffFreqs)
           std::printf("far field: second solve, recording at %.5g GHz\n", f * 1e-9);
@@ -1810,7 +1814,8 @@ int main(int argc, char** argv) {
                            !store                                ? std::string("none")
                            : r.deviceStopCheckpointError.empty() ? std::string("written")
                                                                  : "failed: " + r.deviceStopCheckpointError,
-                           guardCard, jsonMode, guardTestData, guardCheckpointGiven);
+                           guardCard, jsonMode, guardTestData, guardCheckpointGiven,
+                           app::EarlierWork{0, guardFirstSolveDone});
     if (r.paused) {
       std::printf("paused: checkpoint at step %zu\n", r.steps);
       if (jsonMode)
@@ -2019,7 +2024,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "emfdtd: %s\n", e.what());
     return cardGuardExit(e.alarm, app::stepsAtStop(e), "", guardCheckpointDir,
                          std::string(savedStateIn(guardCheckpointDir)), guardCard, jsonMode, guardTestData,
-                         guardCheckpointGiven);
+                         guardCheckpointGiven, app::EarlierWork{e.pointsBefore, guardFirstSolveDone});
 #ifdef FDTD_HAVE_TINYGPU
   } catch (const fdtd_tg::CardSelectionError& e) { // --device names no single TinyGPU card: a usage error
     return fail(2, e.what());

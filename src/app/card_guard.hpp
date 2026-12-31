@@ -41,8 +41,19 @@ std::string cardGuardText(const sim::DeviceAlarm& alarm, const std::string& card
 // saved before the first step says "no step ran, so nothing was saved", and --checkpoint-dir is named only
 // when it was absent (the 2026-12-30 card session: an INIT refusal blamed a missing --checkpoint-dir that had
 // been given).
+// What finished before the stopped solve: sweep points (each wrote its results folder), or the far field's
+// first solve (its result lives in memory until the second solve ends, so nothing of it is on disk).
+struct EarlierWork {
+  std::size_t sweepPoints = 0;
+  bool firstSolve = false;
+};
+// `earlier` says what finished before the stopped solve: a set-up refusal after it says this solve's set-up
+// was refused and what the earlier work left (never "no step ran, so nothing was saved"); a stop after steps
+// adds the earlier sweep points kept to the usual line (the 2026-12-30 delta review: each solve and sweep
+// point sends its own INIT).
 std::string cardGuardStateLine(const std::string& state, std::optional<std::size_t> steps,
-                               const std::string& checkpointDir, bool checkpointDirGiven);
+                               const std::string& checkpointDir, bool checkpointDirGiven,
+                               EarlierWork earlier = {});
 
 // The step count a device stop that reached emfdtd's last catch stands for: 0 for a refusal of the run's
 // set-up (HELLO or INIT: no step ran), the count it carries for a stop after steps (a sweep point), else

@@ -122,9 +122,11 @@ std::optional<std::size_t> stepsAtStop(const sim::DeviceStop& stop) {
   return stop.steps;
 }
 
-// See the header.
-std::string cardGuardStateLine(const std::string& state, std::optional<std::size_t> steps,
-                               const std::string& checkpointDir, bool checkpointDirGiven) {
+namespace {
+
+// The line for the stopped solve alone: cardGuardStateLine without the earlier work.
+std::string stateLineAlone(const std::string& state, std::optional<std::size_t> steps,
+                           const std::string& checkpointDir, bool checkpointDirGiven) {
   const std::string at = steps ? "card guard: the run stopped at step " + std::to_string(*steps)
                                : std::string("card guard: the run stopped after some steps");
   if (state == "written")
@@ -144,4 +146,28 @@ std::string cardGuardStateLine(const std::string& state, std::optional<std::size
   return "card guard: the run stopped, with no saved state" + absent;
 }
 
+// "N earlier sweep point(s) finished and its/their results are kept"; "" for none.
+std::string pointsKept(std::size_t n) {
+  if (n == 0)
+    return "";
+  return std::to_string(n) + (n == 1 ? " earlier sweep point finished and its results are kept"
+                                     : " earlier sweep points finished and their results are kept");
+}
+
+} // namespace
+
+// See the header.
+std::string cardGuardStateLine(const std::string& state, std::optional<std::size_t> steps,
+                               const std::string& checkpointDir, bool checkpointDirGiven,
+                               EarlierWork earlier) {
+  if (steps && *steps == 0 && earlier.sweepPoints > 0)
+    return "card guard: this sweep point's set-up was refused, so it ran no step; " +
+           pointsKept(earlier.sweepPoints);
+  if (steps && *steps == 0 && earlier.firstSolve)
+    return "card guard: the far field's second solve's set-up was refused, so it ran no step; the first "
+           "solve "
+           "finished, but a far-field run saves its results only when both solves end";
+  const std::string line = stateLineAlone(state, steps, checkpointDir, checkpointDirGiven);
+  return earlier.sweepPoints > 0 ? line + "; " + pointsKept(earlier.sweepPoints) : line;
+}
 } // namespace app

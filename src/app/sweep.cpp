@@ -133,7 +133,8 @@ std::vector<SweepPoint> runSweep(const SweepEnv& env, const Settings& base, cons
         pt.bestDb = 20 * std::log10(std::max(std::abs(r.s.s11[best]), 1e-6));
         pt.bestHz = r.s.frequenciesHz[best];
       }
-    } catch (const sim::DeviceStop&) { // never one point's error: the card is unsafe for the next point too
+    } catch (sim::DeviceStop& stop) { // never one point's error: the card is unsafe for the next point too
+      stop.pointsBefore = n;          // the points before this one finished: their words keep them
       throw;
     } catch (const std::exception& e) {
       pt.error = e.what();

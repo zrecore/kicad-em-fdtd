@@ -54,6 +54,9 @@ struct DeviceStop : std::runtime_error {
   bool setUp = false;
   // The steps the run had made when it stopped, when the thrower knows them (a sweep point); empty otherwise.
   std::optional<std::size_t> steps;
+  // The sweep points that finished before the stopped one (each wrote its results folder; set by the sweep):
+  // a set-up refusal of point 2 or later must not read as a run that saved nothing.
+  std::size_t pointsBefore = 0;
 };
 
 class Engine {
