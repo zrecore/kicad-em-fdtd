@@ -196,7 +196,8 @@ def set_overrides(cache, card, settings, prefetch=O.prefetch_firmware):
     if paired:
         _say(
             f"card {card}: {O.BM_EXIT} turned on with gsp_resident_at_exit (a GB20x card whose GSP stays "
-            f"resident; docs/tinygpu.md, Blackwell overrides); --override {O.BM_EXIT}=off keeps it off"
+            f"resident); --override {O.BM_EXIT}=off keeps it off. Solvers built before this switch refuse a "
+            "record with it: re-pin them (docs/tinygpu.md, Bus mastering off at close)"
         )
     return out
 

@@ -195,15 +195,17 @@ def parse_flags(flags):
 
 def resident_default_applies(recorded, named, device_hex):
     """Whether setup's default turns bus_master_off_at_exit on with gsp_resident_at_exit: this call (`named`,
-    {name: bool} of the switches it names) turns gsp_resident_at_exit on and names no state for
-    bus_master_off_at_exit, the record (`recorded`, its "overrides" dict before the call) holds no value for
-    it either (an off the person set stays off), and the card's PCI device id (`device_hex`, 4 hex digits) is
-    GB20x. Why the pairing: the post-close IOMMU faults were measured only with the GSP resident and bus
-    mastering on (an RTX 5070 Ti on the M1, 2026-12-30: about 2 a second after every close; 0 with this
-    switch). Only the call that turns the resident switch on applies it, so an unrelated switch set from a
-    newer checkout never adds a key that an older pinned build would refuse (parse_flags)."""
+    {name: bool} of the switches it names) turns gsp_resident_at_exit on from off (the record, `recorded`, its
+    "overrides" dict before the call, does not have it on) and names no state for bus_master_off_at_exit, the
+    record holds no value for it either (an off the person set stays off), and the card's PCI device id
+    (`device_hex`, 4 hex digits) is GB20x. Why the pairing: the post-close IOMMU faults were measured only
+    with the GSP resident and bus mastering on (an RTX 5070 Ti on the M1, 2026-12-30: about 2 a second after
+    every close; 0 with this switch). Only the call that switches resident on applies it, never an unrelated
+    switch or a repeat of gsp_resident_at_exit=on on a card already resident, so no setup run writes a key
+    that an older pinned build would refuse (parse_flags) unless the person names it."""
     return (
         named.get("gsp_resident_at_exit") is True
+        and not (recorded or {}).get("gsp_resident_at_exit")
         and BM_EXIT not in named
         and BM_EXIT not in (recorded or {})
         and is_blackwell_pci(device_hex)

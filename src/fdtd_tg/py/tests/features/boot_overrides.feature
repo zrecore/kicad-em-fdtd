@@ -313,6 +313,7 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     When gsp_resident_at_exit is turned on for the Blackwell card
     Then the Blackwell card's record says gsp_resident_at_exit on and bus_master_off_at_exit on
     And setting the overrides said "bus_master_off_at_exit turned on with gsp_resident_at_exit"
+    And setting the overrides said "re-pin them"
 
   Scenario: setup.sh's override step records the default and says so on stderr, which setup.sh shows
     Given a kernel cache with a Blackwell card and an Ada card set up
@@ -337,6 +338,13 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     And the Blackwell card's record has gsp_resident_at_exit on, written by a setup from before the switch
     When card_sensors is turned on for the Blackwell card
     Then the Blackwell card's record has no bus_master_off_at_exit key
+
+  Scenario: Repeating gsp_resident_at_exit=on on a card already resident does not add bus_master_off_at_exit
+    Given a kernel cache with a Blackwell card and an Ada card set up
+    And the Blackwell card's record has gsp_resident_at_exit on, written by a setup from before the switch
+    When gsp_resident_at_exit is turned on for the Blackwell card
+    Then the Blackwell card's record has gsp_resident_at_exit on and no bus_master_off_at_exit key
+    And setting the overrides said nothing about bus_master_off_at_exit
 
   # The compatibility trap, documented as expected (fail closed; overrides.parse_flags): a build that does not
   # know a switch refuses a record that names it, even set to false. So the solvers are re-pinned first and the

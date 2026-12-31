@@ -319,6 +319,7 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     When the user runs "agent doctor --json"
     Then the check "tinygpu" passes saying "gsp_resident_at_exit on with bus_master_off_at_exit off"
     And the check "tinygpu" passes saying "DART faults"
+    And the check "tinygpu" passes saying "after re-pinning older solvers"
 
   Scenario: The doctor's passing eGPU check shows bus_master_off_at_exit on for a resident Blackwell card
     Given a clean farm home

@@ -63,8 +63,8 @@ if args[:1] == ["--tinygpu-check"]:
         "intel_mac": "Intel Mac: experimental TinyGPU path; guard_card_access required: on for 746710de2803aaaa",
         "bus_master": (
             "WARNING 746710de2c050000: gsp_resident_at_exit on with bus_master_off_at_exit off: about 2 DART "
-            "faults a second after each close (setup.sh --card 746710de2c050000 --override "
-            "bus_master_off_at_exit=on)"
+            "faults a second after each close; turn it on after re-pinning older solvers (docs/tinygpu.md, Bus "
+            "mastering off at close)"
             if want == "bus_master:off"
             else "746710de2c050000: gsp_resident_at_exit with bus_master_off_at_exit on"
         ),

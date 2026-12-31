@@ -336,16 +336,18 @@ H4). The enclosure switched off stays the safe state between sessions.
 **The default:** `setup.sh --card UUID --override gsp_resident_at_exit=on` on an RTX 50 card records
 `bus_master_off_at_exit` on with it, and the helper says so on stderr. Why the default is on: the faults were measured
 only in that combination, and the switch changed nothing else that was measured. An explicit
-`--override bus_master_off_at_exit=off`, in the same run or already in the record, wins. Only the run that turns
-`gsp_resident_at_exit` on adds it: setting any other switch on a card that is already resident does not, so an
-unrelated `--override` never writes the key before the solvers are re-pinned (below). Nothing is paired at run time:
-the record says what a run does.
+`--override bus_master_off_at_exit=off`, in the same run or already in the record, wins. Only the run that switches
+`gsp_resident_at_exit` from off to on adds it: setting another switch, or repeating `gsp_resident_at_exit=on`, on a
+card that is already resident does not, so no setup run writes the key before the solvers are re-pinned (below) unless
+it names `bus_master_off_at_exit`. A card already resident before this switch existed gets it from deploy step 4 below
+(the `bus_master` row warns until then). Nothing is paired at run time: the record says what a run does.
 
 **The doctor:** `--tinygpu-check` names the switch in its `overrides` row, and adds a `bus_master` row right after it
 for each attached GB20x card whose record has `gsp_resident_at_exit` on: `... with bus_master_off_at_exit on`, or a
-`WARNING ... bus_master_off_at_exit off: about 2 DART faults a second after each close` with the `setup.sh` command
-that turns it on. The row always passes and `emfdtd-farm agent doctor` repeats it in its passing eGPU line, as it does
-the Intel Mac's warning. The farm warns but does not insist (unlike `guard_card_access` on an Intel Mac): a failing row
+`WARNING ... bus_master_off_at_exit off: about 2 DART faults a second after each close` that says to turn it on
+after re-pinning older solvers. The row always passes and `emfdtd-farm agent doctor` repeats it in its passing eGPU
+line, before the Intel Mac's warning (the doctor cuts its detail at 400 characters, so with both rows the Intel
+warning may be cut). The farm warns but does not insist (unlike `guard_card_access` on an Intel Mac): a failing row
 would make `--tinygpu-check` exit 1 and keep the card out of the farm, while the cost of the switch being off is faults
 this Mac logs and ignores, not a measured crash.
 
@@ -723,7 +725,7 @@ tinygrad's PCI reset of a warm card returns), `booter_begin` (immediately before
 not complete; `open_done` or `open_failed` (with the open's later buffers); `first_submit` (immediately before the
 first kernel submission), `first_launch`, `first_result`; `progress` about every 5 s of wall time during STEP
 requests, with the steps submitted (checked per request, no thread); `quit`, `eof` or `device_error`; `unload_begin`
-(immediately before tinygrad's GSP unload, with PCI Status), `bus_master_off_at_close` (PCI_COMMAND before and after, PCI Status), `flush_cleared`, `unload_done` (with PCI Status; the guard's counters there include the
+(immediately before tinygrad's GSP unload, with PCI Status), `bus_master_off_at_close` (PCI_COMMAND before and after, PCI Status; with `bus_master_off_at_exit` on also `bm_off_at_exit_close` with the read-back's two bits, or `bm_off_at_exit_failed` with the reason, and `bm_off_at_exit_open` at the next open with the first PCI_COMMAND tinygrad reads), `flush_cleared`, `unload_done` (with PCI Status; the guard's counters there include the
 unload's requests) or `unload_failed`; `guard_stats` and `exit` (with the count of host buffers allocated after the
 open). Each sync costs 10 to 60 ms on the Intel Mac and shifts the stage it brackets, so inside the boot there are
 only those four lines (FWSEC-FRTS before the booter gets none) and the buffers ride on them instead of a line each. Lines come immediately before the open, the first submission and the

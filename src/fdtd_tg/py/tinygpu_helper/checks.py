@@ -229,7 +229,8 @@ def check_bus_master(cache, cards):
         else:
             words.append(
                 f"WARNING {uuid}: gsp_resident_at_exit on with {O.BM_EXIT} off: about 2 DART faults a second "
-                f"after each close (setup.sh --card {uuid} --override {O.BM_EXIT}=on)"
+                "after each close; turn it on after re-pinning older solvers (docs/tinygpu.md, Bus mastering "
+                "off at close)"
             )
     return check("bus_master", True, "; ".join(words))
 

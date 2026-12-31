@@ -59,6 +59,7 @@ Feature: The helper says whether this Mac is ready to run the TinyGPU back end, 
     Given a Mac with tinygrad 0.14.0, TinyGPU.app, its driver enabled, the app zip cached, the kernels compiled and a card attached
     When the attached card is a Blackwell card with gsp_resident_at_exit on and bus_master_off_at_exit off
     Then the check "bus_master" passes, right after the overrides check, saying "bus_master_off_at_exit off" and "DART faults"
+    And the check "bus_master" passes, right after the overrides check, saying "after re-pinning older solvers" and "docs/tinygpu.md"
     And every check passes
     When the attached card is a Blackwell card with gsp_resident_at_exit and bus_master_off_at_exit on
     Then the check "bus_master" passes, right after the overrides check, saying "bus_master_off_at_exit on" and "gsp_resident_at_exit"

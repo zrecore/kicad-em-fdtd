@@ -725,6 +725,13 @@ def _t_no_bm_key(st):
     assert "bus_master_off_at_exit" not in flags and flags.get("card_sensors") is True, flags
 
 
+@then("the Blackwell card's record has gsp_resident_at_exit on and no bus_master_off_at_exit key")
+def _t_resident_no_bm_key(st):
+    """A repeat of the resident switch writes nothing new: the record stays readable by an older build."""
+    flags = K.card_record(st["cache"], st["blackwell"])["overrides"]
+    assert flags == {"gsp_resident_at_exit": True}, flags
+
+
 @given("the switch list of a build from before bus_master_off_at_exit")
 def _g_old_switch_list(st, monkeypatch):
     """OVERRIDES as a build from before the switch had it: the same list without bus_master_off_at_exit."""
