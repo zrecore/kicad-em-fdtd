@@ -341,6 +341,12 @@ every phase (225 s idle, three reopens, then a
 repeat of four cycles), every reopen worked and read `bus_master=0 memory=1` at its first PCI Command read, the S11 was
 byte-identical every time, and the card's IORegistry entry stayed the same across the closes. The result files are in
 git-ignored `out/card-guard-20261230/` (`part2-RESULT.md`, `part2-repeat-RESULT.md`).
+**The product build, a second evening (2026-12-31 01:11-01:55, attended, the same card; PR #39's head, whose tree the
+merge kept):** 0 faults over the whole session: the gate, a reference run, 3 minutes idle, three reopens, a 31-minute
+soak (a 21.7 M-cell TI model at 7980 Mcells/s; the GPU 37 degC rising to a flat 67 degC, against the warning at 83),
+3 minutes idle after it and a final reopen. Every close read bus mastering back off (`0x0007 -> 0x0003`), and every
+reopen gave an S11 byte-identical to the reference (git-ignored `out/bm-off-at-close-20261231/attended/RESULT.md`).
+A close that cannot confirm bus mastering off now fails the card's close (the helper exits 71; PR #40).
 
 **What it does not cover:** a helper killed by SIGKILL, or stopped by its deadline (`_exit`), runs no Python and never
 reaches this close: bus mastering stays on and the faults go on until the enclosure is switched off (docs/hazards.md
