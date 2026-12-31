@@ -165,6 +165,21 @@ def _w_close_marker(farm, ck, code, times, closed):
     )  # fmt: skip
 
 
+@when(
+    '"alice" submits a two-engine eGPU job with checkpoints whose first engine\'s TinyGPU helper close '
+    "prints the close marker for close 1, with no card-closed line"
+)
+def _w_two_engine_marker(farm):
+    """A far-field run (two engines, apps/emfdtd/main.cpp) whose first engine's helper prints the R7 marker at
+    its close and exits 71 (no card-closed line); the stub then refuses the second engine's open and exits 1,
+    as the real solver does since the second review's finding 2."""
+    marker = f"emfdtd card-guard: rule=R{worker_mod.GUARD_CLOSE_RULE} close=1"
+    _egpu_job(
+        farm, lines=30, sleep=0.01, checkpoint_lines=5, card_open=True, engines=2, closes=[False, True],
+        close_marker=marker,
+    )  # fmt: skip
+
+
 @then(parsers.parse('the job\'s reason names "{text}"'))
 def _t_reason_names(farm, text):
     """The job's reason has `text`."""
@@ -179,6 +194,33 @@ def _t_close_rule_pinned():
     text = (REPO / "src" / "fdtd_tg" / "py" / "tinygpu_helper" / "power_page.py").read_text()
     m = re.search(r"^CLOSE_RULE = (\d+)$", text, re.MULTILINE)
     assert m and int(m.group(1)) == worker_mod.GUARD_CLOSE_RULE, m
+
+
+@then("the helper's power_page.CLOSE_SEVERITY lists its close codes in rising number order")
+def _t_severity_order():
+    """CLOSE_SEVERITY's names, read from the helper's source with each name's value: strictly rising, so the
+    worker's highest close number is the helper's most serious part."""
+    text = (REPO / "src" / "fdtd_tg" / "py" / "tinygpu_helper" / "power_page.py").read_text()
+    m = re.search(r"^CLOSE_SEVERITY = \(([^)]*)\)$", text, re.MULTILINE)
+    assert m, "no CLOSE_SEVERITY line"
+    names = [n.strip() for n in m.group(1).split(",") if n.strip()]
+    values = []
+    for name in names:
+        v = re.search(rf"^{name} = (\d+)", text, re.MULTILINE)
+        assert v, name
+        values.append(int(v.group(1)))
+    assert len(values) >= 2 and values == sorted(set(values)), (names, values)
+
+
+@then("a worker fed close markers 1, 3, 2 keeps close 3")
+def _t_keeps_worst(tmp_path):
+    """_watch_guard keeps the highest close number of the markers it sees."""
+    w = Worker.__new__(Worker)
+    state = {"guard": None, "close": None}
+    for code in (1, 3, 2):
+        line = f"emfdtd card-guard: rule=R{worker_mod.GUARD_CLOSE_RULE} close={code}"
+        w._watch_guard(state, line, "j" * 32, EGPU, None, None)
+    assert state["close"].endswith("close=3"), state
 
 
 @then(parsers.re(r'the line "(?P<line>[^"]+)" (?P<verdict>is|is not) the TinyGPU helper\'s close marker'))

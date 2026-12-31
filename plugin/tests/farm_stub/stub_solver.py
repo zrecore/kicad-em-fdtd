@@ -367,15 +367,15 @@ CLOSES = stub.get("closes", [not stub.get("no_close")] * ENGINES)
 
 
 def closed(engine=0):
-    """Ends engine `engine`'s hold on the card as the scenario says (see above): first, for the first engine,
-    the TinyGPU helper's R7 close marker when the scenario has one ("close_marker", "close_markers" times, each
-    with its line for people: tinygpu_helper/power_page.py close_alarm prints them during the helper's close,
-    before it exits and so before the real solver's card-closed line would come); then the card-closed line,
-    as the real solver prints once its helper has quit cleanly (exit 0), or the helper's close_fail_lines and
-    no closed line."""
+    """Ends engine `engine`'s hold on the card as the scenario says (see above): first, for each engine (each
+    has a helper of its own), the TinyGPU helper's R7 close marker when the scenario has one ("close_marker",
+    "close_markers" times, each with its line for people: tinygpu_helper/power_page.py close_alarm prints them
+    during the helper's close, before it exits and so before the real solver's card-closed line would come);
+    then the card-closed line, as the real solver prints once its helper has quit cleanly (exit 0), or the
+    helper's close_fail_lines and no closed line."""
     if not stub.get("card_open"):
         return
-    for _ in range(int(stub.get("close_markers", 1)) if stub.get("close_marker") and engine == 0 else 0):
+    for _ in range(int(stub.get("close_markers", 1)) if stub.get("close_marker") else 0):
         print(stub["close_marker"], file=sys.stderr, flush=True)
         print(
             "CARD GUARD STOP (R7): the eGPU's shared data page was not confirmed stopped at the close (stub); "
@@ -538,6 +538,15 @@ if stub.get("hang"):
     time.sleep(600)
 closed()  # the engine is gone once the solve has returned, before the results are written
 for engine in range(1, ENGINES if stub.get("card_open") else 1):  # a far-field run's further engines
+    if not (engine - 1 < len(CLOSES) and CLOSES[engine - 1]):
+        # the real solver refuses to open the card again in a process whose earlier close failed (no clean QUIT
+        # or a helper exit other than 0: src/fdtd_tg/helper_process.cpp), and the run ends with 1
+        print(
+            "TinyGPU: refusing to open the card again: an earlier engine's close failed in this process (stub)",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(1)
     print("emfdtd tinygpu: card open", file=sys.stderr, flush=True)
     closed(engine)
 open(os.path.join(run, "s11.s1p"), "w").write("# Hz S RI R 50\n2.4e9 -0.1 0.0\n")

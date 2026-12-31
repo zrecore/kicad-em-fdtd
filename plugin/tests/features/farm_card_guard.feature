@@ -158,8 +158,27 @@ Feature: A card guard STOP pauses the job and stands its eGPU down until a perso
     And the work folder's stand-down record names "switch the enclosure OFF"
     And the job's solver ran once
 
+  # The second review (finding 2): a far-field run builds a second engine; once the first engine's close failed
+  # emfdtd refuses to open the card again in that process and exits 1. The worker still stands the eGPU down with
+  # R7's reason (the marker came first) and pauses the job.
+  Scenario: A two-engine run whose first engine's close prints the close marker is refused its second open and stands the eGPU down with R7's advice
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits a two-engine eGPU job with checkpoints whose first engine's TinyGPU helper close prints the close marker for close 1, with no card-closed line
+    Then within 15 seconds the job is paused at step 30, its reason naming "card guard STOP R7 at the close" and "--enable-device 746710de28030000"
+    And the job's reason names "exit 1"
+    And the work folder's stand-down record names "switch the enclosure OFF"
+    And the job's solver ran once
+
   Scenario: The worker's close rule is the TinyGPU helper's
     Then the worker's GUARD_CLOSE_RULE equals the helper's power_page.CLOSE_RULE
+
+  # The second review of 2026-12-31 (finding 3): the worker keeps the most serious close marker by its number, which
+  # holds only while the helper ranks its close's parts in number order.
+  Scenario: The helper ranks its close's parts in number order, and the worker keeps the most serious marker
+    Then the helper's power_page.CLOSE_SEVERITY lists its close codes in rising number order
+    And a worker fed close markers 1, 3, 2 keeps close 3
 
   Scenario Outline: Only a well-formed R7 marker with a close field is the helper's close marker
     Then the line "<line>" <is> the TinyGPU helper's close marker

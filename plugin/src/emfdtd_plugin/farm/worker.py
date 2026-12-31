@@ -148,6 +148,12 @@ def _is_close_marker(line):
     return any(t.partition("=")[0] == "close" for t in m.group(2).split())
 
 
+def _close_code(line):
+    """The close=N integer of a close marker `line` (_is_close_marker), the part of the close that failed."""
+    fields = dict(t.partition("=")[::2] for t in GUARD_MARKER.match(line).group(2).split())
+    return int(fields["close"])
+
+
 # Why a worker whose solver does not name exit 77 on its `--build-info` line offers no eGPU: such a solver has
 # no card guard, so nothing would stop a run on a card that draws too much or overheats (docs/hazards.md,
 # H6b).
@@ -3008,10 +3014,13 @@ class Worker:
         restart still leaves the job paused; the first line for people after it goes in state["guard_text"].
         The stand-down is rewritten with the final verdict when the run has ended (_guard_end). The TinyGPU
         helper's close marker (rule GUARD_CLOSE_RULE, well formed) is not a STOP of the run: it goes in
-        state["close"] (the latest: a helper prints another only for a more serious part of its close), and
-        the run's end is then judged a lost card (_card_lost) with R7's advice."""
+        state["close"] (the most serious one seen: the highest close number, since the helper ranks its
+        close's parts in number order, power_page.CLOSE_SEVERITY, pinned by a plugin scenario; a run with two
+        helpers may print a lesser one later), and the run's end is then judged a lost card (_card_lost) with
+        R7's advice."""
         if _is_close_marker(line):
-            state["close"] = line[:500]
+            if state.get("close") is None or _close_code(line) > _close_code(state["close"]):
+                state["close"] = line[:500]
             return
         if state["guard"] is None and line.startswith(GUARD_PREFIX):
             state["guard"] = line[:500]
