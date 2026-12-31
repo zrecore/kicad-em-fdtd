@@ -2,6 +2,7 @@
 // transition between them (neighbouring cell sizes differ by at most `ratio`).
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <vector>
 
@@ -36,11 +37,11 @@ inline constexpr double kSnapMinShrink = 0.6;
 // Why a snap target got no grid line (gradedEdges). Squeeze: the 60 % rule; NoFreeLine: every inner line was
 // already on an earlier target; TooFewLines: the line has fewer than 5 lines, so nothing is snapped;
 // Outside: the target lies outside lo..hi; Displaced: it lay on a line that a later target's taper moved off.
-enum class SnapDropReason { Squeeze, NoFreeLine, TooFewLines, Outside, Displaced };
+enum class SnapDropReason : std::uint8_t { Squeeze, NoFreeLine, TooFewLines, Outside, Displaced };
 
 // What held a Squeeze back on the side of the cell that would have shrunk: a line already snapped to an
 // earlier target, the end of the line, or (neither within the 3-line taper) the first line the taper leaves.
-enum class SnapLimit { None, SnappedLine, DomainEnd, Taper };
+enum class SnapLimit : std::uint8_t { None, SnappedLine, DomainEnd, Taper };
 
 // One snap target left without a grid line, in the coordinates gradedEdges was given (metres). The cell and
 // limit fields are set for Squeeze only; `nearest` is the line the target would have moved (Squeeze,
