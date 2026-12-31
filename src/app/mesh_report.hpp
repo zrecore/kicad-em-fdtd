@@ -9,6 +9,7 @@
 #include <array>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "app/prepare.hpp"
 
@@ -20,6 +21,17 @@ std::string meshReport(const Prepared& prepared);
 // Writes meshReport into `runDir/mesh.json`, whole or not at all (app::writeFileAtomic); throws
 // app::WriteError.
 void writeMeshReport(const std::filesystem::path& runDir, const Prepared& prepared);
+
+// What snapping did not do (board::Model::snapDropped, snapMerged; docs/trust.md, "The mesher drops or
+// averages snap targets"), in three sizes. Why: until 2026-12-31 a target left without a line or merged with
+// a neighbor was not reported anywhere, so a run could not show that a gap or trace width was off by a cell.
+// snapCountLine: the summary.txt line, always (counts may be 0).
+std::string snapCountLine(const board::Model& model);
+// snapNotice: one plain-words line for stderr when there is anything to report, else "".
+std::string snapNotice(const board::Model& model);
+// snapLines: the dry run's list, one line per target without a line and per merge, at most `shown` of each
+// kind (0: all), then one line counting the rest (the JSON's mesh.snap has every one).
+std::vector<std::string> snapLines(const board::Model& model, std::size_t shown);
 
 // Writes the model's conductor edges as text for scripts/crosscheck_copper.py, a check of the copper checks
 // that shares no code with board/continuity.cpp (docs/lessons.md 26): "#piece SHAPE PIECE" (the board's own

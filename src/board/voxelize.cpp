@@ -272,6 +272,8 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   }
   std::array<std::vector<double>, 3> edges;
   std::vector<double> sx, sy; // snap targets (copper, outline, port and body corners), board coordinates
+  std::array<std::vector<SnapDrop>, 2> snapDropped; // x, y: reports for the Model, nothing reads them here
+  std::array<std::vector<SnapMerge>, 2> snapMerged;
   if (plan.refine.empty() && !plan.snapToGeometry) {
     appendUniform(edges[0], minX - plan.airMargin, maxX + plan.airMargin, plan.lateralCell,
                   plan.maxLinesPerAxis, "x");
@@ -323,7 +325,9 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
           for (const std::vector<Point>& h : c.holes)
             ring(h);
         }
-        auto cluster = [&](std::vector<double>& v, std::vector<double>& out) {
+        // `merged` gets each group of more than one distinct position (a report only; out is the same
+        // without it), once even where boxes overlap
+        auto cluster = [&](std::vector<double>& v, std::vector<double>& out, std::vector<SnapMerge>& merged) {
           std::sort(v.begin(), v.end());
           for (std::size_t i = 0; i < v.size();) {
             std::size_t j = i;
@@ -331,11 +335,20 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
             while (j < v.size() && v[j] - v[i] < merge)
               sum += v[j++];
             out.push_back(sum / static_cast<double>(j - i));
+            if (v[j - 1] - v[i] >= kOnLineM) {
+              SnapMerge g{.mean = out.back(), .boxCell = b.cell};
+              for (std::size_t k = i; k < j; ++k)
+                if (g.sources.empty() || v[k] - g.sources.back() >= kOnLineM)
+                  g.sources.push_back(v[k]);
+              if (std::ranges::none_of(
+                      merged, [&](const SnapMerge& m) { return m.sources == g.sources && m.mean == g.mean; }))
+                merged.push_back(std::move(g));
+            }
             i = j;
           }
         };
-        cluster(bx, sx);
-        cluster(by, sy);
+        cluster(bx, sx, snapMerged[0]);
+        cluster(by, sy, snapMerged[1]);
       }
       for (const Component& c : s.components) // a modelled body's corners too: a 0.04 mm gap between two
         if (sel.includes(c.ref) && sel.bodyOf(c.ref).kind != BodyKind::Ignore && c.body.size() <= 12)
@@ -348,20 +361,28 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
     }
     // the axis named in a refusal: gradedEdges does not know which one it lays
     auto graded = [&](const char* axis, double lo, double hi, const std::vector<Refinement>& fine,
-                      const std::vector<double>& snap) {
+                      const std::vector<double>& snap, std::vector<SnapDrop>& dropped) {
       try {
         return gradedEdges(lo, hi, plan.lateralCell, fine, plan.lateralGrowth, snap, plan.hardCellLimit,
-                           plan.maxLinesPerAxis);
+                           plan.maxLinesPerAxis, &dropped);
       } catch (const MeshLimit& e) {
         throw MeshLimit(std::string(axis) + " axis: " + e.what());
       }
     };
-    edges[0] = graded("x", minX - plan.airMargin, maxX + plan.airMargin, rx, sx);
-    edges[1] = graded("y", minY - plan.airMargin, maxY + plan.airMargin, ry, sy);
+    edges[0] = graded("x", minX - plan.airMargin, maxX + plan.airMargin, rx, sx, snapDropped[0]);
+    edges[1] = graded("y", minY - plan.airMargin, maxY + plan.airMargin, ry, sy, snapDropped[1]);
   }
   std::vector<std::string> fixedNotes;
-  for (const FixedLines& f : plan.fixedLines)
+  for (const FixedLines& f : plan.fixedLines) {
     fixedNotes.push_back(applyFixedLines(f, edges[0], edges[1], sx, sy));
+    // its lines replace the snapped ones there, and its note counts what sits off a line
+    const double span[2][2] = {{f.x0, f.x1}, {f.y0, f.y1}};
+    for (int a = 0; a < 2; ++a) {
+      auto inBox = [&](double v) { return v >= span[a][0] && v <= span[a][1]; };
+      std::erase_if(snapDropped[a], [&](const SnapDrop& d) { return inBox(d.target); });
+      std::erase_if(snapMerged[a], [&](const SnapMerge& m) { return inBox(m.mean); });
+    }
+  }
   edges[2] = z.edges;
   // Before the grid's arrays exist: the fixed lines can add lines, and the cell count (each axis already
   // capped) sizes the voxelizer's own arrays, checked against the memory the plan may take.
@@ -404,6 +425,8 @@ Model voxelize(const Snapshot& s, const Selection& sel, const GridPlan& plan, do
   m.originY = originY;
   m.boardX = boardX;
   m.boardY = boardY;
+  m.snapDropped = std::move(snapDropped);
+  m.snapMerged = std::move(snapMerged);
   const fdtd::Grid& g = m.grid;
   const auto toBoardX = [&](double gx) { return gx + originX; };
   const auto toBoardY = [&](double gy) { return gy + originY; };
