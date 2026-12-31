@@ -84,10 +84,8 @@ import signal
 
 from . import trace as T
 from .access_guard import CardGone
+from .pci_regs import PCI_COMMAND, PCI_COMMAND_MASTER, PCI_VENDOR_ID  # defined once, with the spec
 
-# tinygrad 0.14.0, tinygrad/runtime/autogen/pci.py:13 and :16 (Linux's pci_regs.h values).
-PCI_COMMAND = 0x04
-PCI_COMMAND_MASTER = 0x4
 # tinygrad 0.14.0's register definitions, the ones NV_FLCN.init_sw includes for GA10x and AD10x alike
 # (ip.py:99 `include("dev_gsp", "ga102")`, ip.py:104 `include("dev_sec_pri", "ga102")`; there is no
 # Ada-specific set): tinygrad/runtime/autogen/nv_regs/dev_gsp.py:4 `'NV_PGSP_FALCON_ENGINE': (0x0, 0x1103c0,
@@ -96,8 +94,6 @@ PCI_COMMAND_MASTER = 0x4
 GSP_FALCON_ENGINE = 0x1103C0
 SEC2_FALCON_ENGINE = 0x8403C0
 ENGINE_RESET = 0x1  # the `reset` field, bit 0 (NV_P*_FALCON_ENGINE_RESET_TRUE)
-CONFIG_ABSENT = 0xFFFF  # what a 2-byte config read returns from a card that has left the bus
-PCI_VENDOR_ID = 0x00  # tinygrad 0.14.0, tinygrad/runtime/autogen/pci.py:11
 # The only vendor ID that counts as the card answering before a BAR access: an allow-list, not "anything
 # but all ones". 0x0001 is what a card still initializing after a reset answers with CRS Software Visibility
 # on (the vendor half of a 32-bit 0xFFFF0001; read in the PCI Express Base Specification and Apple's

@@ -193,6 +193,10 @@ def check_overrides(cache, cards, files_bad=None):
             rows.append(f"{c['uuid']}: {O.describe(flags)}")
             if O.enabled(flags):
                 problems.extend(f"{c['uuid']}: {w}" for w in O.arch_problems(O.enabled(flags), c["device"]))
+                try:
+                    O.refuse_bm_without_resident(O.enabled(flags))
+                except O.OverrideError as e:
+                    problems.append(f"{c['uuid']}: {e}")
                 bad = O.check_files() if files_bad is None else files_bad
                 problems.extend(f"tinygrad's {f} is not 0.14.0's" for f, _w, _g in bad)
     except (OSError, ValueError, O.OverrideError) as e:
@@ -201,6 +205,38 @@ def check_overrides(cache, cards, files_bad=None):
     if problems:
         return check("overrides", False, detail + ": " + "; ".join(problems), OVERRIDE_FIX)
     return check("overrides", True, detail)
+
+
+def check_bus_master(cache, cards):
+    """For each attached GB20x card (overrides.is_blackwell_pci) whose record has gsp_resident_at_exit on,
+    whether bus_master_off_at_exit is on too; None when there is no such card or the records cannot be read
+    (the overrides row then fails on its own). The row always passes: it warns rather than refuses, because a
+    failing row would make --tinygpu-check exit 1 and keep the card out of the farm, while the cost of the
+    switch being off is IOMMU (DART) faults the M1 logs and ignores (about 2 a second after every close with
+    the GSP resident and bus mastering on, an RTX 5070 Ti, 2026-12-30; docs/tinygpu.md, "Blackwell
+    overrides"). The farm doctor relays its detail, which is kept short for the doctor's 400 characters."""
+    try:
+        records = K.read_records(cache)["cards"]
+        resident = []
+        for c in cards or []:
+            flags = O.parse_flags(records.get(c["uuid"], {}).get("overrides"))
+            if flags.get("gsp_resident_at_exit") and O.is_blackwell_pci(c.get("device")):
+                resident.append((c["uuid"], bool(flags.get(O.BM_EXIT))))
+    except (OSError, ValueError, O.OverrideError):
+        return None
+    if not resident:
+        return None
+    words = []
+    for uuid, on in resident:
+        if on:
+            words.append(f"{uuid}: gsp_resident_at_exit with {O.BM_EXIT} on")
+        else:
+            words.append(
+                f"WARNING {uuid}: gsp_resident_at_exit on with {O.BM_EXIT} off: about 2 DART faults a second "
+                "after each close; turn it on after re-pinning older solvers (docs/tinygpu.md, Bus mastering "
+                "off at close)"
+            )
+    return check("bus_master", True, "; ".join(words))
 
 
 INTEL_FIX = (
@@ -234,7 +270,8 @@ def check_intel_mac(cache, cards, host=None):
 def run_checks(
     cache, probe, app=APP_PATH, listing=None, downloads=None, version_of=importlib.metadata.version, host=None
 ):
-    """Every check in a fixed order: {"python": this interpreter, "checks": [rows]}, with the intel_mac row
+    """Every check in a fixed order: {"python": this interpreter, "checks": [rows]}, with the bus_master row
+    right after the overrides row when an attached GB20x card keeps its GSP resident, and the intel_mac row
     last on an Intel Mac (`host`: (system, machine), default this one). `listing` and `downloads` default to
     the real ones (asked only here, so a test passes its own). The probe runs once."""
     tg = check_tinygrad(version_of)
@@ -255,6 +292,9 @@ def run_checks(
 
     rows.append(check_card(listed))
     rows.append(check_overrides(cache, cards, files_bad=None if tg["ok"] else []))
+    bus_master = check_bus_master(cache, cards)
+    if bus_master is not None:
+        rows.append(bus_master)
     intel = check_intel_mac(cache, cards, host)
     if intel is not None:
         rows.append(intel)

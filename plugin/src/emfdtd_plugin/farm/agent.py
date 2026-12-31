@@ -1259,10 +1259,28 @@ def _tinygpu_check(cfg, recorded):
         more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
         return _check("tinygpu", False, (detail + more)[:300], str(first.get("fix") or fix))
     ids = ", ".join(str(c.get("id")) for c in rows if c.get("id") != "config")
-    # an Intel Mac's experimental path keeps its warning visible even when every check passes (tinygpu.md)
-    intel = next((c for c in rows if c.get("id") == "intel_mac"), None)
-    warn = f"; {intel.get('detail')}" if intel else ""
-    return _check("tinygpu", True, f"{names}: {ids} pass (python {report.get('python', '?')}){warn}"[:400])
+    # Rows whose detail stays visible even when every check passes (tinygpu.md), relayed as the helper wrote
+    # them (the helper decides them with its own card detection; nothing is decided here): bus_master (a
+    # GB20x card whose GSP stays resident: is bus mastering turned off at close?) and an Intel Mac's
+    # experimental path.
+    # Each relayed row is cut on its own (TINYGPU_RELAYED_MAX) and kept whole otherwise; only the summary in
+    # front is shortened to fit, so one warning can never push another out (an Intel Mac with a resident RTX
+    # 50 card measured 443 characters, the review of 2026-12-30).
+    relayed = [c for rid in ("intel_mac", "bus_master") for c in rows if c.get("id") == rid]
+    warn = "".join(f"; {str(c.get('detail'))[:TINYGPU_RELAYED_MAX]}" for c in relayed)
+    summary = f"{names}: {ids} pass (python {report.get('python', '?')})"
+    room = max(TINYGPU_DETAIL_MAX - len(warn), TINYGPU_SUMMARY_MIN)
+    if len(summary) > room:
+        summary = summary[: room - 3] + "..."
+    return _check("tinygpu", True, summary + warn)
+
+
+# The eGPU check's passing detail: the length the doctor aims for (its other details are cut at 300 to 400),
+# the most one relayed helper row may take (the longest today, bus_master's warning, is about 230), and the
+# least the summary in front keeps (the eGPU's name and the start of the row list).
+TINYGPU_DETAIL_MAX = 400
+TINYGPU_RELAYED_MAX = 300
+TINYGPU_SUMMARY_MIN = 60
 
 
 def _unsaved_stand_downs():

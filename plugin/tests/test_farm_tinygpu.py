@@ -1233,6 +1233,29 @@ def _g_check_intel(monkeypatch):
     monkeypatch.setattr(procs, "ENV_KEEP_EXACT", procs.ENV_KEEP_EXACT | {"STUB_TINYGPU_CHECK"})
 
 
+@given(
+    parsers.parse(
+        "the solver's TinyGPU check passes with a resident Blackwell card whose bus mastering {state} "
+        "at close"
+    )
+)
+def _g_check_bus_master(monkeypatch, state):
+    """The stub's document passes with the helper's bus_master row (a GB20x card with its GSP resident):
+    bus_master_off_at_exit off ("stays on") or on ("goes off")."""
+    monkeypatch.setenv("STUB_TINYGPU_CHECK", "bus_master:" + ("off" if state == "stays on" else "on"))
+    monkeypatch.setattr(procs, "ENV_KEEP_EXACT", procs.ENV_KEEP_EXACT | {"STUB_TINYGPU_CHECK"})
+
+
+@given(
+    "the solver's TinyGPU check passes on an Intel Mac with a resident Blackwell card whose bus mastering "
+    "stays on at close"
+)
+def _g_check_intel_and_bus_master(monkeypatch):
+    """The stub's document passes with both relayed rows: bus_master (switch off) and intel_mac."""
+    monkeypatch.setenv("STUB_TINYGPU_CHECK", "intel+bus_master:off")
+    monkeypatch.setattr(procs, "ENV_KEEP_EXACT", procs.ENV_KEEP_EXACT | {"STUB_TINYGPU_CHECK"})
+
+
 @given(parsers.parse('the solver\'s TinyGPU check fails at "{cid}"'))
 def _g_check_fail(monkeypatch, cid):
     """The stub's document fails that one check."""

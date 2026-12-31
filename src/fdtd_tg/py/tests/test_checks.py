@@ -363,3 +363,56 @@ def _t_no_intel_row(mac):
     """The row exists only on an Intel Mac."""
     _run_as(mac, ("Darwin", "arm64"))
     assert "intel_mac" not in [c["id"] for c in mac["report"]["checks"]]
+
+
+# A Blackwell card as the probe lists it (synthetic uuid, as CARD's).
+BLACKWELL = dict(CARD, uuid="746710de2c051234", device="2c05")
+BLACKWELL_STATES = {
+    "with gsp_resident_at_exit and bus_master_off_at_exit on": {
+        "gsp_resident_at_exit": True,
+        "bus_master_off_at_exit": True,
+    },
+    "with gsp_resident_at_exit on and bus_master_off_at_exit off": {
+        "gsp_resident_at_exit": True,
+        "bus_master_off_at_exit": False,
+    },
+    "with no override on": {},
+}
+
+
+@when(parsers.parse("the attached card is a Blackwell card {state}"))
+def _w_blackwell(mac, monkeypatch, state):
+    """The attached card replaced by a GB203 (sm_120 cubins compiled, its record with the named switches),
+    the tinygrad files taken as 0.14.0's (the suite's Python has no tinygrad), then the checks on Apple
+    silicon."""
+    K.update_card_record(
+        mac["cache"], BLACKWELL["uuid"], {"arch": "sm_120", "overrides": BLACKWELL_STATES[state]}
+    )
+    src = K.source()
+    for name in K.KERNELS:
+        K.cubin_path(mac["cache"], name, "sm_120", src).write_bytes(b"cubin")
+    mac["cards"] = [dict(BLACKWELL)]
+    monkeypatch.setattr(C.O, "check_files", lambda *a, **k: [])
+    _run_as(mac, ("Darwin", "arm64"))
+
+
+@then(parsers.parse("the overrides check passes and names bus_master_off_at_exit {state}"))
+def _t_overrides_names_bm(mac, state):
+    """The overrides row (what --tinygpu-check prints) names the switch with its state."""
+    row = next(c for c in mac["report"]["checks"] if c["id"] == "overrides")
+    assert row["ok"] and f"bus_master_off_at_exit {state}" in row["detail"], row
+
+
+@then(parsers.parse('the check "{cid}" passes, right after the overrides check, saying "{a}" and "{b}"'))
+def _t_row_after_overrides(mac, cid, a, b):
+    """The row passes, sits right after the overrides row, and its detail says both texts."""
+    ids = [c["id"] for c in mac["report"]["checks"]]
+    assert cid in ids and ids.index(cid) == ids.index("overrides") + 1, ids
+    row = mac["report"]["checks"][ids.index(cid)]
+    assert row["ok"] and a in row["detail"] and b in row["detail"], row
+
+
+@then("there is no bus_master check")
+def _t_no_bm_row(mac):
+    """The row exists only for a GB20x card whose record keeps its GSP resident."""
+    assert "bus_master" not in [c["id"] for c in mac["report"]["checks"]], mac["report"]

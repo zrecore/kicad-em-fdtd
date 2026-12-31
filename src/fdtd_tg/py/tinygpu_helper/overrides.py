@@ -1,8 +1,8 @@
 """Opt-in changes to how tinygrad 0.14.0 boots and leaves a card, each off by default and recorded per card in
 the kernel cache's devices.json (docs/tinygpu.md, "Blackwell overrides" and "Boot overrides").
 
-Two for a Blackwell (GB20x) card, an RTX 50 card that fails its TinyGPU gates (approved by the user
-2026-12-26):
+Three for a Blackwell (GB20x) card, an RTX 50 card that fails its TinyGPU gates (the first two approved by the
+user 2026-12-26, the third tested attended 2026-12-30):
 
 - gsp_fw_570_190: GSP firmware 570.190 instead of 0.14.0's 570.144, and Blackwell's nonWprHeapSize 0x230000
   instead of 0x220000. These are upstream tinygrad's values (commit 16e34206b, 2026-11-07); an RTX 5060 Ti
@@ -15,6 +15,13 @@ Two for a Blackwell (GB20x) card, an RTX 50 card that fails its TinyGPU gates (a
   next open then finds WPR2 up and tinygrad resets the card itself. Never on Ada: a GSP left resident on an
   Ada card kept reading host memory and macOS 27 panicked (same notes), so the chip is read before the GSP is
   left running.
+- bus_master_off_at_exit (GB20x only, off by default in code; setup turns it on with gsp_resident_at_exit,
+  set_overrides in __main__.py): the card's bus mastering turned off at the close even when its GSP stays
+  resident (without it the resident close leaves it on). Why: with the GSP resident and bus mastering on, an
+  RTX 5070 Ti (GB203) on the M1 made about 2 IOMMU (DART) faults a second after every close, for as long as
+  the enclosure stayed on; with this switch, 0 in every phase, every reopen worked and gave the same S11
+  (attended, 2026-12-30; docs/tinygpu.md, "Blackwell overrides"). Only a close that runs tinygrad's exit
+  handlers reaches the write: a SIGKILL or the deadline's _exit leaves bus mastering on (docs/hazards.md H4).
 
 Three boot overrides, from an Intel MacBook Pro 2018 on which an RTX 4060 Ti (AD106) crashed the Mac at every
 GSP start; one cold start came up with the first two done before the boot, both of which tinygrad 0.14.0
@@ -68,11 +75,21 @@ import subprocess
 
 from . import access_guard, iokit
 from . import trace as T
+from .pci_regs import (
+    CONFIG_ABSENT,
+    PCI_CAPABILITY_LIST,
+    PCI_COMMAND,
+    PCI_COMMAND_MASTER,
+    PCI_COMMAND_MEMORY,
+    PCI_STATUS,
+    PCI_STATUS_CAP_LIST,
+)
 
 # The switches, by the name devices.json and the command lines use, with what each does.
 OVERRIDES = {
     "gsp_fw_570_190": "GSP firmware 570.190 and Blackwell nonWprHeapSize 0x230000 (tinygrad 16e34206b)",
     "gsp_resident_at_exit": "leave a GB20x card's GSP running when the helper exits (never on Ada)",
+    "bus_master_off_at_exit": "a GB20x card's bus mastering off at the close, even with its GSP resident",
     "sysmem_flush_page": "point the sysmem flush at a zeroed host page before the GSP starts (not GB20x)",
     "pcie_link_pin": "pin the card's PCIe link at its current speed before the GSP starts",
     "refuse_warm_open": "refuse a card whose WPR2 is up instead of resetting it (power-cycle the enclosure)",
@@ -82,8 +99,9 @@ OVERRIDES = {
     "card_temp_control": "the GPU temperature asked of the GSP on demand, for the card guard (thermal.py)",
     "guard_unwatched": "a card with no sensors: run it without the card guard (guard.py; not with the page)",
 }
+BM_EXIT = "bus_master_off_at_exit"  # the switch's name, in its lines, its trace phases and setup's default
 # Which cards each switch may touch, by the PCI device id (known before the card is opened).
-BLACKWELL_ONLY = ("gsp_fw_570_190", "gsp_resident_at_exit")
+BLACKWELL_ONLY = ("gsp_fw_570_190", "gsp_resident_at_exit", BM_EXIT)
 NOT_BLACKWELL = ("sysmem_flush_page", "pcie_link_pin")  # flush: ga100 dev_fb.h registers, GB20x has its own;
 # pin: tried only on an AD106 (the Intel Mac, 2026-12-27); GB20x cards boot through their FSP, untested
 # tinygrad 0.14.0's files the overrides rely on (path in the package -> SHA-256 of the wheel's file, equal to
@@ -131,14 +149,10 @@ FLUSH_PAGE_BYTES = 0x1000
 # refuse_warm_open: tinygrad 0.14.0's own WPR2 register (autogen/nv_regs/dev_fb.py, tu102:
 # 'NV_PFB_PRI_MMU_WPR2_ADDR_HI': (0x0, 0x001FA828, ...)), read whole as nvdev.py:105 does.
 NV_PFB_PRI_MMU_WPR2_ADDR_HI = 0x1FA828
-# pcie_link_pin: PCI config space (PCI Express Base Specification, the PCI Express Capability; the values of
-# Linux's pci_regs.h, which tinygrad's autogen/pci.py reproduces). Only 2-byte config reads are used, the size
-# tinygrad itself uses for PCI_COMMAND through the TinyGPU server.
-PCI_COMMAND = 0x04
-PCI_COMMAND_MASTER = 0x4  # Bus Master Enable
-PCI_STATUS = 0x06
-PCI_STATUS_CAP_LIST = 0x10
-PCI_CAPABILITY_LIST = 0x34
+# pcie_link_pin: the PCI Express Capability (PCI Express Base Specification; the values of Linux's
+# pci_regs.h, which tinygrad's autogen/pci.py reproduces); the header registers and bits (PCI_COMMAND, its
+# Bus Master Enable bit, PCI_STATUS, CONFIG_ABSENT) are pci_regs.py's, defined once. Only 2-byte config
+# reads are used, the size tinygrad itself uses for PCI_COMMAND through the TinyGPU server.
 PCI_CAP_ID_EXP = 0x10
 PCI_EXP_LNKSTA = 0x12  # Link Status: Current Link Speed 3:0, Negotiated Link Width 9:4
 PCI_EXP_LNKCTL2 = 0x30  # Link Control 2: Target Link Speed 3:0, Hardware Autonomous Speed Disable bit 5
@@ -150,7 +164,6 @@ LINK_SPEEDS = {1: "2.5 GT/s", 2: "5 GT/s", 3: "8 GT/s", 4: "16 GT/s", 5: "32 GT/
 # The slowest link the pin keeps: 8 GT/s, the speed of the one Intel start that came up; a slower link (a warm
 # card sits at 2.5 GT/s) refuses the boot, as the Intel session's gsp_watch does (2026-12-27).
 PIN_MIN_SPEED = 3
-CONFIG_ABSENT = 0xFFFF  # a 2-byte config read from a card that has left the bus
 # The flush pages handed to cards in this process, held for the process's life: a falcon or NVDev dropped by a
 # failed boot must not free a page the card may still flush to. The TinyGPU server frees them when the
 # helper's connection closes (after the quiesce, if any).
@@ -164,13 +177,39 @@ class OverrideError(RuntimeError):
 
 
 def parse_flags(flags):
-    """{name: bool} from a record's "overrides" dict; raises OverrideError naming an unknown switch."""
+    """{name: bool} from a record's "overrides" dict; raises OverrideError naming an unknown switch.
+
+    An unknown name is refused, never ignored (fail closed; decided again 2026-12-30 for
+    bus_master_off_at_exit): a switch this build does not know may be a safety switch, so ignoring it would
+    run the card in the very state the record asks to avoid (an older build that skipped
+    bus_master_off_at_exit would leave a resident GB20x card faulting after every close) while every row reads
+    OK. The cost is that a record holding a new key, even set to false, stops every older build: re-pin first,
+    then write the key (docs/tinygpu.md, "Blackwell overrides")."""
     out = {}
     for name, value in (flags or {}).items():
         if name not in OVERRIDES:
             raise OverrideError(f"unknown TinyGPU override {name!r} (known: {', '.join(OVERRIDES)})")
         out[name] = bool(value)
     return out
+
+
+def resident_default_applies(recorded, named, device_hex):
+    """Whether setup's default turns bus_master_off_at_exit on with gsp_resident_at_exit: this call (`named`,
+    {name: bool} of the switches it names) turns gsp_resident_at_exit on from off (the record, `recorded`, its
+    "overrides" dict before the call, does not have it on) and names no state for bus_master_off_at_exit, the
+    record holds no value for it either (an off the person set stays off), and the card's PCI device id
+    (`device_hex`, 4 hex digits) is GB20x. Why the pairing: the post-close IOMMU faults were measured only
+    with the GSP resident and bus mastering on (an RTX 5070 Ti on the M1, 2026-12-30: about 2 a second after
+    every close; 0 with this switch). Only the call that switches resident on applies it, never an unrelated
+    switch or a repeat of gsp_resident_at_exit=on on a card already resident, so no setup run writes a key
+    that an older pinned build would refuse (parse_flags) unless the person names it."""
+    return (
+        named.get("gsp_resident_at_exit") is True
+        and not (recorded or {}).get("gsp_resident_at_exit")
+        and BM_EXIT not in named
+        and BM_EXIT not in (recorded or {})
+        and is_blackwell_pci(device_hex)
+    )
 
 
 def enabled(flags):
@@ -385,7 +424,7 @@ def pci_status_text(pci):
         return None
 
 
-def bus_master_off_at_close(pci, say, who="sysmem_flush_page"):
+def bus_master_off_at_close(pci, say, who="sysmem_flush_page", result=None):
     """At a clean close, before the flush registers go to 0: Bus Master Enable cleared in PCI_COMMAND (read,
     written with bit 2 cleared and the other bits kept through tinygrad's write_config, read back), so no
     sysmembar flush read or late DMA reaches host memory after that point; tinygrad turns it back on at the
@@ -394,9 +433,14 @@ def bus_master_off_at_close(pci, say, who="sysmem_flush_page"):
     suspect is a flush aimed at 0 (or at a buffer already unmapped) while the card could still master the bus.
     Returns True when bit 2 reads back clear. A PCI_COMMAND that reads all ones is not written (the card has
     left the bus) and False is returned; so is a read or write that raises. Logs, and writes the synced trace
-    line bus_master_off_at_close with the command before and after and PCI Status."""
+    line bus_master_off_at_close with the command before and after and PCI Status. `result`, a dict when
+    given, gets "before" and "after" (the PCI_COMMAND values read, None when not read) and "error" (the raised
+    error's text, else None), for a caller that logs the bits itself (bus_master_off_at_exit)."""
+    got = result if result is not None else {}
+    got.update(before=None, after=None, error=None)
     try:
         cmd = int(pci.read_config(PCI_COMMAND, 2))
+        got["before"] = cmd
         if cmd == CONFIG_ABSENT:
             say(
                 f"{who}: bus mastering and the flush registers left as they are at close: "
@@ -407,7 +451,9 @@ def bus_master_off_at_close(pci, say, who="sysmem_flush_page"):
         new = cmd & ~PCI_COMMAND_MASTER & 0xFFFF
         pci.write_config(PCI_COMMAND, new, 2)
         back = int(pci.read_config(PCI_COMMAND, 2))
+        got["after"] = back
     except Exception as e:  # noqa: BLE001 (logged; the flush registers are then left as they are)
+        got["error"] = f"{type(e).__name__}: {e}"
         say(f"{who}: bus master could not be turned off at close ({type(e).__name__}: {e})")
         return False
     status = pci_status_text(pci)
@@ -423,6 +469,100 @@ def bus_master_off_at_close(pci, say, who="sysmem_flush_page"):
         f"{new:#06x}, reads back {back:#06x}, PCI Status {status})"
     )
     return off
+
+
+def command_bits(value):
+    """The text "bus_master=B memory=M" of a PCI_COMMAND value (bit 2 Bus Master Enable, bit 1 Memory Space
+    Enable): the one format of bus_master_off_at_exit's open and close lines, so a session compares them."""
+    master, memory = int(bool(value & PCI_COMMAND_MASTER)), int(bool(value & PCI_COMMAND_MEMORY))
+    return f"bus_master={master} memory={memory}"
+
+
+def _bits_fields(value):
+    """The trace fields of a PCI_COMMAND value: the command as hex and its two bits."""
+    return {
+        "command": f"{value:#06x}",
+        "bus_master": int(bool(value & PCI_COMMAND_MASTER)),
+        "memory": int(bool(value & PCI_COMMAND_MEMORY)),
+    }
+
+
+def bm_off_at_exit_close(nvdev, say):
+    """bus_master_off_at_exit's close (the falcon's fini_hw, after the GSP was left resident or unloaded): on
+    a chip that reads as GB20x only, bus mastering off through bus_master_off_at_close (read, write, read
+    back), then the read-back's two bits on one line ("bus_master_off_at_exit: command at close: bus_master=0
+    memory=1 (PCI_COMMAND 0x....)") and the trace line bm_off_at_exit_close. Anything else is said loudly:
+    a chip that is not GB20x (nothing written), a write or read that raised, a card that left the bus, or a
+    read-back with bus mastering still on each give a "bus_master_off_at_exit: FAILED at close: ..." line and
+    the trace line bm_off_at_exit_failed. `say` is the helper's stderr line. Returns whether bus mastering
+    reads back off; never raises (the exit teardown goes on)."""
+    chip = getattr(nvdev, "chip_name", None)
+    if not is_blackwell_chip(chip):
+        say(
+            f"{BM_EXIT}: FAILED at close: not applied, the chip reads {chip}, not GB20x; bus mastering left "
+            "as it is"
+        )
+        T.phase("bm_off_at_exit_failed", reason="not GB20x", chip=str(chip))
+        return False
+    got = {}
+    try:
+        off = bus_master_off_at_close(nvdev.pci_dev, say, who=BM_EXIT, result=got)
+    except Exception as e:  # noqa: BLE001 (bus_master_off_at_close catches its own; never stop the teardown)
+        off, got["error"] = False, f"{type(e).__name__}: {e}"
+    after = got.get("after")
+    if off:
+        say(f"{BM_EXIT}: command at close: {command_bits(after)} (PCI_COMMAND {after:#06x})")
+        T.phase("bm_off_at_exit_close", **_bits_fields(after))
+        return True
+    if got.get("error"):
+        detail = got["error"]
+    elif CONFIG_ABSENT in (got.get("before"), after):
+        detail = "PCI_COMMAND reads 0xffff: the card has left the bus"
+    elif after is not None:
+        detail = f"command at close: {command_bits(after)}, PCI_COMMAND {after:#06x}"
+    else:
+        detail = "PCI_COMMAND was not read back"
+    say(f"{BM_EXIT}: FAILED at close: bus mastering NOT confirmed off ({detail})")
+    before = got.get("before")
+    T.phase(
+        "bm_off_at_exit_failed",
+        reason=detail,
+        command_before=None if before is None else f"{before:#06x}",
+        command_after=None if after is None else f"{after:#06x}",
+    )
+    return False
+
+
+def watch_command_at_open(system, say):
+    """For bus_master_off_at_exit: logs the first 2-byte PCI_COMMAND read of this process, the one tinygrad's
+    open makes before its own write (nvdev.py:105-111: read, bit 2 set, written), as "bus_master_off_at_exit:
+    command at open: bus_master=B memory=M (PCI_COMMAND 0x....)" and the trace line bm_off_at_exit_open; so a
+    session sees whether bus mastering was still off when the next client opened the card. It observes
+    tinygrad's own read through `system.RemotePCIDevice.read_config` (which TinyGPU's APLRemotePCIDevice
+    inherits) and makes no request of its own; the value goes back unchanged and a logging error never
+    reaches tinygrad. tinygrad's method is kept on the class, so a second install wraps it, not this one."""
+    cls = system.RemotePCIDevice
+    orig = cls.__dict__.get("_emfdtd_unwatched_read_config") or cls.read_config
+    cls._emfdtd_unwatched_read_config = orig
+    seen = []
+
+    def read_config(dev, offset, size):
+        """tinygrad's config read; the first PCI_COMMAND value is logged once."""
+        value = orig(dev, offset, size)
+        if not seen and offset == PCI_COMMAND and size == 2:
+            seen.append(value)
+            with contextlib.suppress(Exception):
+                v = int(value)
+                if v == CONFIG_ABSENT:
+                    say(f"{BM_EXIT}: command at open: PCI_COMMAND reads 0xffff (the card is not answering)")
+                    T.phase("bm_off_at_exit_open", command="0xffff", bus_master=None, memory=None)
+                else:
+                    say(f"{BM_EXIT}: command at open: {command_bits(v)} (PCI_COMMAND {v:#06x})")
+                    T.phase("bm_off_at_exit_open", **_bits_fields(v))
+        return value
+
+    read_config.emfdtd_command_watch = True
+    cls.read_config = read_config
 
 
 def find_pcie_capability(pci):
@@ -503,9 +643,10 @@ def flcn_class(base, flush, pin, say=None, bm_off=None):
     (whose first statement is the first falcon reset, ip.py:189), and fini_hw puts the registers back to 0
     after a clean unload (NVDev.fini unloads the GSP first, nvdev.py:89, so a failed unload never gets here);
     with `pin`, init_hw first pins the PCIe link (pin_link); with `bm_off` (the name of the switch that asks
-    for it: card_power_page; None: none), fini_hw turns bus mastering off after the clean unload even
-    without the flush page, so a GSP that still writes its shared data page cannot reach host memory once the
-    helper exits. `say(text)` logs."""
+    for it: card_power_page or bus_master_off_at_exit; None: none), fini_hw turns bus mastering off after the
+    clean unload (or after a GSP left resident) even without the flush page, so a GSP that still writes its
+    shared data page cannot reach host memory once the helper exits. `say(text)` logs."""
+    loud = say or T._stderr  # bus_master_off_at_exit's lines reach stderr even without a `say`
     say = say or (lambda text: None)
 
     class EmfdtdFlcn(base):
@@ -555,6 +696,9 @@ def flcn_class(base, flush, pin, say=None, bm_off=None):
             be confirmed off, the flush registers are left as they are (and the log says why)."""
             super().fini_hw()
             page = flush and self.flush_page_addr is not None
+            if bm_off == BM_EXIT and not page:  # its own close: GB20x chips only, the read-back logged
+                bm_off_at_exit_close(self.nvdev, loud)
+                return
             if page or bm_off:
                 who = "sysmem_flush_page" if page else bm_off
                 if bus_master_off_at_close(self.nvdev.pci_dev, say, who=who):
@@ -693,6 +837,29 @@ def refuse_power_page_where_unsafe(names, host=None, driver_build=None):
         )
 
 
+def refuse_bm_without_resident(names):
+    """Raises OverrideError for bus_master_off_at_exit without gsp_resident_at_exit. Why refused rather than
+    covered: the switch was measured only with the GSP resident (2026-12-30), and without it a failed GSP
+    unload stops tinygrad's teardown before the falcon's fini_hw (nvdev.py:89), so the switch would neither
+    write nor say anything there; a GB20x card also cannot reopen after a clean unload (measured 2026-12-29),
+    which is why the resident switch is on for it in the first place."""
+    if BM_EXIT in names and "gsp_resident_at_exit" not in names:
+        raise OverrideError(
+            f"{BM_EXIT} needs gsp_resident_at_exit (it was measured only with the GSP resident): turn "
+            f"gsp_resident_at_exit on, or {BM_EXIT}=off (setup.sh --card UUID --override {BM_EXIT}=off)"
+        )
+
+
+def close_switch(names):
+    """The switch whose close turns bus mastering off in the falcon's fini_hw (flcn_class's bm_off), or None:
+    bus_master_off_at_exit first, so its close (the GB20x chip check, the FAILED line, the bm_off_at_exit_*
+    trace) is kept whatever else is on, then card_power_page. The two cannot be on together today (the page
+    refuses gsp_resident_at_exit, which this switch needs); the order holds should that change."""
+    if BM_EXIT in names:
+        return BM_EXIT
+    return "card_power_page" if "card_power_page" in names else None
+
+
 def refuse_unwatched_with_sensors(names):
     """Raises OverrideError for guard_unwatched with card_power_page: the opt-in says the card has no
     sensors, and a card whose sensors are on is always watched (the card guard, guard.py; docs/tinygpu.md
@@ -737,6 +904,7 @@ def install(
             f"the TinyGPU overrides cannot apply to this card (PCI device {pci_device}): {'; '.join(wrong)}: "
             "turn them off (setup.sh --card UUID --override NAME=off)"
         )
+    refuse_bm_without_resident(names)
     bad = check_files() if files_ok is None else ([] if files_ok else [("tinygrad", "0.14.0", "other")])
     if bad:
         detail = "; ".join(f"{f}: sha256 {g[:12]}, expected {w[:12]}" for f, w, g in bad)
@@ -749,8 +917,15 @@ def install(
     power = "card_power_page" in names
     # card_temp_control's controls must never leave bus mastering on after a failed GSP unload either
     temp = "card_temp_control" in names
-    bm_name = "card_power_page" if power else None  # the switch whose close turns bus mastering off
-    if ip is None and (fw or resident or flush or pin or power or temp):
+    bm = BM_EXIT in names
+    # the switch whose close turns bus mastering off on NV_FLCN_COT (flcn_class's bm_off; close_switch:
+    # bus_master_off_at_exit's own close first). bus_master_off_at_exit reaches NV_FLCN_COT only (a GB20x card
+    # boots through it, nvdev.py:118), not the failed-unload path (it needs the resident GSP, which does not
+    # unload: refuse_bm_without_resident): NV_FLCN and NV_GSP stay as card_power_page, sysmem_flush_page and
+    # card_temp_control make them, so the Ada path is untouched (the 2026-12-30 experiment build)
+    page_name = "card_power_page" if power else None
+    bm_name = close_switch(names)
+    if ip is None and (fw or resident or flush or pin or power or temp or bm):
         from tinygrad.runtime.support.nv import ip
     if nvdev is None:
         from tinygrad.runtime.support.nv import nvdev
@@ -761,22 +936,33 @@ def install(
     if fw:
         ip.fetch_fw = firmware_fetch(fetch)
     if fw or resident or flush or power or temp:  # bus mastering off even after a failed unload
-        failure = bm_name or ("sysmem_flush_page" if flush else ("card_temp_control" if temp else None))
+        failure = page_name or ("sysmem_flush_page" if flush else ("card_temp_control" if temp else None))
         nvdev.NV_GSP = gsp_class(
             ip.NV_GSP, ip.nv, heap=fw, resident=resident, say=say, bm_off_on_failure=failure
         )
     if flush or pin or power:  # built from ip's classes, tinygrad's own, so a second install does not stack
-        nvdev.NV_FLCN = flcn_class(ip.NV_FLCN, flush=flush, pin=pin, say=say, bm_off=bm_name)
-    if pin or power:  # GB20x boots through NV_FLCN_COT: the pin and bus master off only (no flush there)
+        nvdev.NV_FLCN = flcn_class(ip.NV_FLCN, flush=flush, pin=pin, say=say, bm_off=page_name)
+    if pin or power or bm:  # GB20x boots through NV_FLCN_COT: the pin and bus master off only (no flush)
         nvdev.NV_FLCN_COT = flcn_class(ip.NV_FLCN_COT, flush=False, pin=pin, say=say, bm_off=bm_name)
-    if "guard_card_access" in names:  # system.py's RemotePCIDevice, which TinyGPU's device inherits
-        real = system is None
-        if real:
-            from tinygrad.runtime.support import system
-        access_guard.install(system, say=say, at_exit=real)
+    _install_system_hooks(names, system, say)
     if warm:  # nvdev.NVDev is tinygrad's own class; ops_nv.py:561 builds the device from its own name
         ops_nv.NVDev = warm_refusing_class(nvdev.NVDev, say=say)
     return names
+
+
+def _install_system_hooks(names, system, say):
+    """install()'s seams on system.py's RemotePCIDevice (which TinyGPU's device inherits), imported only when
+    a switch that is on needs it: bus_master_off_at_exit's watch of the open's first PCI_COMMAND read (logging
+    only, no request of its own), then guard_card_access (which then wraps the watch). `system` defaults to
+    tinygrad's module, and only then does the guard log its counters at exit."""
+    bm, guard = "bus_master_off_at_exit" in names, "guard_card_access" in names
+    real = system is None
+    if real and (bm or guard):
+        from tinygrad.runtime.support import system
+    if bm:
+        watch_command_at_open(system, say or T._stderr)
+    if guard:
+        access_guard.install(system, say=say, at_exit=real)
 
 
 def prefetch_firmware(fetch=None):

@@ -4,7 +4,8 @@ Feature: Two opt-in Blackwell overrides, off by default, applied in the helper's
   Blackwell's nonWprHeapSize 0x230000, and leaving a GB20x card's GSP running at exit (tinygpu_helper/overrides.py,
   docs/tinygpu.md "Blackwell overrides"). Both are recorded per card and refused unless the card is GB20x and
   tinygrad's files are 0.14.0's. These scenarios use stand-ins for tinygrad's modules; the last one reads the
-  installed tinygrad without opening a card.
+  installed tinygrad without opening a card. The third Blackwell switch, bus_master_off_at_exit (2026-12-30), has its
+  scenarios in boot_overrides.feature, next to the fake card's close.
 
   Scenario: With every override off nothing of tinygrad is touched
     Given stand-ins for tinygrad's ip and nvdev modules

@@ -9,6 +9,7 @@ import gc
 import json
 import os
 import subprocess
+import sys
 import types
 import weakref
 
@@ -63,6 +64,7 @@ class FakeCard:
             LNKCTL2: lnkctl2,
         }
         self.flush_ignores = self.lnkctl2_ignores = self.retrain = False
+        self.command_write_raises = self.command_ignores = False  # PCI_COMMAND (bus_master_off_at_exit)
         self.pages = []
 
     # config space (tinygrad's PCI device object)
@@ -81,7 +83,11 @@ class FakeCard:
     def write_config_flush(self, offset, value, size):
         """A config write (then a read back, as tinygrad's PCIDevice does)."""
         self.events.append(("config write", offset, value, size))
+        if offset == 0x04 and self.command_write_raises:
+            raise OSError("the TinyGPU server did not answer the config write")
         if offset == LNKCTL2 and self.lnkctl2_ignores:
+            return
+        if offset == 0x04 and self.command_ignores:
             return
         self.config[offset] = value
         if offset == LNKCTL2 and self.retrain:
@@ -207,6 +213,7 @@ def _install(st, flags, device, files_ok=True):
             fetch=lambda *a, **k: pytest.fail("no download for these switches"),
             files_ok=files_ok,
             say=st["log"].append,
+            system=st.get("system") or guard_system(),  # never tinygrad's own system module
         )
     except O.OverrideError as e:
         st["applied"], st["error"] = None, e
@@ -356,10 +363,15 @@ def _w_install_bad_files(st, name, dev):
     _install(st, {name: True}, dev, files_ok=False)
 
 
-@when(parsers.re(r"(?P<name>\w+) is installed for PCI device (?P<dev>[0-9a-f]{4})$"))
-def _w_install(st, name, dev):
-    """One switch on."""
-    _install(st, {name: True}, dev)
+def _names(text):
+    """The switch names of a step: "a", "a and b" or "a, b and c"."""
+    return [n.strip() for n in text.replace(" and ", ", ").split(",") if n.strip()]
+
+
+@when(parsers.re(r"(?P<names>[\w, ]+?) (?:is|are) installed for PCI device (?P<dev>[0-9a-f]{4})$"))
+def _w_install(st, names, dev):
+    """The named switches on (one, or several joined by commas and "and")."""
+    _install(st, dict.fromkeys(_names(names), True), dev)
 
 
 @when(parsers.parse("the card boots with {name} on"))
@@ -537,18 +549,348 @@ def _w_turn_on(st):
 
 # ---- thens ---------------------------------------------------------------------------------
 @then(
-    "its description names gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, "
-    "pcie_link_pin off, refuse_warm_open off, guard_card_access off, card_sensors off, card_power_page off, "
-    "card_temp_control off and guard_unwatched off"
+    "its description names gsp_fw_570_190 off, gsp_resident_at_exit off, bus_master_off_at_exit off, "
+    "sysmem_flush_page on, pcie_link_pin off, refuse_warm_open off, guard_card_access off, card_sensors off, "
+    "card_power_page off, card_temp_control off and guard_unwatched off"
 )
 def _t_describe(st):
-    """All ten, in OVERRIDES' order."""
+    """All eleven, in OVERRIDES' order."""
     assert O.describe(st["flags"]) == (
-        "gsp_fw_570_190 off, gsp_resident_at_exit off, sysmem_flush_page on, pcie_link_pin off, "
-        "refuse_warm_open off, guard_card_access off, card_sensors off, card_power_page off, "
-        "card_temp_control off, guard_unwatched off"
+        "gsp_fw_570_190 off, gsp_resident_at_exit off, bus_master_off_at_exit off, sysmem_flush_page on, "
+        "pcie_link_pin off, refuse_warm_open off, guard_card_access off, card_sensors off, "
+        "card_power_page off, card_temp_control off, guard_unwatched off"
     )
     assert O.enabled(st["flags"]) == ["sysmem_flush_page"]
+
+
+@when("tinygrad closes the card at exit with its GSP left resident")
+def _w_close_resident(st):
+    """NVDev.fini's order (nvdev.py:89) on a GB20x card: the GSP's fini_hw through the overrides' GSP class
+    (with gsp_resident_at_exit it returns without unloading), then the falcon's fini_hw."""
+    st["card"].events.append(("gsp fini",))
+    st["nvdev"].NV_GSP(st["dev"]).fini_hw()
+    st["flcn"].fini_hw()
+
+
+def _after_fini(st):
+    """The card's events after the GSP's fini."""
+    ev = st["card"].events
+    return ev[ev.index(("gsp fini",)) + 1 :]
+
+
+@then("after the GSP's fini the card saw PCI_COMMAND written 0x0402 and read back, and no register written")
+def _t_resident_bm_off(st):
+    """Bus master off (read, written with bit 2 clear, read back) after the GSP was left resident; no
+    register write."""
+    after = _after_fini(st)
+    writes = [e for e in after if e[0] in ("config write", "register write")]
+    assert writes == [("config write", 0x04, 0x0402, 2)], after
+    i = after.index(("config write", 0x04, 0x0402, 2))
+    assert after[i - 1] == ("config read", 0x04, 2) and after[i + 1] == ("config read", 0x04, 2), after
+
+
+@then("after the GSP's fini the card saw no config or register write")
+def _t_resident_bm_on(st):
+    """The resident close as it was: nothing written."""
+    after = _after_fini(st)
+    assert not [e for e in after if e[0] in ("config write", "register write")], after
+
+
+@given("a kernel cache with a Blackwell card and an Ada card set up")
+def _g_two_cards(st):
+    """Records for a GB203 and an AD106 card (synthetic uuids)."""
+    st["cache"] = st["tmp"] / "cache"
+    st["blackwell"], st["ada"] = "746710de2c05aaaa", "746710de2803aaaa"
+    for uuid, arch in ((st["blackwell"], "sm_120"), (st["ada"], "sm_89")):
+        K.update_card_record(st["cache"], uuid, {"arch": arch})
+
+
+@when("bus_master_off_at_exit is turned on with gsp_resident_at_exit for the Blackwell card")
+def _w_bm_on(st):
+    """--override gsp_resident_at_exit=on --override bus_master_off_at_exit=on (no download)."""
+    M.set_overrides(
+        st["cache"],
+        st["blackwell"],
+        ["gsp_resident_at_exit=on", "bus_master_off_at_exit=on"],
+        prefetch=lambda: None,
+    )
+
+
+@then(
+    parsers.parse('turning bus_master_off_at_exit on alone for the Blackwell card is refused naming "{text}"')
+)
+def _t_bm_alone_refused(st, text):
+    """Without the resident GSP the switch is refused at setup; nothing is recorded."""
+    with pytest.raises(O.OverrideError, match=text):
+        M.set_overrides(st["cache"], st["blackwell"], ["bus_master_off_at_exit=on"], prefetch=lambda: None)
+    assert not K.card_record(st["cache"], st["blackwell"]).get("overrides")
+
+
+@then(
+    parsers.parse(
+        'turning gsp_resident_at_exit off on the Blackwell card with both on is refused naming "{text}"'
+    )
+)
+def _t_resident_off_refused(st, text):
+    """Turning the resident GSP off alone would leave the switch on without it: refused, the record kept."""
+    both = {"gsp_resident_at_exit": True, "bus_master_off_at_exit": True}
+    K.update_card_record(st["cache"], st["blackwell"], {"overrides": dict(both)})
+    with pytest.raises(O.OverrideError, match=text):
+        M.set_overrides(st["cache"], st["blackwell"], ["gsp_resident_at_exit=off"], prefetch=lambda: None)
+    assert K.card_record(st["cache"], st["blackwell"])["overrides"] == both
+
+
+@then("turning both off on the Blackwell card is recorded")
+def _t_both_off(st):
+    """Both switches off together is allowed."""
+    M.set_overrides(
+        st["cache"],
+        st["blackwell"],
+        ["gsp_resident_at_exit=off", "bus_master_off_at_exit=off"],
+        prefetch=lambda: None,
+    )
+    flags = K.card_record(st["cache"], st["blackwell"])["overrides"]
+    assert flags == {"gsp_resident_at_exit": False, "bus_master_off_at_exit": False}, flags
+
+
+@then(
+    "the overrides check fails for a Blackwell record with bus_master_off_at_exit on and "
+    "gsp_resident_at_exit off"
+)
+def _t_check_bm_alone(st):
+    """A record written by hand (or an older experiment build) is caught by --tinygpu-check too."""
+    from tinygpu_helper import checks as C
+
+    cache, card = st["tmp"] / "alone-cache", {"uuid": "746710de2c05cccc", "device": "2c05"}
+    K.update_card_record(
+        cache, card["uuid"], {"arch": "sm_120", "overrides": {"bus_master_off_at_exit": True}}
+    )
+    row = C.check_overrides(cache, [card], files_bad=[])
+    assert not row["ok"] and "gsp_resident_at_exit" in row["detail"], row
+
+
+@then("NV_GSP and NV_FLCN_COT are replaced, and NV_FLCN and ops_nv's NVDev are tinygrad's own")
+def _t_gsp_and_cot(st):
+    """The resident switch's GSP class and this switch's falcon class; the Ada falcon and the device class
+    untouched."""
+    assert st["error"] is None, st["error"]
+    fetch, gsp, flcn, cot, nvdev = _seams(st)
+    b_fetch, b_gsp, b_flcn, b_cot, b_nvdev = st["before"]
+    assert (fetch, flcn, nvdev) == (b_fetch, b_flcn, b_nvdev)
+    assert gsp is not b_gsp and issubclass(gsp, b_gsp)
+    assert cot is not b_cot and issubclass(cot, b_cot)
+
+
+@then(
+    "with card_power_page and bus_master_off_at_exit both on, the falcon's close would be "
+    "bus_master_off_at_exit's"
+)
+def _t_close_switch(st):
+    """Should the pair ever be allowed, the close keeps this switch's chip check, FAILED line and trace."""
+    assert O.close_switch(["card_power_page", "bus_master_off_at_exit"]) == "bus_master_off_at_exit"
+    assert O.close_switch(["card_power_page"]) == "card_power_page"
+    assert O.close_switch(["gsp_resident_at_exit"]) is None
+
+
+@then(parsers.parse('turning bus_master_off_at_exit on for the Ada card is refused naming "{text}"'))
+def _t_bm_ada(st, text):
+    """Not a GB20x card: refused, nothing recorded."""
+    with pytest.raises(O.OverrideError, match=text):
+        M.set_overrides(st["cache"], st["ada"], ["bus_master_off_at_exit=on"], prefetch=lambda: None)
+    assert not K.card_record(st["cache"], st["ada"]).get("overrides")
+
+
+def _set_and_hear(st, capsys, settings):
+    """set_overrides for the Blackwell card (no download); keeps what it said on stderr in st["said"]."""
+    capsys.readouterr()
+    M.set_overrides(st["cache"], st["blackwell"], settings, prefetch=lambda: None)
+    st["said"] = capsys.readouterr().err
+
+
+@when("gsp_resident_at_exit is turned on for the Blackwell card")
+def _w_resident_on(st, capsys):
+    """--override gsp_resident_at_exit=on alone, as setup.sh passes it."""
+    _set_and_hear(st, capsys, ["gsp_resident_at_exit=on"])
+
+
+@when(
+    "the helper runs as setup.sh's override step runs it, turning gsp_resident_at_exit on for the "
+    "Blackwell card"
+)
+def _w_setup_step(st):
+    """`python -m tinygpu_helper --override gsp_resident_at_exit=on --card UUID --cache CACHE`, setup.sh's
+    step 4 (the package on PYTHONPATH, user site off, run from an empty folder), in a process of its own."""
+    run = st["tmp"] / "run"
+    run.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("EMFDTD_")}
+    env.update(PYTHONPATH=str(PKG_ROOT), PYTHONNOUSERSITE="1")
+    st["proc"] = subprocess.run(
+        [
+            sys.executable, "-m", "tinygpu_helper", "--override", "gsp_resident_at_exit=on",
+            "--card", st["blackwell"], "--cache", str(st["cache"]),
+        ],
+        cwd=run, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )  # fmt: skip
+
+
+@then("the helper process exited 0")
+def _t_proc_ok(st):
+    """The override step succeeded."""
+    assert st["proc"].returncode == 0, (st["proc"].stdout, st["proc"].stderr)
+
+
+@then(parsers.parse('the helper process\'s stderr says "{text}"'))
+def _t_proc_stderr(st, text):
+    """The added switch is said on stderr, the stream setup.sh does not discard."""
+    assert text in st["proc"].stderr, st["proc"].stderr
+
+
+@then("setup.sh's override step runs that command with its stdout discarded and its stderr shown")
+def _t_setup_step_form(st):
+    """setup.sh's step 4 is that helper command, stdout to /dev/null and stderr left alone, so the line is
+    seen."""
+    script = (PKG_ROOT.parent.parent.parent / "scripts" / "tinygpu" / "setup.sh").read_text()
+    line = 'helper $OVERRIDES --card "$CARD" --cache "$CACHE" >/dev/null ||'
+    assert line in script, "setup.sh's override step changed: does the helper's stderr still reach the user?"
+    assert '-m tinygpu_helper "$@"' in script
+
+
+@when("gsp_resident_at_exit is turned on with bus_master_off_at_exit off for the Blackwell card")
+def _w_resident_on_bm_off(st, capsys):
+    """--override gsp_resident_at_exit=on --override bus_master_off_at_exit=off in one call."""
+    _set_and_hear(st, capsys, ["gsp_resident_at_exit=on", "bus_master_off_at_exit=off"])
+
+
+@given("the Blackwell card's record has gsp_resident_at_exit on, written by a setup from before the switch")
+def _g_old_resident_record(st):
+    """The record an older setup.sh wrote: gsp_resident_at_exit on, no bus_master_off_at_exit key at all."""
+    K.update_card_record(st["cache"], st["blackwell"], {"overrides": {"gsp_resident_at_exit": True}})
+
+
+@when("card_sensors is turned on for the Blackwell card")
+def _w_sensors_on(st, capsys):
+    """--override card_sensors=on, an unrelated switch."""
+    _set_and_hear(st, capsys, ["card_sensors=on"])
+
+
+@then(
+    parsers.parse(
+        "the Blackwell card's record says gsp_resident_at_exit on and bus_master_off_at_exit {state}"
+    )
+)
+def _t_resident_bm_record(st, state):
+    """Both switches recorded, bus_master_off_at_exit with the state the scenario names."""
+    flags = K.card_record(st["cache"], st["blackwell"])["overrides"]
+    assert flags.get("gsp_resident_at_exit") is True, flags
+    assert flags.get("bus_master_off_at_exit") is (state == "on"), flags
+
+
+@then(parsers.parse('setting the overrides said "{text}"'))
+def _t_said(st, text):
+    """The added switch is said on stderr (setup.sh discards the helper's stdout and echoes only what was
+    typed)."""
+    assert text in st["said"], st["said"]
+
+
+@then("setting the overrides said nothing about bus_master_off_at_exit")
+def _t_said_nothing(st):
+    """No default applied, so nothing to say."""
+    assert "bus_master_off_at_exit" not in st["said"], st["said"]
+
+
+@then("the Blackwell card's record has no bus_master_off_at_exit key")
+def _t_no_bm_key(st):
+    """The record stays readable by a build from before the switch."""
+    flags = K.card_record(st["cache"], st["blackwell"])["overrides"]
+    assert "bus_master_off_at_exit" not in flags and flags.get("card_sensors") is True, flags
+
+
+@then("the Blackwell card's record has gsp_resident_at_exit on and no bus_master_off_at_exit key")
+def _t_resident_no_bm_key(st):
+    """A repeat of the resident switch writes nothing new: the record stays readable by an older build."""
+    flags = K.card_record(st["cache"], st["blackwell"])["overrides"]
+    assert flags == {"gsp_resident_at_exit": True}, flags
+
+
+@given("the switch list of a build from before bus_master_off_at_exit")
+def _g_old_switch_list(st, monkeypatch):
+    """OVERRIDES as a build from before the switch had it: the same list without bus_master_off_at_exit."""
+    old = {k: v for k, v in O.OVERRIDES.items() if k != "bus_master_off_at_exit"}
+    monkeypatch.setattr(O, "OVERRIDES", old)
+
+
+@then(parsers.parse('a record with bus_master_off_at_exit false is refused naming "{text}"'))
+def _t_old_refuses(st, text):
+    """Expected, not a bug: an unknown key stops the run, even set to false (fail closed)."""
+    with pytest.raises(O.OverrideError, match=text):
+        O.parse_flags({"gsp_resident_at_exit": True, "bus_master_off_at_exit": False})
+
+
+@then("that build's overrides check fails for a Blackwell card whose record holds it")
+def _t_old_check_fails(st):
+    """--tinygpu-check (and so the farm doctor) of an older build fails on the record, naming the key."""
+    from tinygpu_helper import checks as C
+
+    cache, card = st["tmp"] / "old-cache", {"uuid": "746710de2c05bbbb", "device": "2c05"}
+    K.update_card_record(
+        cache,
+        card["uuid"],
+        {"arch": "sm_120", "overrides": {"gsp_resident_at_exit": True, "bus_master_off_at_exit": False}},
+    )
+    row = C.check_overrides(cache, [card], files_bad=[])
+    assert not row["ok"] and "bus_master_off_at_exit" in row["detail"], row
+
+
+@then("this build refuses a record naming an unknown switch future_switch set to false the same way")
+def _t_unknown_refused(st, monkeypatch):
+    """The decision pinned for this build too: unknown keys are refused, never ignored."""
+    monkeypatch.undo()
+    assert "bus_master_off_at_exit" in O.OVERRIDES
+    with pytest.raises(O.OverrideError, match="future_switch"):
+        O.parse_flags({"future_switch": False})
+
+
+@then(
+    "PCI_COMMAND is offset 0x04, Bus Master Enable is bit 2 (mask 0x4) and Memory Space is bit 1 (mask 0x2)"
+)
+def _t_pci_values(st):
+    """The PCI Local Bus Specification 3.0's values (section 6.1, Figure 6-1; section 6.2.2), written out here
+    from the spec, not from pci_regs."""
+    from tinygpu_helper import pci_regs as R
+
+    assert (R.PCI_COMMAND, R.PCI_COMMAND_MASTER_BIT, R.PCI_COMMAND_MASTER) == (0x04, 2, 0x4)
+    assert (R.PCI_COMMAND_MEMORY_BIT, R.PCI_COMMAND_MEMORY) == (1, 0x2)
+    assert (R.PCI_VENDOR_ID, R.PCI_STATUS, R.CONFIG_ABSENT) == (0x00, 0x06, 0xFFFF)
+    assert (R.PCI_CAPABILITY_LIST, R.PCI_STATUS_CAP_LIST_BIT, R.PCI_STATUS_CAP_LIST) == (0x34, 4, 0x10)
+
+
+@then(
+    "the overrides, the quiesce and the card access guard use pci_regs' objects, and no other helper module "
+    "defines them"
+)
+def _t_pci_one_definition(st):
+    """One definition: no module other than pci_regs assigns them (the source scan is the check: an `is` test
+    cannot tell, small ints are shared objects in CPython), and the modules hold pci_regs' values."""
+    import re
+
+    from tinygpu_helper import access_guard as A
+    from tinygpu_helper import pci_regs as R
+    from tinygpu_helper import quiesce as Q
+
+    assert (O.PCI_COMMAND, O.PCI_COMMAND_MASTER, Q.PCI_COMMAND, Q.PCI_COMMAND_MASTER) == (
+        R.PCI_COMMAND,
+        R.PCI_COMMAND_MASTER,
+        R.PCI_COMMAND,
+        R.PCI_COMMAND_MASTER,
+    )
+    assert A.PCI_VENDOR_ID == R.PCI_VENDOR_ID == Q.PCI_VENDOR_ID
+    names = (
+        r"^(PCI_VENDOR_ID|PCI_COMMAND|PCI_COMMAND_MASTER|PCI_COMMAND_MEMORY|PCI_STATUS|PCI_STATUS_CAP_LIST"
+        r"|PCI_CAPABILITY_LIST|CONFIG_ABSENT)\s*="
+    )
+    files = [p for p in (PKG_ROOT / "tinygpu_helper").glob("*.py") if p.name != "pci_regs.py"]
+    defined = [p.name for p in files if re.search(names, p.read_text(), re.M)]
+    assert defined == [], defined
 
 
 @then(parsers.parse('it is refused naming "{a}" and "{b}", and every module is unchanged'))
@@ -934,3 +1276,116 @@ def _t_real_gsp(st):
     """Checked in _t_real's process (sysmem_flush_page on arms the failed-unload step); said here so the
     scenario names it."""
     assert st["real"]["gsp"], st["real"]
+
+
+# ---- bus_master_off_at_exit: the read-back, loud failures, the chip check, the open's first read ----------
+@given("its PCI_COMMAND write raises")
+def _g_command_raises(st):
+    """A config write of PCI_COMMAND raises (a server that stopped answering)."""
+    st["card"].command_write_raises = True
+
+
+@given("its PCI_COMMAND ignores writes")
+def _g_command_ignores(st):
+    """PCI_COMMAND keeps reading 0x0406 (bus mastering on) after the write."""
+    st["card"].command_ignores = True
+
+
+@when("the chip reads AD106 at the close")
+def _w_chip_ada(st):
+    """tinygrad's chip name, read from the card, is not GB20x when the close comes (the layer behind the PCI
+    id check at install)."""
+    st["dev"].chip_name = "AD106"
+
+
+@then(parsers.parse('the helper logged a line starting "{text}"'))
+def _t_logged_start(st, text):
+    """A line that begins with `text`."""
+    assert any(line.startswith(text) for line in st["log"]), st["log"]
+
+
+@then(parsers.parse('the helper logged "{text}" once'))
+def _t_logged_once(st, text):
+    """That exact line, once."""
+    assert st["log"].count(text) == 1, st["log"]
+
+
+@then(
+    parsers.parse("the trace has a {phase} line with command {command}, bus_master {bm:d} and memory {mem:d}")
+)
+def _t_trace_bits(st, phase, command, bm, mem):
+    """The phase's line names the command and its two bits."""
+    T.stop()
+    row = next(r for r in _trace(st) if r["phase"] == phase)
+    assert (row["command"], row["bus_master"], row["memory"]) == (command, bm, mem), row
+
+
+@then(parsers.re(r"the trace has a (?P<phase>\w+) line$"))
+def _t_trace_phase(st, phase):
+    """At least one line of that phase."""
+    T.stop()
+    assert any(r["phase"] == phase for r in _trace(st)), _trace(st)
+
+
+def command_system(command):
+    """A stand-in for tinygrad's system module whose RemotePCIDevice answers config reads (PCI_COMMAND reads
+    `command`, the vendor ID 0x10de); returns it, the list that counts every request, and its read_config."""
+    requests = []
+
+    def read_config(dev, offset, size):
+        """A config read, counted."""
+        requests.append(("config read", offset, size))
+        return {0x04: command, 0x00: 0x10DE}.get(offset, 0)
+
+    def request(*args, **kwargs):
+        """Any other request (never made here)."""
+        requests.append(("other",))
+
+    names = ("write_config", "reset", "_bulk_read", "_bulk_write")
+    remote = type("RemotePCIDevice", (), {"read_config": read_config, **dict.fromkeys(names, request)})
+    cmd = types.SimpleNamespace(MMIO_READ=6, MMIO_WRITE=7)
+    return types.SimpleNamespace(RemotePCIDevice=remote, RemoteCmd=cmd), requests, read_config
+
+
+@given(parsers.parse("a stand-in for tinygrad's system module whose PCI_COMMAND reads {value}"))
+def _g_system(st, value):
+    """The system module install() is given (and fresh stand-ins for the other modules when none yet)."""
+    if "ip" not in st:
+        st["card"] = FakeCard()
+        st["ip"], st["nvdev"], st["ops_nv"] = fake_modules(st["card"])
+        st["before"] = _seams(st)
+    st["system"], st["requests"], st["tinygrad_read_config"] = command_system(int(value, 16))
+
+
+@when(
+    parsers.re(
+        r"(?P<names>[\w, ]+?) (?:is|are) installed for PCI device (?P<dev>[0-9a-f]{4}) "
+        r"with that system module$"
+    )
+)
+def _w_install_system(st, names, dev):
+    """The named switches on, with the scenario's system module."""
+    _install(st, dict.fromkeys(_names(names), True), dev)
+    assert st["error"] is None, st["error"]
+
+
+@when("tinygrad's open reads PCI_COMMAND twice and the vendor ID once")
+def _w_open_reads(st):
+    """nvdev.py:105-111 as far as config reads go: PCI_COMMAND (before its write), the vendor ID, then
+    PCI_COMMAND again."""
+    dev = st["system"].RemotePCIDevice()
+    st["read_back"] = [dev.read_config(0x04, 2), dev.read_config(0x00, 2), dev.read_config(0x04, 2)]
+
+
+@then("the system module answered exactly the three reads tinygrad made")
+def _t_three_reads(st):
+    """The open's log line made no request of its own, and the values went back unchanged."""
+    assert st["requests"] == [("config read", 0x04, 2), ("config read", 0x00, 2), ("config read", 0x04, 2)]
+    assert st["read_back"] == [0x0402, 0x10DE, 0x0402]
+
+
+@then("the system module's read_config is tinygrad's own")
+def _t_system_untouched(st):
+    """Not wrapped."""
+    assert st["error"] is None, st["error"]
+    assert st["system"].RemotePCIDevice.read_config is st["tinygrad_read_config"]

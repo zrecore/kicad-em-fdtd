@@ -310,6 +310,34 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     When the user runs "agent doctor --json"
     Then the check "tinygpu" passes saying "Intel Mac: experimental TinyGPU path; guard_card_access required: on"
 
+  # The farm warns, it does not insist (docs/tinygpu.md, "Blackwell overrides"): the helper decides the row with
+  # its own GB20x detection, and the doctor only relays it, as it relays the intel_mac row.
+  Scenario: The doctor's passing eGPU check relays the warning about a resident GSP with bus mastering left on
+    Given a clean farm home
+    And an agent configured for the stub GPU A and the eGPU
+    And the solver's TinyGPU check passes with a resident Blackwell card whose bus mastering stays on at close
+    When the user runs "agent doctor --json"
+    Then the check "tinygpu" passes saying "gsp_resident_at_exit on with bus_master_off_at_exit off"
+    And the check "tinygpu" passes saying "DART faults"
+    And the check "tinygpu" passes saying "after re-pinning older solvers"
+
+  Scenario: The doctor's passing eGPU check shows bus_master_off_at_exit on for a resident Blackwell card
+    Given a clean farm home
+    And an agent configured for the stub GPU A and the eGPU
+    And the solver's TinyGPU check passes with a resident Blackwell card whose bus mastering goes off at close
+    When the user runs "agent doctor --json"
+    Then the check "tinygpu" passes saying "gsp_resident_at_exit with bus_master_off_at_exit on"
+
+  # Both relayed rows are safety warnings: neither may be cut by the doctor's 400-character detail (the eGPU line
+  # of an Intel Mac with a resident RTX 50 card measured 443 characters, review of 2026-12-30).
+  Scenario: With the Intel Mac row and the bus_master warning both, the doctor's eGPU line keeps both whole
+    Given a clean farm home
+    And an agent configured for the stub GPU A and the eGPU
+    And the solver's TinyGPU check passes on an Intel Mac with a resident Blackwell card whose bus mastering stays on at close
+    When the user runs "agent doctor --json"
+    Then the check "tinygpu" passes saying "Intel Mac: experimental TinyGPU path; guard_card_access required: on"
+    And the check "tinygpu" passes saying "turn it on after re-pinning older solvers (docs/tinygpu.md, Bus mastering off at close)"
+
   Scenario: The doctor names the eGPU check that failed and its fix
     Given a clean farm home
     And an agent configured for the stub GPU A and the eGPU
