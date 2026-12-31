@@ -708,8 +708,8 @@ def flcn_class(base, flush, pin, say=None, bm_off=None):
             mastering off, then the flush registers back to 0: in that order, so no flush read or late DMA
             reaches host memory once the flush aims at 0 (bus_master_off_at_close). When bus mastering cannot
             be confirmed off, the flush registers are left as they are (and the log says why); for
-            bus_master_off_at_exit's own close that also fails the card's close (quiesce.record_close_failure,
-            the helper's exit status 71)."""
+            every such close (bus_master_off_at_exit's own, the flush page's, a bus_master_off setting) that
+            also fails the card's close (quiesce.record_close_failure, the helper's exit status 71)."""
             super().fini_hw()
             page = flush and self.flush_page_addr is not None
             if bm_off == BM_EXIT and not page:  # its own close: GB20x chips only, the read-back logged
@@ -720,8 +720,14 @@ def flcn_class(base, flush, pin, say=None, bm_off=None):
                 if bus_master_off_at_close(self.nvdev.pci_dev, say, who=who):
                     if page:
                         clear_flush(self.nvdev, say)
-                elif page:
-                    say("sysmem_flush_page: flush registers left as they are (bus master not confirmed off)")
+                else:
+                    if page:
+                        say("sysmem_flush_page: flush registers left as they are (bus master not confirmed off)")
+                    # the 2026-12-31 review: like bus_master_off_at_exit's own close, a close that cannot
+                    # confirm bus mastering off fails the card's close (the helper exits 71, emfdtd prints
+                    # no card-closed line, the farm stands the eGPU down); with the flush page it is also
+                    # still aimed at a page the TinyGPU server frees when this helper exits
+                    Q.record_close_failure(f"{who}: bus mastering NOT confirmed off at close")
 
     return EmfdtdFlcn
 

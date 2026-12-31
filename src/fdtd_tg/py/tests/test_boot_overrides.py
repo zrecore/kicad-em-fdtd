@@ -597,6 +597,30 @@ def _w_close_resident(st):
     assert table._opened_devices == set(), table._opened_devices  # nothing left for tinygrad's atexit
 
 
+class _UnloadsCleanly:
+    """A stand-in for the opened TinyGPU device whose finalize is NVDev.fini's order on an Ada card
+    (nvdev.py:89): the GSP's unload, which succeeds, then the overrides' falcon fini_hw."""
+
+    def __init__(self, st):
+        """The scenario's booted falcon."""
+        self.st = st
+
+    def finalize(self):
+        """The GSP's unload, then the falcon's fini_hw."""
+        _w_unload(self.st)
+
+
+@when("the helper's unload after serving unloads the card cleanly")
+def _w_helper_unload_clean(st):
+    """The helper's unload after serving (__main__.unload_exit_status) on a stand-in for tinygrad's device
+    module holding the one opened Ada card, whose GSP unload succeeds; keeps the helper's exit status."""
+    table = _DeviceTable(NV=_UnloadsCleanly(st))
+    table._opened_devices = {"NV"}
+    modules = {"tinygrad.device": types.SimpleNamespace(Device=table)}
+    st["exit_status"] = M.unload_exit_status(st["log"].append, None, modules=modules)
+    assert table._opened_devices == set(), table._opened_devices
+
+
 @when("the card's PCI_COMMAND reads 0xffff from now on")
 def _w_command_gone(st):
     """The card has left the bus: its PCI_COMMAND reads all ones (writes are recorded, never take)."""

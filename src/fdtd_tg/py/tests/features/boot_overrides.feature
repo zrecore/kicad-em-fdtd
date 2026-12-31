@@ -93,6 +93,22 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     And no flush register was written after the GSP's unload while bus mastering was on
     And the helper logged "sysmem_flush_page: bus master off at close (PCI_COMMAND 0x0406 -> 0x0402, reads back 0x0402, PCI Status 0x0010)"
 
+  # The 2026-12-31 review: the flush page's close fails the card's close as bus_master_off_at_exit's does.
+  Scenario: A flush-page close that cannot turn bus mastering off fails the close: the helper exits 71
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with sysmem_flush_page on
+    And the card's PCI_COMMAND reads 0xffff from now on
+    And the helper's unload after serving unloads the card cleanly
+    Then the helper logged "sysmem_flush_page: flush registers left as they are (bus master not confirmed off)"
+    And the helper logged a line starting "the card's close failed"
+    And the helper's exit status after serving is 71
+
+  Scenario: A clean flush-page close through the helper's unload exits 0
+    Given a fake Ada card whose flush page is at host address 0x123456789000
+    When the card boots with sysmem_flush_page on
+    And the helper's unload after serving unloads the card cleanly
+    Then the helper's exit status after serving is 0
+
   Scenario: At a close where PCI_COMMAND reads all ones nothing is written
     Given a fake Ada card whose flush page is at host address 0x123456789000
     When the card boots with sysmem_flush_page on
