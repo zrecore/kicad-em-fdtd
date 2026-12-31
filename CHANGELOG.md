@@ -8,7 +8,7 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 ### Added (test counts and shell script checks, 2026-12-30)
 - `scripts/check.sh` now fails when a test run ran nothing, ran fewer tests than it selects, or skipped or disabled
   a test it was not told it may skip, instead of passing quietly. Every shell script is also checked with the shell
-  it names, as macOS runs it, and with shellcheck (a fixed version on CI). (#TBD)
+  it names, as macOS runs it, and with shellcheck (a fixed version on CI). (#36)
 
 ### Fixed (the health check starts from a clean environment, 2026-12-30)
 - `scripts/check.sh` no longer takes test settings from the shell that starts it: it removes the TinyGPU, card guard,
