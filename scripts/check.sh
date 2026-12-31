@@ -142,10 +142,11 @@ python3 scripts/catch2_loop_lint.py --selftest # the lint's own examples and gat
 python3 scripts/catch2_loop_lint.py # a section in a loop names the loop's value (cheap; docs/lessons.md 64)
 # Test counts and shell scripts (docs/lessons.md 66), each on its own line: the count check's planted mismatches
 # must fail; every shell script parses with its shebang's shell (/bin/bash is bash 3.2 on macOS), then the ratchet
-# of shellcheck findings (scripts/shellcheck_baseline.json), or a SKIPPED line repeated at the end (cheap)
+# of shellcheck findings (scripts/shellcheck_baseline.json). --require-version: while GitHub CI is paused this run
+# is the gate, so a missing shellcheck or another version than the baseline's fails here too (cheap)
 python3 -I scripts/test_counts.py --selftest >/dev/null
 python3 -I scripts/shell_lint.py --selftest >/dev/null
-python3 -I scripts/shell_lint.py
+python3 -I scripts/shell_lint.py --require-version
 python3 scripts/antenna/selftest.py >/dev/null # closed-form checks of the antenna helper scripts
 python3 scripts/gerber/selftest.py >/dev/null # Gerber and Excellon tools (skipped without numpy)
 python3 scripts/gerber/fab_check_selftest.py >/dev/null # the fab files against the model (skipped without numpy)

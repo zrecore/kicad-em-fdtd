@@ -1,5 +1,5 @@
 {
- "_comment": "scripts/test_counts.py (docs/lessons.md 66). catch2_allowed_skips: Catch2 cases that may skip, per ctest entry, with the reason. ctest_allowed_skips: ctest entries that may be DISABLED or exit their SKIP_RETURN_CODE, with the reason (each one is repeated at the end of check.sh). catch2_floors: the fewest cases each entry's filter may list. pytest_floors: the fewest tests run (collected minus skipped) per suite and platform; raise with `test_counts.py pytest JUNIT --suite NAME --update`. Lower a floor only in the change that removes tests.",
+ "_comment": "scripts/test_counts.py (docs/lessons.md 66). catch2_allowed_skips: Catch2 cases that may skip, per ctest entry, with the reason. ctest_allowed_skips: ctest entries that may end other than run, with the reason and the ctest statuses allowed (notrun = exited its SKIP_RETURN_CODE, disabled, missing); a not-run Catch2 entry also needs every case skipped; each one is repeated at the end of check.sh. ctest_label_platforms: labels that exist on these platforms only. catch2_floors: the fewest cases each entry's filter may list (raise with `test_counts.py ctest --update ...`). pytest_floors: the fewest tests run (collected minus skipped) per suite and platform (raise with `test_counts.py pytest JUNIT --suite NAME --update`). Lower a floor only in the change that removes tests.",
  "catch2_allowed_skips": {
   "cpu": {
    "Scenario: The process's thread choice reads the CPU lock's grant from the environment": "skips on a machine with one logical processor: no request can be above a grant of 1"
@@ -14,8 +14,30 @@
   }
  },
  "ctest_allowed_skips": {
-  "tg_card": "no eGPU configured: every case skips and Catch2 exits 4 (the tg_card label is run by hand, never by check.sh)",
-  "tg_card_watchdog": "no eGPU configured: every case skips and Catch2 exits 4 (the tg_card label is run by hand, never by check.sh)"
+  "tg_card": {
+   "reason": "no eGPU configured: every case skips and Catch2 exits 4 (the tg_card label is run by hand, never by check.sh)",
+   "allow": [
+    "notrun"
+   ]
+  },
+  "tg_card_watchdog": {
+   "reason": "no eGPU configured: every case skips and Catch2 exits 4 (the tg_card label is run by hand, never by check.sh)",
+   "allow": [
+    "notrun"
+   ]
+  }
+ },
+ "ctest_label_platforms": {
+  "_why": "tests/CMakeLists.txt registers these labels inside if(APPLE): elsewhere a selection of them is empty, which prints a SKIPPED line there and still fails on macOS",
+  "tg_ref": [
+   "darwin"
+  ],
+  "tg_cross": [
+   "darwin"
+  ],
+  "tg_card": [
+   "darwin"
+  ]
  },
  "catch2_floors": {
   "_measured": "2026-12-30, macOS 27 arm64 (M1 Pro), build/ci, Catch2 3.16.1 --list-tests of each entry's filter",

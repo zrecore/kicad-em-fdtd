@@ -16,7 +16,8 @@ cannot contain), parsed by that shell and checked by shellcheck as `PATH#sh-c-N`
 Then shellcheck (`shellcheck --norc -f json1`, every severity) when it is installed, against
 scripts/shellcheck_baseline.json: per file (or block) and code, the count must equal the baseline. A rise
 fails; a fall fails too, with "run --update", so the baseline is tightened in the change that fixed it. A
-file that is gone while an unbaselined one has its findings is read as a rename: --update moves the entry.
+file that is gone moves to its new path only on rename evidence: git's own (`git diff -M` from the branch's
+merge base) or an explicit `--rename=OLD=NEW`; an ambiguous one moves nothing.
 The baseline records the shellcheck version it was made with: another version can report codes the
 baseline's did not (a peer project saw a false SC2218 on 0.11.0 that 0.12.0 does not give), so with another
 version a code new to a file only warns (more of a code the file already has still fails), the warning is also
@@ -28,7 +29,8 @@ It is never silent: it fails when it finds no script, and a clean run prints its
 `VAR=x func` leaking VAR past the call in /bin/sh (bash in POSIX mode keeps it; neither `sh -n` nor shellcheck
 0.12.0 reports it): that stays a review rule (docs/lessons.md 66).
   shell_lint.py [--require-version]   check
-  shell_lint.py --update       check, then lower the baseline to today's counts and move renamed files
+  shell_lint.py --update [--rename=OLD=NEW...]   check, then lower the baseline to today's counts and move
+                               the entries of renamed files (git's own renames, plus each --rename)
   shell_lint.py --rebaseline   after a shellcheck upgrade only: today's counts and version (review the diff)
   shell_lint.py --selftest     planted findings must fail (needs shellcheck for its shellcheck part)
 Exit status: 0 ok or skipped, 1 a finding, 2 usage.
@@ -179,22 +181,57 @@ def shellcheck_counts(exe, files, blocks, root=ROOT):
     return {f: dict(sorted(c.items())) for f, c in sorted(counts.items())}
 
 
-def renames(now, base, present):
-    """{old key: new key}: a baselined file or block that is no longer present, paired with the one present,
-    unbaselined key whose codes all appear in the old entry with no higher counts (a rename or a move)."""
-    gone = [k for k in base if k.split("#")[0] not in present]
-    fresh = [k for k in now if k not in base]
+def git_renames(root):
+    """[(old path, new path)] git itself reports as renames between the branch's base and the working tree
+    (`git diff -M --name-status BASE`; staged and unstaged edits count, and an untracked file is not a
+    script this lint reads). BASE is the merge base with origin/develop, else origin/main, else HEAD; [] when
+    there is none (a repository with no commit)."""
+
+    def git(*args):
+        """A git command's stdout in `root`, or None when it fails."""
+        r = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+        return r.stdout if r.returncode == 0 else None
+
+    base = None
+    for ref in ("origin/develop", "origin/main"):
+        base = (git("merge-base", "HEAD", ref) or "").strip() or None
+        if base:
+            break
+    base = base or ((git("rev-parse", "--verify", "-q", "HEAD") or "").strip() or None)
+    if not base:
+        return []
+    out = git("diff", "-M", "--name-status", "-z", base) or ""
+    fields, pairs, i = out.split("\0"), [], 0
+    while i < len(fields) and fields[i]:
+        status = fields[i]
+        if status.startswith(("R", "C")):
+            if status.startswith("R"):
+                pairs.append((fields[i + 1], fields[i + 2]))
+            i += 3
+        else:
+            i += 2
+    return pairs
+
+
+def rename_map(pairs):
+    """{old path: new path} from (old, new) rename evidence, leaving out any path named on either side of
+    more than one pair (an ambiguous rename pairs nothing)."""
+    olds, news = collections.Counter(o for o, _ in pairs), collections.Counter(n for _, n in pairs)
+    return {o: n for o, n in set(pairs) if olds[o] == 1 and news[n] == 1}
+
+
+def renames(now, base, present, evidence):
+    """{old key: new key}: a baselined file (or one of its quoted blocks, PATH#sh-c-N) that is no longer
+    present, moved to the key of its new path when `evidence` ({old path: new path}: git's own rename, or an
+    explicit --rename OLD=NEW) names one, and that key has findings and no baseline entry of its own."""
     out = {}
-    for old in gone:
-        fits = [
-            k
-            for k in fresh
-            if k not in out.values()
-            and k.partition("#")[2] == old.partition("#")[2]
-            and all(n <= base[old].get(c, 0) for c, n in now[k].items())
-        ]
-        if len(fits) == 1:
-            out[old] = fits[0]
+    for old in base:
+        path, sep, frag = old.partition("#")
+        if path in present or path not in evidence:
+            continue
+        new = evidence[path] + sep + frag
+        if new in now and new not in base:
+            out[old] = new
     return out
 
 
@@ -231,11 +268,13 @@ def check(
     skipped_file=SKIPPED_FILE,
     exe=None,
     require_version=False,
+    explicit_renames=(),
 ):
     """The whole check; prints its lines, returns the exit status. `mode`: check, update (lower and move)
     or rebaseline (a shellcheck upgrade only). `exe`: the shellcheck to run, None to find it on PATH, False to
     run as if it were not installed (the self-test). `require_version`: no shellcheck, or another version than
-    the baseline's, fails (CI)."""
+    the baseline's, fails (CI). `explicit_renames`: (OLD, NEW) pairs from --rename OLD=NEW, added to git's own
+    rename evidence."""
     skipped_file.unlink(missing_ok=True)  # a line from an earlier run must not be repeated for this one
 
     def note_skipped(line):
@@ -263,7 +302,11 @@ def check(
         exe = shutil.which("shellcheck")
     if not exe:
         if require_version:
-            print("shell_lint: FAILED: shellcheck is not installed (--require-version)", file=sys.stderr)
+            print(
+                "shell_lint: FAILED: shellcheck is not installed (--require-version): install the baseline's "
+                "version (brew install shellcheck, or the release archive ci.yml pins)",
+                file=sys.stderr,
+            )
             return 1
         note_skipped(
             "check.sh: shellcheck is SKIPPED: not installed (brew install shellcheck); only the parse ran"
@@ -285,13 +328,15 @@ def check(
         f"(baseline {sum(sum(c.values()) for c in data['findings'].values())}, made with "
         f"{data['shellcheck_version']})"
     )
-    return judge(now, data, version, mode, {n for n, _ in files}, baseline, note_skipped, require_version)
+    evidence = rename_map(git_renames(root) + list(explicit_renames))
+    present = {n for n, _ in files}
+    return judge(now, data, version, mode, present, baseline, note_skipped, require_version, evidence)
 
 
-def judge(now, data, version, mode, present, baseline, note_skipped, require_version):
+def judge(now, data, version, mode, present, baseline, note_skipped, require_version, evidence=None):
     """The ratchet half of check(): today's counts `now` against the baseline `data` (written to the file
-    `baseline` by --update or --rebaseline); `present` the scripts that exist, for renames. Returns the exit
-    status."""
+    `baseline` by --update or --rebaseline); `present` the scripts that exist and `evidence` ({old path: new
+    path}) the renames that move an entry. Returns the exit status."""
     base, base_version = data["findings"], data["shellcheck_version"]
     if mode == "rebaseline":
         if version == base_version:
@@ -308,7 +353,8 @@ def judge(now, data, version, mode, present, baseline, note_skipped, require_ver
         if require_version:
             print(
                 f"shell_lint: FAILED: shellcheck {version} is not the baseline's {base_version} "
-                "(--require-version)",
+                "(--require-version): install that version, or after a real upgrade run "
+                "scripts/shell_lint.py --rebaseline and review the diff",
                 file=sys.stderr,
             )
             return 1
@@ -316,7 +362,7 @@ def judge(now, data, version, mode, present, baseline, note_skipped, require_ver
             f"check.sh: shellcheck {version} is not the baseline's {base_version}: codes new to a file only "
             "warn (after an upgrade: scripts/shell_lint.py --rebaseline)"
         )
-    moved = renames(now, base, present)
+    moved = renames(now, base, present, evidence or {})
     base = {moved.get(k, k): v for k, v in base.items()}
     new, more, fewer = ratchet(now, base)
     if version != base_version and new:
@@ -360,12 +406,37 @@ def selftest():
     base_file = work / "baseline.json"
     skipped = work / "skipped.txt"
 
-    def plant(files, baseline_findings, version=None, use_shellcheck=True, **kw):
-        """Writes these files (name: text), tracks them, writes the baseline (unless `version` is "keep");
-        returns check()'s status, with shellcheck when `use_shellcheck` and it is installed."""
+    def clear_scripts():
+        """Removes the planted scripts from the throwaway repository's working tree."""
         for p in work.iterdir():
             if p.suffix == ".sh" or p.name == "tool":
                 p.unlink()
+
+    def plant(files, baseline_findings, version=None, use_shellcheck=True, commit=None, **kw):
+        """Commits `commit` (name: text) first when given, so git can see a rename from it; then writes
+        these files, tracks them, writes the baseline (unless `version` is "keep"); returns check()'s
+        status, with shellcheck when `use_shellcheck` and it is installed."""
+        if commit:
+            clear_scripts()
+            for name, text in commit.items():
+                (work / name).write_text(text)
+            subprocess.run(["git", "add", "-A", "."], cwd=work, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=selftest",
+                    "-c",
+                    "user.email=selftest@invalid",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "b",
+                ],
+                cwd=work,
+                check=True,
+            )
+        clear_scripts()
         for name, text in files.items():
             (work / name).write_text(text)
         subprocess.run(["git", "add", "-A", "."], cwd=work, check=True)
@@ -437,25 +508,6 @@ def selftest():
                 0,
             ),
             ("and then the check passes", {"d.sh": clean}, None, "keep", True, {}, 0),
-            (
-                "a renamed file fails until --update",
-                {"r.sh": unq},
-                {"d.sh": {"SC2086": 1}},
-                None,
-                True,
-                {},
-                1,
-            ),
-            (
-                "--update moves the renamed entry",
-                {"r.sh": unq},
-                {"d.sh": {"SC2086": 1}},
-                None,
-                True,
-                {"mode": "update"},
-                0,
-            ),
-            ("and then the check passes", {"r.sh": unq}, None, "keep", True, {}, 0),
             ("a finding inside a quoted sh -ec block fails", {"q.sh": blk}, {}, None, True, {}, 1),
             (
                 "the block's finding in the baseline passes",
@@ -495,6 +547,65 @@ def selftest():
                 1,
             ),
         ]
+        # renames last: they commit, and git's rename evidence is read against that commit
+        old = "#!/bin/sh\n# the old deploy helper\n# copies a build folder somewhere\na=$1\nb=$2\nc=$3\n"
+        old += "echo $a\necho $b\necho $c\n"  # three SC2086
+        other = "#!/bin/sh\n# an unrelated tool, new in this change\n# it prints one word and stops\n"
+        other += "word=$1\nprintf '%s\\n' started\necho $word\n"  # one SC2086
+        moved = {"d.sh": {"SC2086": 1}}
+        three = {"d.sh": {"SC2086": 3}}
+        cases += [
+            (
+                "git's own rename fails until --update",
+                {"r.sh": unq},
+                moved,
+                None,
+                True,
+                {"commit": {"d.sh": unq}},
+                1,
+            ),
+            (
+                "--update moves it on git's evidence",
+                {"r.sh": unq},
+                moved,
+                None,
+                True,
+                {"commit": {"d.sh": unq}, "mode": "update"},
+                0,
+            ),
+            ("and then the check passes", {"r.sh": unq}, None, "keep", True, {}, 0),
+            (
+                "a deleted file and an unrelated new one do not pair (--update fails)",
+                {"u.sh": other},
+                three,
+                None,
+                True,
+                {"commit": {"d.sh": old}, "mode": "update"},
+                1,
+            ),
+            (
+                "an explicit --rename pairs them",
+                {"u.sh": other},
+                three,
+                None,
+                True,
+                {"commit": {"d.sh": old}, "mode": "update", "explicit_renames": [("d.sh", "u.sh")]},
+                0,
+            ),
+            (
+                "an ambiguous --rename pairs nothing",
+                {"u.sh": other},
+                three,
+                None,
+                True,
+                {
+                    "commit": {"d.sh": old},
+                    "mode": "update",
+                    "explicit_renames": [("d.sh", "v.sh"), ("d.sh", "u.sh")],
+                },
+                1,
+            ),
+        ]
     failures = 0
     for what, files, base, version, use_sc, kw, want in cases:
         buf = io.StringIO()  # the check's own lines are shown only when its verdict is not the expected one
@@ -529,8 +640,9 @@ if __name__ == "__main__":
         sys.exit(selftest())
     modes = {(): "check", ("--update",): "update", ("--rebaseline",): "rebaseline"}
     req = "--require-version" in args
-    rest = tuple(a for a in args if a != "--require-version")
-    if rest not in modes:
+    named = [a.split("=", 1)[1].split("=", 1) for a in args if a.startswith("--rename=")]
+    rest = tuple(a for a in args if a != "--require-version" and not a.startswith("--rename="))
+    if rest not in modes or any(len(pair) != 2 or not all(pair) for pair in named):
         print(__doc__, file=sys.stderr)
         sys.exit(2)
-    sys.exit(check(mode=modes[rest], require_version=req))
+    sys.exit(check(mode=modes[rest], require_version=req, explicit_renames=[tuple(x) for x in named]))

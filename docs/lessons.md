@@ -602,7 +602,10 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     wrapper reads each entry's outcome from `--output-junit` and fails a disabled or skipped one that
     `scripts/test_counts.json` does not allow, and an `-L` alternative that selects nothing. A dead half of an
     "or" (`"[threads],[nosuchtag]"` lists the 21 live cases and exits 0) fails through `--warn UnmatchedTestSpec`
-    (exit 3) and per-entry case floors. A by-hand filter
+    (exit 3) and per-entry case floors. A second review closed the rest: an allowance names the ctest statuses it
+    covers, a skipped Catch2 entry must show every case skipped, a label that exists on one platform only is a
+    SKIPPED line elsewhere, a `-L` form that cannot be split is refused, and shellcheck's ratchet moves an entry
+    only on rename evidence. A by-hand filter
     goes through `scripts/test_counts.py catch2 BINARY FILTER`. Shell scripts got the same treatment in the same
     change (`scripts/shell_lint.py`: each parses with its shebang's shell, macOS bash 3.2 for bash, and shellcheck
     findings must equal a baseline that only falls); the /bin/sh leak of `VAR=x func` (VAR stays set after the

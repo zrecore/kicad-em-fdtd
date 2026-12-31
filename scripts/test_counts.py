@@ -21,8 +21,9 @@ pytest: a suite's JUnit XML (`--junitxml`) must show at least its floor of tests
 for this platform (darwin, linux) in scripts/test_counts.json. pytest exits 5 when it collects nothing, which
 check.sh already treats as a failure.
 
-  test_counts.py ctest CTEST_ARGS...        clears the reports, runs ctest, then checks every entry it
-                                            selected (ctest's own status wins when it failed)
+  test_counts.py ctest [--update] CTEST_ARGS...   clears the reports, runs ctest, then checks every entry it
+                                            selected (ctest's own status wins when it failed); --update then
+                                            raises the Catch2 floors to today's listed counts (never lowers)
   test_counts.py catch2 BINARY FILTER...    one filter by hand: lists, runs with an XML report, compares
   test_counts.py pytest JUNIT --suite NAME [--update]   the floor check (--update raises this platform's)
   test_counts.py --selftest                 planted mismatches (fakes, a toy ctest project) must fail
@@ -30,6 +31,7 @@ Exit status: 0 ok, 1 a count check failed, 2 usage, else the status of the ctest
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -207,6 +209,11 @@ def compare(name, label, listed, ran, total, allowed, skip_status, floor=None):
     if bad:
         return False, [f"{head}: FAILED: {counts}", *bad]
     notes = [f"  allowed skip: {c} ({allowed.get(c, '?')})" for c in skipped]
+    if floor is not None and len(listed) > floor:
+        notes.append(
+            f"  {len(listed)} listed, above the floor of {floor}: `test_counts.py ctest --update ...` "
+            "raises it"
+        )
     return True, [f"{head}: ok, {counts}", *notes]
 
 
@@ -232,8 +239,19 @@ def check_entry(entry, config, need_floor=True):
         ran, total = report_cases(report)
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         return False, [f"test counts: {entry['name']} ({label}): FAILED: {e}"]
+    entry["listed"] = len(listed)  # for --update, which raises the floor to it
     allowed = config.get("catch2_allowed_skips", {}).get(entry["name"], {})
     return compare(entry["name"], label, listed, ran, total, allowed, entry.get("skip_status"), floor)
+
+
+def check_all_skipped(entry, config):
+    """An allowed not-run Catch2 entry: its report must exist and show every case its filter lists, each one
+    skipped (tg_card with no card). Returns (ok, message lines)."""
+    good, lines = check_entry({**entry, "skip_status": ALL_SKIPPED_STATUS}, config)
+    if good and "every one of its" in lines[0]:
+        return True, lines
+    head = lines[0] if not good else f"test counts: {entry['name']}: FAILED: not every case skipped"
+    return False, [head, *lines[1:]]
 
 
 def ctest_entries(ctest_args):
@@ -278,18 +296,34 @@ def ctest_entries(ctest_args):
     return out, problems
 
 
-def label_alternatives(ctest_args):
-    """[(alternative, regex)] for each `-L REGEX` in the arguments: `^(a|b)$` gives a and b, each as its own
-    anchored regex; any other REGEX is one alternative. Nested groups are kept whole."""
+def label_regexes(ctest_args):
+    """Every `-L REGEX`, `--label-regex REGEX` and `--label-regex=REGEX` in the arguments, in order."""
     out = []
     for i, a in enumerate(ctest_args):
         if a in ("-L", "--label-regex") and i + 1 < len(ctest_args):
-            regex = ctest_args[i + 1]
-            m = re.fullmatch(r"(\^?)\(([^()]*)\)(\$?)", regex)
-            if m:
-                out += [(alt, f"{m[1]}(?:{alt}){m[3]}") for alt in m[2].split("|")]
-            else:
-                out.append((regex, regex))
+            out.append(ctest_args[i + 1])
+        elif a.startswith("--label-regex="):
+            out.append(a.split("=", 1)[1])
+    return out
+
+
+def label_alternatives(ctest_args):
+    """[(alternative, regex)] for each label regex in the arguments: `^(a|b)$` gives a and b, each as its own
+    regex, and a plain label (`cpu_slow`, `^cpu$`) gives itself. Raises RuntimeError for any other form
+    (nested groups, a bare `a|b`, other metacharacters), which it cannot split into labels exactly."""
+    name = r"[A-Za-z0-9_-]+"
+    out = []
+    for regex in label_regexes(ctest_args):
+        group = re.fullmatch(rf"(\^?)\(({name}(?:\|{name})*)\)(\$?)", regex)
+        plain = re.fullmatch(rf"(\^?)({name})(\$?)", regex)
+        if group:
+            out += [(alt, f"{group[1]}(?:{alt}){group[3]}") for alt in group[2].split("|")]
+        elif plain:
+            out.append((plain[2], regex))
+        else:
+            raise RuntimeError(
+                f"the label regex {regex!r} cannot be split into labels exactly: write it as ^(a|b)$ or ^a$"
+            )
     return out
 
 
@@ -308,16 +342,96 @@ def slug(text):
 
 
 def skipped_file_for(ctest_args):
-    """build/ctest-PRESET-LABELS-skipped.txt for these ctest arguments (one per check.sh ctest line)."""
-    preset = next((ctest_args[i + 1] for i, a in enumerate(ctest_args[:-1]) if a == "--preset"), "nopreset")
-    labels = "-".join(slug(ctest_args[i + 1]) for i, a in enumerate(ctest_args[:-1]) if a == "-L") or "all"
-    return SKIPPED_DIR / f"ctest-{slug(preset)}-{labels}-skipped.txt"
+    """build/ctest-PRESET-LABELS-HASH-skipped.txt for these ctest arguments (one per check.sh ctest line):
+    the slugs for reading, and the first 8 hex digits of the SHA-256 of the exact preset and label strings, so
+    two selections whose slugs agree (`cpu|tg-ref` and `cpu_tg_ref`) never share a file."""
+    preset = "nopreset"
+    for i, a in enumerate(ctest_args):
+        if a == "--preset" and i + 1 < len(ctest_args):
+            preset = ctest_args[i + 1]
+        elif a.startswith("--preset="):
+            preset = a.split("=", 1)[1]
+    labels = label_regexes(ctest_args)
+    digest = hashlib.sha256("\0".join([preset, *labels]).encode()).hexdigest()[:8]
+    return SKIPPED_DIR / f"ctest-{slug(preset)}-{slug('-'.join(labels))}-{digest}-skipped.txt"
 
 
-def run_ctest(ctest_args, config, skipped_file=None, ctest_output=None):
+def allowance(config, name):
+    """(reason, set of allowed statuses) for an entry in config["ctest_allowed_skips"], or (None, empty set).
+    The statuses are ctest's: notrun (exited its SKIP_RETURN_CODE), disabled, missing (not in the JUnit
+    file); only those the allowance lists are covered."""
+    a = config.get("ctest_allowed_skips", {}).get(name)
+    if not isinstance(a, dict):
+        return None, set()
+    return a.get("reason", "?"), set(a.get("allow", []))
+
+
+def raise_catch2_floors(config, entries, config_path=CONFIG):
+    """Raises config["catch2_floors"] to each checked entry's listed count where that is higher (never
+    lowers one) and writes the file; returns the lines it printed."""
+    floors = config.setdefault("catch2_floors", {})
+    lines = []
+    for e in entries:
+        n, floor = e.get("listed"), floors.get(e["name"])
+        if isinstance(n, int) and isinstance(floor, int) and n > floor:
+            floors[e["name"]] = n
+            lines.append(f"test counts: {e['name']}: floor raised from {floor} to {n}")
+    if lines:
+        pathlib.Path(config_path).write_text(json.dumps(config, indent=1) + "\n")
+    return lines
+
+
+def check_labels(alternatives, entries, config, problems):
+    """Each label alternative must select an entry; one that selects none is a problem (appended to
+    `problems`) unless config["ctest_label_platforms"] says it exists on other platforms only. Returns the
+    SKIPPED lines for those."""
+    lines = []
+    for alt, regex in alternatives:
+        if any(re.search(regex, lbl) for e in entries for lbl in e["labels"]):
+            continue
+        platforms = config.get("ctest_label_platforms", {}).get(alt)
+        if platforms and platform_key() not in platforms:
+            lines.append(
+                f"check.sh: the ctest label {alt} is SKIPPED: it exists on {', '.join(platforms)} only"
+            )
+            print(lines[-1])
+        else:
+            problems.append(f"test counts: FAILED: the label alternative {alt!r} selected no entry")
+    return lines
+
+
+def judge_not_run(e, status, config):
+    """An entry ctest did not run and pass (status disabled, notrun or missing): allowed only for a status
+    its config["ctest_allowed_skips"] entry lists, and a not-run Catch2 entry only when every case skipped.
+    Prints its line; returns (ok, the SKIPPED line or None)."""
+    what = {
+        "disabled": "is DISABLED",
+        "notrun": f"skipped (SKIP_RETURN_CODE {e['skip_status']})",
+        "missing": "is missing from ctest's JUnit file",
+    }.get(status, f"did not run (ctest status {status!r})")
+    reason, statuses = allowance(config, e["name"])
+    if status not in statuses:
+        print(
+            f"test counts: {e['name']}: FAILED: {what}, and scripts/test_counts.json does not allow "
+            f"{status!r} for it",
+            file=sys.stderr,
+        )
+        return False, None
+    if e["catch2"] and status == "notrun":
+        good, lines = check_all_skipped(e, config)
+        if not good:
+            print("\n".join(lines), file=sys.stderr)
+            return False, None
+    line = f"check.sh: ctest entry {e['name']} {what}, allowed: {reason}"
+    print(line)
+    return True, line
+
+
+def run_ctest(ctest_args, config, skipped_file=None, ctest_output=None, update=False, config_path=CONFIG):
     """Clears the selected entries' reports, runs ctest with --output-junit, checks every entry it selected;
     prints its lines and returns the exit status. `ctest_output`: where ctest's own output goes (None: this
-    process's; the self-test passes subprocess.DEVNULL)."""
+    process's; the self-test passes subprocess.DEVNULL). `update`: after a passing run, raise the Catch2
+    floors to today's listed counts (never lower)."""
     skipped_file = pathlib.Path(skipped_file or skipped_file_for(ctest_args))
     skipped_file.unlink(missing_ok=True)  # a line from an earlier run must not be repeated for this one
     try:
@@ -328,9 +442,12 @@ def run_ctest(ctest_args, config, skipped_file=None, ctest_output=None):
     if not entries:
         print("test counts: FAILED: ctest selected no entry at all", file=sys.stderr)
         return 1
-    for alt, regex in label_alternatives(ctest_args):
-        if not any(re.search(regex, lbl) for e in entries for lbl in e["labels"]):
-            problems.append(f"test counts: FAILED: the label alternative {alt!r} selected no entry")
+    try:
+        alternatives = label_alternatives(ctest_args)
+    except RuntimeError as e:
+        print(f"test counts: FAILED: {e}", file=sys.stderr)
+        return 1
+    skipped_lines = check_labels(alternatives, entries, config, problems)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 1
@@ -354,31 +471,22 @@ def run_ctest(ctest_args, config, skipped_file=None, ctest_output=None):
             return 1
     finally:
         junit.unlink(missing_ok=True)
-    ok, skipped_lines = True, []
-    allowed = config.get("ctest_allowed_skips", {})
+    ok = True
     for e in entries:
         status = outcomes.get(e["name"], "missing")
         if status != "run":
-            what = {
-                "disabled": "is DISABLED",
-                "notrun": f"skipped (SKIP_RETURN_CODE {e['skip_status']})",
-            }.get(status, f"did not run (ctest status {status!r})")
-            if e["name"] in allowed:
-                line = f"check.sh: ctest entry {e['name']} {what}, allowed: {allowed[e['name']]}"
-                print(line)
+            good, line = judge_not_run(e, status, config)
+            ok &= good
+            if good:
                 skipped_lines.append(line)
-            else:
-                ok = False
-                print(
-                    f"test counts: {e['name']}: FAILED: {what}, and scripts/test_counts.json does not "
-                    "allow it",
-                    file=sys.stderr,
-                )
-            continue
-        if e["catch2"]:
+        elif e["catch2"]:
             good, lines = check_entry(e, config)
             ok &= good
             print("\n".join(lines), file=sys.stdout if good else sys.stderr)
+    if ok and update:
+        print(
+            "\n".join(raise_catch2_floors(config, entries, config_path)) or "test counts: no floor to raise"
+        )
     if skipped_lines:
         skipped_file.parent.mkdir(parents=True, exist_ok=True)
         skipped_file.write_text("\n".join(skipped_lines) + "\n")
@@ -514,6 +622,11 @@ def toy_project(work, fake):
         + f"add_test(NAME bare COMMAND {fake} x)\nset_tests_properties(bare PROPERTIES LABELS bare)\n"
         + catch2("envmod", renamed, "envmod", "FAKE_LIST=A;FAKE_RAN=A")
         + 'set_tests_properties(envmod PROPERTIES ENVIRONMENT_MODIFICATION "X=set:1")\n'
+        # SKIP_RETURN_CODE 0: ctest reports a run whose cases all passed as not run
+        + catch2("skip0", renamed, "skip0", "FAKE_LIST=A|B;FAKE_RAN=A|B")
+        + "set_tests_properties(skip0 PROPERTIES SKIP_RETURN_CODE 0)\n"
+        + catch2("allskip", renamed, "allskip", "FAKE_LIST=A|B;FAKE_RAN=A|B;FAKE_SKIP=A|B")
+        + "set_tests_properties(allskip PROPERTIES SKIP_RETURN_CODE 4)\n"
     )
     subprocess.run(["cmake", "-S", str(src), "-B", str(build)], check=True, capture_output=True)
     return build
@@ -533,7 +646,7 @@ def selftest():
     cmd = [str(fake), "~[slow]", "--reporter", "console", "--reporter", REPORT_FLAG + str(report)]
     config = {
         "catch2_allowed_skips": {"fake": {"C": "allowed in the self-test"}},
-        "catch2_floors": {"fake": 3, "full": 2, "short": 2, "envmod": 1},
+        "catch2_floors": {"fake": 3, "full": 2, "short": 2, "envmod": 1, "skip0": 2, "allskip": 2},
         "pytest_floors": {"s": {"testos": 3}},
     }
     abc = "A|B|C"
@@ -587,7 +700,18 @@ def selftest():
 
     # ctest level, on the toy project (run_ctest and ctest_entries end to end)
     build = toy_project(work, fake)
-    allow = {"ctest_allowed_skips": {"off": "allowed in the self-test", "skip77": "allowed in the self-test"}}
+    why = "allowed in the self-test"
+    allow = {
+        "ctest_allowed_skips": {
+            "off": {"reason": why, "allow": ["disabled"]},
+            "skip77": {"reason": why, "allow": ["notrun"]},
+            "skip0": {"reason": why, "allow": ["notrun"]},
+            "allskip": {"reason": why, "allow": ["notrun"]},
+        }
+    }
+    notrun_only = {"ctest_allowed_skips": {"off": {"reason": why, "allow": ["notrun"]}}}
+    elsewhere = {"ctest_label_platforms": {"plat": ["no-such-platform"]}}
+    here = {"ctest_label_platforms": {"plat": [platform_key()]}}
     ctest_cases = [  # (what, ctest arguments, extra config, expected status, expected skipped line)
         ("a passing script and a Catch2 entry with any name", ["-L", "^good$"], {}, 0, False),
         ("a DISABLED entry", ["-L", "^disabled$"], {}, 1, False),
@@ -604,6 +728,13 @@ def selftest():
             False,
         ),
         ("a Catch2 entry with ENVIRONMENT_MODIFICATION", ["-L", "^envmod$"], {}, 1, False),
+        ("a DISABLED entry allowed only to skip", ["-L", "^disabled$"], notrun_only, 1, False),
+        ("an allowed not-run Catch2 entry whose cases passed", ["-L", "^skip0$"], allow, 1, False),
+        ("an allowed not-run Catch2 entry whose cases all skipped", ["-L", "^allskip$"], allow, 0, True),
+        ("a missing label that exists on other platforms only", ["-L", "^(good|plat)$"], elsewhere, 0, True),
+        ("the same label missing on its own platform", ["-L", "^(good|plat)$"], here, 1, False),
+        ("a label regex it cannot split", ["-L", "good|nosuchlabel"], {}, 1, False),
+        ("a nested label group", ["-L", "^(good|(nosuchlabel))$"], {}, 1, False),
     ]
     skipped = work / "skipped.txt"
     for what, args, extra, want, want_line in ctest_cases:
@@ -624,6 +755,40 @@ def selftest():
         )
         if not good:
             print("     " + buf.getvalue().strip().replace("\n", "\n     "), file=sys.stderr)
+    # --update raises a Catch2 floor to the listed count and never lowers one
+    cfg_file = work / "floors.json"
+    cfg = {**config, "catch2_floors": {**config["catch2_floors"], "full": 1}}
+    cfg_file.write_text(json.dumps(cfg))
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        run_ctest(
+            ["--test-dir", str(build), "-L", "^good$"],
+            cfg,
+            skipped_file=skipped,
+            ctest_output=subprocess.DEVNULL,
+            update=True,
+            config_path=cfg_file,
+        )
+    raised = json.loads(cfg_file.read_text())["catch2_floors"]
+    good = raised["full"] == 2 and raised["short"] == 2
+    failures += not good
+    say(good, f"--update raises a Catch2 floor to the listed count, the others unchanged: {raised['full']}")
+    r = compare("e", "x", ["A", "B", "C"], {"A": False, "B": False, "C": False}, 3, {}, None, 2)
+    good = r[0] and any("above the floor" in ln for ln in r[1])
+    failures += not good
+    say(good, "a listing above its floor says so")
+    names = [
+        skipped_file_for(a).name
+        for a in (
+            ["--preset=ci", "-L", "^cpu$"],
+            ["--preset", "ci", "--label-regex", "^cpu$"],
+            ["--preset", "ci", "-L", "cpu|tg-ref"],
+            ["--preset", "ci", "-L", "cpu_tg_ref"],
+        )
+    ]
+    good = names[0].startswith("ctest-ci-cpu-") and names[1] == names[0] and names[2] != names[3]
+    failures += not good
+    say(good, f"skip-file names read --preset=X and --label-regex, and never collide: {names}")
+
     presets = work / "presets.json"
     presets.write_text(
         json.dumps(
@@ -675,6 +840,8 @@ def main(argv):
     """Dispatches the subcommands in the module docstring; returns the exit status."""
     if argv[:1] == ["--selftest"]:
         return selftest()
+    if len(argv) >= 2 and argv[:2] == ["ctest", "--update"]:
+        return run_ctest(argv[2:], load_config(), update=True)
     if len(argv) >= 1 and argv[0] == "ctest":
         return run_ctest(argv[1:], load_config())
     if len(argv) >= 2 and argv[0] == "catch2":
