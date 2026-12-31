@@ -399,7 +399,8 @@ job to it like any device (`submit --device WORKER:7467`).
   itself. This is unconditional, not behind a setting.
   **On a Mac, reboot before re-enabling (2026-12-31, the M1's RTX 5070 Ti):** after a day with a deliberate cut and
   many enclosure power cycles, warm opens began to fail (the GSP boot timed out and the card left the bus) even after
-  a power cycle and a passing gate; a Mac reboot cleared it (30 warm opens clean after it). The cause is not known.
+  a power cycle and a passing gate; a Mac reboot cleared it (30 warm opens clean after it). The cause is not known;
+  one TinyGPU driver process stays behind after every enclosure power cycle, even right after a reboot.
   So after a lost card: switch the enclosure off, reboot the Mac, then the gate and `agent configure --enable-device`.
   - **The solver's two card lines.** emfdtd prints `emfdtd tinygpu: card open` on stderr the moment its TinyGPU
     helper has accepted HELLO (the helper opens the card before it answers), before the engine's setup upload or
