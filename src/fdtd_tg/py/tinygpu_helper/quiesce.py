@@ -140,11 +140,12 @@ def forget_tinygrad_device(name="NV"):
 
 
 # The close steps that failed during this process's unload, as one text each: overrides.py's falcon fini_hw
-# records one when bus_master_off_at_exit cannot confirm bus mastering off at close (a card that has left the
-# bus reads PCI_COMMAND 0xffff). They are recorded, not raised, because the falcon's fini_hw is the last step of
-# NVDev.fini (nvdev.py:89) and an exception there would also skip whatever tinygrad's device finalize does after
-# it; finalize_devices clears the record when it starts and fails when one was recorded (the 2026-12-31
-# review, HIGH: the False of the close was dropped, so the helper exited 0 and emfdtd said the card closed).
+# records one when bus_master_off_at_exit cannot confirm bus mastering off at close (a card that has left
+# the bus reads PCI_COMMAND 0xffff: overrides.bm_off_at_exit_fini). They are recorded, not raised, because
+# the falcon's fini_hw is the last step of NVDev.fini (nvdev.py:89) and an exception there would also skip
+# whatever tinygrad's device finalize does after it; finalize_devices clears the record when it starts and
+# fails when one was recorded (the 2026-12-31 review, HIGH: the False of the close was dropped, so the
+# helper exited 0 and emfdtd said the card closed).
 CLOSE_FAILURES = []
 
 

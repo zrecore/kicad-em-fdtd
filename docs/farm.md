@@ -381,11 +381,14 @@ job to it like any device (`submit --device WORKER:7467`).
     The helper gives the card back (tinygrad's finalize: the GSP unload, with the overrides' fini_hw paths in
     their usual order) explicitly after serving and exits 71 when that raises: tinygrad's own atexit unload
     would print "Exception ignored" and still exit 0, so a card lost during the unload would have passed
-    (the 2026-12-30 re-review). The solver names both lines on its `--build-info` (`card_lines=open,closed`);
+    (the 2026-12-30 re-review). It also exits 71 when `bus_master_off_at_exit` cannot confirm bus mastering
+    off at the close (a card that has left the bus reads PCI_COMMAND 0xffff; the 2026-12-31 review). A far-field
+    run builds two engines in one process, each printing its own pair of lines. The solver names both lines on its `--build-info` (`card_lines=open,closed`);
     the worker uses them only for a solver that does, judges one without that line the older way (below),
     and offers no eGPU to one that names only some of them. Both are defined once (`kCardOpenLine`, `kCardClosedLine` in
     `src/fdtd_tg/helper_process.hpp`) and name no card.
-  - **What counts.** After the open line, the run's end is clean only with the closed line and an exit status of
+  - **What counts.** After the open line, the run's end is clean only with a closed line for every open line
+    (the worker counts them: a far-field run with two engines needs two) and an exit status of
     0 (finished), 75 (paused), 65 (checkpoint refused), 73 (no disk room) or 143 (the solver's answer to a SIGTERM
     with no checkpoint folder); 77 is the card guard's own path. Anything else is the card lost or failed while
     open: a failed exit, a signal (SIGKILL from anywhere), a solver that vanished, and a clean status without the
@@ -415,9 +418,13 @@ job to it like any device (`submit --device WORKER:7467`).
     A stop waits for the runs' cleanups first (their reaps and judgments: the grace, the reap's wait and a margin).
     A crashed worker with a healthy card therefore also stands it down (fail closed). An entry stays while its
     device's stand-down is held in memory only (a failed write), until the record is written. A journal that
-    cannot be read is moved aside (never overwritten: `cards_open.json.corrupt-...`) and `cards_open.blocked`
+    cannot be used (unreadable, not JSON, nested too deeply for the parser, or with an entry that is not an
+    object) is moved aside (never overwritten: `cards_open.json.corrupt-...`) and `cards_open.blocked`
     keeps every eGPU out (by its record, or by its `7467` uuid when `devices.json` cannot be read either) until a
-    person runs `agent configure --enable-device`, which removes the block.
+    person runs `agent configure --enable-device`, which removes the block. When `cards_open.blocked` cannot be
+    written, the journal is put back where it was, every eGPU is kept out in memory, and the worker's start
+    stops with that error (a block in memory only would be gone at the next start); met at a run's card-open
+    line instead, the run goes on and is judged as usual, the journal left unchanged.
   - **No lock command around an eGPU.** An eGPU whose solver would run behind a lock command (its device_locks
     entry, or the worker's lock command in lock mode) is never offered and is refused if offered: the wrapper
     turns the solver's signals into exit statuses. Its turn is emfdtd's own TinyGPU lock (`agent configure

@@ -496,8 +496,8 @@ def bm_off_at_exit_close(nvdev, say):
     a chip that is not GB20x (nothing written), a write or read that raised, a card that left the bus, or a
     read-back with bus mastering still on each give a "bus_master_off_at_exit: FAILED at close: ..." line and
     the trace line bm_off_at_exit_failed. `say` is the helper's stderr line. Returns whether bus mastering
-    reads back off; never raises (the exit teardown goes on). Its caller, the falcon's fini_hw (flcn_class),
-    records a False as a failed close (quiesce.record_close_failure), so the helper exits 71."""
+    reads back off; never raises (the exit teardown goes on). The falcon's fini_hw calls it through
+    bm_off_at_exit_fini, which records a False as a failed close, so the helper exits 71."""
     chip = getattr(nvdev, "chip_name", None)
     if not is_blackwell_chip(chip):
         say(
@@ -533,6 +533,18 @@ def bm_off_at_exit_close(nvdev, say):
         command_after=None if after is None else f"{after:#06x}",
     )
     return False
+
+
+def bm_off_at_exit_fini(nvdev, say):
+    """bus_master_off_at_exit's close as the falcon's fini_hw runs it: bm_off_at_exit_close, and when that
+    cannot confirm bus mastering off, the card's close is recorded as failed (quiesce.record_close_failure),
+    so the helper exits 71 and emfdtd prints no card-closed line (the 2026-12-31 review: the False was
+    dropped and the helper exited 0). Recorded, not raised: the falcon's fini_hw is NVDev.fini's last step
+    (nvdev.py:89). Returns bm_off_at_exit_close's answer."""
+    off = bm_off_at_exit_close(nvdev, say)
+    if not off:
+        Q.record_close_failure(f"{BM_EXIT}: bus mastering NOT confirmed off at close")
+    return off
 
 
 def watch_command_at_open(system, say):
@@ -701,10 +713,7 @@ def flcn_class(base, flush, pin, say=None, bm_off=None):
             super().fini_hw()
             page = flush and self.flush_page_addr is not None
             if bm_off == BM_EXIT and not page:  # its own close: GB20x chips only, the read-back logged
-                # a close that cannot confirm bus mastering off fails the card's close (the helper then exits
-                # 71 and emfdtd prints no card-closed line): recorded, not raised (quiesce.CLOSE_FAILURES)
-                if not bm_off_at_exit_close(self.nvdev, loud):
-                    Q.record_close_failure(f"{BM_EXIT}: bus mastering NOT confirmed off at close")
+                bm_off_at_exit_fini(self.nvdev, loud)
                 return
             if page or bm_off:
                 who = "sysmem_flush_page" if page else bm_off

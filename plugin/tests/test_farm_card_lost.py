@@ -385,7 +385,7 @@ def _t_unknown_open(tmp_path):
     work = _work(tmp_path, "unknown")
     _record(work, MAC_ALLOW)
     w = Worker({}, "", 0, STUB, work, MAC_ALLOW, no_lock=True, device_locks={"7467": []})
-    state = {"opened": None, "closed": False, "guard": None}
+    state = {"opened": None, "opens": 0, "closes": 0, "guard": None}
     assert not w._card_lost(EGPU, 1, state, complete=True)
     assert w._card_lost(EGPU, 1, state, complete=False)
     assert w._card_lost(EGPU, -9, state, complete=False)
@@ -394,7 +394,7 @@ def _t_unknown_open(tmp_path):
     # a solver that names both card lines: with the reading cut short, 75 and 143 need the closed line too
     w.solver_card_lines = frozenset({"open", "closed"})
     assert w._card_lost(EGPU, 75, state, complete=False) and w._card_lost(EGPU, 143, state, complete=False)
-    closed = dict(state, closed=True)
+    closed = dict(state, closes=1)
     assert not w._card_lost(EGPU, 75, closed, complete=False) and not w._card_lost(EGPU, 143, closed, False)
     assert w._card_lost(EGPU, 1, closed, complete=False)
     assert not w._card_lost(EGPU, 1, state, complete=True)  # never seen open, read to the end: a failed open
@@ -1050,3 +1050,138 @@ def _t_corrupt_no_devices(tmp_path):
     assert not (work / worker_mod.JOURNAL_BLOCK_FILE).exists()
     w._journal_blocked = None  # the in-memory note (set only when the marker could not be written)
     assert not w._stood_down(EGPU)
+
+
+# --- the 2026-12-31 review: a failed close, two engines, the journal's edges ------------------------------
+
+# What the helper says on stderr when bus_master_off_at_exit cannot turn bus mastering off at the close of a
+# card that has left the bus (tinygpu_helper/overrides.py bus_master_off_at_close and bm_off_at_exit_close,
+# then quiesce.finalize_devices), before it exits 71 and emfdtd prints no card-closed line
+CLOSE_FAILED_LINES = [
+    "tinygpu_helper: bus_master_off_at_exit: bus mastering and the flush registers left as they are at "
+    "close: PCI_COMMAND reads 0xffff (the card has left the bus)",
+    "tinygpu_helper: bus_master_off_at_exit: FAILED at close: bus mastering NOT confirmed off (PCI_COMMAND "
+    "reads 0xffff: the card has left the bus)",
+    "tinygpu_helper: the card's close failed (bus_master_off_at_exit: bus mastering NOT confirmed off at "
+    "close): the card may not have been given back",
+]
+
+
+@when(
+    '"alice" submits an eGPU job that finishes after the card opened, its helper\'s close failing with bus '
+    "mastering not confirmed off"
+)
+def _w_finish_close_failed(farm):
+    """A short run with the card-open line that finishes (exit 0, results written), its one engine's close
+    saying the helper's failed close instead of the card-closed line."""
+    _submit(
+        farm, "mac:7467", lines=30, sleep=0.01, progress_every=2, card_open=True, closes=[False],
+        close_fail_lines=CLOSE_FAILED_LINES, life_log=str(farm.tmp / "life.log"),
+    )  # fmt: skip
+
+
+@when(parsers.parse('"alice" submits an eGPU job with two engines that finishes, {closes}'))
+def _w_two_engines(farm, closes):
+    """A far-field run's two engines (the stub's "engines": each opens the card), each closing as the row
+    says."""
+    flags = {
+        "each engine saying the card is closed": [True, True],
+        "the second engine not saying the card is closed": [True, False],
+    }[closes]
+    _submit(
+        farm, "mac:7467", lines=30, sleep=0.01, progress_every=2, card_open=True, engines=2, closes=flags,
+        close_fail_lines=CLOSE_FAILED_LINES, life_log=str(farm.tmp / "life.log"),
+    )  # fmt: skip
+
+
+@then(
+    "a worker judging two card-open lines and one card-closed line stands the eGPU down for exit 0, and not "
+    "with two closed lines"
+)
+def _t_counted(tmp_path, monkeypatch):
+    """_watch_card counts each card line of a solver that names both; _card_lost compares the counts; the
+    journal is written at the first open only."""
+    w, _work = _direct(tmp_path, "counted")
+    w.solver_card_lines = frozenset({"open", "closed"})
+    journaled = []
+    monkeypatch.setattr(w, "_journal_open", lambda device, job, running: journaled.append(job))
+    state = {"opened": None, "opens": 0, "closes": 0, "guard": None}
+    for line in (worker_mod.CARD_OPEN_LINE, worker_mod.CARD_CLOSED_LINE, worker_mod.CARD_OPEN_LINE):
+        w._watch_card(state, line, "j" * 32, EGPU, _fake_running())
+    assert (state["opens"], state["closes"], journaled) == (2, 1, ["j" * 32]), (state, journaled)
+    assert w._card_lost(EGPU, 0, state) and w._card_lost(EGPU, 75, state)
+    w._watch_card(state, worker_mod.CARD_CLOSED_LINE, "j" * 32, EGPU, _fake_running())
+    assert not w._card_lost(EGPU, 0, state) and not w._card_lost(EGPU, 75, state)
+    assert w._card_lost(EGPU, 1, state)  # a failed exit after the open is lost, closed lines or not
+
+
+# The journals of the Examples rows: one nested deeper than any parser's recursion limit, one whose entry is
+# a string, not the {"job", "pid", ...} object _journal_open writes
+JOURNALS = {
+    "is nested 100000 levels deep": "[" * 100000 + "]" * 100000,
+    "has an entry that is not an object": '{"746710de28030000": "aaaa"}',
+}
+
+
+@then(parsers.parse('a worker whose open journal {is_} keeps the eGPU out naming "{why}"'))
+def _t_journal_unusable(tmp_path, is_, why):
+    """At the worker's start the journal is moved aside unchanged, the block marker written, the eGPU kept
+    out (GPU A not) with `why` in its reason."""
+    w, work = _direct(tmp_path, "unusable")
+    text = JOURNALS[is_]
+    (work / worker_mod.CARDS_OPEN_FILE).write_text(text)
+    w._stand_down_journaled()
+    assert w._stood_down(EGPU) and not w._stood_down(GPU_A)
+    assert why in w._stand_down_reason(EGPU), w._stand_down_reason(EGPU)
+    moved = sorted(work.glob(worker_mod.CARDS_OPEN_FILE + ".corrupt-*"))
+    assert len(moved) == 1 and moved[0].read_text() == text
+    assert (work / worker_mod.JOURNAL_BLOCK_FILE).exists()
+
+
+def _marker_write_fails(monkeypatch):
+    """worker.write_record raises OSError for the block marker only (a full disk, a read-only folder)."""
+    real = worker_mod.write_record
+
+    def write_record(path, data):
+        """The marker's write fails; any other record is written as usual."""
+        if Path(path).name == worker_mod.JOURNAL_BLOCK_FILE:
+            raise OSError(28, "No space left on device")
+        return real(path, data)
+
+    monkeypatch.setattr(worker_mod, "write_record", write_record)
+
+
+@then(
+    "a worker with a corrupt open journal whose block marker cannot be written fails to start, the journal "
+    "put back unchanged"
+)
+def _t_marker_fails_at_start(tmp_path, monkeypatch):
+    """_stand_down_journaled raises JournalBlockUnrecorded (the worker's start stops: an in-memory block alone
+    would be gone at the next start); the journal is back where it was, unchanged, so the next start sees it
+    again; no moved copy and no marker are left."""
+    w, work = _direct(tmp_path, "nomarker")
+    journal = work / worker_mod.CARDS_OPEN_FILE
+    journal.write_text(CORRUPT)
+    _marker_write_fails(monkeypatch)
+    with pytest.raises(worker_mod.JournalBlockUnrecorded, match="No space left"):
+        w._stand_down_journaled()
+    assert journal.read_text() == CORRUPT
+    assert not list(work.glob(worker_mod.CARDS_OPEN_FILE + ".corrupt-*"))
+    assert not (work / worker_mod.JOURNAL_BLOCK_FILE).exists()
+    assert w._stood_down(EGPU)  # kept out in memory too, for as long as this worker would live
+
+
+@then(
+    "a worker that meets a corrupt open journal at a card-open line while its block marker cannot be written "
+    "keeps every eGPU out and the journal unchanged, without raising"
+)
+def _t_marker_fails_mid_run(tmp_path, monkeypatch):
+    """_journal_open (a run's card-open line) must not stop reading the solver's output: it returns, the eGPU
+    kept out in memory, the corrupt journal left in place unchanged (not overwritten with the run's entry)."""
+    w, work = _direct(tmp_path, "midrun")
+    journal = work / worker_mod.CARDS_OPEN_FILE
+    journal.write_text(CORRUPT)
+    _marker_write_fails(monkeypatch)
+    w._journal_open(EGPU, "b" * 32, _fake_running())
+    assert journal.read_text() == CORRUPT
+    assert w._stood_down(EGPU) and not w._stood_down(GPU_A)

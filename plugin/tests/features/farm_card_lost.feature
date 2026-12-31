@@ -335,3 +335,49 @@ Feature: An eGPU lost while a run has it open is stood down until a person re-en
 
   Scenario: A corrupt open journal keeps an eGPU out by its uuid even when devices.json cannot be read
     Then a worker with a corrupt open journal and a corrupt devices.json keeps the eGPU uuid out, and a new open moves the journal aside instead of overwriting it
+
+  # The 2026-12-31 review (HIGH): a helper whose close cannot turn bus mastering off (a card that has left the bus
+  # reads PCI_COMMAND 0xffff) exits 71, so the solver prints no card-closed line; its own exit stays 0.
+  Scenario: A helper whose close fails leaves no card-closed line: the results are delivered and the eGPU is stood down
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job that finishes after the card opened, its helper's close failing with bus mastering not confirmed off
+    Then the job finishes within 20 seconds, its results delivered
+    And the eGPU's verdict is stood down as lost while open
+    And the work folder's stand-down record names "bus mastering NOT confirmed off"
+
+  # The 2026-12-31 review (MEDIUM): a far-field run builds two engines in one process (apps/emfdtd/main.cpp: the
+  # first solve, then the far-field solve), each opening the card and giving it back, so the card-open lines are
+  # counted against the card-closed lines.
+  Scenario Outline: A run with two engines is a clean end only when each card-open line has its card-closed line
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, with its own turn for the eGPU
+    When "alice" submits an eGPU job with two engines that finishes, <closes>
+    Then the job finishes within 20 seconds, its results delivered
+    And the eGPU's verdict is <verdict>
+
+    Examples:
+      | closes                                          | verdict                       |
+      | each engine saying the card is closed           | not stood down                |
+      | the second engine not saying the card is closed | stood down as lost while open |
+
+  Scenario: The card-open lines are counted against the card-closed lines, the open journal written at the first open only
+    Then a worker judging two card-open lines and one card-closed line stands the eGPU down for exit 0, and not with two closed lines
+
+  # The 2026-12-31 review (LOW): a journal nested too deeply for the parser, or with an entry that is not an object,
+  # is a corrupt journal; a block marker that cannot be written fails the worker's start loudly.
+  Scenario Outline: An open journal the worker cannot use is a corrupt journal: every eGPU is kept out
+    Then a worker whose open journal <is> keeps the eGPU out naming "<why>"
+
+    Examples:
+      | is                                 | why            |
+      | is nested 100000 levels deep       | cannot be read |
+      | has an entry that is not an object | not an object  |
+
+  Scenario: A corrupt open journal whose block marker cannot be written stops the worker's start
+    Then a worker with a corrupt open journal whose block marker cannot be written fails to start, the journal put back unchanged
+
+  Scenario: A corrupt open journal met at a card-open line while the block marker cannot be written leaves the run going
+    Then a worker that meets a corrupt open journal at a card-open line while its block marker cannot be written keeps every eGPU out and the journal unchanged, without raising

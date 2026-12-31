@@ -230,6 +230,12 @@ class StandDownsUnreadable(Exception):
     rewrite would drop the records it may hold."""
 
 
+class JournalBlockUnrecorded(Exception):
+    """A corrupt open journal's block marker (JOURNAL_BLOCK_FILE) could not be written
+    (Worker._journal_corrupt): raised out of the worker's start, which then stops, since a block held in
+    memory only would be gone at the next start."""
+
+
 @contextlib.contextmanager
 def stand_down_lock(work_root):
     """Serializes the read-merge-write of stood_down.json between the worker and `agent configure
@@ -1958,23 +1964,31 @@ class Worker:
 
     def _read_journal(self):
         """(entries, problem): the open journal's {device uuid: entry} and None, ({}, None) when there is no
-        file, or ({}, why) when it exists but cannot be read (_journal_corrupt then fails closed)."""
+        file, or ({}, why) when it exists but cannot be used (_journal_corrupt then fails closed): unreadable,
+        not JSON, nested too deeply for the parser (RecursionError, not a ValueError), not an object, or with
+        an entry that is not an object (_journal_open writes only objects, so such an entry is damage, and
+        dropping it would forget the device it names: the 2026-12-31 review)."""
         path = self._journal_file()
         try:
             data = json.loads(path.read_text())
         except FileNotFoundError:
             return {}, None
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RecursionError) as e:
             return {}, f"cannot be read ({type(e).__name__})"
         if not isinstance(data, dict):
             return {}, "is not a JSON object"
-        return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)}, None
+        if not all(isinstance(v, dict) for v in data.values()):  # JSON keys are always text
+            return {}, "has an entry that is not an object"
+        return data, None
 
     def _journal_corrupt(self, problem):
         """A journal that cannot be read (`problem`) may name an eGPU a run had open: it is moved aside (to a
         new name beside it, never overwritten) and the block marker (JOURNAL_BLOCK_FILE) keeps every eGPU out
         until a person re-enables one (enable_device removes the marker). Errors are logged; the marker is
-        written even when the move fails."""
+        written even when the move fails. When the marker cannot be written, the block is kept in memory, the
+        moved journal is put back (so the next start meets it again) and JournalBlockUnrecorded is raised: an
+        in-memory block alone ends with this worker, and its next start would offer every eGPU (the
+        2026-12-31 review)."""
         path = self._journal_file()
         stem, n = f"{path.name}.corrupt-{int(time.time())}-{os.getpid()}", 0
         moved = path.with_name(stem)
@@ -1996,12 +2010,23 @@ class Worker:
         )
         try:
             write_record(self.work_root / JOURNAL_BLOCK_FILE, {"reason": why, "since": time.time()})
-        except OSError as e:  # kept in memory instead (until this worker stops)
-            print(
-                f"worker: {JOURNAL_BLOCK_FILE} NOT RECORDED ({e}); every eGPU is kept out in memory",
-                flush=True,
-            )
+        except OSError as e:  # kept in memory, the journal put back, then raised (see above)
             self._journal_blocked = why
+            back = moved is None  # a journal that could not be moved is still in place
+            if moved is not None:
+                try:
+                    os.replace(str(moved), str(path))
+                    back = True
+                except OSError as e2:
+                    print(f"worker: {moved} could not be put back as {path} ({e2})", flush=True)
+            on_disk = f"{CARDS_OPEN_FILE} is in place for the next start" if back else "NOTHING on disk does"
+            failed = (
+                f"{JOURNAL_BLOCK_FILE} NOT RECORDED ({e}); every eGPU is kept out in memory, and {on_disk}"
+            )
+            print(f"worker: {failed}", flush=True)
+            print(f"worker: {why}", flush=True)
+            self._status(last_error=failed[:300])
+            raise JournalBlockUnrecorded(failed) from e
         print(f"worker: {why}", flush=True)
         self._status(last_error=why[:300])
 
@@ -2026,12 +2051,19 @@ class Worker:
         """Records in the open journal that the run of `job` has `device` open (its solver's pid and start
         time when known), written before this returns. A journal that cannot be read is moved aside first
         (_journal_corrupt: never overwritten with only this entry). A failed write is said in the log and the
-        status file (the run itself is judged as usual)."""
+        status file (the run itself is judged as usual). When the corrupt journal's block marker cannot be
+        written either, this returns without writing (the journal is back in place, so overwriting it would
+        lose it) and without raising: it is called while the run's output is read, and a raise would stop that
+        reading with the solver holding the card; every eGPU stays kept out in memory and, once put back, the
+        journal keeps them out at the next start."""
         if not device or jobs.is_cpu_device(device):
             return
         entries, problem = self._read_journal()
         if problem:
-            self._journal_corrupt(problem)
+            try:
+                self._journal_corrupt(problem)
+            except JournalBlockUnrecorded:
+                return  # said and kept in memory by _journal_corrupt; the run is judged as usual
             entries = {}
         pid = running.proc.pid
         entries[device] = {"job": job, "pid": pid, "start": self._starts.get(pid), "since": time.time()}
@@ -2770,9 +2802,9 @@ class Worker:
         state = {"last": 0.0, "speed": None, "seconds": None, "ckpt_step": None, "differs": None}
         state.update(guard=None, guard_text=None)  # the card guard's STOP marker and its line for people
         # how the run got past opening the card: None, "line" (CARD_OPEN_LINE) or "fallback" (OPENED_LINES, a
-        # solver from before that line); whether CARD_CLOSED_LINE came; the last lines, for a lost card's
-        # cause
-        state.update(opened=None, closed=False, tail=[])
+        # solver from before that line); how many CARD_OPEN_LINEs and CARD_CLOSED_LINEs came (a far-field run
+        # opens the card once per engine: apps/emfdtd/main.cpp); the last lines, for a lost card's cause
+        state.update(opened=None, opens=0, closes=0, tail=[])
         self._solves[job] = {"running": running, "state": state, "device": device, "work": work}
         self._solves[job]["judged"] = False
         resumed = bool(ckpt and ckpt["resume"])
@@ -3069,17 +3101,21 @@ class Worker:
 
     def _watch_card(self, state, line, job, device, running):
         """Feeds one line of a run to the card watch. For a solver that names both card lines
-        (_card_lines_rules): CARD_OPEN_LINE sets state["opened"] to "line" and writes the open journal
-        (CARDS_OPEN_FILE) at once, so a worker that exits before judging the run stands the card down at its
-        next start; CARD_CLOSED_LINE sets state["closed"]. For any other solver the card lines are not read
-        (it may print the open line without the closed one): the first of OPENED_LINES sets state["opened"] to
-        "fallback" (journaled too)."""
+        (_card_lines_rules): each CARD_OPEN_LINE counts in state["opens"], the first also setting
+        state["opened"] to "line" and writing the open journal (CARDS_OPEN_FILE) at once, so a worker that
+        exits before judging the run stands the card down at its next start; each CARD_CLOSED_LINE counts in
+        state["closes"] (a far-field run opens and closes the card once per engine, apps/emfdtd/main.cpp, so a
+        single closed line proves only one close: the 2026-12-31 review). For any other solver the card lines
+        are not read (it may print the open line without the closed one): the first of OPENED_LINES sets
+        state["opened"] to "fallback" (journaled too)."""
         if self._card_lines_rules():
-            if line == CARD_OPEN_LINE and state["opened"] is None:
-                state["opened"] = "line"
-                self._journal_open(device, job, running)
+            if line == CARD_OPEN_LINE:
+                state["opens"] += 1
+                if state["opened"] is None:
+                    state["opened"] = "line"
+                    self._journal_open(device, job, running)
             elif line == CARD_CLOSED_LINE:
-                state["closed"] = True
+                state["closes"] += 1
         elif state["opened"] is None and any(p.match(line) for p in OPENED_LINES):
             state["opened"] = "fallback"
             self._journal_open(device, job, running)
@@ -3093,9 +3129,10 @@ class Worker:
         For a solver that names both card lines (_card_lines_rules):
         - opened (CARD_OPEN_LINE), or not seen open with the output cut short (`complete` False: a cancel
           whose reading ended before the solver did, so the open is unknown): lost unless the end is in
-          CLEAN_OPEN_EXITS and CARD_CLOSED_LINE came (a card lost while the helper gives it back leaves the
-          exit status as it was; the review's L4: 75 and 143 need the closed line too, and a double Ctrl-C's
-          false stand-down is accepted, fail closed);
+          CLEAN_OPEN_EXITS and a CARD_CLOSED_LINE came for every CARD_OPEN_LINE (at least one: a run with
+          more opens than closes left a card open; a card lost while the helper gives it back leaves the
+          exit status as it was; the review's L4: 75 and 143 need the closed line too, and a double
+          Ctrl-C's false stand-down is accepted, fail closed);
         - not seen open with the output read to its end: a failed open, _wedge_check's.
         For any other solver (from before the card lines): opened by OPENED_LINES, or unknown, is lost on an
         end not in CLEAN_OPEN_EXITS; never seen open with the output read to its end is a failed open."""
@@ -3107,7 +3144,8 @@ class Worker:
         if opened is None and complete:
             return False
         if self._card_lines_rules():
-            return not (code in CLEAN_OPEN_EXITS and state.get("closed"))
+            closes = state.get("closes", 0)
+            return not (code in CLEAN_OPEN_EXITS and closes >= max(state.get("opens", 0), 1))
         return code not in CLEAN_OPEN_EXITS
 
     @staticmethod

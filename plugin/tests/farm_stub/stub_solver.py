@@ -349,20 +349,34 @@ elif ckdir:
 # The solver's two card lines (src/fdtd_tg/helper_process.hpp, kCardOpenLine and kCardClosedLine), opt-in with
 # "card_open" so the scenarios of a solver from before them stay as they were: the open line once the helper
 # has accepted HELLO, after the checkpoint is loaded and before the engine's setup and restore, as in the real
-# order (apps/emfdtd/main.cpp, sim::runOnePort), "open_after" seconds later; the closed line at each clean end
-# (closed()), unless "no_close" (a card lost while the helper gives it back). "term_ignore": SIGTERM is ignored
-# (a store run only sets a flag: the farm's review, out/review-cardlost). "exit_after_open": {"code", "line",
-# "close"} ends the run right after the open line (a refusal or a disk refusal after the open).
+# order (apps/emfdtd/main.cpp, sim::runOnePort), "open_after" seconds later. Each engine's end (closed(), at each
+# clean end) follows the scenario: "closes" lists, per engine, whether its helper quit cleanly (the card-closed
+# line) or not ("close_fail_lines" on stderr instead, the helper's words for a close that failed: a card lost
+# while the helper gives it back, so the real solver prints no closed line); a missing entry is a failed close;
+# the default is a clean close for each engine, or none with "no_close". "engines" n (default 1): a far-field
+# run's further engines (apps/emfdtd/main.cpp: the second solve builds a new engine, which opens the card again)
+# each print the open line and then their own end, after the first engine's clean end. "term_ignore": SIGTERM
+# is ignored (a store run only sets a flag: the farm's review, out/review-cardlost). "exit_after_open": {"code",
+# "line", "close"} ends the run right after the open line (a refusal or a disk refusal after the open).
 if stub.get("term_ignore"):
     import signal as _signal_i
 
     _signal_i.signal(_signal_i.SIGTERM, _signal_i.SIG_IGN)
+ENGINES = int(stub.get("engines", 1))
+CLOSES = stub.get("closes", [not stub.get("no_close")] * ENGINES)
 
 
-def closed():
-    """Prints the card-closed line, as the real solver does once its helper has quit cleanly."""
-    if stub.get("card_open") and not stub.get("no_close"):
+def closed(engine=0):
+    """Ends engine `engine`'s hold on the card as the scenario says (see above): the card-closed line, as the
+    real solver prints once its helper has quit cleanly (exit 0), or the helper's close_fail_lines and no
+    closed line."""
+    if not stub.get("card_open"):
+        return
+    if engine < len(CLOSES) and CLOSES[engine]:
         print("emfdtd tinygpu: card closed", file=sys.stderr, flush=True)
+        return
+    for text in stub.get("close_fail_lines", []):
+        print(text, file=sys.stderr, flush=True)
 
 
 if stub.get("card_open"):
@@ -512,6 +526,9 @@ if stub.get("crash"):
 if stub.get("hang"):
     time.sleep(600)
 closed()  # the engine is gone once the solve has returned, before the results are written
+for engine in range(1, ENGINES if stub.get("card_open") else 1):  # a far-field run's further engines
+    print("emfdtd tinygpu: card open", file=sys.stderr, flush=True)
+    closed(engine)
 open(os.path.join(run, "s11.s1p"), "w").write("# Hz S RI R 50\n2.4e9 -0.1 0.0\n")
 open(os.path.join(run, "summary.txt"), "w").write(
     ("backend cpu" if "--cpu" in opts else "device " + opts["--device"][0])
