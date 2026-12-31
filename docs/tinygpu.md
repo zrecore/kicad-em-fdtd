@@ -236,7 +236,7 @@ the helper then touches nothing of tinygrad (checked bit for bit on the RTX 4060
 |---|---|---|
 | `gsp_fw_570_190` | GSP firmware 570.190 instead of 0.14.0's 570.144, and Blackwell's `nonWprHeapSize` 0x230000 instead of 0x220000: upstream tinygrad's values (commit 16e34206b, 2026-11-07). The files come from tinygrad's own release `firmware-570.190` (open-gpu-kernel-modules), each checked by SHA-256 (matched against GitHub's asset digests, 2026-12-26). Turning it on downloads them, so runs stay offline-capable. | The card's first open fails at the GSP boot: "RPC call 4097 failed with result 101" (an RTX 5060 Ti on 570.144, tinygrad discussion 18213). |
 | `gsp_resident_at_exit` | When the helper exits, a card whose chip reads GB20x keeps its GSP running instead of unloading it; the next open finds WPR2 up and tinygrad resets the card itself. An Ada card always unloads, switch or not. | The first open works but the next one fails ("Must be table pt=0x0", or "No interface for NV:0") until the enclosure is power-cycled (an RTX 5090 and an RTX 5060 Ti, tinygrad PR 18199 and discussion 18213). |
-| `bus_master_off_at_exit` | At the close, after the GSP was left resident (or unloaded), the card's Bus Master Enable bit (PCI Command register, offset 0x04, bit 2) is cleared, then read back; the next open sets it again (tinygrad's own open). Applied only on a chip that reads GB20x; a write that fails or a read-back with the bit still set prints a `bus_master_off_at_exit: FAILED at close` line. Refused for any other card. | Always with `gsp_resident_at_exit` on a GB20x card: `setup.sh` turns it on together with that switch (see "Bus mastering off at close" below). |
+| `bus_master_off_at_exit` | At the close, after the GSP was left resident (or unloaded), the card's Bus Master Enable bit (PCI Command register, offset 0x04, bit 2) is cleared, then read back; the next open sets it again (tinygrad's own open). Applied only on a chip that reads GB20x; a write that fails or a read-back with the bit still set prints a `bus_master_off_at_exit: FAILED at close` line. Refused for any other card. | Always with `gsp_resident_at_exit` on a GB20x card, and only with it (refused without it): `setup.sh` turns it on together with that switch (see "Bus mastering off at close" below). |
 
 ```
 scripts/tinygpu/setup.sh --card <uuid> --override gsp_fw_570_190=on     # or =off; repeatable
@@ -336,11 +336,20 @@ H4). The enclosure switched off stays the safe state between sessions.
 **The default:** `setup.sh --card UUID --override gsp_resident_at_exit=on` on an RTX 50 card records
 `bus_master_off_at_exit` on with it, and the helper says so on stderr. Why the default is on: the faults were measured
 only in that combination, and the switch changed nothing else that was measured. An explicit
-`--override bus_master_off_at_exit=off`, in the same run or already in the record, wins. Only the run that switches
-`gsp_resident_at_exit` from off to on adds it: setting another switch, or repeating `gsp_resident_at_exit=on`, on a
-card that is already resident does not, so no setup run writes the key before the solvers are re-pinned (below) unless
-it names `bus_master_off_at_exit`. A card already resident before this switch existed gets it from deploy step 4 below
-(the `bus_master` row warns until then). Nothing is paired at run time: the record says what a run does.
+`--override bus_master_off_at_exit=off`, in the same run or already in the record, wins. The guarantee is narrow:
+**any run that switches `gsp_resident_at_exit` from off to on adds the key** when the record has none, including
+turning it off and on again on a card that was resident before this switch existed. Setting another switch, or
+repeating `gsp_resident_at_exit=on` on a card already resident, does not add it. So before the solvers are re-pinned
+(below), do not switch the resident GSP on and do not name `bus_master_off_at_exit`. A card already resident before
+this switch existed gets it from deploy step 4 below (the `bus_master` row warns until then). Nothing is paired at run
+time: the record says what a run does.
+
+**Only with the resident GSP:** the switch is refused without `gsp_resident_at_exit`, by `setup.sh`, by
+`--tinygpu-check`'s overrides row and before the card is opened. Why: it was measured only in that state, and without
+it a failed GSP unload stops tinygrad's teardown before the falcon's close, so the switch would neither write nor say
+anything there (a GB20x card also cannot reopen after a clean unload, which is why the resident switch is on for it).
+Turning `gsp_resident_at_exit` off therefore needs `--override bus_master_off_at_exit=off` in the same run. It cannot
+be on with `card_power_page` either, which refuses the resident GSP.
 
 **The doctor:** `--tinygpu-check` names the switch in its `overrides` row, and adds a `bus_master` row right after it
 for each attached GB20x card whose record has `gsp_resident_at_exit` on: `... with bus_master_off_at_exit on`, or a
@@ -357,17 +366,27 @@ it does not know, even one set to `false` (`overrides.parse_flags`), so once `de
 `--override bus_master_off_at_exit=off` does not undo that: the key stays. This is on purpose (decided 2026-12-30): an
 unknown switch may be a safety switch, and a build that ignored it would run the card in the very state the record asks
 to avoid while every check reads OK. A scenario (`boot_overrides.feature`) pins that an older build refuses the record.
-So the order of a deploy is:
+So the order of a deploy is below. `devices.json` is per Mac: each Mac with an RTX 50 eGPU has its own (in its cache:
+`~/Library/Caches/emfdtd/tinygpu` by default, or the `cache` in its `tinygpu.json`, a `setup.sh --cache DIR`, or
+`EMFDTD_TINYGPU_CACHE` for one process), so do steps 1, 3, 4 and 5 on each such Mac, for each cache its solvers read.
 
-1. Back up the record: `cp -p ~/Library/Caches/emfdtd/tinygpu/devices.json SOMEWHERE-IN-out/` (the only way back to an
+1. Back up the record of each cache: `cp -p CACHE/devices.json` into a new folder under `out/` (the only way back to an
    older solver is restoring this file).
-2. Merge, rebuild and install the solver (`cmake --install build/release --prefix out/antennas/rel/emfdtd_<rev>`).
-3. Re-pin every solver that reads that cache: `emfdtd_farm.py agent configure --solver PREFIX/bin/emfdtd` on each worker
-   whose eGPU uses it, then `agent restart` if the worker's device list changes (docs/farm.md).
+2. Merge, rebuild and install the solver (`cmake --install build/release --prefix out/antennas/rel/emfdtd_<rev>`),
+   and update the farm tool where each agent runs it from (its checkout or bundle; the doctor's relay of the
+   `bus_master` row is in the farm tool): `agent restart` on each worker, and restart the coordinator after farm code
+   changes (docs/farm.md, "Is the solver the right build?").
+3. Re-pin every solver that reads that cache: `emfdtd_farm.py agent configure --solver PREFIX/bin/emfdtd` on each
+   worker whose eGPU uses it (an idle agent switches at its next heartbeat), and any solver you run by hand.
 4. Only then write the key: `scripts/tinygpu/setup.sh --card UUID --override bus_master_off_at_exit=on --skip-compile
-   --no-config`.
+   --no-config` (add `--cache DIR` for a cache other than the default).
 5. Check with the pinned solver: `PREFIX/bin/emfdtd --tinygpu-check` shows `bus_master_off_at_exit on` in the overrides
-   row and the `bus_master` row, and `agent doctor` repeats it.
+   row and the `bus_master` row, and `emfdtd_farm.py agent doctor` repeats it.
+
+**Going back** to a solver from before this switch: with every agent of that Mac idle (no job on its eGPU; `agent
+stop` or wait), copy the backup from step 1 over `CACHE/devices.json`, re-pin the older solver, and check with its
+`--tinygpu-check` that no row names an unknown override. Never "undo" with `--override bus_master_off_at_exit=off`: the
+key stays and the older build still refuses the record.
 
 ## Boot overrides (built 2026-12-27; opt-in, off by default)
 

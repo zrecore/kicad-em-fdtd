@@ -1985,6 +1985,7 @@ one Mac) is not built: it needs a multi-device TinyGPU.app that does not exist i
   only, off by default in code; `setup.sh` records it on with `gsp_resident_at_exit` (only in the run that switches that
   from off to on; an explicit off wins), because the post-close DART faults (about 2 a second on the RTX 5070 Ti) were
   measured only with the GSP resident and bus mastering on, and stopped with the switch (attended, docs/trust.md).
+  Refused without `gsp_resident_at_exit` (measured only with it; without it a failed unload never reaches the close).
   `--tinygpu-check` gains a `bus_master` row that warns, never fails, and the doctor relays it (the farm warns, it does
   not insist). Unknown switches stay refused (fail closed: an ignored safety switch would run the card unprotected),
   so a record holding the key stops older solvers: re-pin first, then write it (docs/tinygpu.md, "Bus mastering off at

@@ -48,12 +48,15 @@ if args[:1] == ["--tinygpu-check"]:
     # STUB_TINYGPU_CHECK: "ok", or "fail:ID" (that check fails with a fix), as the real solver's document;
     # "intel" adds the passing intel_mac row an Intel Mac's helper ends with (docs/cli-json.md)
     # "bus_master:off" or "bus_master:on" adds the passing bus_master row a helper adds for a GB20x card whose
-    # GSP stays resident (tinygpu_helper/checks.py check_bus_master; synthetic uuid)
+    # GSP stays resident (tinygpu_helper/checks.py check_bus_master; synthetic uuid); "intel+bus_master:off"
+    # both rows, as an Intel Mac with a resident RTX 50 card would print them
+    parts = os.environ.get("STUB_TINYGPU_CHECK", "ok").split("+")
+    bus_master = next((p.split(":", 1)[1] for p in parts if p.startswith("bus_master:")), None)
     want = os.environ.get("STUB_TINYGPU_CHECK", "ok")
     ids = ["config", "python", "tinygrad", "app", "driver", "app_zip", "kernels", "card"]
-    if want.startswith("bus_master:"):
+    if bus_master:
         ids += ["overrides", "bus_master"]
-    if want == "intel" or want == "fail:intel_mac":
+    if "intel" in parts or want == "fail:intel_mac":
         ids.append("intel_mac")
     bad = want.split(":", 1)[1] if want.startswith("fail:") else ""
     fixes = {
@@ -65,7 +68,7 @@ if args[:1] == ["--tinygpu-check"]:
             "WARNING 746710de2c050000: gsp_resident_at_exit on with bus_master_off_at_exit off: about 2 DART "
             "faults a second after each close; turn it on after re-pinning older solvers (docs/tinygpu.md, Bus "
             "mastering off at close)"
-            if want == "bus_master:off"
+            if bus_master == "off"
             else "746710de2c050000: gsp_resident_at_exit with bus_master_off_at_exit on"
         ),
     }

@@ -837,6 +837,29 @@ def refuse_power_page_where_unsafe(names, host=None, driver_build=None):
         )
 
 
+def refuse_bm_without_resident(names):
+    """Raises OverrideError for bus_master_off_at_exit without gsp_resident_at_exit. Why refused rather than
+    covered: the switch was measured only with the GSP resident (2026-12-30), and without it a failed GSP
+    unload stops tinygrad's teardown before the falcon's fini_hw (nvdev.py:89), so the switch would neither
+    write nor say anything there; a GB20x card also cannot reopen after a clean unload (measured 2026-12-29),
+    which is why the resident switch is on for it in the first place."""
+    if BM_EXIT in names and "gsp_resident_at_exit" not in names:
+        raise OverrideError(
+            f"{BM_EXIT} needs gsp_resident_at_exit (it was measured only with the GSP resident): turn "
+            f"gsp_resident_at_exit on, or {BM_EXIT}=off (setup.sh --card UUID --override {BM_EXIT}=off)"
+        )
+
+
+def close_switch(names):
+    """The switch whose close turns bus mastering off in the falcon's fini_hw (flcn_class's bm_off), or None:
+    bus_master_off_at_exit first, so its close (the GB20x chip check, the FAILED line, the bm_off_at_exit_*
+    trace) is kept whatever else is on, then card_power_page. The two cannot be on together today (the page
+    refuses gsp_resident_at_exit, which this switch needs); the order holds should that change."""
+    if BM_EXIT in names:
+        return BM_EXIT
+    return "card_power_page" if "card_power_page" in names else None
+
+
 def refuse_unwatched_with_sensors(names):
     """Raises OverrideError for guard_unwatched with card_power_page: the opt-in says the card has no
     sensors, and a card whose sensors are on is always watched (the card guard, guard.py; docs/tinygpu.md
@@ -881,6 +904,7 @@ def install(
             f"the TinyGPU overrides cannot apply to this card (PCI device {pci_device}): {'; '.join(wrong)}: "
             "turn them off (setup.sh --card UUID --override NAME=off)"
         )
+    refuse_bm_without_resident(names)
     bad = check_files() if files_ok is None else ([] if files_ok else [("tinygrad", "0.14.0", "other")])
     if bad:
         detail = "; ".join(f"{f}: sha256 {g[:12]}, expected {w[:12]}" for f, w, g in bad)
@@ -893,13 +917,14 @@ def install(
     power = "card_power_page" in names
     # card_temp_control's controls must never leave bus mastering on after a failed GSP unload either
     temp = "card_temp_control" in names
-    bm = "bus_master_off_at_exit" in names
-    # the switch whose close turns bus mastering off (flcn_class's bm_off): the page's first, it is the
-    # reason. bus_master_off_at_exit reaches NV_FLCN_COT only (a GB20x card boots through it, nvdev.py:118),
-    # not the failed-unload path: NV_FLCN and NV_GSP stay as card_power_page, sysmem_flush_page and
+    bm = BM_EXIT in names
+    # the switch whose close turns bus mastering off on NV_FLCN_COT (flcn_class's bm_off; close_switch:
+    # bus_master_off_at_exit's own close first). bus_master_off_at_exit reaches NV_FLCN_COT only (a GB20x card
+    # boots through it, nvdev.py:118), not the failed-unload path (it needs the resident GSP, which does not
+    # unload: refuse_bm_without_resident): NV_FLCN and NV_GSP stay as card_power_page, sysmem_flush_page and
     # card_temp_control make them, so the Ada path is untouched (the 2026-12-30 experiment build)
     page_name = "card_power_page" if power else None
-    bm_name = page_name or ("bus_master_off_at_exit" if bm else None)
+    bm_name = close_switch(names)
     if ip is None and (fw or resident or flush or pin or power or temp or bm):
         from tinygrad.runtime.support.nv import ip
     if nvdev is None:

@@ -193,6 +193,10 @@ def check_overrides(cache, cards, files_bad=None):
             rows.append(f"{c['uuid']}: {O.describe(flags)}")
             if O.enabled(flags):
                 problems.extend(f"{c['uuid']}: {w}" for w in O.arch_problems(O.enabled(flags), c["device"]))
+                try:
+                    O.refuse_bm_without_resident(O.enabled(flags))
+                except O.OverrideError as e:
+                    problems.append(f"{c['uuid']}: {e}")
                 bad = O.check_files() if files_bad is None else files_bad
                 problems.extend(f"tinygrad's {f} is not 0.14.0's" for f, _w, _g in bad)
     except (OSError, ValueError, O.OverrideError) as e:

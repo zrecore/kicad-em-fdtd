@@ -190,6 +190,7 @@ def set_overrides(cache, card, settings, prefetch=O.prefetch_firmware):
     wrong = O.arch_problems(O.enabled(flags), card[8:12])
     if wrong:
         raise O.OverrideError(f"card {card} (PCI device {card[8:12]}): {'; '.join(wrong)}")
+    O.refuse_bm_without_resident(O.enabled(flags))
     if flags.get("gsp_fw_570_190"):
         prefetch()
     out = K.update_card_record(cache, card, {"overrides": flags})["overrides"]

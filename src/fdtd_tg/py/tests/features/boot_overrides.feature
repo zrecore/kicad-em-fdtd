@@ -268,15 +268,15 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     And the helper logged "bus_master_off_at_exit: FAILED at close: not applied, the chip reads AD106, not GB20x; bus mastering left as it is"
     And the trace has a bm_off_at_exit_failed line
 
-  Scenario: bus_master_off_at_exit replaces only NV_FLCN_COT among tinygrad's classes
+  Scenario: bus_master_off_at_exit adds only NV_FLCN_COT to what gsp_resident_at_exit replaces
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
-    When bus_master_off_at_exit is installed for PCI device 2c05
-    Then only NV_FLCN_COT is replaced, and NV_FLCN, NV_GSP and ops_nv's NVDev are tinygrad's own
+    When gsp_resident_at_exit and bus_master_off_at_exit are installed for PCI device 2c05
+    Then NV_GSP and NV_FLCN_COT are replaced, and NV_FLCN and ops_nv's NVDev are tinygrad's own
 
   Scenario: bus_master_off_at_exit logs the first PCI_COMMAND the open reads, without a request of its own
     Given the helper's trace is on for the boot overrides
     And a stand-in for tinygrad's system module whose PCI_COMMAND reads 0x0402
-    When bus_master_off_at_exit is installed for PCI device 2c05 with that system module
+    When gsp_resident_at_exit and bus_master_off_at_exit are installed for PCI device 2c05 with that system module
     And tinygrad's open reads PCI_COMMAND twice and the vendor ID once
     Then the helper logged "bus_master_off_at_exit: command at open: bus_master=0 memory=1 (PCI_COMMAND 0x0402)" once
     And the system module answered exactly the three reads tinygrad made
@@ -301,9 +301,29 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
 
   Scenario: Turning bus_master_off_at_exit on records it for a Blackwell card and refuses it for an Ada card
     Given a kernel cache with a Blackwell card and an Ada card set up
-    When bus_master_off_at_exit is turned on for the Blackwell card
-    Then the Blackwell card's record says bus_master_off_at_exit on
+    When bus_master_off_at_exit is turned on with gsp_resident_at_exit for the Blackwell card
+    Then the Blackwell card's record says gsp_resident_at_exit on and bus_master_off_at_exit on
     And turning bus_master_off_at_exit on for the Ada card is refused naming "GB20x"
+
+  # Measured only with the GSP resident (2026-12-30), and without it a failed GSP unload stops tinygrad's teardown
+  # before the falcon's fini_hw, so the switch would neither write nor say anything there: refused instead.
+  Scenario: bus_master_off_at_exit without gsp_resident_at_exit is refused at setup, by the check and before the card is opened
+    Given a kernel cache with a Blackwell card and an Ada card set up
+    Then turning bus_master_off_at_exit on alone for the Blackwell card is refused naming "gsp_resident_at_exit"
+    And turning gsp_resident_at_exit off on the Blackwell card with both on is refused naming "bus_master_off_at_exit=off"
+    And turning both off on the Blackwell card is recorded
+    And the overrides check fails for a Blackwell record with bus_master_off_at_exit on and gsp_resident_at_exit off
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    When bus_master_off_at_exit is installed for PCI device 2c05
+    Then it is refused naming "bus_master_off_at_exit" and "gsp_resident_at_exit", and every module is unchanged
+
+  Scenario: card_power_page with bus_master_off_at_exit is refused, with or without the resident GSP
+    Given stand-ins for tinygrad's ip, nvdev and ops_nv modules
+    When card_power_page and bus_master_off_at_exit are installed for PCI device 2c05
+    Then it is refused naming "bus_master_off_at_exit" and "gsp_resident_at_exit", and every module is unchanged
+    When card_power_page, gsp_resident_at_exit and bus_master_off_at_exit are installed for PCI device 2c05
+    Then it is refused naming "card_power_page" and "gsp_resident_at_exit", and every module is unchanged
+    And with card_power_page and bus_master_off_at_exit both on, the falcon's close would be bus_master_off_at_exit's
 
   # setup's default (2026-12-30): the post-close DART faults were measured only with the GSP resident and bus
   # mastering on, so turning gsp_resident_at_exit on for a GB20x card records bus_master_off_at_exit on with it,
