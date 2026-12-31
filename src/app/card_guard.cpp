@@ -115,4 +115,60 @@ std::string cardGuardText(const sim::DeviceAlarm& a, const std::string& card, co
   return head + "The run goes on; if this persists, " + kCardGuardAdvice + ".";
 }
 
+// See the header.
+std::optional<std::size_t> stepsAtStop(const sim::DeviceStop& stop) {
+  if (stop.setUp)
+    return 0;
+  return stop.steps;
+}
+
+namespace {
+
+// The line for the stopped solve alone: cardGuardStateLine without the earlier work.
+std::string stateLineAlone(const std::string& state, std::optional<std::size_t> steps,
+                           const std::string& checkpointDir, bool checkpointDirGiven) {
+  const std::string at = steps ? "card guard: the run stopped at step " + std::to_string(*steps)
+                               : std::string("card guard: the run stopped after some steps");
+  if (state == "written")
+    return at + "; its state is saved in " + checkpointDir + " (--resume once the card is checked)";
+  if (state == "kept")
+    return "card guard: the run stopped before a quiet point; its saved state in " + checkpointDir +
+           " is kept (--resume once the card is checked)";
+  if (state.starts_with("failed: "))
+    return at + "; checkpoint failed: " + state.substr(8) + " (nothing new was saved)";
+  const std::string absent = checkpointDirGiven ? "" : " (no --checkpoint-dir)";
+  if (!steps) // a STEP refused after its grace: steps ran, and nothing new was saved by this stop
+    return at + ", with no new saved state" + absent;
+  if (*steps == 0)
+    return "card guard: the run stopped before its first step; no step ran, so nothing was saved" + absent;
+  if (checkpointDirGiven) // e.g. the far-field run's first solve, which writes no checkpoint
+    return at + ", with no saved state";
+  return "card guard: the run stopped, with no saved state" + absent;
+}
+
+// "N earlier sweep point(s) finished and its/their results are kept"; "" for none.
+std::string pointsKept(std::size_t n) {
+  if (n == 0)
+    return "";
+  return std::to_string(n) + (n == 1 ? " earlier sweep point finished and its results are kept"
+                                     : " earlier sweep points finished and their results are kept");
+}
+
+} // namespace
+
+// See the header.
+std::string cardGuardStateLine(const std::string& state, std::optional<std::size_t> steps,
+                               const std::string& checkpointDir, bool checkpointDirGiven,
+                               EarlierWork earlier) {
+  // the stage is named only for a set-up refusal; a STEP stop before the first step finished just ran no step
+  const std::string how = earlier.setUp ? "'s set-up was refused, so it ran no step"
+                                        : " stopped before its first step finished, so it ran no step";
+  if (steps && *steps == 0 && earlier.sweepPoints > 0)
+    return "card guard: this sweep point" + how + "; " + pointsKept(earlier.sweepPoints);
+  if (steps && *steps == 0 && earlier.firstSolve)
+    return "card guard: the far field's second solve" + how +
+           "; the first solve finished, but a far-field run saves its results only when both solves end";
+  const std::string line = stateLineAlone(state, steps, checkpointDir, checkpointDirGiven);
+  return earlier.sweepPoints > 0 ? line + "; " + pointsKept(earlier.sweepPoints) : line;
+}
 } // namespace app

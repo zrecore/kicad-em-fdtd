@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (the card guard reads the RTX 5070 Ti's temperature, 2026-12-30)
+- The card guard now asks the card which temperature sensor is the GPU's instead of misreading the first one, which
+  had left the RTX 5070 Ti with no temperature and every run refused (it still refuses when the answer is unclear),
+  and a run refused before its first step no longer blames a missing `--checkpoint-dir`. (#37)
+
 ### Fixed (real card identifiers in tests and the docs, 2026-12-30)
 - Some tests, docs examples and code comments used two real identifiers of a graphics card; they are now
   synthetic. (#38)

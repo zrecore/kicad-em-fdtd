@@ -3,7 +3,9 @@
 // the same thing. The guard itself runs in the TinyGPU helper (tinygpu_helper/guard.py); its alarms reach the
 // solver as sim::DeviceAlarm.
 #pragma once
+#include <cstddef>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 #include "sim/engine.hpp"
@@ -31,6 +33,33 @@ std::string cardGuardMarker(const sim::DeviceAlarm& alarm);
 // refusal of the TEST data file (alarm.testDataFile) names `testData`, its path, as the file to fix.
 std::string cardGuardText(const sim::DeviceAlarm& alarm, const std::string& card = "",
                           const std::string& testData = "");
+
+// The line saying what became of a stopped run's state, for stdout after the alarm. `state` is "written" (a
+// checkpoint at the stop, in `checkpointDir`), "kept" (an earlier checkpoint left as it was), "failed: WHY",
+// or anything else for nothing saved; `steps` is the step the run stopped at (0: no step ran; empty: not
+// known, some steps ran); `checkpointDirGiven` says whether --checkpoint-dir was on the command line. Nothing
+// saved before the first step says "no step ran, so nothing was saved", and --checkpoint-dir is named only
+// when it was absent (the 2026-12-30 card session: an INIT refusal blamed a missing --checkpoint-dir that had
+// been given).
+// What finished before the stopped solve: sweep points (each wrote its results folder), or the far field's
+// first solve (its result lives in memory until the second solve ends, so nothing of it is on disk).
+struct EarlierWork {
+  std::size_t sweepPoints = 0; // sweep points before this one that finished with results (no error)
+  bool firstSolve = false;
+  bool setUp = false; // the stop refused this solve's set-up (sim::DeviceStop::setUp): only then is it named
+};
+// `earlier` says what finished before the stopped solve: a set-up refusal after it says this solve's set-up
+// was refused and what the earlier work left (never "no step ran, so nothing was saved"); a stop after steps
+// adds the earlier sweep points kept to the usual line (the 2026-12-30 delta review: each solve and sweep
+// point sends its own INIT).
+std::string cardGuardStateLine(const std::string& state, std::optional<std::size_t> steps,
+                               const std::string& checkpointDir, bool checkpointDirGiven,
+                               EarlierWork earlier = {});
+
+// The step count a device stop that reached emfdtd's last catch stands for: 0 for a refusal of the run's
+// set-up (HELLO or INIT: no step ran), the count it carries for a stop after steps (a sweep point), else
+// empty (a STEP refused after its grace: some steps ran, how many is not known there).
+std::optional<std::size_t> stepsAtStop(const sim::DeviceStop& stop);
 
 // The variable naming a TEST copy of the card guard's data file, for an attended forced STOP (a lowered
 // maximum temperature makes R2 stop on an ordinary warm-up); honoured only with EMFDTD_TINYGPU_TESTING=1,

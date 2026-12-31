@@ -14,15 +14,23 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 BOARD="$HERE/../../tests/data/bit_identical/patch_2g45.json"
 PY=$(command -v python3)
 rm -rf "$SCRATCH"
-mkdir -p "$SCRATCH/cache" "$SCRATCH/project" "$SCRATCH/ckpt" "$SCRATCH/ckpt2"
+mkdir -p "$SCRATCH/cache" "$SCRATCH/project" "$SCRATCH/ckpt" "$SCRATCH/ckpt2" "$SCRATCH/ckpt4"
 # The stand-in "python": --probe lists one set-up card (a synthetic uuid); --serve runs the real helper with
-# --backend reference instead of tinygpu and without --card (the reference device has no card record).
+# --backend reference instead of tinygpu and without --card (the reference device has no card record). With
+# $SCRATCH/serve_hooks present, the Nth --serve (counted in $SCRATCH/serve_count) reads the hook file on its Nth
+# line, so a later solve of one run (a sweep point, the far field's second solve) can see another page.
 cat > "$SCRATCH/python" <<EOF
 #!/bin/sh
 case " \$* " in
 *" --probe "*)
   echo '[{"uuid":"746710de2c05cccc","vendor":"10de","device":"2c05","name":"NVIDIA GB203 (TinyGPU)","arch":"sm_120","vram_bytes":17179869184,"root_name":"Slot-0","enclosure_name":"Box C","note":"","needs_setup":false}]' ;;
 *" --serve "*)
+  if [ -f "$SCRATCH/serve_hooks" ]; then
+    k=\$(( \$(cat "$SCRATCH/serve_count" 2>/dev/null || echo 0) + 1 ))
+    echo "\$k" > "$SCRATCH/serve_count"
+    h=\$(sed -n "\${k}p" "$SCRATCH/serve_hooks")
+    if [ -n "\$h" ]; then EMFDTD_TINYGPU_TEST_SENSORS=\$h; export EMFDTD_TINYGPU_TEST_SENSORS; fi
+  fi
   n=\$#; i=0; skip=0; prev=""
   while [ \$i -lt \$n ]; do
     a=\$1; shift; i=\$((i + 1))
@@ -88,6 +96,43 @@ run resumenone "$SCRATCH/empty.json" --checkpoint-dir "$SCRATCH/ckpt" --resume
 grep -q "its saved state in $SCRATCH/ckpt is kept" "$SCRATCH/resumenone.out" ||
   fail "the kept state is not named: $(cat "$SCRATCH/resumenone.out")"
 ls "$SCRATCH/ckpt"/ckpt.[ab] > /dev/null 2>&1 || fail "the checkpoint is gone after a refused resume"
+
+# 3c. what an INIT refusal says of the saved state (the 2026-12-30 card session): with --checkpoint-dir given and
+#     nothing in it, "no step ran, so nothing was saved" and the flag is not blamed; without it (run 3 above) the
+#     line names the missing flag
+run initnone "$SCRATCH/empty.json" --checkpoint-dir "$SCRATCH/ckpt4"
+[ "$(cat "$SCRATCH/initnone.code")" = 77 ] || fail "an INIT refusal exited $(cat "$SCRATCH/initnone.code")"
+grep -q "no step ran, so nothing was saved$" "$SCRATCH/initnone.out" ||
+  fail "the INIT refusal's state line: $(cat "$SCRATCH/initnone.out")"
+! grep -q -e "--checkpoint-dir" "$SCRATCH/initnone.out" || fail "an INIT refusal blamed a --checkpoint-dir that was given"
+grep -q "no step ran, so nothing was saved (no --checkpoint-dir)$" "$SCRATCH/none.out" ||
+  fail "a refusal without --checkpoint-dir does not name it: $(cat "$SCRATCH/none.out")"
+
+# 3d. a sweep whose point the guard stops after some steps: exit 77, and never "no step ran" (a stop with steps
+#     behind it is not a set-up refusal)
+run sweepstop "$SCRATCH/hot.json" --sweep sweep_points=11,21
+[ "$(cat "$SCRATCH/sweepstop.code")" = 77 ] || fail "the stopped sweep exited $(cat "$SCRATCH/sweepstop.code")"
+grep -q "^card guard: the run stopped" "$SCRATCH/sweepstop.out" || fail "no state line: $(cat "$SCRATCH/sweepstop.out")"
+! grep -q "no step ran" "$SCRATCH/sweepstop.out" || fail "a sweep stopped after its steps says no step ran"
+
+# 3e. a sweep whose second point is refused at INIT (no readings): its words keep the first point's results
+hook "$SCRATCH/ok.json" '{"card_power_page": true}' "$normal"
+printf '%s\n%s\n' "$SCRATCH/ok.json" "$SCRATCH/empty.json" > "$SCRATCH/serve_hooks"
+rm -f "$SCRATCH/serve_count"
+run sweepinit "$SCRATCH/ok.json" --sweep sweep_points=11,21
+[ "$(cat "$SCRATCH/sweepinit.code")" = 77 ] || fail "a sweep refused at point 2 exited $(cat "$SCRATCH/sweepinit.code")"
+grep -q "1 earlier sweep point finished and its results are kept" "$SCRATCH/sweepinit.out" ||
+  fail "the point-2 refusal does not keep point 1: $(cat "$SCRATCH/sweepinit.out")"
+! grep -q "no step ran" "$SCRATCH/sweepinit.out" || fail "a point-2 refusal says no step ran"
+
+# 3f. a far-field run whose second solve is refused at INIT: its words say the first solve finished
+rm -f "$SCRATCH/serve_count"
+run ffinit "$SCRATCH/ok.json" --keep-fields --far-field resonance
+rm -f "$SCRATCH/serve_hooks" "$SCRATCH/serve_count"
+[ "$(cat "$SCRATCH/ffinit.code")" = 77 ] || fail "a far field refused at its second solve exited $(cat "$SCRATCH/ffinit.code"): $(tail -3 "$SCRATCH/ffinit.err")"
+grep -q "second solve's set-up was refused" "$SCRATCH/ffinit.out" ||
+  fail "the second-solve refusal's line: $(cat "$SCRATCH/ffinit.out")"
+! grep -q "no step ran" "$SCRATCH/ffinit.out" || fail "a second-solve refusal says no step ran"
 
 # 4. the stopped run resumes from its checkpoint once the readings are normal (a short run: max_steps)
 hook "$SCRATCH/ok.json" '{"card_power_page": true}' "$normal"

@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -15,6 +16,8 @@
 #include "app/card_guard.hpp"
 #include "app/cli_json.hpp"
 #include "app/exit_codes.hpp"
+#include "app/paths.hpp"
+#include "app/sweep.hpp"
 #include "sim/simulation.hpp"
 
 using Catch::Matchers::ContainsSubstring;
@@ -584,6 +587,270 @@ SCENARIO("A card guard stop with a TEST data file says so in its --json document
         "0.0.0", "/runs/r1", 48, "/ckpt", "written", stopAlarm(2, std::nullopt, 900)));
     THEN("test_data_file is null") {
       REQUIRE(doc["test_data_file"].is_null());
+    }
+  }
+}
+
+SCENARIO(
+    "A card guard stop says what became of the run's state, naming --checkpoint-dir only when it was absent",
+    "[card_guard]") {
+  GIVEN("an INIT refusal (no step ran) with --checkpoint-dir given and no checkpoint in it") {
+    const std::string line = app::cardGuardStateLine("none", 0, "/runs/ck", true);
+    THEN("it says no step ran, so nothing was saved, and does not blame a missing --checkpoint-dir") {
+      REQUIRE_THAT(line, ContainsSubstring("no step ran, so nothing was saved"));
+      REQUIRE(line.find("--checkpoint-dir") == std::string::npos);
+    }
+  }
+  GIVEN("an INIT refusal (no step ran) without --checkpoint-dir") {
+    const std::string line = app::cardGuardStateLine("none", 0, "", false);
+    THEN("it says no step ran, so nothing was saved, and that no --checkpoint-dir was given") {
+      REQUIRE_THAT(line, ContainsSubstring("no step ran, so nothing was saved"));
+      REQUIRE_THAT(line, ContainsSubstring("(no --checkpoint-dir)"));
+    }
+  }
+  GIVEN("a stop after some steps without --checkpoint-dir") {
+    THEN("it says there is no saved state because no --checkpoint-dir was given") {
+      REQUIRE(app::cardGuardStateLine("none", 120, "", false) ==
+              "card guard: the run stopped, with no saved state (no --checkpoint-dir)");
+    }
+  }
+  GIVEN("a stop after some steps with --checkpoint-dir given but nothing written (the far field's first "
+        "solve)") {
+    const std::string line = app::cardGuardStateLine("none", 120, "", true);
+    THEN("it names the step and says nothing was saved, without blaming the flag") {
+      REQUIRE(line == "card guard: the run stopped at step 120, with no saved state");
+    }
+  }
+  GIVEN("a written, a kept and a failed checkpoint") {
+    THEN("each says where the state is, or why there is none new") {
+      REQUIRE(app::cardGuardStateLine("written", 7, "/runs/ck", true) ==
+              "card guard: the run stopped at step 7; its state is saved in /runs/ck (--resume once the card "
+              "is checked)");
+      REQUIRE(
+          app::cardGuardStateLine("kept", 0, "/runs/ck", true) ==
+          "card guard: the run stopped before a quiet point; its saved state in /runs/ck is kept (--resume "
+          "once the card is checked)");
+      REQUIRE(app::cardGuardStateLine("failed: disk full", 7, "/runs/ck", true) ==
+              "card guard: the run stopped at step 7; checkpoint failed: disk full (nothing new was saved)");
+    }
+  }
+  GIVEN("a stop whose step count is not known (a STEP the helper refused after its grace)") {
+    THEN("it never says no step ran, with or without --checkpoint-dir") {
+      for (const bool given : {false, true}) {
+        INFO("--checkpoint-dir given: " << given);
+        const std::string line = app::cardGuardStateLine("none", std::nullopt, "", given);
+        REQUIRE(line.find("no step ran") == std::string::npos);
+        REQUIRE_THAT(line, ContainsSubstring("after some steps"));
+      }
+    }
+  }
+}
+
+SCENARIO("Only a refusal of the run's set-up counts as no step run; other device stops keep their step count",
+         "[card_guard]") {
+  GIVEN("the stops emfdtd's last catch can receive") {
+    sim::DeviceStop setUp(stopAlarm(4, std::nullopt, std::nullopt), "the guard refused INIT");
+    setUp.setUp = true;
+    sim::DeviceStop step(stopAlarm(2, std::nullopt, 900), "the guard refused STEP");
+    sim::DeviceStop counted(stopAlarm(2, std::nullopt, 900), "the card guard stopped the sweep");
+    counted.steps = 48;
+    THEN("a set-up refusal is step 0, a refused STEP is unknown, a counted stop keeps its count") {
+      REQUIRE(app::stepsAtStop(setUp) == std::optional<std::size_t>(0));
+      REQUIRE_FALSE(app::stepsAtStop(step).has_value());
+      REQUIRE(app::stepsAtStop(counted) == std::optional<std::size_t>(48));
+    }
+    THEN("only the set-up refusal's line says no step ran") {
+      REQUIRE_THAT(app::cardGuardStateLine("none", app::stepsAtStop(setUp), "/ck", true),
+                   ContainsSubstring("no step ran"));
+      REQUIRE(app::cardGuardStateLine("none", app::stepsAtStop(step), "/ck", true).find("no step ran") ==
+              std::string::npos);
+      REQUIRE(app::cardGuardStateLine("none", app::stepsAtStop(counted), "", false).find("no step ran") ==
+              std::string::npos);
+    }
+  }
+}
+
+SCENARIO("A card guard STOP in a sweep point stops the sweep with that point's step count, not as a set-up "
+         "refusal",
+         "[card_guard][sweep]") {
+  GIVEN("a sweep over two values on a device that raises a STOP (R2) after step 16 of the first point") {
+    const auto snap = checkpoint_test::snapshot();
+    const auto dir = std::filesystem::path(FDTD_TEST_TMP) / "card-guard-sweep";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "board");
+    std::ofstream(dir / "board" / "board.json") << "{}";
+    const app::ProjectPaths paths(dir / "board");
+    const board::Selection selection;
+    static const app::Catalog catalog =
+        app::Catalog::load(std::string(FDTD_DATA_DIR) + "/radio_profiles.json");
+    app::Settings base(catalog);
+    base.set("backend", std::string("cpu"));
+    base.set("boundary_distance_wavelengths", 0.05); // a small domain: only the stop is checked
+    base.set("refine_copper_edges_mm", 0.0);
+    base.set("max_steps", 150.0);
+    app::SweepEnv env{snap,           "board",   catalog,
+                      paths,          selection, alarming(stopAlarm(2, std::nullopt, 900), 16),
+                      "CPU reference"};
+    env.stamp = "test";
+    WHEN("the sweep runs") {
+      std::optional<sim::DeviceStop> caught;
+      try {
+        app::runSweep(env, base, {"sweep_points", {"11", "21"}});
+      } catch (const sim::DeviceStop& e) {
+        caught = e;
+      }
+      THEN("it stops with the point's steps (at least 16), not as a set-up refusal, and its line never says "
+           "no "
+           "step ran") {
+        REQUIRE(caught.has_value());
+        REQUIRE_FALSE(caught->setUp);
+        REQUIRE(caught->steps.has_value());
+        REQUIRE(*caught->steps >= 16);
+        const std::string line = app::cardGuardStateLine("none", app::stepsAtStop(*caught), "", false);
+        REQUIRE(line.find("no step ran") == std::string::npos);
+      }
+    }
+  }
+}
+
+SCENARIO(
+    "A card guard refusal of a sweep point's set-up after earlier points finished says their results are "
+    "kept",
+    "[card_guard][sweep]") {
+  GIVEN("a sweep over two values whose second point's engine is refused at its set-up (INIT, R4)") {
+    const auto snap = checkpoint_test::snapshot();
+    const auto dir = std::filesystem::path(FDTD_TEST_TMP) / "card-guard-sweep-setup";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "board");
+    std::ofstream(dir / "board" / "board.json") << "{}";
+    const app::ProjectPaths paths(dir / "board");
+    const board::Selection selection;
+    static const app::Catalog catalog =
+        app::Catalog::load(std::string(FDTD_DATA_DIR) + "/radio_profiles.json");
+    app::Settings base(catalog);
+    base.set("backend", std::string("cpu"));
+    base.set("boundary_distance_wavelengths", 0.05); // a small domain: only the stop is checked
+    base.set("refine_copper_edges_mm", 0.0);
+    base.set("max_steps", 150.0);
+    int built = 0; // engines built: the second is refused as the helper refuses an INIT
+    const sim::EngineFactory factory = [&built](fdtd::Solver<float>& s) -> std::unique_ptr<sim::Engine> {
+      if (++built == 2) {
+        sim::DeviceStop refused(stopAlarm(4, std::nullopt, std::nullopt), "the guard refused INIT (rule R4)");
+        refused.setUp = true;
+        throw refused;
+      }
+      return sim::makeCpuEngine(s);
+    };
+    app::SweepEnv env{snap, "board", catalog, paths, selection, factory, "CPU reference"};
+    env.stamp = "test";
+    WHEN("the sweep runs") {
+      std::optional<sim::DeviceStop> caught;
+      try {
+        app::runSweep(env, base, {"sweep_points", {"11", "21"}});
+      } catch (const sim::DeviceStop& e) {
+        caught = e;
+      }
+      THEN("the stop carries one earlier point, and its line says the point's set-up was refused and the "
+           "earlier point's results are kept, never that nothing was saved") {
+        REQUIRE(caught.has_value());
+        REQUIRE(caught->setUp);
+        REQUIRE(caught->pointsBefore == 1);
+        const std::string line =
+            app::cardGuardStateLine("none", app::stepsAtStop(*caught), "", false,
+                                    app::EarlierWork{caught->pointsBefore, false, caught->setUp});
+        REQUIRE_THAT(line, ContainsSubstring("sweep point's set-up was refused"));
+        REQUIRE_THAT(line, ContainsSubstring("1 earlier sweep point finished and its results are kept"));
+        REQUIRE(line.find("no step ran") == std::string::npos);
+        REQUIRE(line.find("nothing was saved") == std::string::npos);
+      }
+    }
+  }
+}
+
+SCENARIO("An earlier sweep point that failed with an error is not counted as kept by a later card guard stop",
+         "[card_guard][sweep]") {
+  GIVEN(
+      "a sweep whose first value is refused (a point that wrote nothing) and whose second point's engine is "
+      "refused at its set-up") {
+    const auto snap = checkpoint_test::snapshot();
+    const auto dir = std::filesystem::path(FDTD_TEST_TMP) / "card-guard-sweep-error";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "board");
+    std::ofstream(dir / "board" / "board.json") << "{}";
+    const app::ProjectPaths paths(dir / "board");
+    const board::Selection selection;
+    static const app::Catalog catalog =
+        app::Catalog::load(std::string(FDTD_DATA_DIR) + "/radio_profiles.json");
+    app::Settings base(catalog);
+    base.set("backend", std::string("cpu"));
+    base.set("max_steps", 150.0);
+    const sim::EngineFactory refuseAll = [](fdtd::Solver<float>&) -> std::unique_ptr<sim::Engine> {
+      sim::DeviceStop refused(stopAlarm(4, std::nullopt, std::nullopt), "the guard refused INIT (rule R4)");
+      refused.setUp = true;
+      throw refused;
+    };
+    app::SweepEnv env{snap, "board", catalog, paths, selection, refuseAll, "CPU reference"};
+    env.stamp = "test";
+    WHEN("the sweep runs (sweep_points 1 is out of range: an error before any engine)") {
+      std::optional<sim::DeviceStop> caught;
+      try {
+        app::runSweep(env, base, {"sweep_points", {"1", "21"}});
+      } catch (const sim::DeviceStop& e) {
+        caught = e;
+      }
+      THEN("no earlier point counts as kept, and the line never says an earlier point's results are kept") {
+        REQUIRE(caught.has_value());
+        REQUIRE(caught->pointsBefore == 0);
+        const std::string line = app::cardGuardStateLine("none", app::stepsAtStop(*caught), "", false,
+                                                         app::EarlierWork{caught->pointsBefore, false});
+        REQUIRE(line.find("earlier") == std::string::npos);
+      }
+    }
+  }
+}
+
+SCENARIO("A card guard refusal of the far field's second solve says the first solve finished",
+         "[card_guard]") {
+  GIVEN("the second solve's set-up refused after the first solve finished") {
+    const std::string line = app::cardGuardStateLine("none", 0, "", true, app::EarlierWork{0, true, true});
+    THEN("it says the second solve's set-up was refused and the first solve finished, never that no step "
+         "ran") {
+      REQUIRE_THAT(line, ContainsSubstring("second solve's set-up was refused"));
+      REQUIRE_THAT(line, ContainsSubstring("the first solve finished"));
+      REQUIRE(line.find("no step ran") == std::string::npos);
+    }
+  }
+  GIVEN("a sweep point or second solve stopped by a STEP before its first step finished (not a set-up "
+        "refusal)") {
+    THEN("it says the solve ran no step and never names its set-up") {
+      for (const bool secondSolve : {false, true}) {
+        INFO("the far field's second solve: " << secondSolve);
+        const std::string line = app::cardGuardStateLine(
+            "none", 0, "", true, app::EarlierWork{secondSolve ? 0U : 1U, secondSolve, false});
+        REQUIRE_THAT(line, ContainsSubstring("ran no step"));
+        REQUIRE(line.find("set-up") == std::string::npos);
+      }
+    }
+  }
+  GIVEN("a sweep point stopped after its steps, with two earlier points finished") {
+    const std::string line = app::cardGuardStateLine("none", 48, "", false, app::EarlierWork{2, false});
+    THEN("the usual line, then that the two earlier points' results are kept") {
+      REQUIRE_THAT(line, StartsWith("card guard: the run stopped"));
+      REQUIRE_THAT(line, ContainsSubstring("2 earlier sweep points finished and their results are kept"));
+    }
+  }
+}
+
+SCENARIO("A card guard stop's --json document has null steps when the count is not known", "[card_guard]") {
+  GIVEN("a stop whose step count is not known (a STEP refused after its grace) and one before any step") {
+    const auto unknown = nlohmann::json::parse(app::clijson::cardGuardStopped(
+        "0.0.0", "/runs/r1", std::nullopt, "", "none", stopAlarm(2, std::nullopt, 900)));
+    const auto none = nlohmann::json::parse(
+        app::clijson::cardGuardStopped("0.0.0", "", 0, "", "none", stopAlarm(4, std::nullopt, std::nullopt)));
+    THEN("steps is null when not known (never 0) and 0 when no step ran") {
+      REQUIRE(unknown["steps"].is_null());
+      REQUIRE(unknown["checkpoint_step"].is_null());
+      REQUIRE(none["steps"] == 0);
     }
   }
 }

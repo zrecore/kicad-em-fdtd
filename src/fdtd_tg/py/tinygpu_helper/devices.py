@@ -275,8 +275,9 @@ class TinyGpuDevice(Device):
                 control = TH.ThermalControl(
                     self.dev,
                     timeout_s=r["temp_control_timeout_s"],
-                    say=say,
+                    plausible_c=r["temperature_plausible_c"],
                     drain_s=r["temp_control_drain_s"],
+                    say=say,
                 )
                 source = TH.TempControlSource(control)
             elif self.power is not None:

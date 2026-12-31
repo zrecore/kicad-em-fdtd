@@ -123,14 +123,15 @@ std::string run(const std::string& version, const RunFacts& facts, const RunOutc
 std::string paused(const std::string& version, const std::string& runDir, std::size_t checkpointStep,
                    const std::string& checkpointDir, const std::string& testData = "");
 // A run the card guard stopped (exit status 77, docs/tinygpu.md "Card guard"): the alarm (its rule, its
-// integer readings, null when not read, and the text every alarm path shows), the step and, when the run
-// writes them (`checkpointDir` not empty), the checkpoint; null otherwise.
+// integer readings, null when not read, and the text every alarm path shows), the step (`steps` empty: not
+// known, written as null, never 0) and, when the run writes them (`checkpointDir` not empty), the checkpoint;
+// null otherwise.
 // `checkpointState` is "written", "kept" (an earlier checkpoint left as it was: the stop came before a quiet
 // point), "failed: <reason>" or "none".
-std::string cardGuardStopped(const std::string& version, const std::string& runDir, std::size_t steps,
-                             const std::string& checkpointDir, const std::string& checkpointState,
-                             const sim::DeviceAlarm& alarm, const std::string& card = "",
-                             const std::string& testData = "");
+std::string cardGuardStopped(const std::string& version, const std::string& runDir,
+                             std::optional<std::size_t> steps, const std::string& checkpointDir,
+                             const std::string& checkpointState, const sim::DeviceAlarm& alarm,
+                             const std::string& card = "", const std::string& testData = "");
 
 // `emfdtd --run-info RUNDIR --json`: a saved run folder, no solve. `withTable` adds every S11 point. Throws
 // std::runtime_error (the message goes into {"error": ...}) if the folder has neither a summary nor S11.

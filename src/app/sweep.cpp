@@ -115,8 +115,11 @@ std::vector<SweepPoint> runSweep(const SweepEnv& env, const Settings& base, cons
         env.beforeRun(prepared);
       prepared.options.shouldStop = env.shouldStop;
       const sim::RunResult r = sim::runOnePort(prepared.model, prepared.options, env.factory);
-      if (r.deviceStop) // the card guard stopped this point: the whole sweep stops (emfdtd exits 77)
-        throw sim::DeviceStop(*r.deviceStop, "the card guard stopped the sweep");
+      if (r.deviceStop) { // the card guard stopped this point: the whole sweep stops (emfdtd exits 77)
+        sim::DeviceStop stop(*r.deviceStop, "the card guard stopped the sweep");
+        stop.steps = r.steps; // the point's own steps: its words must not say no step ran
+        throw stop;
+      }
       fs::create_directories(pt.dir);
       writeResults(pt.dir, env.boardText, geom ? changed : env.snapshot, s, prepared, est, r,
                    env.backendName);
@@ -130,7 +133,10 @@ std::vector<SweepPoint> runSweep(const SweepEnv& env, const Settings& base, cons
         pt.bestDb = 20 * std::log10(std::max(std::abs(r.s.s11[best]), 1e-6));
         pt.bestHz = r.s.frequenciesHz[best];
       }
-    } catch (const sim::DeviceStop&) { // never one point's error: the card is unsafe for the next point too
+    } catch (sim::DeviceStop& stop) { // never one point's error: the card is unsafe for the next point too
+      // the points before this one that wrote results: one that ended with an error wrote nothing
+      stop.pointsBefore = static_cast<std::size_t>(
+          std::count_if(points.begin(), points.end(), [](const SweepPoint& p) { return p.error.empty(); }));
       throw;
     } catch (const std::exception& e) {
       pt.error = e.what();

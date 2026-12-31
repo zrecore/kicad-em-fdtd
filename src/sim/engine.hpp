@@ -2,6 +2,7 @@
 // (E * edge length, unsigned) of every lumped-port edge after each step so far.
 #pragma once
 #include <complex>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -47,6 +48,15 @@ struct DeviceStop : std::runtime_error {
   // The alarm (a STOP) and a message for people.
   DeviceStop(DeviceAlarm a, const std::string& what) : std::runtime_error(what), alarm(a) {}
   DeviceAlarm alarm;
+  // A refusal of the run's set-up (the helper's HELLO or INIT): no step ran. Set by the thrower; false for a
+  // stop after steps (a STEP refused after its grace, a sweep point), whose words must never say "no step
+  // ran".
+  bool setUp = false;
+  // The steps the run had made when it stopped, when the thrower knows them (a sweep point); empty otherwise.
+  std::optional<std::size_t> steps;
+  // The sweep points that finished before the stopped one (each wrote its results folder; set by the sweep):
+  // a set-up refusal of point 2 or later must not read as a run that saved nothing.
+  std::size_t pointsBefore = 0;
 };
 
 class Engine {

@@ -180,7 +180,9 @@ if(APPLE)
   # helper on its reference device with a scripted page; exit 77, the marker line, the checkpoint and the resume
   fdtd_sh_test(tg_cli_card_guard tg_ref ${CMAKE_SOURCE_DIR}/scripts/tinygpu/cli_card_guard_check.sh $<TARGET_FILE:emfdtd>
                ${CMAKE_BINARY_DIR}/test-tmp/tg_cli_card_guard)
-  set_tests_properties(tg_cli_card_guard PROPERTIES TIMEOUT 600)
+  # 3600 s: measured 346-571 s on the M1 (571 s beside other jobs) and 644-1567 s on mbp-intel (x86_64, beside its
+  # builds) on 2026-12-30, with cases 3e/3f added; 600 s left under 25 % margin on the M1 and failed on Intel
+  set_tests_properties(tg_cli_card_guard PROPERTIES TIMEOUT 3600)
 endif()
 
 # ThreadSanitizer's canary: a deliberate race the sanitizer must report (tests/tsan_canary.cpp). Built in every

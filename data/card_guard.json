@@ -90,7 +90,7 @@
     },
     "temperature_plausible_c": {
       "value": [-40, 150],
-      "source": "added after the 2026-12-29 review: a GPU temperature outside this range cannot be right and is not taken as a reading (the same bounds as the temperature control's, tinygpu_helper/thermal.py)",
+      "source": "added after the 2026-12-29 review: a GPU temperature outside this range cannot be right and is not taken as a reading; the one place for it: the guard (guard.py) and the temperature control (thermal.py, where a reading outside it turns the control off for the run) both read it from here",
       "provisional": true
     },
     "stop_grace_s": {

@@ -772,12 +772,14 @@ std::vector<std::uint8_t> HelperProcess::call(std::uint32_t opcode,
     std::vector<std::uint8_t> payload(rlen >= 4 ? rlen - 4 : 0);
     readExact(payload.data(), payload.size());
     if (status == protocol::kGuard) { // the card guard refused: typed, and the helper keeps serving
-      const auto alarm =
-          decodeGuardWords(payload, opcode == protocol::kHello || opcode == protocol::kInit); // set-up only
+      const bool setUp = opcode == protocol::kHello || opcode == protocol::kInit; // before any STEP
+      const auto alarm = decodeGuardWords(payload, setUp); // the set-up flags only from a set-up reply
       sim::DeviceAlarm a = alarm.value_or(sim::DeviceAlarm{});
       a.stop = true;
-      throw sim::DeviceStop(a, std::string("the TinyGPU card guard refused ") + protocol::opcodeName(opcode) +
-                                   " (rule R" + std::to_string(a.rule) + ")");
+      sim::DeviceStop stop(a, std::string("the TinyGPU card guard refused ") + protocol::opcodeName(opcode) +
+                                  " (rule R" + std::to_string(a.rule) + ")");
+      stop.setUp = setUp;
+      throw stop;
     }
     if (status != protocol::kOk) {
       const std::string message(payload.begin(), payload.end());
