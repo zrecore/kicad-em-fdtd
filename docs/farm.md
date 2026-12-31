@@ -370,6 +370,99 @@ job to it like any device (`submit --device WORKER:7467`).
     same instant) leaves the job to the usual path: held for that worker's checkpoint (the hello's mark then pauses
     it) or, with no checkpoint the coordinator knows of, queued again on any device but the stood-down one; an
     older coordinator does none of this.
+- **An eGPU lost while open (2026-12-30, the user's decision).** A card lost while a run has it open (a power
+  cut, a brownout, the enclosure switched off, a card that stops answering) is stood down at once, with no retry
+  on it, until a person re-enables it: the farm never makes an unattended cold start of a card that came back by
+  itself. This is unconditional, not behind a setting.
+  - **The solver's two card lines.** emfdtd prints `emfdtd tinygpu: card open` on stderr the moment its TinyGPU
+    helper has accepted HELLO (the helper opens the card before it answers), before the engine's setup upload or
+    a checkpoint restore, and `emfdtd tinygpu: card closed` only once the helper acknowledged QUIT, its exit was
+    seen and it exited with status 0. Never after a failed QUIT, a timeout or a helper that had to be killed.
+    The helper gives the card back (tinygrad's finalize: the GSP unload, with the overrides' fini_hw paths in
+    their usual order) explicitly after serving and exits 71 when that raises: tinygrad's own atexit unload
+    would print "Exception ignored" and still exit 0, so a card lost during the unload would have passed
+    (the 2026-12-30 re-review). It also exits 71 when `bus_master_off_at_exit` cannot confirm bus mastering
+    off at the close (a card that has left the bus reads PCI_COMMAND 0xffff; the 2026-12-31 review). A far-field
+    run builds two engines in one process, each printing its own pair of lines. The solver names both lines on its `--build-info` (`card_lines=open,closed`);
+    the worker uses them only for a solver that does, judges one without that line the older way (below),
+    and offers no eGPU to one that names only some of them. Both are defined once (`kCardOpenLine`, `kCardClosedLine` in
+    `src/fdtd_tg/helper_process.hpp`) and name no card.
+  - **What counts.** After the open line, the run's end is clean only with a closed line for every open line
+    (the worker counts them: a far-field run with two engines needs two) and an exit status of
+    0 (finished), 75 (paused), 65 (checkpoint refused), 73 (no disk room) or 143 (the solver's answer to a SIGTERM
+    with no checkpoint folder); 77 is the card guard's own path. Anything else is the card lost or failed while
+    open: a failed exit, a signal (SIGKILL from anywhere), a solver that vanished, and a clean status without the
+    closed line (a card lost while the helper gives it back: QUIT or the GSP unload). Only the exit status and
+    the solver's own two lines decide (docs/lessons.md 63); the other last lines (`TinyGPU helper: ...`, `the card
+    has left the bus`, `reads 0xffff`) only name the cause. **A solver bug on the eGPU stands the card down too**:
+    that false positive is accepted (fail closed), and a person re-enables the card. Before the open line, a
+    failure is a failed open, handled as before (the wedge words: the 15-minute wait, then the stand-down after a
+    second failure; any other failure: the job fails, the card stays in). A run whose card guard STOP marker came
+    is the guard's (above), never a lost card, even when its solver is killed after a dropped session's grace.
+    Vulkan GPUs and the CPU slot are unchanged.
+  - **A solver from before the card lines** never prints them: for it the worker counts the first line only a
+    stepping engine prints (its `progress:` line, a `checkpoint: step N written` line, the wideband `GPU step
+    kernel: fdtd_e_disp` line or a card guard warning marker) as the open and judges by the exit status alone,
+    which leaves a window (setup, restore and at least 5 s of stepping) and misses a loss during the close:
+    re-pin a solver with the lines.
+  - **A run this worker cut short** (a cancel, critical memory, its time limit, a dropped session, the
+    watchdog) is judged the same way once its solver has exited. The worker keeps reading the solver's output
+    after its SIGTERM until it exits (up to its grace and the reap's wait), so a card-open line printed while it
+    stops is seen; if the reading still ended before the solver did, the open is unknown and any end without the
+    closed line stands the card down (75 and 143 included; a false stand-down after a double Ctrl-C is
+    accepted: fail closed). The job's own report stays the stop's.
+  - **The open journal.** When the card-open line arrives the worker writes `cards_open.json` in its work folder
+    (the job, the solver's pid and start time), and drops the entry only once that run's end has been judged and
+    recorded. A worker that exits before (a stop that does not wait for a slow solver, a crash) stands every eGPU
+    still named there down at its next start, the reason naming the job and whether its solver is still running.
+    A stop waits for the runs' cleanups first (their reaps and judgments: the grace, the reap's wait and a margin).
+    A crashed worker with a healthy card therefore also stands it down (fail closed). An entry stays while its
+    device's stand-down is held in memory only (a failed write), until the record is written. A journal that
+    cannot be used (unreadable, not JSON, nested too deeply for the parser, or with an entry that is not an
+    object) is moved aside (never overwritten: `cards_open.json.corrupt-...`) and `cards_open.blocked`
+    keeps every eGPU out (by its record, or by its `7467` uuid when `devices.json` cannot be read either) until a
+    person runs `agent configure --enable-device`, which removes the block. When `cards_open.blocked` cannot be
+    written, the journal is put back where it was, every eGPU is kept out in memory, and the worker's start
+    stops with that error (a block in memory only would be gone at the next start); met at a run's card-open
+    line instead, the run goes on and is judged as usual, the journal left unchanged.
+  - **No lock command around an eGPU.** An eGPU whose solver would run behind a lock command (its device_locks
+    entry, or the worker's lock command in lock mode) is never offered and is refused if offered: the wrapper
+    turns the solver's signals into exit statuses. Its turn is emfdtd's own TinyGPU lock (`agent configure
+    --device-lock UUID=none`, which `setup` gives a recorded eGPU).
+  - **The stand-down** is recorded in `stood_down.json` before anything is sent (the same locked path as the
+    other stand-downs), then a heartbeat says the card is not ok; hellos keep it out. `queue` prints `STOOD DOWN:
+    lost or failed while a run had it open (job ..., exit 1): <cause>; a solver fault on the eGPU stands it down
+    too (fail closed); check the enclosure's power and its cable ..., then re-enable it: emfdtd-farm agent
+    configure --enable-device <uuid>`, and `agent doctor` fails its `tinygpu` check with that line (a warning at
+    `agent start`). Re-enabling it is `--enable-device`, as for every stand-down; the next open after that is the
+    card's cold start (the farm keeps no warm state of a card).
+  - **The job.** A failed end with a checkpoint in the job's folder (this run's, or the one a resumed run started
+    from) is **paused** there, `paused at step N on WORKER (eGPU lost); emfdtd-farm resume JOB; eGPU lost (exit
+    1); stood down, check its power, then: emfdtd-farm agent configure --enable-device <uuid>; <cause>`: never
+    resumed by itself, not even after the re-enable (a checkpoint resumes only on the card that wrote it), and not
+    a failed attempt; its owner resumes it once the card is checked. A pause (75) without the closed line is paused
+    the same way. A finished run (0) without it delivers its results (the solve was complete). With no checkpoint a
+    failed end is **queued again for any other device that fits it** and never for that card, not even after the
+    re-enable (the coordinator keeps the card on the job's avoid list); this costs an attempt. With no other device
+    that fits it now (a job pinned to that card) it **fails without a retry** (`no other device fits this job, so
+    it fails (resubmit it once the card is checked): ...`).
+  - **A lost report** (the agent restarted or the session dropped right after the loss): the worker marks the
+    job's checkpoint (`lost` in `checkpoint.json`, listed in its hello) before its report, and the coordinator
+    turns its hold for that checkpoint into the same pause. With no checkpoint, the coordinator queues the job as
+    for any lost worker, never on the stood-down card (every hello and heartbeat lists it not ok). An owner's
+    resume clears the mark only once the device passed its checks. Update the coordinator first: an older one
+    reads `card_lost` as "stopped" and resumes the job by itself once the card is offered again.
+  - **Accepted (availability, not safety).** A failure of the run itself after the open (fields that became
+    infinite, a result that cannot be written on a full disk) exits 1 and stands the card down; the avoid-list
+    requeue of a job with no checkpoint can stand down a second card on a solver fault. Both are bounded by the
+    job's two attempts, and a person re-enables the card. No new exit status is added for them.
+  - Not covered: on a solver pinned from before the card lines, a loss between the open and its first progress
+    line, or during the close (above); a job with no checkpoint whose report was lost is queued again without the
+    avoid mark, so once a person re-enables the card it may run there again; a gone-card line with exit 0 and the
+    closed line (the results are delivered, the card stays in); a dropped session whose solver ends dirty after the
+    reconnect's hello (the card is stood down when the solver has exited; the coordinator's hold for the checkpoint
+    then runs out, or the job resumes once a person re-enables the card); a power loss of the worker's own machine
+    (the journal stands the card down at its next start; the recorder that will label it comes later).
 - **One card per Mac, each by its own uuid.** Since 2026-12-26 a TinyGPU uuid is `7467` + vendor + device + 4 hex digits of
   its enclosure (docs/tinygpu.md, "Which card is which"), so two cards of one model on two Macs, or one after the other on
   one Mac, are told apart. `--tinygpu-check` (and so the doctor) fails while more than one TinyGPU card is attached to one
@@ -416,7 +509,7 @@ shape, which the agent window uses.
 |---|---|
 | `agent configure --solver PATH --device NAME [--device ...] (--no-lock \| --lock-command "CMD" \| --turn-from-coordinator) [--max-minutes N --max-steps N --max-input-mb N --max-tier T --watchdog S --work DIR --log FILE --python PATH]` | Validate and save the worker's settings in `agent.json` in the farm folder (private to you; no keys or tokens in it). The first time: a solver, a device and exactly one turn mode. **Once saved, only the flags you give change** (`agent configure --python PATH` alone changes just the Python; `--device` replaces the whole list); `--no-cpu-slot` and `--no-task-jobs` switch those off. Leaving a flag out never clears a setting: to remove a limit (`--max-minutes` and the like) or the work folder, edit the settings in the Farm window or replace them with `--json-in`. An agent has this if `agent configure --help` lists `--no-cpu-slot`; an older one needs every setting given again. The solver must exist. `--lock-command` takes one quoted string. |
 | `agent configure --device-lock PREFIX=COMMAND [--device-lock ...]` / `--no-device-locks` | A turn of its own for the GPU whose uuid starts with PREFIX (4 to 32 hex digits): its lock command as one quoted string, or `none` for no outside command (an eGPU: emfdtd takes its own TinyGPU lock). When given, the whole map is replaced; `--no-device-locks` removes it. Saved as `device_locks` ("An eGPU on a Mac" below); `setup` and `local-worker enable` add `none` for a recorded eGPU. |
-| `agent configure --enable-device UUID [--enable-device ...] [--json]` | Offer again an eGPU the worker stood down after it failed to open twice in a row (switch its enclosure off and on first): drops its record from the work folder's `stood_down.json`; a running agent offers it at its next heartbeat. Done on its own: the saved settings are not changed. Refused for a device that is not stood down ("An eGPU on a Mac" below). |
+| `agent configure --enable-device UUID [--enable-device ...] [--json]` | Offer again an eGPU the worker stood down (after it failed to open twice in a row: switch its enclosure off and on first; after a card guard stop or a card lost while a run had it open: do what the reason says first): drops its record from the work folder's `stood_down.json`; a running agent offers it at its next heartbeat. Done on its own: the saved settings are not changed. Refused for a device that is not stood down ("An eGPU on a Mac" below). |
 | `agent configure --show [--json]` / `--json-in [--json]` | Print the saved settings / replace them from a JSON object on stdin (same checks). |
 | `agent doctor [--json]` | Run every check (below), each with a one-line fix. Exit 0 only if all pass. |
 | `agent start [--wait-for-coordinator]` | Run the doctor, then start `worker --from-agent` detached from the terminal, logging to `agent.log` (rotated at 10 MB at each start, and since 2026-12-29 by the worker itself while it runs: at a heartbeat past 10 MB it copies the log to `agent.log.1` and empties it in place). Refuses to start a second copy and says why it cannot start. With `--wait-for-coordinator` (what autostart runs) a coordinator that is only not reachable now (the doctor's probe ran and got no answer, so the certificate could not be checked either) does not stop it: it prints `the coordinator is not reachable yet (...): starting the agent anyway; it keeps trying ...` with the fix, and the worker keeps trying by itself (below). Every other failed check still refuses, with or without the flag; without it an unreachable coordinator refuses at once, as before. |
@@ -892,7 +985,7 @@ paused at step 91200 on mac-m1 (ceiling reached); resume with: emfdtd-farm resum
   no longer reach the new solver (`plugin/tests/features/farm_job_overlap.feature`).
 - The GPU turn of a paused job is given back exactly like the turn of a finished job (the coordinator-held turn after the worker confirms the solver is gone; the lock command ends with the solver).
 - **Disk.** `agent doctor` now wants 2 GiB free for work plus 2 GiB for a job's checkpoint (2 x 1 GiB, because the size of the biggest job is not known). `queue --json` shows `checkpoint_step` for a job that has one; a paused job's reason says how to resume it. Since 2026-12-29 `agent doctor`'s `workdir` figure is 2 GiB plus the worker's own input limit, its result limit and 2 GiB for a checkpoint (4.31 GiB with the defaults). The worker does not check its disk before a job (planned separately; out/resource-audit-20261228/pr-c/DISK-GATING-DESIGN.md): the solver's own check (`disk_space_check`, docs/checkpoint.md) refuses a run its disk cannot hold, and the job fails with that reason. Since 2026-12-29 that refusal is exit status 73 with a marker line per volume (`emfdtd disk-refused: need_bytes=N free_bytes=M`, docs/cli-json.md, "disk"), but today's worker treats 73 like any exit 1 (holding the job until the disk has room is planned separately, in the design above). The 7-day retention of a paused job's folder is unchanged: the folder is what a resume needs, so the worker never removes it for space; `restart` or `cancel` frees it.
-- **A refused checkpoint (2026-12-29).** The solver refuses a checkpoint it cannot use (`docs/checkpoint.md`) with exit status 65 and a line `emfdtd: checkpoint refused: ...`; only that makes the job start again from step 0. Only a checkpoint that does not fit the run is refused (its format, version, grid, ports, CPML, precision or length): a device fault while the state goes back in (a lost GPU, `VK_ERROR_DEVICE_LOST`; a TinyGPU helper that timed out or would not open) is exit 1 with its own words, never a restart from step 0: an eGPU that would not open goes through the wedge check, back to the queue held for that worker, which keeps the job's folder and so its checkpoint for the next try, only while the job has an attempt left (MAX_ATTEMPTS, 2): after a lost worker its held resume is already the second attempt, and a second failed open in a row (the stand-down) is too, so either fails the job and drops its checkpoint; any other failure of a resumed run (a lost GPU, exit 1; a full disk, exit 73 since 2026-12-29, which today's worker treats like exit 1) fails the job and drops its checkpoint, as before (keeping it needs a farm outcome that does not exist yet, planned separately). Before, the worker took any failure whose last three lines held the word "checkpoint" for a refusal, which the solver's own `resuming from the checkpoint` line and a disk refusal (`checkpoints 3 x ...`) both did. A solver built before this refuses with exit 1: the worker still recognises its `no checkpoint can be resumed in` line; its refusals from inside the restore (another grid, CPML or format) then fail the job, and `restart JOB` starts it again. The coordinator tells a worker to delete a checkpoint it gave up (a refused one, a hold that ran out, one a reconnecting worker no longer lists, the owner's `restart`) before it offers the job again (since 2026-12-29): the job is often offered at once to the same worker, which applies a discard that arrives during a run when that run ends, so a discard sent after the offer deleted the checkpoint of the new run's own pause; a worker also drops a discard still pending for a job when a new offer of it starts.
+- **A refused checkpoint (2026-12-29).** The solver refuses a checkpoint it cannot use (`docs/checkpoint.md`) with exit status 65 and a line `emfdtd: checkpoint refused: ...`; only that makes the job start again from step 0. Only a checkpoint that does not fit the run is refused (its format, version, grid, ports, CPML, precision or length): a device fault while the state goes back in (a lost GPU, `VK_ERROR_DEVICE_LOST`; a TinyGPU helper that timed out or would not open) is exit 1 with its own words, never a restart from step 0: an eGPU that would not open goes through the wedge check, back to the queue held for that worker, which keeps the job's folder and so its checkpoint for the next try, only while the job has an attempt left (MAX_ATTEMPTS, 2): after a lost worker its held resume is already the second attempt, and a second failed open in a row (the stand-down) is too, so either fails the job and drops its checkpoint; any other failure of a resumed run (a lost GPU, exit 1; a full disk, exit 73 since 2026-12-29, which today's worker treats like exit 1) fails the job and drops its checkpoint, as before (since 2026-12-30 not on an eGPU past the card's open: that is a lost card, and the job pauses at its checkpoint, "An eGPU lost while open") (keeping it needs a farm outcome that does not exist yet, planned separately). Before, the worker took any failure whose last three lines held the word "checkpoint" for a refusal, which the solver's own `resuming from the checkpoint` line and a disk refusal (`checkpoints 3 x ...`) both did. A solver built before this refuses with exit 1: the worker still recognises its `no checkpoint can be resumed in` line; its refusals from inside the restore (another grid, CPML or format) then fail the job, and `restart JOB` starts it again. The coordinator tells a worker to delete a checkpoint it gave up (a refused one, a hold that ran out, one a reconnecting worker no longer lists, the owner's `restart`) before it offers the job again (since 2026-12-29): the job is often offered at once to the same worker, which applies a discard that arrives during a run when that run ends, so a discard sent after the offer deleted the checkpoint of the new run's own pause; a worker also drops a discard still pending for a job when a new offer of it starts.
 
 Not covered: moving a checkpoint to another machine or device, jobs with animation views (those are not farmed), sweeps (each point is its own job and pauses on its own).
 

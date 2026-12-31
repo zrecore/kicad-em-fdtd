@@ -27,7 +27,7 @@ STALE_BUSY_S = 120.0  # a device still marked busy for a job that ended this lon
 JOB_FIELDS = (
     "id", "owner", "spec", "input_sha256", "input_bytes", "label", "group",
     "state", "attempts", "created", "finished", "reason", "files",
-    "ckpt", "hold_worker", "hold_until", "resume", "run_limit", "memory_stops", "guard",
+    "ckpt", "hold_worker", "hold_until", "resume", "run_limit", "memory_stops", "guard", "avoid",
 )  # fmt: skip
 # A job stopped this many times at critical memory pressure fails with the reason instead of going round for
 # ever: its own peak may be what presses the machine (the advisor's review, 2026-12-22)
@@ -94,6 +94,10 @@ class Job:
         # The worker's reason when the card guard stopped this job's run (Scheduler.guard), until its owner
         # resumes or restarts it: the job is then never queued again by itself (_settle_guard)
         self.guard = None
+        # "worker:uuid" of each eGPU this job lost while a run had it open, with no checkpoint to pause at
+        # (Scheduler._fail_card_lost): the job is never placed there again by itself, not even once a person
+        # has re-enabled the card (docs/farm.md, "An eGPU lost while open")
+        self.avoid = []
 
     def public(self):
         return {
@@ -246,6 +250,17 @@ class Scheduler:
                 job.state, job.lease, job.device, job.progress = "paused", None, None, ""
                 job.reason = self._guard_reason(job, name, c["step"], c["guard"])
                 wanted.add(job.id)
+            elif job.state == "queued" and job.hold_worker == name and c.get("lost") and job.hold_until:
+                # the same for a run that lost its eGPU while it had it open (the worker stood the card down
+                # and marked the checkpoint before its report, which was lost): paused for its owner, never
+                # resumed by itself on that card
+                job.ckpt = {"worker": name, "device": c.get("device") or (job.ckpt or {}).get("device"),
+                            "step": c["step"]}  # fmt: skip
+                job.hold_worker = job.hold_until = None
+                job.resume = False
+                job.state, job.lease, job.device, job.progress = "paused", None, None, ""
+                job.reason = self._lost_reason(job, name, c["step"], c["lost"])
+                wanted.add(job.id)
             elif job.state == "queued" and job.hold_worker == name:
                 job.ckpt = {
                     "worker": name,
@@ -386,6 +401,15 @@ class Scheduler:
             job.state, job.lease, job.device, job.progress = "paused", None, None, ""
             job.reason = self._guard_reason(job, worker, step, reason)
             return True
+        if why == "card_lost":
+            # the run lost its eGPU while it had it open (docs/farm.md, "An eGPU lost while open"): the worker
+            # stood the card down until a person re-enables it, and the checkpoint resumes only on that card,
+            # so its owner resumes the job once the card is checked; never resumed by itself, as at a card
+            # guard stop. Not a failed attempt.
+            self._release_device(job)
+            job.state, job.lease, job.device, job.progress = "paused", None, None, ""
+            job.reason = self._lost_reason(job, worker, step, reason)
+            return True
         if why == "ceiling":
             self._release_device(job)
             job.state, job.lease, job.device, job.progress = "paused", None, None, ""
@@ -406,6 +430,14 @@ class Scheduler:
         and the marker), cut at 300 characters."""
         head = f"paused at step {step} on {worker} (card guard); emfdtd-farm resume {job.id}; "
         return (head + (reason or "the card guard stopped the run"))[:300]
+
+    @staticmethod
+    def _lost_reason(job, worker, step, reason):
+        """A job paused because its run lost the eGPU while it had it open: where, how to resume it, then the
+        worker's `reason` (the stand-down, with the re-enable command, and the cause), cut at 300
+        characters."""
+        head = f"paused at step {step} on {worker} (eGPU lost); emfdtd-farm resume {job.id}; "
+        return (head + (reason or "the eGPU was lost while the run had it open"))[:300]
 
     def resume(self, job_id, requester, max_minutes, now):
         """The owner continues a paused job. It runs again only on the worker that holds the checkpoint;
@@ -1040,6 +1072,8 @@ class Scheduler:
             for uuid_, d in w["devices"].items():
                 if not d.get("ok", True) or not self._backend_ok(job, d):  # also for a resume: never crosses
                     continue
+                if f"{name}:{uuid_}" in job.avoid:  # an eGPU it lost while open (_fail_card_lost)
+                    continue
                 if pinned is not None and self.device_class(d) != pinned:
                     continue
                 if not self._device_matches(d, pin_device) or (not job.resume and not self._fits(job, w, d)):
@@ -1238,13 +1272,18 @@ class Scheduler:
             job.reason = ""  # where and why it was placed is no news once it is done
         return True
 
-    def fail(self, job_id, lease, reason, now, retry=False, memory=False):
+    def fail(self, job_id, lease, reason, now, retry=False, memory=False, card_lost=False):
         """The worker reports a failed run. `retry` queues the job again (until MAX_ATTEMPTS); `memory` says
         the worker stopped it at critical memory pressure (docs/farm.md "Memory pressure"): the machine, not
-        the job, failed, so the attempt is given back (two such episodes could otherwise fail it for good)."""
+        the job, failed, so the attempt is given back (two such episodes could otherwise fail it for good).
+        `card_lost` says the run lost its eGPU while it had it open, with no checkpoint to pause at
+        (_fail_card_lost)."""
         job = self._live(job_id, lease)
         if not job:
             return False
+        if card_lost and retry and not job.guard:
+            self._fail_card_lost(job, reason, now)
+            return True
         if memory and retry:
             if self._memory_limit(job, now):
                 return True
@@ -1283,6 +1322,30 @@ class Scheduler:
             job.state, job.reason, job.finished, job.lease = "failed", reason, now, None
             job.resume = False
         return True
+
+    def _fail_card_lost(self, job, reason, now):
+        """A run that lost its eGPU while it had it open, with no checkpoint to pause at (docs/farm.md, "An
+        eGPU lost while open"). That card is marked not ok here too (the worker's heartbeat said so before its
+        report; this keeps it so if that heartbeat was lost), and the job never goes back to it by itself
+        (job.avoid), not even after a person re-enables it. It is queued again for any other device that fits
+        it now (an attempt, as any retry: a solver fault on eGPUs fails the job after MAX_ATTEMPTS and stands
+        down at most one more card); with none (a job pinned to that card), it fails without a retry, saying
+        so first (the worker's reason, with the re-enable command, follows)."""
+        w = self.workers.get(job.worker) or {}
+        dev = w.get("devices", {}).get(job.device)
+        if dev is not None:
+            dev["ok"] = False
+        pair = f"{job.worker}:{job.device}"
+        if pair not in job.avoid:
+            job.avoid.append(pair)
+        if self._allowed(job):
+            self._requeue(job, now, reason)
+            return
+        self._release_device(job)
+        self._drop_checkpoint(job)
+        job.state, job.finished, job.lease, job.resume = "failed", now, None, False
+        head = "no other device fits this job, so it fails (resubmit it once the card is checked): "
+        job.reason = (head + reason)[:300]
 
     def snapshot(self):
         """The jobs as plain data, oldest first, for the coordinator to save."""
@@ -1336,6 +1399,8 @@ class Scheduler:
                 job.resume = bool(row.get("resume")) and job.ckpt is not None
                 g = row.get("guard")
                 job.guard = g[:300] if isinstance(g, str) and g else None
+                av = row.get("avoid")
+                job.avoid = [a[:200] for a in av if isinstance(a, str)][:16] if isinstance(av, list) else []
                 rl = row.get("run_limit")
                 job.run_limit = (
                     rl if isinstance(rl, (int, float)) and not isinstance(rl, bool) and rl > 0 else None

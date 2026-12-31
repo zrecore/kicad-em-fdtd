@@ -5,6 +5,7 @@
 // out/resource-audit-20261228/pr-c/DISK-GATING-DESIGN.md). The numbers are sysexits.h's.
 #pragma once
 #include <string>
+#include <string_view>
 
 namespace app {
 
@@ -30,6 +31,15 @@ inline constexpr int kExitCardGuard = 77;
 inline std::string exitsLine() {
   return "exits=" + std::to_string(kExitResumeRefused) + "," + std::to_string(kExitDiskRefused) + "," +
          std::to_string(kExitPaused) + "," + std::to_string(kExitCardGuard);
+}
+
+// The third line of `emfdtd --build-info`: the stderr lines this build prints around a run's use of a TinyGPU
+// card (fdtd_tg::kCardOpenLine and kCardClosedLine, src/fdtd_tg/helper_process.hpp), as
+// "card_lines=open,closed". A farm worker judges a lost eGPU by those lines only for a solver that names
+// both; a solver without the line is judged the older way, and one that names only "open" is refused eGPU
+// work (docs/farm.md, "An eGPU lost while open"). Additive: a reader of the first two lines is unaffected.
+inline constexpr std::string_view cardLinesLine() {
+  return "card_lines=open,closed";
 }
 
 } // namespace app

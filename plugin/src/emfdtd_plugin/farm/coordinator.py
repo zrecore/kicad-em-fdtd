@@ -542,7 +542,8 @@ class Coordinator:
     @staticmethod
     def _clean_checkpoints(raw):
         """What a worker says it holds: [{"job", "step", "device"}], validated and capped; "guard" (text, at
-        most 300 characters) kept for a checkpoint the card guard's stop left (worker._mark_guard)."""
+        most 300 characters) kept for a checkpoint the card guard's stop left (worker._mark_guard), "lost" for
+        one whose run lost its eGPU while it had it open (worker._mark_lost)."""
         out = []
         for c in (raw or [])[:64] if isinstance(raw, list) else []:
             if (
@@ -558,6 +559,8 @@ class Coordinator:
             out.append({"job": c["job"], "step": step, "device": dev if isinstance(dev, str) else None})
             if isinstance(c.get("guard"), str) and c["guard"]:
                 out[-1]["guard"] = c["guard"][:300]
+            if isinstance(c.get("lost"), str) and c["lost"]:
+                out[-1]["lost"] = c["lost"][:300]
         return out
 
     @staticmethod
@@ -669,10 +672,12 @@ class Coordinator:
             self._confirm_dead(
                 msg["job"], msg["lease"]
             )  # the solver has exited to be paused: the turn can go
-            # "guard": the card guard stopped it (a person resumes it); an unknown word reads as "stopped",
-            # which holds the job for its worker and resumes it by itself, so every word that must not is
-            # listed here
-            why = msg.get("why") if msg.get("why") in ("ceiling", "memory", "guard") else "stopped"
+            # "guard": the card guard stopped it, "card_lost": its run lost the eGPU while it had it open (a
+            # person resumes either); an unknown word reads as "stopped", which holds the job for its worker
+            # and resumes it by itself, so every word that must not is listed here
+            why = (
+                msg.get("why") if msg.get("why") in ("ceiling", "memory", "guard", "card_lost") else "stopped"
+            )
             reason = str(msg.get("reason") or "")[:300]
             if self.sched.pause(msg["job"], msg["lease"], msg["step"], why, now, reason=reason):
                 audit.record(ident, "job_paused", True, msg["job"], f"step {msg['step']} ({why})")
@@ -689,6 +694,7 @@ class Coordinator:
                 now,
                 bool(msg.get("retry")),
                 memory=bool(msg.get("memory")),
+                card_lost=bool(msg.get("card_lost")),
             ):
                 audit.record(ident, "job_failed", True, msg["job"], str(msg["reason"])[:200])
             self._dispatch()

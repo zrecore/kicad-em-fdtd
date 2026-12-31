@@ -1145,6 +1145,9 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
                 await task
             if watcher:
                 watcher.cancel()
+            # each run's cleanup reaps its solver and judges its end (a lost eGPU) before the loop closes:
+            # asyncio.run would cancel it, and a card left open is otherwise only found at the next start
+            await w.wait_cleanups()
 
         asyncio.run(run_worker())
         w.stop()

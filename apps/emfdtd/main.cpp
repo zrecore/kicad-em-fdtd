@@ -141,7 +141,8 @@ void usage() {
       "  --set KEY=VALUE          change any setting (repeatable); --list-settings shows them\n"
       "  --version                print the version (semver) and exit\n"
       "  --build-info             print the git revision this binary was built from (rev=... dirty=0|1),\n"
-      "                           then the exit statuses a caller may act on (exits=65,73,75)\n"
+      "                           then the exit statuses a caller may act on (exits=65,73,75,77) and the\n"
+      "                           TinyGPU card lines it prints (card_lines=open,closed)\n"
       "  --list-settings          print every setting with its default, tier and help, then exit\n"
       "  --include REF[,REF...]   model only these footprints (default: the whole board)\n"
       "  --body-label REF=TEXT    note printed with that body (for example how well it matches a datasheet)\n"
@@ -539,7 +540,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[1]) == "--build-info") {
       // the build identity, read per line by scripts/solver_rev_check.py and the farm (farm/solver_rev.py),
       // then the exit statuses this build raises (app/exit_codes.hpp; DISK-GATING-DESIGN.md, section 2)
-      std::printf("%s\n%s\n", app::buildInfoLine().c_str(), app::exitsLine().c_str());
+      std::printf("%s\n%s\n%s\n", app::buildInfoLine().c_str(), app::exitsLine().c_str(),
+                  std::string(app::cardLinesLine()).c_str());
       return 0;
     }
     if (std::string(argv[1]) == "--version") {

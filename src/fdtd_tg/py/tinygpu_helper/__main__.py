@@ -20,7 +20,9 @@ value: guard.py, load_test_data) and --sensor-log the run folder's card_sensors.
 (guard.py: a card the guard cannot watch is refused before it is opened, its first request answered with the
 GUARD status). --probe never opens a card: the farm lists
 devices before every job (docs/PLAN.md, "TinyGPU back end", advisor change 5). Exit status 0, or 2 on bad
-arguments, 1 on a failed probe, setup, adoption, override or prefetch (--check exits 0 and says in its JSON).
+arguments, 1 on a failed probe, setup, adoption, override or prefetch (--check exits 0 and says in its JSON);
+--serve exits UNLOAD_FAILED_STATUS (71) when the card's unload after serving raised or a step of its close
+failed (bus_master_off_at_exit could not confirm bus mastering off: quiesce.record_close_failure).
 --setup without --arch opens the card, so it first takes emfdtd's TinyGPU lock (checks.card_turn).
 """
 
@@ -34,6 +36,7 @@ W.start(sys.argv[1:])
 
 import argparse  # noqa: E402 (after the fork, on purpose)
 import json  # noqa: E402
+import os  # noqa: E402
 import signal  # noqa: E402
 
 from . import boot_trace as BT  # noqa: E402
@@ -347,10 +350,31 @@ def main(argv):
     # held, so a signal cannot cut them short between "polling off" and "unlinked"; a held signal acts after
     with Q.HeldSignals(say=lambda text: Q._stderr_line(CLOSE_WAITING)):
         finish_serving(server, device)
-    # Serving is over and the interpreter's exit (tinygrad giving the card back) follows: a SIGTERM now would
-    # raise inside those exit handlers, so it is ignored (emfdtd's last resort is SIGKILL, 10 s later).
+    # Serving is over and tinygrad gives the card back (the GSP unload): a SIGTERM now would raise inside it,
+    # so it is ignored (emfdtd's last resort is SIGKILL, 10 s later).
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    status = unload_exit_status(_say, hook)
+    if status:
+        # the card may not have been given back (a card gone mid-unload): a distinct status, so emfdtd prints
+        # no card-closed line and the farm stands the eGPU down (docs/farm.md, "An eGPU lost while open")
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(status)
     return 0
+
+
+# The helper's exit status when the card's unload after serving raised or a step of its close failed
+# (finalize_devices): EX_OSERR, not 0, so emfdtd (HelperProcess's destructor) prints no card-closed line.
+# tinygrad's own atexit unload cannot say this: an exception in an atexit callback is printed ("Exception
+# ignored") and the process still exits 0.
+UNLOAD_FAILED_STATUS = 71
+
+
+def unload_exit_status(say, hook=None, modules=None):
+    """Gives the card back after serving (quiesce.finalize_devices with `say`, the test hook `hook` and, in
+    tests, `modules` for sys.modules) and returns the helper's exit status: 0 when the card was given back,
+    UNLOAD_FAILED_STATUS when its unload raised or a close step failed."""
+    return 0 if Q.finalize_devices(say, hook, modules=modules) else UNLOAD_FAILED_STATUS
 
 
 CLOSE_WAITING = (
@@ -391,7 +415,7 @@ def apply_test_hook(hook, backend, ip=None):
     """Arms what a test hook needs before the card is opened: for fail:BOOT the forced boot failure
     (quiesce.force_boot_failure; `ip` replaces tinygrad's module in tests). Raises RuntimeError for fail:BOOT
     on a backend that has no boot (the reference device) or without EMFDTD_TINYGPU_TESTING=1."""
-    if hook is None or hook.action != "fail":
+    if hook is None or hook.action != "fail" or hook.opcode != "BOOT":  # fail:UNLOAD acts after serving
         return
     if backend != "tinygpu":
         raise RuntimeError(

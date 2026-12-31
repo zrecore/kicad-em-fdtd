@@ -567,6 +567,12 @@ HelperProcess::~HelperProcess() {
       // SIGTERM in the middle left the card unbootable ("Booter failed", mailbox ffffffff) until it was reset
       // (2026-12-25, docs/tinygpu.md). So wait for the exit itself (its reply pipe closing) before abandon().
       waitForExit(60);
+      // the card was given back only if the helper's own exit went through (status 0): the farm worker
+      // counts any end without this line, after kCardOpenLine, as a card lost while open
+      if (cardOpen_ && WIFEXITED(exitStatus_) && WEXITSTATUS(exitStatus_) == 0) {
+        std::fprintf(stderr, "%s\n", kCardClosedLine);
+        std::fflush(stderr);
+      }
     } catch (const std::exception& e) { // a helper that cannot quit cleanly is killed below
       std::fprintf(stderr, "TinyGPU: the helper did not quit cleanly (%s); stopping it\n", e.what());
     }
@@ -574,6 +580,13 @@ HelperProcess::~HelperProcess() {
   }
   closeLifeline();
   releaseLock();
+}
+
+// See the header.
+void HelperProcess::markCardOpen() {
+  cardOpen_ = true;
+  std::fprintf(stderr, "%s\n", kCardOpenLine);
+  std::fflush(stderr);
 }
 
 // See the header.
@@ -626,16 +639,17 @@ bool HelperProcess::awaitExit(double seconds) {
         break;
     }
   }
-  if (!waitChild(pid_, seconds))
+  if (!waitChild(pid_, seconds, &exitStatus_))
     return false;
   pid_ = -1;
   return true;
 }
 
 // See the header.
-bool HelperProcess::waitChild(int pid, double seconds) {
-  int status = 0;
-  if (waitpid(pid, &status, WNOHANG) == pid)
+bool HelperProcess::waitChild(int pid, double seconds, int* status) {
+  int local = 0;
+  int* st = status ? status : &local;
+  if (waitpid(pid, st, WNOHANG) == pid)
     return true;
   // kqueue's process filter wakes on the exit itself (no polling); the child cannot be reaped in between,
   // since only this object waits for it
@@ -652,7 +666,7 @@ bool HelperProcess::waitChild(int pid, double seconds) {
       return false; // timed out
     // n < 0 with ESRCH: the process had already exited; either way it can be reaped now
   }
-  return waitpid(pid, &status, 0) == pid;
+  return waitpid(pid, st, 0) == pid;
 }
 
 // See the header: close the request pipe first (the helper ends on end of file, through its own exit

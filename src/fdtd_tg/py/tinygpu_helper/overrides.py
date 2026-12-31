@@ -74,6 +74,7 @@ import re
 import subprocess
 
 from . import access_guard, iokit
+from . import quiesce as Q
 from . import trace as T
 from .pci_regs import (
     CONFIG_ABSENT,
@@ -495,7 +496,8 @@ def bm_off_at_exit_close(nvdev, say):
     a chip that is not GB20x (nothing written), a write or read that raised, a card that left the bus, or a
     read-back with bus mastering still on each give a "bus_master_off_at_exit: FAILED at close: ..." line and
     the trace line bm_off_at_exit_failed. `say` is the helper's stderr line. Returns whether bus mastering
-    reads back off; never raises (the exit teardown goes on)."""
+    reads back off; never raises (the exit teardown goes on). The falcon's fini_hw calls it through
+    bm_off_at_exit_fini, which records a False as a failed close, so the helper exits 71."""
     chip = getattr(nvdev, "chip_name", None)
     if not is_blackwell_chip(chip):
         say(
@@ -531,6 +533,18 @@ def bm_off_at_exit_close(nvdev, say):
         command_after=None if after is None else f"{after:#06x}",
     )
     return False
+
+
+def bm_off_at_exit_fini(nvdev, say):
+    """bus_master_off_at_exit's close as the falcon's fini_hw runs it: bm_off_at_exit_close, and when that
+    cannot confirm bus mastering off, the card's close is recorded as failed (quiesce.record_close_failure),
+    so the helper exits 71 and emfdtd prints no card-closed line (the 2026-12-31 review: the False was
+    dropped and the helper exited 0). Recorded, not raised: the falcon's fini_hw is NVDev.fini's last step
+    (nvdev.py:89). Returns bm_off_at_exit_close's answer."""
+    off = bm_off_at_exit_close(nvdev, say)
+    if not off:
+        Q.record_close_failure(f"{BM_EXIT}: bus mastering NOT confirmed off at close")
+    return off
 
 
 def watch_command_at_open(system, say):
@@ -693,19 +707,28 @@ def flcn_class(base, flush, pin, say=None, bm_off=None):
             """tinygrad's (nothing for the falcon; the GSP was unloaded just before, nvdev.py:89), then bus
             mastering off, then the flush registers back to 0: in that order, so no flush read or late DMA
             reaches host memory once the flush aims at 0 (bus_master_off_at_close). When bus mastering cannot
-            be confirmed off, the flush registers are left as they are (and the log says why)."""
+            be confirmed off, the flush registers are left as they are (and the log says why); for
+            every such close (bus_master_off_at_exit's own, the flush page's, a bus_master_off setting) that
+            also fails the card's close (quiesce.record_close_failure, the helper's exit status 71)."""
             super().fini_hw()
             page = flush and self.flush_page_addr is not None
             if bm_off == BM_EXIT and not page:  # its own close: GB20x chips only, the read-back logged
-                bm_off_at_exit_close(self.nvdev, loud)
+                bm_off_at_exit_fini(self.nvdev, loud)
                 return
             if page or bm_off:
                 who = "sysmem_flush_page" if page else bm_off
                 if bus_master_off_at_close(self.nvdev.pci_dev, say, who=who):
                     if page:
                         clear_flush(self.nvdev, say)
-                elif page:
-                    say("sysmem_flush_page: flush registers left as they are (bus master not confirmed off)")
+                else:
+                    if page:
+                        left = "flush registers left as they are (bus master not confirmed off)"
+                        say(f"sysmem_flush_page: {left}")
+                    # the 2026-12-31 review: like bus_master_off_at_exit's own close, a close that cannot
+                    # confirm bus mastering off fails the card's close (the helper exits 71, emfdtd prints
+                    # no card-closed line, the farm stands the eGPU down); with the flush page it is also
+                    # still aimed at a page the TinyGPU server frees when this helper exits
+                    Q.record_close_failure(f"{who}: bus mastering NOT confirmed off at close")
 
     return EmfdtdFlcn
 

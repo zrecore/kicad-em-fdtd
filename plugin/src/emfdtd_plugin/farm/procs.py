@@ -34,6 +34,9 @@ class Running:
         self.killed = False
         self.turn_timed_out = False  # pump(): the start marker never came within the wait allowed for it
         self.turn_started = False  # pump(): the start marker came (a run with no marker never sets it)
+        # pump(): the child's output was read to its end (end of file), so every line it printed was seen;
+        # False when the reading was cut short (a cancel or a timeout before the output closed)
+        self.output_complete = False
         # Seconds between a SIGTERM and the SIGKILL, or None to SIGKILL at once. Set for a solve on an eGPU
         # (TinyGPU): emfdtd ends on SIGTERM at the next chunk (status 75 with a checkpoint folder, else 143)
         # and
@@ -186,7 +189,7 @@ async def _lines(stream):
 
 async def pump(  # noqa: C901  (complexity ratchet: split when next touched)
     running, log_path, on_line, max_bytes, timeout, soft_stop=None, soft_wait=60.0,
-    start_marker=None, start_wait=None, on_start=None,
+    start_marker=None, start_wait=None, on_start=None, cancel_wait=0.0,
 ):  # fmt: skip
     """Copy the child's output (`running.stream`) to log_path (capped), call on_line(text) for each line, and
     wait for it to end.
@@ -196,6 +199,10 @@ async def pump(  # noqa: C901  (complexity ratchet: split when next touched)
     timeout counts from that line, not from the spawn: before it, the child may wait up to `start_wait`
     seconds, its lines go to on_line but not to the log, and if the marker never comes the tree is killed
     and `running.turn_timed_out` is set. `on_start` is called when the marker arrives.
+    When this is cancelled, the tree is killed and, with `cancel_wait` > 0, the output is still read until the
+    child has exited (up to that many seconds; a second cancel stops the wait): the lines it prints while it
+    stops can say what it held (the farm worker's card-open line, docs/farm.md "An eGPU lost while open").
+    `running.output_complete` says whether the output was read to its end.
     Returns (returncode, timed_out, last_lines)."""
     last = []
     written = 0
@@ -223,6 +230,7 @@ async def pump(  # noqa: C901  (complexity ratchet: split when next touched)
                     log.write(raw[: max_bytes - written])
                     written += len(raw)
                 on_line(line)
+        running.output_complete = True
 
     reader = asyncio.ensure_future(read())
     timed_out = False
@@ -245,6 +253,9 @@ async def pump(  # noqa: C901  (complexity ratchet: split when next touched)
         await running.proc.wait()
     except asyncio.CancelledError:
         running.kill_tree()
+        if cancel_wait > 0:
+            with contextlib.suppress(asyncio.TimeoutError):  # a second cancel ends the wait (and this run)
+                await asyncio.wait_for(asyncio.shield(running.proc.wait()), cancel_wait)
         raise
     finally:
         with contextlib.suppress(Exception):

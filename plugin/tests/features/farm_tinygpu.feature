@@ -58,13 +58,16 @@ Feature: An NVIDIA eGPU on a Mac (the TinyGPU back end) is a farm device of its 
     Then the job finishes within 15 seconds on the Apple GPU
     And the eGPU's lock command was never used
 
-  Scenario: A job on each GPU runs at the same time, each under its own lock
+  # An eGPU's turn is emfdtd's own TinyGPU lock (device_locks none): a lock command around it would turn the
+  # solver's signals into exit statuses and hide a lost card, so the worker never offers an eGPU that has one
+  # (farm_card_lost.feature).
+  Scenario: A job on each GPU runs at the same time, each on its own turn
     Given a farm with a coordinator
     And a client "alice"
-    And a worker "mac" offering the stub Vulkan GPU A and the eGPU, each with a lock command of its own
+    And a worker "mac" offering the stub Vulkan GPU A with a lock command and the eGPU on its own turn
     When "alice" submits a slow job pinned to the eGPU and a slow job pinned to the Apple GPU
     Then both jobs are running at the same time on "mac"
-    And each job's solve went through its own device's lock command only
+    And only the Apple GPU's solve went through the lock command
 
   Scenario: A worker that waits for the coordinator's turn runs an eGPU job on the eGPU's own turn
     Given a farm with a coordinator

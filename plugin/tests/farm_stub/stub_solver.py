@@ -121,8 +121,9 @@ if args[:1] == ["--build-info"]:
         except OSError:
             fake = "rev=unknown dirty=0"
         # a current solver's second line (docs/cli-json.md): the exit statuses a worker may act on, 77 the card
-        # guard's STOP (the worker offers an eGPU only to a solver that lists it)
-        fake += "\nexits=65,73,75,77"
+        # guard's STOP (the worker offers an eGPU only to a solver that lists it); its third, the TinyGPU card
+        # lines it prints (the worker judges a lost eGPU by them only for a solver that names both)
+        fake += "\nexits=65,73,75,77\ncard_lines=open,closed"
     print(fake)
     sys.exit(0)
 if args[:1] == ["--version"]:
@@ -345,6 +346,48 @@ if ckdir and "--resume" in opts:
 elif ckdir:
     for n in os.listdir(ckdir):
         os.remove(os.path.join(ckdir, n))  # a fresh run clears the files of an earlier run
+# The solver's two card lines (src/fdtd_tg/helper_process.hpp, kCardOpenLine and kCardClosedLine), opt-in with
+# "card_open" so the scenarios of a solver from before them stay as they were: the open line once the helper
+# has accepted HELLO, after the checkpoint is loaded and before the engine's setup and restore, as in the real
+# order (apps/emfdtd/main.cpp, sim::runOnePort), "open_after" seconds later. Each engine's end (closed(), at each
+# clean end) follows the scenario: "closes" lists, per engine, whether its helper quit cleanly (the card-closed
+# line) or not ("close_fail_lines" on stderr instead, the helper's words for a close that failed: a card lost
+# while the helper gives it back, so the real solver prints no closed line); a missing entry is a failed close;
+# the default is a clean close for each engine, or none with "no_close". "engines" n (default 1): a far-field
+# run's further engines (apps/emfdtd/main.cpp: the second solve builds a new engine, which opens the card again)
+# each print the open line and then their own end, after the first engine's clean end. "term_ignore": SIGTERM
+# is ignored (a store run only sets a flag: the farm's review, out/review-cardlost). "exit_after_open": {"code",
+# "line", "close"} ends the run right after the open line (a refusal or a disk refusal after the open).
+if stub.get("term_ignore"):
+    import signal as _signal_i
+
+    _signal_i.signal(_signal_i.SIGTERM, _signal_i.SIG_IGN)
+ENGINES = int(stub.get("engines", 1))
+CLOSES = stub.get("closes", [not stub.get("no_close")] * ENGINES)
+
+
+def closed(engine=0):
+    """Ends engine `engine`'s hold on the card as the scenario says (see above): the card-closed line, as the
+    real solver prints once its helper has quit cleanly (exit 0), or the helper's close_fail_lines and no
+    closed line."""
+    if not stub.get("card_open"):
+        return
+    if engine < len(CLOSES) and CLOSES[engine]:
+        print("emfdtd tinygpu: card closed", file=sys.stderr, flush=True)
+        return
+    for text in stub.get("close_fail_lines", []):
+        print(text, file=sys.stderr, flush=True)
+
+
+if stub.get("card_open"):
+    time.sleep(float(stub.get("open_after", 0.0)))
+    print("emfdtd tinygpu: card open", file=sys.stderr, flush=True)
+    after = stub.get("exit_after_open")
+    if after:
+        if after.get("close"):
+            closed()
+        print(after.get("line", "emfdtd: stub ends after the open"), file=sys.stderr, flush=True)
+        sys.exit(int(after["code"]))
 every = int(stub.get("checkpoint_lines", 0))
 current = start
 if stub.get("term_wait") is not None:
@@ -372,6 +415,7 @@ if stub.get("term_wait") is not None:
             verdict = f"clobbered: {e}"
         life("checkpoint-" + verdict.split(":")[0])
         print(f"paused: checkpoint at step {current}", flush=True)
+        closed()
         sys.exit(75)
 
     signal.signal(signal.SIGTERM, on_term)
@@ -380,6 +424,40 @@ if stub.get("term_wait") is not None:
 # text, then where the state is, and exit 77. "guard_marker" replaces the marker ("" leaves it out),
 # "guard_code" the exit status, "guard_exit_wait" s pass between the marker and the exit, "guard_results" writes
 # s11.s1p first (a solver that also finished). "guard_warn_at" prints a warning there and the run goes on.
+# A card lost mid-run (docs/farm.md, "An eGPU lost while open"): "progress_every" k prints the real solver's
+# progress line ("progress: N steps, about P%, S s", apps/emfdtd/main.cpp) every k steps, which a real run prints
+# only once its engine is stepping, so after the card opened; "die_at" n ends the first run (not a resume, unless
+# "die_on_resume") at step n: "die_lines" go to stderr, then the exit status "die_code" (default 1; "kill": the
+# solver is SIGKILLed, as by another process). "term_exit" CODE answers a SIGTERM with "die_lines" and that
+# status, as a solver whose card has gone cannot write its checkpoint.
+PROGRESS_EVERY = int(stub.get("progress_every", 0))
+DIE_AT = stub.get("die_at")
+
+
+def die():
+    """Ends the run as a card lost while it was open would (see above)."""
+    for text in stub.get("die_lines", []):
+        print(text, file=sys.stderr, flush=True)
+    code = stub.get("die_code", 1)
+    if code == "kill":
+        import signal as _signal
+
+        os.kill(os.getpid(), _signal.SIGKILL)
+        time.sleep(5)
+    sys.exit(int(code))
+
+
+if stub.get("term_exit") is not None:
+    import signal as _signal_t
+
+    def on_term_exit(signum, frame):
+        """A SIGTERM on a run whose card has gone: no checkpoint, the helper's error, a failed exit."""
+        stub["die_code"] = int(stub["term_exit"])
+        if stub["die_code"] == 143:  # the real solver's clean answer: its helper closed the card
+            closed()
+        die()
+
+    _signal_t.signal(_signal_t.SIGTERM, on_term_exit)
 GUARD_AT = stub.get("guard_at")
 GUARD_RULE = int(stub.get("guard_rule", 2))
 
@@ -410,6 +488,7 @@ def guard_stop(step):
     else:
         print("card guard: the run stopped, with no saved state (no --checkpoint-dir)", flush=True)
     time.sleep(float(stub.get("guard_exit_wait", 0.0)))
+    closed()
     sys.exit(int(stub.get("guard_code", 77)))
 
 
@@ -417,6 +496,8 @@ for n in range(start, int(stub.get("lines", 2))):
     current = n
     if GUARD_AT is not None and n == int(GUARD_AT) and resumed_at is None:  # a resumed run goes past it
         guard_stop(n)
+    if DIE_AT is not None and n == int(DIE_AT) and (resumed_at is None or stub.get("die_on_resume")):
+        die()
     if stub.get("guard_warn_at") is not None and n == int(stub["guard_warn_at"]):
         print("emfdtd card-guard-warning: rule=R2 degc_x10=851", file=sys.stderr, flush=True)
         print(
@@ -430,8 +511,11 @@ for n in range(start, int(stub.get("lines", 2))):
         if stub.get("stop_marker"):  # a scenario can tell a run that stopped by itself from a killed one
             open(stub["stop_marker"], "w").write(f"stopped at step {n}\n")
         print(f"paused: checkpoint at step {n}", flush=True)
+        closed()
         sys.exit(75)
     print(f"step {n}", flush=True)
+    if PROGRESS_EVERY and (n + 1) % PROGRESS_EVERY == 0:
+        print(f"progress: {n + 1} steps, about {min(99, n + 1)}%, 0 s", flush=True)
     time.sleep(float(stub.get("sleep", 0.0)))
     if ckdir and every and (n + 1) % every == 0:
         write_checkpoint(n + 1)
@@ -441,6 +525,10 @@ if stub.get("crash"):
     sys.exit(3)
 if stub.get("hang"):
     time.sleep(600)
+closed()  # the engine is gone once the solve has returned, before the results are written
+for engine in range(1, ENGINES if stub.get("card_open") else 1):  # a far-field run's further engines
+    print("emfdtd tinygpu: card open", file=sys.stderr, flush=True)
+    closed(engine)
 open(os.path.join(run, "s11.s1p"), "w").write("# Hz S RI R 50\n2.4e9 -0.1 0.0\n")
 open(os.path.join(run, "summary.txt"), "w").write(
     ("backend cpu" if "--cpu" in opts else "device " + opts["--device"][0])

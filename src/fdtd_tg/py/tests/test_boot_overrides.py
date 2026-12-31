@@ -563,13 +563,75 @@ def _t_describe(st):
     assert O.enabled(st["flags"]) == ["sysmem_flush_page"]
 
 
+class _OpenedCard:
+    """A stand-in for the TinyGPU device tinygrad opened: finalize() runs NVDev.fini's loop (nvdev.py:89,
+    `for ip in [self.gsp, self.flcn]: ip.fini_hw()`) over the overrides' GSP and falcon classes on the fake
+    card, as tinygrad's device finalize reaches it (tinygrad/device.py:57)."""
+
+    def __init__(self, st):
+        """The scenario's booted falcon and device."""
+        self.st = st
+
+    def finalize(self):
+        """The GSP's fini_hw (with gsp_resident_at_exit it returns without unloading), then the falcon's."""
+        st = self.st
+        st["card"].events.append(("gsp fini",))
+        for ip in (st["nvdev"].NV_GSP(st["dev"]), st["flcn"]):
+            ip.fini_hw()
+
+
+class _DeviceTable(dict):
+    """A stand-in for tinygrad's Device (tinygrad/device.py): a lookup by name and the set of opened names
+    its atexit handler finalizes."""
+
+
 @when("tinygrad closes the card at exit with its GSP left resident")
 def _w_close_resident(st):
-    """NVDev.fini's order (nvdev.py:89) on a GB20x card: the GSP's fini_hw through the overrides' GSP class
-    (with gsp_resident_at_exit it returns without unloading), then the falcon's fini_hw."""
-    st["card"].events.append(("gsp fini",))
-    st["nvdev"].NV_GSP(st["dev"]).fini_hw()
-    st["flcn"].fini_hw()
+    """The helper's unload after serving (__main__.unload_exit_status, which calls quiesce.finalize_devices)
+    on a stand-in for tinygrad's device module holding the one opened card, whose finalize is NVDev.fini's
+    order on a GB20x card; keeps the helper's exit status."""
+    table = _DeviceTable(NV=_OpenedCard(st))
+    table._opened_devices = {"NV"}
+    modules = {"tinygrad.device": types.SimpleNamespace(Device=table)}
+    st["exit_status"] = M.unload_exit_status(st["log"].append, None, modules=modules)
+    assert table._opened_devices == set(), table._opened_devices  # nothing left for tinygrad's atexit
+
+
+class _UnloadsCleanly:
+    """A stand-in for the opened TinyGPU device whose finalize is NVDev.fini's order on an Ada card
+    (nvdev.py:89): the GSP's unload, which succeeds, then the overrides' falcon fini_hw."""
+
+    def __init__(self, st):
+        """The scenario's booted falcon."""
+        self.st = st
+
+    def finalize(self):
+        """The GSP's unload, then the falcon's fini_hw."""
+        _w_unload(self.st)
+
+
+@when("the helper's unload after serving unloads the card cleanly")
+def _w_helper_unload_clean(st):
+    """The helper's unload after serving (__main__.unload_exit_status) on a stand-in for tinygrad's device
+    module holding the one opened Ada card, whose GSP unload succeeds; keeps the helper's exit status."""
+    table = _DeviceTable(NV=_UnloadsCleanly(st))
+    table._opened_devices = {"NV"}
+    modules = {"tinygrad.device": types.SimpleNamespace(Device=table)}
+    st["exit_status"] = M.unload_exit_status(st["log"].append, None, modules=modules)
+    assert table._opened_devices == set(), table._opened_devices
+
+
+@when("the card's PCI_COMMAND reads 0xffff from now on")
+def _w_command_gone(st):
+    """The card has left the bus: its PCI_COMMAND reads all ones (writes are recorded, never take)."""
+    st["card"].config[0x04] = 0xFFFF
+    st["card"].command_ignores = True
+
+
+@then(parsers.parse("the helper's exit status after serving is {status:d}"))
+def _t_exit_status(st, status):
+    """The status the helper exits with once serving is over (0, or 71: the card's close failed)."""
+    assert st["exit_status"] == status, (st["exit_status"], st["log"])
 
 
 def _after_fini(st):

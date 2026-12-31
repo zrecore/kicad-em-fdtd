@@ -12,7 +12,7 @@ import threading
 import time
 
 import pytest
-from pytest_bdd import given, scenarios, then, when
+from pytest_bdd import given, parsers, scenarios, then, when
 from tinygpu_helper import protocol as P
 from tinygpu_helper import watchdog as W
 
@@ -302,3 +302,105 @@ def _t_deadline_trace(ctx):
     text = ctx["stderr"].decode(errors="replace")
     assert "Timeout (0:00:01)" in text, text
     assert "hold_gil" in text, text
+
+
+# ---- the card's unload after serving (quiesce.finalize_devices) ------------------------------------
+
+
+@given(parsers.parse("a helper on the reference device with the test hook {hook}"))
+def _g_hook_unload(ctx, kernel_cache, hook):
+    """A reference helper with the test hook `hook` ("none": no hook)."""
+    env = None if hook == "none" else {W.HOOK_VARIABLE: hook, W.TESTING_VARIABLE: "1"}
+    _start(ctx, kernel_cache, env)
+
+
+@then(parsers.parse("the helper exited with status {status:d} within 10 seconds"))
+def _t_status(ctx, status):
+    """The helper's exit status (negative: the signal that ended it)."""
+    assert ctx["a"].proc.wait(timeout=10) == status
+
+
+class _FakeDevice:
+    """A stand-in for one of tinygrad's opened devices: finalize() records its name, raising when told to."""
+
+    def __init__(self, name, log, fails):
+        """`log` collects the finalized names in order; `fails` makes finalize raise (an RPC timeout)."""
+        self.name, self.log, self.fails = name, log, fails
+
+    def finalize(self):
+        """Records the call, then raises when this device was told to fail."""
+        self.log.append(self.name)
+        if self.fails:
+            raise RuntimeError("Timeout waiting for RPC response")
+
+
+class _Opened(list):
+    """The opened names in a fixed order (a set's order is not), with set's discard."""
+
+    def discard(self, x):
+        """Removes `x` if present."""
+        if x in self:
+            self.remove(x)
+
+
+class _FakeDeviceTable:
+    """A stand-in for tinygrad's Device: the opened names and a lookup by name."""
+
+    def __init__(self, devices):
+        """`devices`: {name: _FakeDevice}, all opened, in sorted order."""
+        self.devices = devices
+        self._opened_devices = _Opened(sorted(devices))
+
+    def __getitem__(self, name):
+        """The device called `name`."""
+        return self.devices[name]
+
+
+@given("a stand-in for tinygrad's device module with two opened devices, the second of which fails to unload")
+def _g_fake_tinygrad(ctx):
+    """A module-like object whose Device holds NV:0 (unloads) and NV:1 (raises)."""
+    import types
+
+    log = []
+    table = _FakeDeviceTable(
+        {"NV:0": _FakeDevice("NV:0", log, False), "NV:1": _FakeDevice("NV:1", log, True)}
+    )
+    ctx["modules"] = {"tinygrad.device": types.SimpleNamespace(Device=table)}
+    ctx["log"], ctx["table"] = log, table
+
+
+@when("the helper's unload runs")
+def _w_unload(ctx):
+    """quiesce.finalize_devices with the stand-in modules, keeping what it said."""
+    from tinygpu_helper import quiesce as Q
+
+    ctx["said"] = []
+    ctx["ok"] = Q.finalize_devices(ctx["said"].append, None, modules=ctx["modules"])
+
+
+@when("the helper's unload runs with no tinygrad device module")
+def _w_unload_none(ctx):
+    """finalize_devices with no tinygrad module loaded (the reference device)."""
+    ctx["modules"] = {}
+    _w_unload(ctx)
+
+
+@then("both devices were finalized, in order, and the unload says it failed")
+def _t_both_finalized(ctx):
+    """NV:0 then NV:1 finalized; False, with the RPC timeout logged."""
+    assert ctx["log"] == ["NV:0", "NV:1"], ctx["log"]
+    assert ctx["ok"] is False and any("Timeout waiting for RPC response" in s for s in ctx["said"]), ctx[
+        "said"
+    ]
+
+
+@then("no device is left for tinygrad's atexit handler")
+def _t_none_left(ctx):
+    """Device._opened_devices is empty, so tinygrad's atexit lambda finalizes nothing a second time."""
+    assert list(ctx["table"]._opened_devices) == [], ctx["table"]._opened_devices
+
+
+@then("the unload succeeds")
+def _t_unload_ok(ctx):
+    """True, nothing said."""
+    assert ctx["ok"] is True and ctx["said"] == [], ctx["said"]

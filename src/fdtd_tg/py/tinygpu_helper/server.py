@@ -375,6 +375,9 @@ class EngineServer:
                 self.ended = "eof"
                 return
             if code == P.QUIT:
+                # the test hook's QUIT point (crash:QUIT:1: a helper dying as it closes the card)
+                if self.hook:
+                    self.hook.reached(P.NAMES[code])
                 T.phase("quit")
                 self.ended = "quit"
                 P.write_frame(fd_out, P.OK)
