@@ -139,17 +139,33 @@ def forget_tinygrad_device(name="NV"):
         mod.Device._opened_devices.discard(name)
 
 
+# The close steps that failed during this process's unload, as one text each: overrides.py's falcon fini_hw
+# records one when bus_master_off_at_exit cannot confirm bus mastering off at close (a card that has left the
+# bus reads PCI_COMMAND 0xffff). They are recorded, not raised, because the falcon's fini_hw is the last step of
+# NVDev.fini (nvdev.py:89) and an exception there would also skip whatever tinygrad's device finalize does after
+# it; finalize_devices clears the record when it starts and fails when one was recorded (the 2026-12-31
+# review, HIGH: the False of the close was dropped, so the helper exited 0 and emfdtd said the card closed).
+CLOSE_FAILURES = []
+
+
+def record_close_failure(text):
+    """Records that a step of the card's close failed (`text` says which and why), for finalize_devices."""
+    CLOSE_FAILURES.append(str(text))
+
+
 def finalize_devices(say, hook=None, modules=None):
     """Gives the card back now, as tinygrad's atexit handler would (tinygrad/device.py:57: finalize() of every
     opened device, which for the TinyGPU device is the GSP unload and the falcons' fini_hw, with this helper's
     ordered close inside it: overrides.py's fini_hw paths), and takes each device out of
     Device._opened_devices so that handler does not repeat it. Called after serving, so the order inside the
-    unload is tinygrad's own; what changes is only that a failure is seen: True when every finalize returned,
-    False (and the error logged) when one raised. `hook` (the test hook) may fail or crash the unload first;
-    `modules` replaces sys.modules in tests. Nothing is done when tinygrad was never imported (the reference
-    device)."""
+    unload is tinygrad's own; what changes is only that a failure is seen: True when every finalize returned
+    and no close step failed, False (and the error logged) when one raised or a close step recorded a failure
+    (record_close_failure: bus mastering not confirmed off). `hook` (the test hook) may fail or crash the
+    unload first; `modules` replaces sys.modules in tests. Nothing is finalized when tinygrad was never
+    imported (the reference device)."""
     import sys
 
+    del CLOSE_FAILURES[:]  # only this unload's close steps count
     ok = True
     try:
         if hook is not None:
@@ -158,9 +174,7 @@ def finalize_devices(say, hook=None, modules=None):
         say(f"the card's unload failed ({type(e).__name__}: {e}): the card may not have been given back")
         ok = False
     mod = (modules if modules is not None else sys.modules).get("tinygrad.device")
-    if mod is None:
-        return ok
-    for name in list(mod.Device._opened_devices):
+    for name in list(mod.Device._opened_devices) if mod is not None else []:
         try:
             mod.Device[name].finalize()
         except Exception as e:  # noqa: BLE001 (a card gone mid-unload: tinygrad raises, e.g. an RPC timeout)
@@ -168,6 +182,9 @@ def finalize_devices(say, hook=None, modules=None):
             ok = False
         finally:
             mod.Device._opened_devices.discard(name)
+    if CLOSE_FAILURES:
+        say(f"the card's close failed ({'; '.join(CLOSE_FAILURES)}): the card may not have been given back")
+        ok = False
     return ok
 
 

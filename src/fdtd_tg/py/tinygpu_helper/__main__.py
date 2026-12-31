@@ -21,7 +21,8 @@ value: guard.py, load_test_data) and --sensor-log the run folder's card_sensors.
 GUARD status). --probe never opens a card: the farm lists
 devices before every job (docs/PLAN.md, "TinyGPU back end", advisor change 5). Exit status 0, or 2 on bad
 arguments, 1 on a failed probe, setup, adoption, override or prefetch (--check exits 0 and says in its JSON);
---serve exits UNLOAD_FAILED_STATUS (71) when the card's unload after serving raised.
+--serve exits UNLOAD_FAILED_STATUS (71) when the card's unload after serving raised or a step of its close
+failed (bus_master_off_at_exit could not confirm bus mastering off: quiesce.record_close_failure).
 --setup without --arch opens the card, so it first takes emfdtd's TinyGPU lock (checks.card_turn).
 """
 
@@ -352,19 +353,28 @@ def main(argv):
     # Serving is over and tinygrad gives the card back (the GSP unload): a SIGTERM now would raise inside it,
     # so it is ignored (emfdtd's last resort is SIGKILL, 10 s later).
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    if not Q.finalize_devices(_say, hook):
+    status = unload_exit_status(_say, hook)
+    if status:
         # the card may not have been given back (a card gone mid-unload): a distinct status, so emfdtd prints
         # no card-closed line and the farm stands the eGPU down (docs/farm.md, "An eGPU lost while open")
         sys.stdout.flush()
         sys.stderr.flush()
-        os._exit(UNLOAD_FAILED_STATUS)
+        os._exit(status)
     return 0
 
 
-# The helper's exit status when the card's unload after serving raised (finalize_devices): EX_OSERR, not 0,
-# so emfdtd (HelperProcess's destructor) prints no card-closed line. tinygrad's own atexit unload cannot say
-# this: an exception in an atexit callback is printed ("Exception ignored") and the process still exits 0.
+# The helper's exit status when the card's unload after serving raised or a step of its close failed
+# (finalize_devices): EX_OSERR, not 0, so emfdtd (HelperProcess's destructor) prints no card-closed line.
+# tinygrad's own atexit unload cannot say this: an exception in an atexit callback is printed ("Exception
+# ignored") and the process still exits 0.
 UNLOAD_FAILED_STATUS = 71
+
+
+def unload_exit_status(say, hook=None, modules=None):
+    """Gives the card back after serving (quiesce.finalize_devices with `say`, the test hook `hook` and, in
+    tests, `modules` for sys.modules) and returns the helper's exit status: 0 when the card was given back,
+    UNLOAD_FAILED_STATUS when its unload raised or a close step failed."""
+    return 0 if Q.finalize_devices(say, hook, modules=modules) else UNLOAD_FAILED_STATUS
 
 
 CLOSE_WAITING = (

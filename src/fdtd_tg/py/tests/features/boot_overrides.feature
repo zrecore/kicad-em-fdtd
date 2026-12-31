@@ -231,6 +231,7 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     Then the helper logged "gsp_resident_at_exit: the GSP of GB203 stays running"
     And after the GSP's fini the card saw PCI_COMMAND written 0x0402 and read back, and no register written
     And the helper logged "bus_master_off_at_exit: bus master off at close (PCI_COMMAND 0x0406 -> 0x0402, reads back 0x0402, PCI Status 0x0010)"
+    And the helper's exit status after serving is 0
 
   Scenario: The resident close with bus_master_off_at_exit logs the read-back's two bits and traces them
     Given the helper's trace is on for the boot overrides
@@ -248,6 +249,7 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     And tinygrad closes the card at exit with its GSP left resident
     Then the helper logged a line starting "bus_master_off_at_exit: FAILED at close: bus mastering NOT confirmed off"
     And the trace has a bm_off_at_exit_failed line
+    And the helper's exit status after serving is 71
 
   Scenario: A bus_master_off_at_exit read-back that still has bus mastering on is reported loudly
     Given the helper's trace is on for the boot overrides
@@ -257,6 +259,21 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     And tinygrad closes the card at exit with its GSP left resident
     Then the helper logged "bus_master_off_at_exit: FAILED at close: bus mastering NOT confirmed off (command at close: bus_master=1 memory=1, PCI_COMMAND 0x0406)"
     And the trace has a bm_off_at_exit_failed line
+    And the helper's exit status after serving is 71
+
+  # The 2026-12-31 review (HIGH): a close that cannot turn bus mastering off fails the card's close like a failed
+  # unload, so the helper exits 71 and emfdtd prints no card-closed line (the farm then stands the eGPU down).
+  Scenario: A card that has left the bus at the resident close fails the close: the helper exits 71
+    Given the helper's trace is on for the boot overrides
+    And a fake Blackwell card whose Link Status reads 0x1043 and Link Control 2 reads 0x0004
+    When the card boots with gsp_resident_at_exit and bus_master_off_at_exit on
+    And the card's PCI_COMMAND reads 0xffff from now on
+    And tinygrad closes the card at exit with its GSP left resident
+    Then after the GSP's fini the card saw no config or register write
+    And the helper logged "bus_master_off_at_exit: FAILED at close: bus mastering NOT confirmed off (PCI_COMMAND reads 0xffff: the card has left the bus)"
+    And the helper logged a line starting "the card's close failed"
+    And the trace has a bm_off_at_exit_failed line
+    And the helper's exit status after serving is 71
 
   Scenario: bus_master_off_at_exit writes nothing at the close of a chip that does not read as GB20x
     Given the helper's trace is on for the boot overrides
@@ -267,6 +284,7 @@ Feature: Opt-in boot overrides for a card that crashes its host at the GSP start
     Then after the GSP's fini the card saw no config or register write
     And the helper logged "bus_master_off_at_exit: FAILED at close: not applied, the chip reads AD106, not GB20x; bus mastering left as it is"
     And the trace has a bm_off_at_exit_failed line
+    And the helper's exit status after serving is 71
 
   Scenario: bus_master_off_at_exit adds only NV_FLCN_COT to what gsp_resident_at_exit replaces
     Given stand-ins for tinygrad's ip, nvdev and ops_nv modules

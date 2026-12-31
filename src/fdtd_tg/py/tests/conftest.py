@@ -35,6 +35,17 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(autouse=True)
+def no_close_failures():
+    """Every scenario starts and ends with no recorded close failure (quiesce.CLOSE_FAILURES is process-wide
+    state: a scenario whose close failed must not fail the next one's unload)."""
+    from tinygpu_helper import quiesce as Q
+
+    del Q.CLOSE_FAILURES[:]
+    yield
+    del Q.CLOSE_FAILURES[:]
+
+
+@pytest.fixture(autouse=True)
 def apple_silicon_host(monkeypatch):
     """Every scenario runs as if on an Apple silicon Mac, whatever machine runs the suite: on an Intel Mac
     (Darwin x86_64) the helper refuses to open a card without guard_card_access (overrides.is_intel_mac),
