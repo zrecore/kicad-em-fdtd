@@ -319,6 +319,19 @@ Feature: The card's power, temperature and P-state from its GSP's shared data pa
       | close steps are cut by a held SIGTERM      | raising before bus mastering goes off       | 71     | 3       |
       | close steps are cut by a held SIGTERM      | turning bus mastering off                   | 143    | none    |
 
+  # The review of round 4 (finding 3): the trace's exit line is written by an atexit handler that runs before the
+  # backstop; the backstop's check runs inside it (trace.before_finish), so its alarm line is kept.
+  Scenario: With the trace on, the exit backstop's alarm line is written before the trace's exit line
+    When a helper process with the trace on whose resident page's start fails at the open exits through atexit, tinygrad's unload raising before bus mastering goes off
+    Then the process exits with 71 and its stderr has R7 markers for 3
+    And its trace has the card_close_alarm line for close 3 before its exit line
+
+  # The review of round 4 (finding 2): the backstop's atexit order holds only while no helper module imports
+  # tinygrad at module level; and the close-failed status is one number in the helper and the solver.
+  Scenario: The helper's modules load no tinygrad at import, and its close-failed status is the solver's
+    Then importing the helper's __main__ and every module it imports loads no tinygrad module
+    And the helper's close-failed status 71 is the solver's kHelperCloseFailedExit
+
   # The review's finding 4: a start that fails on a resident GSP fails the open (devices.py); its undo sends the
   # stop's controls once, without the close's waits (they would run under the open's deadline) and without the
   # close's R7 marker, and no later check alarms for that page.

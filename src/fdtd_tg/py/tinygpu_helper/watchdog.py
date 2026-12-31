@@ -201,7 +201,13 @@ def hold_gil(seconds):
 
 
 # The hooks that name a point, not a request (TestHook.__init__)
-UNLOAD_OR_BOOT_HOOKS = ("fail:BOOT", "fail:UNLOAD", "crash:UNLOAD")
+UNLOAD_OR_BOOT_HOOKS = ("fail:BOOT", "fail:UNLOAD", "crash:UNLOAD", "fail:OPEN")
+
+
+def at_open(hook):
+    """The test hook's point at the device's open (TestHook.at_open), when there is a hook."""
+    if hook is not None:
+        hook.at_open()
 
 
 class HookRefused(Exception):
@@ -215,7 +221,8 @@ class TestHook:
     3 s holding the GIL and then goes on (ACTION slow: a long kernel in flight, which a healthy helper
     finishes). EMFDTD_TINYGPU_TEST_HOOK="fail:BOOT" instead makes the card's GSP boot fail after the booter
     has run (quiesce.force_boot_failure, armed by the helper before it opens the card), so the quiesce of a
-    boot that did not complete can be run on a real card on purpose."""
+    boot that did not complete can be run on a real card on purpose; fail:UNLOAD and crash:UNLOAD act at the
+    unload after serving (at_unload) and fail:OPEN at the open (at_open)."""
 
     __test__ = False  # not a pytest test class
 
@@ -259,6 +266,20 @@ class TestHook:
 
             os.kill(os.getpid(), signal.SIGKILL)
         raise RuntimeError("test hook: the card's unload failed (fail:UNLOAD)")
+
+    def at_open(self):
+        """Called at the start of the device's open: fail:OPEN stands for a resident power page whose start
+        failed at the open and whose bus mastering was then not confirmed off. It records that part of the
+        close (power_page.close_alarm, CLOSE_BUS_MASTER: the marker on stderr) and raises RuntimeError, so the
+        open fails and the helper's exit backstop ends it with 71 (power_page.exit_backstop). Any other hook
+        does nothing here. Lets the reference device show what emfdtd does with a helper that exits 71 before
+        HELLO was accepted (the review of round 4, finding 1)."""
+        if (self.action, self.opcode) != ("fail", "OPEN"):
+            return
+        from . import power_page as PP  # here, not at the top: this module runs before the fork
+
+        PP.close_alarm(PP.CLOSE_BUS_MASTER, "test hook fail:OPEN: bus mastering not confirmed off")
+        raise RuntimeError("test hook: the card's open failed (fail:OPEN)")
 
     def reached(self, opcode):
         """Called at the hook's point in every request named `opcode`: hangs or crashes at the Nth (fail:BOOT

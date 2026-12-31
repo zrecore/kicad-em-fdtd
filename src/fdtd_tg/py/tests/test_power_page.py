@@ -688,15 +688,20 @@ PACKAGE = pathlib.Path(__file__).resolve().parents[1]
 
 @when(
     parsers.re(
-        r"a helper process whose (?P<case>resident page's start fails at the open|close steps are cut by a "
-        r"held SIGTERM) exits through atexit, tinygrad's unload (?P<unload>raising before bus mastering goes "
-        r"off|turning bus mastering off)$"
+        r"a helper process (?P<traced>with the trace on )?whose (?P<case>resident page's start fails at the "
+        r"open|close steps are cut by a held SIGTERM) exits through atexit, tinygrad's unload "
+        r"(?P<unload>raising before bus mastering goes off|turning bus mastering off)$"
     )
 )
-def _w_child(st, tmp_path, case, unload):
+def _w_child(st, tmp_path, case, unload, traced):
     """exit_backstop_child.py in a process of its own (atexit's order is the point), with a fresh HOME and
-    TMPDIR and none of the helper's variables; keeps its exit status and stderr."""
+    TMPDIR and none of the helper's variables but, `traced`, EMFDTD_TINYGPU_TRACE in the scenario's folder;
+    keeps its exit status, stderr and the trace's phases."""
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}
+    trace = tmp_path / "trace.jsonl"
+    if traced:
+        env[T.ENV] = str(trace)
+    st["trace_file"] = trace
     args = [
         sys.executable,
         "-I",
@@ -718,6 +723,50 @@ def _t_child(st, status, printed):
     codes = [p[1]["close"] for p in got if p is not None]
     want = [] if printed == "none" else [int(x) for x in printed.split(" then ")]
     assert (code, codes) == (status, want), err
+
+
+@then(parsers.parse("its trace has the card_close_alarm line for close {code:d} before its exit line"))
+def _t_child_trace(st, code):
+    """The trace file's phases: a card_close_alarm with that close code, then the exit line (the backstop's
+    line was written while the trace was still open)."""
+    import json
+
+    phases = [json.loads(x) for x in st["trace_file"].read_text().splitlines() if x.strip()]
+    names = [p["phase"] for p in phases]
+    assert "card_close_alarm" in names and "exit" in names, names
+    alarm = names.index("card_close_alarm")
+    assert phases[alarm]["close"] == code and alarm < names.index("exit"), names
+
+
+# The helper's modules as __main__ imports them, in a process of its own (no test set the order): tinygrad is
+# imported lazily (devices.py), never at module level, which the exit backstop's atexit order relies on.
+@then("importing the helper's __main__ and every module it imports loads no tinygrad module")
+def _t_no_tinygrad_at_import(tmp_path):
+    """`python -I -c` imports tinygpu_helper.__main__ (without --serve its watcher is not forked) and lists
+    every loaded module whose top-level name is tinygrad; power_page must be loaded (the backstop is
+    registered) and the list empty."""
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import tinygpu_helper.__main__; "
+        "print('power_page' if 'tinygpu_helper.power_page' in sys.modules else 'no power_page'); "
+        "print(sorted(m for m in sys.modules if m.split('.')[0] == 'tinygrad'))"
+    )
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(PACKAGE)], capture_output=True, text=True, env=env, timeout=60
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["power_page", "[]"], done.stdout
+
+
+@then(parsers.parse("the helper's close-failed status {status:d} is the solver's kHelperCloseFailedExit"))
+def _t_status_pinned(status):
+    """quiesce.CLOSE_FAILED_STATUS and the C++ constant in src/fdtd_tg/helper_process.hpp (read from its
+    source: one definition per language, pinned here) are both `status`."""
+    import re
+
+    header = (PACKAGE.parent / "helper_process.hpp").read_text()
+    m = re.search(r"kHelperCloseFailedExit = (\d+);", header)
+    assert m and int(m.group(1)) == status == M.Q.CLOSE_FAILED_STATUS, m
 
 
 @then(parsers.parse("the helper's exit status after serving is {status:d}"))

@@ -159,11 +159,26 @@ def periodic(name, interval_s, **fields):
         phase(name, **fields)
 
 
+# Checks that must write their lines before the trace closes at exit (before_finish): power_page's exit check
+# after tinygrad's unload, whose atexit backstop is registered before the trace starts and so runs after
+# finish() (atexit runs the last registered first; the review of round 4, finding 3).
+_BEFORE_FINISH = []
+
+
+def before_finish(check):
+    """Registers `check()` to run at the start of finish(), while the trace is still open."""
+    _BEFORE_FINISH.append(check)
+
+
 def finish():
-    """At exit: the guard's counters (when guard_card_access is on), the exit line, then the file closed."""
+    """At exit: the before_finish checks, the guard's counters (when guard_card_access is on), the exit line,
+    then the file closed. A check that raises is ignored (the trace must never stop a run)."""
     global _ACTIVE
     if _ACTIVE is None:
         return
+    for check in list(_BEFORE_FINISH):
+        with contextlib.suppress(Exception):
+            check()
     guard = access_guard.CURRENT
     if guard is not None:
         phase("guard_stats", **guard.stats())

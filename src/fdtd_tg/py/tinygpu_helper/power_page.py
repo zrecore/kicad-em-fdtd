@@ -197,19 +197,26 @@ def check_after_unload():
         )
 
 
+def _exit_check_after_unload():
+    """check_after_unload at exit, unless the helper's own close already ran it."""
+    if not _CLOSE["unloaded"]:
+        check_after_unload()
+
+
 def exit_backstop(exit=os._exit, streams=None):
     """At the process's exit when the helper's own close never ran check_after_unload (an exit through atexit:
     a failed open's `return 1`, a SIGTERM's SystemExit while serving or held during the close steps):
-    check_after_unload, and when any part of a resident page's close failed, flushes `streams` (default
-    sys.stdout and sys.stderr) and ends the
-    process with quiesce.CLOSE_FAILED_STATUS (71) through `exit` (os._exit; a stand-in in tests), as the
-    helper's own close does. Registered with atexit when this module is imported, which is before tinygrad's
-    device module is (it is imported lazily, devices.py), and atexit runs the last registered first: so this
-    runs after tinygrad's own atexit unload, whose falcon fini_hw turns bus mastering off (the 2026-12-31
-    second review, finding 1). Never raises."""
-    if _CLOSE["unloaded"]:
-        return
-    check_after_unload()
+    check_after_unload (once: with the trace on, trace.finish has run it already, through before_finish, so
+    its card_close_alarm line is written before the trace closes), and when any part of a resident page's
+    close failed, flushes `streams` (default sys.stdout and sys.stderr) and ends the process with
+    quiesce.CLOSE_FAILED_STATUS (71) through `exit` (os._exit; a stand-in in tests), as the helper's own close
+    does. After the helper's own close it adds nothing: a failed close ended the process with os._exit there
+    (no atexit), and a clean one left no failure. Registered with atexit when this module is imported, which
+    is before tinygrad's device module is (it is imported lazily, devices.py, and no helper module imports it
+    at module level: a helper scenario pins that), and atexit runs the last registered first: so this runs
+    after tinygrad's own atexit unload, whose falcon fini_hw turns bus mastering off (the 2026-12-31 second
+    review, finding 1). Never raises."""
+    _exit_check_after_unload()
     if close_failure() is None:
         return
     for stream in (sys.stdout, sys.stderr) if streams is None else streams:
@@ -219,6 +226,7 @@ def exit_backstop(exit=os._exit, streams=None):
 
 
 atexit.register(exit_backstop)
+T.before_finish(_exit_check_after_unload)  # the trace's exit runs before the backstop: keep the alarm's line
 
 
 TIMESTAMP_INVALID = 0

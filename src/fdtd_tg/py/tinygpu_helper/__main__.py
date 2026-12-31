@@ -328,9 +328,10 @@ def main(argv):
 
     def opener():
         """Opens the device under the start deadline (opening boots the card's GSP: a dead card or a stalled
-        server hangs here)."""
+        server hangs here). The test hook's fail:OPEN fails it first (W.TestHook.at_open)."""
         W.arm(a.start_deadline)
         try:
+            W.at_open(hook)
             return D.open_device(
                 a.backend,
                 a.cache,

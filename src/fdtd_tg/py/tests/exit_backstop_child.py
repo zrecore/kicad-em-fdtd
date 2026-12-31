@@ -9,6 +9,8 @@ Usage: exit_backstop_child.py PACKAGE_DIR CASE UNLOAD
           (SystemExit 143) before the helper's own close
   UNLOAD  raises: tinygrad's unload raises before the falcon's fini_hw (bus mastering stays on);
           bus-master-off: it reaches fini_hw, whose bus_master_off_at_exit close turns bus mastering off
+With EMFDTD_TINYGPU_TRACE set the helper's trace starts before tinygrad's unload is registered, as in the
+helper.
 """
 
 import pathlib
@@ -26,10 +28,12 @@ def main(package, case, unload):
 
     from tinygpu_helper import overrides as O
     from tinygpu_helper import power_page as PP
+    from tinygpu_helper import trace as T
 
     import fake_pci_card as F
 
     pci = F.ConfigSpace()
+    T.start(mode="serve")  # with EMFDTD_TINYGPU_TRACE set, as __main__.start_trace does before the open
 
     def tinygrad_unload():
         """tinygrad's atexit unload of the opened card, as UNLOAD says."""
