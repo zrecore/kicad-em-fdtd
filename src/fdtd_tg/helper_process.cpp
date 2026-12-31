@@ -44,13 +44,13 @@ std::string gFailedClose;
 
 // gFailedClose, read under its mutex.
 std::string failedCloseInProcess() {
-  const std::lock_guard<std::mutex> lock(gFailedCloseMutex);
+  const std::scoped_lock lock(gFailedCloseMutex);
   return gFailedClose;
 }
 
 // Records the first failed close of this process (`why`); later ones keep the first reason.
 void recordFailedClose(const std::string& why) {
-  const std::lock_guard<std::mutex> lock(gFailedCloseMutex);
+  const std::scoped_lock lock(gFailedCloseMutex);
   if (gFailedClose.empty())
     gFailedClose = why;
 }
@@ -634,7 +634,7 @@ HelperProcess::~HelperProcess() {
 
 // See the header.
 void forgetFailedCloseForTests() {
-  const std::lock_guard<std::mutex> lock(gFailedCloseMutex);
+  const std::scoped_lock lock(gFailedCloseMutex);
   gFailedClose.clear();
 }
 
