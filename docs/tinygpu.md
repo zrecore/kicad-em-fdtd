@@ -482,8 +482,25 @@ check the power plug.*
   (`THERMAL_SYSTEM_EXECUTE_V2_PHYSICAL`; `0x20800513` only after NOT_SUPPORTED). It shares no memory with the card,
   so it works with `gsp_resident_at_exit`, which the RTX 5070 Ti needs and which refuses the page. **Temperature
   only, no power reading**: rules R1, R3 and R5 are written as not available, never as passing. Both failure places
-  are checked (the RPC result and the control's own status word); any failure, a sensor 0 that is not the GPU or no
-  answer within `temp_control_timeout_s` turns it off for the run with one log line, and R4 then stops the run.
+  are checked (the RPC result and the control's own status word); any failure or no answer within
+  `temp_control_timeout_s` turns it off for the run with one log line, and R4 then stops the run.
+  **How the GPU's sensor is found** (at every open of the card, never assumed; `ctrl2080thermal.h` at 610.43.03):
+  the control first asks how many thermal targets and sensors there are (`GET_INFO_TARGETS_AVAILABLE` 0x100,
+  `GET_INFO_SENSORS_AVAILABLE` 0x500), then, in one instruction list, every target's type (`GET_INFO_TARGET_TYPE`
+  0x101) and every sensor's target index (`GET_INFO_SENSOR_TARGET` 0x520); both counts together must fit the
+  list's 32 instructions. Exactly one target must be the GPU and exactly one sensor must name it; no count, too many,
+  a sensor naming a target that does not exist, no GPU target or several, no sensor on it or several, or a failed
+  instruction turns the path off with a line that lists what was found (`targets: 0 none, 1 memory; sensors: 0 ->
+  target 0, 1 -> target 1`), and R4 refuses the run at INIT. On success one line names the chosen sensor
+  (`reading sensor 0 (target 0, the GPU)`). Every reading asks again, in the same reply as the value, that the
+  sensor still names that target and that the target is still the GPU; the value must lie inside
+  `temperature_plausible_c` in `data/card_guard.json`. Each discovery reply and the first reading's are logged with
+  their raw words in hex (stderr: `card_temp_control: counts reply to 0x20808513: [0] 0x100 result 0 executed 1
+  operands ...`; with `EMFDTD_TINYGPU_TRACE`, a `temp_control_reply` line with all eight operand words). Three
+  controls go out before the first reading; with the 2 s timeout a GSP that stalls on them refuses the run at INIT
+  (the first-sample wait is 5 s), which fails closed. Why: the first version (2026-12-29) read sensor 0 and took
+  `GET_INFO_SENSOR_TARGET`'s answer, a target *index*, for a target *type*; on the RTX 5070 Ti (2026-12-30) it said
+  "sensor 0 targets none, not the GPU", most likely meaning sensor 0 names target 0, and R4 refused the run.
 - `guard_unwatched`: the last resort for a card with no sensors at all; it runs without the guard, and its summary
   and `--json` document say `card guard: OFF (guard_unwatched)`. Refused, at the setup command already, together
   with either sensor switch. **A card with no sensor switch and no `guard_unwatched` is refused before it is opened**
@@ -593,8 +610,10 @@ fail on a sample, it fails closed: R4 stops the run once no sample has been judg
 temperature control its late reply is taken off the GSP's queue once, between requests and before the close
 (`temp_control_drain_s`, 10 s), because tinygrad matches replies by their RPC function only; the control's own reply
 is checked to name its control; and `card_temp_control` turns bus mastering off after a failed GSP unload, as the page
-does. Not shown: whether GB203 firmware fills the page or answers
-the temperature control; the RTX 5070 Ti's real baselines (the planned attended session). The farm's side
+does. Shown on the RTX 5070 Ti (2026-12-30, attended): its GSP answers the temperature control `0x20808513`. Not
+shown: whether GB203 firmware fills the page; which targets and sensors it reports and a temperature read through
+the discovery above (fakes only, among them one whose sensor 0 names a GPU target 0 and one whose GPU is target 1);
+the RTX 5070 Ti's real baselines (the planned attended session). The farm's side
 (exit 77 pauses the job at its checkpoint and stands the eGPU down; a solver without exit 77 gets no eGPU offers)
 is in docs/farm.md, "A card guard stop", built against stand-in solvers.
 

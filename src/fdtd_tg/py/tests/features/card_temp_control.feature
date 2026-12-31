@@ -2,31 +2,163 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
 
   With card_temp_control on (per card, off by default) the helper asks the card's GSP for its temperature about once a
   second between solver chunks, with the read-only control NV2080_CTRL_CMD_THERMAL_SYSTEM_EXECUTE_V2_PHYSICAL
-  (0x20808513): a 1432-byte instruction list (version 1, revision 0, instruction size 44, IGNORE_FAIL) of
-  GET_INFO_SENSORS_AVAILABLE, GET_INFO_SENSOR_TARGET (sensor 0) and GET_STATUS_SENSOR_READING (sensor 0, whole degC).
-  No memory is shared with the card, so it works with gsp_resident_at_exit on. It gives no power: the card guard then
-  judges temperature only (R2, R4, R6) and says R1, R3 and R5 are not available, never that they pass. A refusal can
-  come in two places, the RPC's result (tinygrad raises) and the control's own status word at offset 12 of the reply
-  (tinygrad ignores it); either, a failed instruction, or a sensor 0 that is not the GPU turns the path off for the
-  run with one log line, and the guard then sees no temperature (R4 decides). These scenarios use fake GSPs; no card
-  is opened.
+  (0x20808513): a 1432-byte instruction list (version 1, revision 0, instruction size 44, IGNORE_FAIL). Which sensor
+  is the GPU's is asked at every open, never assumed: the counts of targets and sensors, then every target's type and
+  every sensor's target index in one list, which must fit the list's 32 instructions; exactly one target must be the
+  GPU and exactly one sensor must name it, or the path turns off naming what it found. Every reading asks again, in
+  the same reply as the value, that the sensor names that target and that the target is the GPU, and the value must
+  lie inside the data file's temperature_plausible_c. No memory is shared with the card, so it works with
+  gsp_resident_at_exit on. It gives no power: the card guard then judges temperature only (R2, R4, R6) and says R1,
+  R3 and R5 are not available, never that they pass. A refusal can come in two places, the RPC's result (tinygrad
+  raises) and the control's own status word in the reply's control header (tinygrad ignores it); either, a failed
+  instruction or a refused discovery turns the path off for the run with one log line, and the guard then sees no
+  temperature (R4 decides). These scenarios use a fake firmware that executes whatever instruction list arrives,
+  decoded with the header's own numbers, not the helper's layouts; no card is opened.
 
-  Scenario: The request is NVIDIA's layout: 1432 bytes, three published GET instructions, the rest zero
-    When the temperature request is built
-    Then it is 1432 bytes with version 1, revision 0, instruction size 44, flags IGNORE_FAIL and 3 instructions
-    And its instructions are 0x500, then 0x520 for sensor 0, then 0x1500 for sensor 0, and every other byte is 0
+  Scenario: The parameter layouts are the header's: every offset the helper uses is pinned
+    Then the thermal layouts match ctrl2080thermal.h at 610.43.03
+      | struct                     | field                  | offset | size |
+      | EXECUTE_V2_PARAMS          | clientAPIVersion       | 0      | 4    |
+      | EXECUTE_V2_PARAMS          | clientAPIRevision      | 4      | 4    |
+      | EXECUTE_V2_PARAMS          | clientInstructionSizeOf | 8     | 4    |
+      | EXECUTE_V2_PARAMS          | executeFlags           | 12     | 4    |
+      | EXECUTE_V2_PARAMS          | successfulInstructions | 16     | 4    |
+      | EXECUTE_V2_PARAMS          | instructionListSize    | 20     | 4    |
+      | EXECUTE_V2_PARAMS          | instructionList        | 24     | 1408 |
+      | INSTRUCTION                | result                 | 0      | 4    |
+      | INSTRUCTION                | executed               | 4      | 4    |
+      | INSTRUCTION                | opcode                 | 8      | 4    |
+      | INSTRUCTION                | operands               | 12     | 32   |
+      | TARGETS_AVAILABLE_OPERANDS | availableTargets       | 0      | 4    |
+      | TARGET_TYPE_OPERANDS       | targetIndex            | 0      | 4    |
+      | TARGET_TYPE_OPERANDS       | type                   | 4      | 4    |
+      | SENSORS_AVAILABLE_OPERANDS | availableSensors       | 0      | 4    |
+      | SENSOR_TARGET_OPERANDS     | sensorIndex            | 0      | 4    |
+      | SENSOR_TARGET_OPERANDS     | targetIndex            | 4      | 4    |
+      | SENSOR_READING_OPERANDS    | sensorIndex            | 0      | 4    |
+      | SENSOR_READING_OPERANDS    | value                  | 4      | 4    |
+      | CONTROL_HEADER             | cmd                    | 8      | 4    |
+      | CONTROL_HEADER             | status                 | 12     | 4    |
+    And the parameter block is 1432 bytes, an instruction 44, the list holds 32 and TARGET_GPU is 1
 
-  Scenario: A GSP that answers gives a whole-degree temperature sample from the physical control
-    Given a fake GSP that answers the temperature control with 47 degC
+  Scenario: The first request asks for the counts only, then the map, then the re-verified reading
+    Given a fake firmware with targets "gpu" and sensors on targets "0" reading "47"
+    When the temperature is read once
+    Then the first request is 1432 bytes with version 1, revision 0, instruction size 44, flags IGNORE_FAIL and 2 instructions
+    And its instructions are 0x100, then 0x500, and every other byte is 0
+    And the second request lists 0x101 for target 0, then 0x520 for sensor 0
+    And the third request lists 0x520 for sensor 0, then 0x101 for target 0, then 0x1500 for sensor 0
+
+  Scenario: A firmware that answers gives a whole-degree temperature sample from the physical control
+    Given a fake firmware with targets "gpu" and sensors on targets "0" reading "47"
     When the temperature is read twice
     Then both samples read 47.0 degC with a fresh timestamp each time
     And every control sent was 0x20808513 on the subdevice, waiting at most the data file's temp_control_timeout_s
 
+  Scenario Outline: The GPU's sensor is found from the targets' types and the sensors' target indices
+    Given a fake firmware with targets "<targets>" and sensors on targets "<sensors>" reading "<readings>"
+    When the temperature is read twice
+    Then both samples read <degc> degC with a fresh timestamp each time
+    And the helper logged "<found>"
+    And the helper logged "reading sensor <sensor> (target <target>, the GPU)"
+
+    Examples:
+      | targets            | sensors | readings   | degc | found                                                                                    | sensor | target |
+      | gpu                | 0       | 47         | 47.0 | targets: 0 gpu; sensors: 0 -> target 0                                                   | 0      | 0      |
+      | none, gpu          | 0, 1    | 30, 52     | 52.0 | targets: 0 none, 1 gpu; sensors: 0 -> target 0, 1 -> target 1                            | 1      | 1      |
+      | memory, board, gpu | 2, 1, 0 | 61, 35, 44 | 61.0 | targets: 0 memory, 1 board, 2 gpu; sensors: 0 -> target 2, 1 -> target 1, 2 -> target 0  | 0      | 2      |
+
+  Scenario Outline: An answer that is not exactly one sensor on exactly one GPU target is refused, naming what was found
+    Given a fake firmware with targets "<targets>" and sensors on targets "<sensors>" reading "<readings>"
+    When the temperature is read 2 times
+    Then no sample has a temperature
+    And the helper logged once that the temperature control is off for this run, naming "<why>"
+    And no sensor reading was asked
+
+    Examples:
+      | targets      | sensors | readings | why                                                                                      |
+      | none, memory | 0, 1    | 30, 40   | no target is the GPU (targets: 0 none, 1 memory; sensors: 0 -> target 0, 1 -> target 1)  |
+      | gpu, gpu     | 0, 1    | 30, 40   | several targets are the GPU (targets: 0 gpu, 1 gpu                                       |
+      | gpu, memory  | 1       | 40       | no sensor names the GPU target 0                                                         |
+      | gpu          | 0, 0    | 30, 40   | several sensors name the GPU target 0                                                    |
+      | gpu          | 1       | 40       | sensor 0 names a target that does not exist                                              |
+      | unknown      | 0       | 40       | no target is the GPU (targets: 0 unknown                                                 |
+
+  Scenario Outline: Counts of none, or beyond one instruction list's capacity, are refused before any further request
+    Given a fake firmware that reports <targets> targets and <sensors> sensors
+    When the temperature is read 2 times
+    Then no sample has a temperature
+    And the helper logged once that the temperature control is off for this run, naming "<why>"
+    And only the counts request was sent
+
+    Examples:
+      | targets    | sensors | why                                                              |
+      | 0          | 1       | the card reports 0 thermal targets and 1 sensors                 |
+      | 1          | 0       | the card reports 1 thermal targets and 0 sensors                 |
+      | 1          | 32      | 1 thermal targets and 32 sensors; one instruction list holds 32  |
+      | 40         | 1       | 40 thermal targets and 1 sensors; one instruction list holds 32  |
+      | 4294967295 | 1       | one instruction list holds 32                                    |
+
+  Scenario: Counts that just fill one instruction list are accepted
+    Given a fake firmware with a GPU target, a board target and 30 sensors, only sensor 29 on the GPU, reading 45
+    When the temperature is read once
+    Then the sample reads 45.0 degC
+
+  Scenario Outline: A malformed answer to the discovery is refused
+    Given a fake firmware with targets "gpu" and sensors on targets "0" reading "47" whose <opcode> instructions <fault>
+    When the temperature is read 2 times
+    Then no sample has a temperature
+    And the helper logged once that the temperature control is off for this run, naming "<why>"
+
+    Examples:
+      | opcode | fault            | why                                   |
+      | 0x101  | fail with 31     | (0x101) failed: INVALID_ARGUMENT (31) |
+      | 0x101  | are not executed | (0x101) failed: not executed          |
+      | 0x520  | fail with 31     | (0x520) failed: INVALID_ARGUMENT (31) |
+      | 0x100  | fail with 31     | (0x100) failed: INVALID_ARGUMENT (31) |
+
+  Scenario: A firmware whose target types change after the open is caught at the next reading
+    Given a fake firmware with targets "gpu, memory" and sensors on targets "0, 1" reading "47, 30"
+    When the temperature is read once
+    And the firmware now says the targets are "memory, gpu"
+    And the temperature is read 2 more times
+    Then the first sample read 47.0 degC and the others have no temperature
+    And the helper logged once that the temperature control is off for this run, naming "no longer the GPU found at the open"
+
+  Scenario: A firmware whose sensor moves to another target after the open is caught at the next reading
+    Given a fake firmware with targets "gpu, memory" and sensors on targets "0, 1" reading "47, 30"
+    When the temperature is read once
+    And the firmware now says the sensors are on targets "1, 1"
+    And the temperature is read 2 more times
+    Then the first sample read 47.0 degC and the others have no temperature
+    And the helper logged once that the temperature control is off for this run, naming "sensor 0 now names target 1"
+
+  Scenario: A reading is taken only inside the data file's temperature_plausible_c
+    Given a fake firmware whose GPU sensor reads the data file's plausible maximum, then one degree more
+    When the temperature is read 3 times
+    Then the first sample reads the plausible maximum and the others have no temperature
+    And the helper logged once that the temperature control is off for this run, naming "outside"
+
+  Scenario: The discovery's raw replies are logged in hex, on stderr and in the trace
+    Given a trace file
+    And a fake firmware with targets "none, gpu" and sensors on targets "0, 1" reading "30, 52"
+    When the temperature is read twice
+    Then the helper logged "counts reply to 0x20808513: [0] 0x100 result 0 executed 1 operands 0x00000002 0x00000000"
+    And the helper logged "[1] 0x101 result 0 executed 1 operands 0x00000001 0x00000001"
+    And the helper logged the reading reply once
+    And the trace has one temp_control_reply line each for the counts, the map and the reading, with eight operand words per instruction
+
+  Scenario: A firmware with no GPU target fails closed: the guard's INIT is refused by R4
+    Given a temperature-only guard for the card "10de:2c05" on a fake firmware with targets "none, memory" and sensors on targets "0, 1"
+    When the guard waits for its first readings
+    Then the guard refuses the run by rule R4 before it starts
+    And the helper logged once that the temperature control is off for this run, naming "no target is the GPU"
+
   Scenario: NOT_SUPPORTED from the physical control falls back to 0x20800513, once, and keeps it
-    Given a fake GSP that refuses 0x20808513 with RPC result 86 and answers 0x20800513 with 51 degC
+    Given a fake firmware that refuses 0x20808513 with RPC result 86 and reads 51 degC through 0x20800513
     When the temperature is read twice
     Then both samples read 51.0 degC with a fresh timestamp each time
-    And the controls sent were 0x20808513, 0x20800513, 0x20800513
+    And the controls sent were 0x20808513, 0x20800513, 0x20800513, 0x20800513, 0x20800513
 
   Scenario: NOT_SUPPORTED from both controls turns the path off with one log line
     Given a fake GSP that refuses every temperature control with RPC result 86
@@ -35,22 +167,16 @@ Feature: The card's temperature asked of its GSP on demand (card_temp_control), 
     And the helper logged once that the temperature control is off for this run, naming "NOT_SUPPORTED (86)"
 
   Scenario: A bad status word with RPC success turns the path off
-    Given a fake GSP whose temperature reply has status word 58 at offset 12
+    Given a fake GSP whose temperature reply has status word 58 in its control header
     When the temperature is read 2 times
     Then no sample has a temperature
     And the helper logged once that the temperature control is off for this run, naming "INVALID_PARAM_STRUCT (58)"
 
-  Scenario: A sensor 0 that is not the GPU counts as a failure
-    Given a fake GSP whose sensor 0 targets the memory
+  Scenario: A failed reading instruction counts as a failure
+    Given a fake firmware with targets "gpu" and sensors on targets "0" reading "47" whose 0x1500 instructions fail with 31
     When the temperature is read 2 times
     Then no sample has a temperature
-    And the helper logged once that the temperature control is off for this run, naming "not the GPU"
-
-  Scenario: A failed instruction counts as a failure
-    Given a fake GSP whose sensor reading instruction fails with 31
-    When the temperature is read 2 times
-    Then no sample has a temperature
-    And the helper logged once that the temperature control is off for this run, naming "INVALID_ARGUMENT (31)"
+    And the helper logged once that the temperature control is off for this run, naming "(0x1500) failed: INVALID_ARGUMENT (31)"
 
   Scenario: A GSP that never answers turns the path off after the bounded wait
     Given a fake GSP that never answers the temperature control
