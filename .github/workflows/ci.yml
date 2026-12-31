@@ -27,7 +27,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Dependencies
-        run: brew install ninja shaderc vulkan-headers vulkan-loader molten-vk clang-format llvm shellcheck
+        run: brew install ninja shaderc vulkan-headers vulkan-loader molten-vk clang-format llvm
+      - name: shellcheck 0.12.0, pinned (the version scripts/shellcheck_baseline.json was made with; not brew's latest)
+        # the release archive for Apple silicon, checked against the SHA-256 taken on 2026-12-30 from a download
+        # of this URL; another shellcheck version reports other codes (docs/lessons.md 66)
+        run: |
+          url=https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.darwin.aarch64.tar.xz
+          curl -sSfL -o "$RUNNER_TEMP/shellcheck.tar.xz" "$url"
+          echo "4ea9ce683eb2a3350fb87940161b0c2c15e5d98dff3f410860401c9c9664c11a  $RUNNER_TEMP/shellcheck.tar.xz" | shasum -a 256 -c -
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/shellcheck.tar.xz"
+          echo "$RUNNER_TEMP/shellcheck-v0.12.0" >> "$GITHUB_PATH"
       - name: Version
         run: scripts/version.sh check
       - name: Format
@@ -49,7 +58,7 @@ jobs:
       - name: Shell scripts parse with their shebang's shell (macOS /bin/bash 3.2), shellcheck ratchet (docs/lessons.md 66)
         run: |
           python3 -I scripts/shell_lint.py --selftest >/dev/null
-          python3 -I scripts/shell_lint.py
+          python3 -I scripts/shell_lint.py --require-version # another shellcheck version, or none, fails here
       - name: The test count check fails on its planted mismatches
         run: python3 -I scripts/test_counts.py --selftest >/dev/null
       - name: CPU tests

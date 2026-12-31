@@ -24,6 +24,8 @@ export FAST
 cd "$(dirname "$0")/.."
 . scripts/check_env.sh
 check_env_clean
+# every SKIPPED line repeated at the end comes from this run: the suites write build/*-skipped.txt afresh
+rm -f build/*-skipped.txt
 FMT=${CLANG_FORMAT:-/opt/homebrew/opt/llvm/bin/clang-format}
 LOCK=/Volumes/CrucialX9/Projects/mongo/poc/gpu/tools/with_gpu_lock.sh
 # The memory guard (the farm's, plugin/src/emfdtd_plugin/farm/memguard.py; docs/farm.md "Memory pressure"): each
@@ -58,11 +60,11 @@ scripts/with_cpu_lock.sh -l "check.sh: builds and CPU tests" $GUARD --stop-only 
   CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$(python3 -I scripts/guard.py jobs --per-job-gib 1.0)}
   export CMAKE_BUILD_PARALLEL_LEVEL
   echo "check.sh: $CMAKE_BUILD_PARALLEL_LEVEL compiles at once (memory guard)"
-  cmake --preset ci -DFDTD_CCACHE=$FDTD_CCACHE >/dev/null
+  cmake --preset ci -DFDTD_CCACHE="$FDTD_CCACHE" >/dev/null
   cmake --build --preset ci
   # through scripts/test_counts.py: ctest itself, then each Catch2 entry must have run every case its filter lists, and at least one (docs/lessons.md 66)
   env EMFDTD_TINYGPU_BACKEND=reference python3 -I scripts/test_counts.py ctest --preset ci -L "^(cpu|tg_ref)$" # anchored: -L is a regex and would also match cpu_slow (minutes under ASan); tg_ref: the TinyGPU engine on its reference device (macOS only, no GPU)
-  cmake --preset release -DFDTD_CCACHE=$FDTD_CCACHE >/dev/null
+  cmake --preset release -DFDTD_CCACHE="$FDTD_CCACHE" >/dev/null
   cmake --build --preset release
   # hit counts since the last ccache -z, all worktrees on this machine together (the cache is shared)
   if [ "$FDTD_CCACHE" = ON ]; then ccache -s; fi
@@ -152,7 +154,7 @@ if [ -x .venv/bin/python ]; then .venv/bin/python scripts/eagle/selftest.py >/de
 python3 scripts/vna/nanovna_selftest.py >/dev/null # the NanoVNA V2 reader against a fake device (POSIX)
 python3 scripts/port_record.py --selftest >/dev/null # the port voltage record reader (scan skipped without numpy)
 # every skipped suite again at the end, so it cannot be missed in the last lines of the output
-for f in build/helper-suite-skipped.txt build/shell-lint-skipped.txt; do
+for f in build/*-skipped.txt; do # helper suite, shell lint, each ctest line's allowed skips
   if [ -f "$f" ]; then
     SKIPPED_LINES="${SKIPPED_LINES:+$SKIPPED_LINES
 }$(cat "$f")"

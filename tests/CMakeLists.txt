@@ -37,8 +37,10 @@ target_link_libraries(tests_cpu PRIVATE vkcore fdtd_solver board sim viz viz_vk 
 # in <build>/test-counts/NAME.xml, which scripts/test_counts.py compares with --list-tests for the same filter, so a
 # filter that matches nothing, or a run with fewer cases than its filter lists, fails check.sh (docs/lessons.md 66).
 file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-counts)
+# --warn UnmatchedTestSpec: Catch2 3.16.1 then exits 3 when any part of the filter matches no case, so a dead half
+# of an "or" filter ("[threads],[nosuchtag]") fails instead of quietly running the live half.
 function(fdtd_catch2_test name binary)
-  add_test(NAME ${name} COMMAND ${binary} ${ARGN} --reporter console
+  add_test(NAME ${name} COMMAND ${binary} ${ARGN} --warn UnmatchedTestSpec --reporter console
            --reporter "XML::out=${CMAKE_BINARY_DIR}/test-counts/${name}.xml")
 endfunction()
 # Long numerical scenarios are tagged [slow] and run from the optimised preset (the sanitizer build is ~50x slower).

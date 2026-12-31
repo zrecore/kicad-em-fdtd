@@ -595,11 +595,15 @@ more than an hour; a rule with no enforcement is a wish, so say how it is checke
     by tag. *Enforced:* `scripts/test_counts.py` (the user, 2026-12-30) runs check.sh's and CI's ctest and fails
     when a Catch2 entry ran a different set of cases than its filter lists, listed none, wrote no XML report, or
     skipped a case `scripts/test_counts.json` does not name; the plugin and helper pytest suites fail on nothing
-    collected (pytest's exit 5) or fewer than their floor; its `--selftest` plants each mismatch. ctest had the same
-    hole one level up: `ctest -L LABEL` printed "No tests were found!!!" and exited 0 for a label that matched
-    nothing (cmake 4.4.4, measured); every test preset now sets `"noTestsAction": "error"` (exit 8), the wrapper
-    refuses a selection with no entry, and the self-test checks the presets. A by-hand filter
+    collected (pytest's exit 5) or fewer run than their per-platform floor; its `--selftest` plants each mismatch.
+    ctest had the same holes one level up, found in review: `ctest -L LABEL` printed "No tests were found!!!" and
+    exited 0 for a label that matched nothing (cmake 4.4.4, measured), and counted a DISABLED entry and one that
+    exited its SKIP_RETURN_CODE as passes. Every test preset now sets `"noTestsAction": "error"` (exit 8); the
+    wrapper reads each entry's outcome from `--output-junit` and fails a disabled or skipped one that
+    `scripts/test_counts.json` does not allow, and an `-L` alternative that selects nothing. A dead half of an
+    "or" (`"[threads],[nosuchtag]"` lists the 21 live cases and exits 0) fails through `--warn UnmatchedTestSpec`
+    (exit 3) and per-entry case floors. A by-hand filter
     goes through `scripts/test_counts.py catch2 BINARY FILTER`. Shell scripts got the same treatment in the same
     change (`scripts/shell_lint.py`: each parses with its shebang's shell, macOS bash 3.2 for bash, and shellcheck
-    findings only fall); the /bin/sh leak of `VAR=x func` (VAR stays set after the call) is not seen by either
-    check and stays a review rule.
+    findings must equal a baseline that only falls); the /bin/sh leak of `VAR=x func` (VAR stays set after the
+    call) is not seen by either check and stays a review rule.
