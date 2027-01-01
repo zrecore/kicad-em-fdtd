@@ -238,6 +238,10 @@ class Scheduler:
                 discard.append(c["job"])
             elif job.state == "paused" and job.ckpt and job.ckpt["worker"] == name:
                 job.ckpt["step"] = c["step"]
+                # the worker says on which of its devices the checkpoint is: a GPU it recorded again under a
+                # new uuid (docs/farm.md, "A Vulkan GPU whose uuid changed") moved it, and a resume pinned to
+                # the old uuid would wait for a device that is gone
+                job.ckpt["device"] = c.get("device") or job.ckpt.get("device")
                 wanted.add(job.id)
             elif job.state == "queued" and job.hold_worker == name and c.get("guard") and job.hold_until:
                 # held only because its worker went away (a timed hold, not its owner's resume) while the card

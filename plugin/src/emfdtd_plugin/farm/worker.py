@@ -19,6 +19,7 @@ import signal
 import ssl
 import stat
 import statistics
+import subprocess
 import sys
 import time
 import uuid
@@ -26,6 +27,7 @@ from pathlib import Path
 
 from . import (
     audit,
+    config,
     diskspace,
     hostmem,
     jobs,
@@ -1795,6 +1797,7 @@ class Worker:
             self._expire_wedged()
             self.sweep_jobs()  # before the hello lists what is held: nothing past its retention is reported
             await self._send(writer, self.hello(devs, data_hash, solver_version))
+            self._rehello = False  # this hello offers every re-recorded GPU's new uuid already (_rekey)
             # after the hello: a large tree's removal must not hold it past the coordinator's 30 s wait
             asyncio.ensure_future(self.sweep_builds()).add_done_callback(_report_sweep)
             self._heard = asyncio.get_running_loop().time()
@@ -2925,6 +2928,7 @@ class Worker:
                 self._speed_file().write_text(json.dumps({"speed": self._speed, "rates": self._rates}))
         record = {**row, **{k: new[k] for k in DEVICE_RECORD_KEYS if k in new}}
         self.save_devices([record if d["uuid"] == old else d for d in rows])
+        self._move_checkpoints(old, fresh)
         self._rekey_settings(old, fresh, name, others, keep_old=False)
         self._rekeyed[old] = fresh
         self._rehello = True
@@ -2934,6 +2938,23 @@ class Worker:
         )
         print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}", flush=True)
         self._status(uuid_changed={"old": old, "new": fresh, "name": name, "at": time.time()})
+
+    def _move_checkpoints(self, old, fresh):
+        """Rewrites `device` from `old` to `fresh` in every job folder's checkpoint.json (the sidecar the
+        hello reports, _write_sidecar), so the coordinator's hold or pause for such a checkpoint names the
+        GPU's new uuid after the reconnect (Scheduler._reconcile_checkpoints) instead of waiting for a device
+        that is gone. The solver itself refuses a checkpoint written under another device uuid
+        (docs/checkpoint.md, exit 65): the resume then starts the job again from step 0, as after any refused
+        checkpoint. Written atomically; errors are ignored (the job then waits out its hold, as before)."""
+        for side in sorted((self.work_root / "jobs").glob("*/checkpoint.json")):
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+                data = json.loads(side.read_text())
+                if data.get("device") != old:
+                    continue
+                data["device"] = fresh
+                tmp = side.with_name("checkpoint.tmp")
+                tmp.write_text(json.dumps(data))
+                os.replace(str(tmp), str(side))
 
     def _rekey_settings(self, old, fresh, name, others, keep_old):
         """rekey_config applied to this process's allow list and device_locks, and to the agent settings when
@@ -3622,13 +3643,16 @@ class Worker:
             f"===== {stamp} job {job} on {device}: {why} (exit {code}); build {self.build[0]}{dirty} =====\n"
         )
         try:
+            fresh = not folder.exists()
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if fresh:
+                config.restrict(folder, directory=True)  # the repo's helper: mode bits, or ACLs on Windows
             path = folder / name
             fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8", errors="replace") as f:
                 f.write(head + cut + out.text())
-            os.chmod(str(path), 0o600)  # a file made before (or under another umask) is made private too
-        except OSError as e:
+            config.restrict(path)  # a file made before (or under another umask) is made private too
+        except (OSError, subprocess.SubprocessError) as e:
             self._status(last_error=f"a failed run's output was not kept: {e}"[:300])
             return ""
         prune_failed_logs(folder, self.failed_log_keep)

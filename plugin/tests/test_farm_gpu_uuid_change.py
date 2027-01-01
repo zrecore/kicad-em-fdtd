@@ -4,6 +4,7 @@ uuid is synthetic."""
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -294,3 +295,160 @@ def _t_nothing_egpu(rk):
     assert _files(rk["work"]) == rk["before"]
     assert w._rekeyed == {} and w._rehello is False
     assert "uuid_changed" not in w._state
+
+
+# --- checkpoints that were written on the old uuid ----------------------------------------------------------
+
+SEVERAL_SECONDS = {"lines": 80, "sleep": 0.1, "checkpoint_lines": 5}  # a stub solve of about 8 s
+TWO_RUNS = {"lines": 60, "sleep": 0.05, "checkpoint_lines": 5}  # about 3 s: one pause at a 2.4 s ceiling
+JOB = "0123456789abcdef0123456789abcdef"  # a job id as the scheduler makes them
+
+
+@given('a worker "w1" offering the stub GPU A by its uuid prefix, with a time limit of 0.04 minutes')
+def _g_w1_ceiling(farm, rk):
+    """A 2.4 s ceiling: a longer job pauses at a checkpoint for its owner."""
+    farm.add_worker("w1", "aaaa", limits={"max_minutes": 0.04})
+    rk["work"] = farm.tmp / "work-w1"
+
+
+@when('"alice" submits a job that runs for a few seconds and writes checkpoints')
+def _w_few(farm):
+    """About 8 s of stub steps with a checkpoint every 5."""
+    farm.who = "alice"
+    farm.submit("alice", spec(), **SEVERAL_SECONDS)
+
+
+@when('"alice" submits a job that needs two runs')
+def _w_two(farm):
+    """About 3 s of stub steps: one pause at the ceiling."""
+    farm.who = "alice"
+    farm.submit("alice", spec(), **TWO_RUNS)
+
+
+def _wait(check, what, seconds=15.0):
+    """Waits until `check()` is true (polling the coordinator from the test thread); returns its value."""
+    end = time.time() + seconds
+    while time.time() < end:
+        got = check()
+        if got:
+            return got
+        time.sleep(0.1)
+    raise AssertionError(what)
+
+
+@when("the job has written its first checkpoint")
+def _w_first_ckpt(farm):
+    """The coordinator knows a checkpoint step of the first job."""
+    _wait(lambda: (farm.job_info("alice", farm.jobs[0]) or {}).get("checkpoint_step"), "a first checkpoint")
+
+
+@when('the worker "w1" stops politely')
+def _w_polite(farm):
+    """As `agent stop` (or a reboot's logout) does: the solve pauses at a checkpoint and the worker leaves;
+    the coordinator holds the job for w1."""
+    farm.run(farm.workers["w1"].graceful_stop(), 30)
+    farm.worker_tasks["w1"].cancel()
+
+
+@when('the worker "w1" starts again on the same folder')
+def _w_again(farm):
+    """A new worker process on w1's folder, devices.json recorded before the restart (the old uuid), as an
+    agent started at login after a reboot."""
+    farm.add_worker("w1", "aaaa")
+
+
+@when("the job is paused at a checkpoint")
+def _w_paused(farm):
+    """The first job paused at the ceiling, with a checkpoint step."""
+    info = farm.wait_state("alice", farm.jobs[0], ("paused",))
+    assert info["checkpoint_step"], info
+
+
+@then("the coordinator keeps the paused job's checkpoint on the new uuid")
+def _t_ckpt_device(farm):
+    """The reconnect's hello reported the checkpoint on NEW_A, and the paused job took it."""
+    job = farm.coord.sched.jobs[farm.jobs[0]]
+    assert job.state == "paused" and job.ckpt["device"] == NEW_A, (job.state, job.ckpt)
+
+
+@when('"alice" resumes the paused job')
+def _w_resume(farm):
+    """The owner's resume."""
+    farm.call(client.resume, "alice", farm.jobs[0])
+
+
+@then("the checkpointed job finishes within 30 seconds on the new uuid, resumed at its checkpoint step")
+def _t_resumed_new(farm):
+    """It ran on NEW_A from its checkpoint. The stub resumes a checkpoint on any device; the real solver
+    refuses one written under another device uuid (exit 65, docs/checkpoint.md), and the farm then starts the
+    job again from step 0 (farm_checkpoint.feature): either way it is no longer held for a gone device."""
+    info = farm.wait_state("alice", farm.jobs[0], ("done", "failed"), timeout=30)
+    assert info["state"] == "done", info
+    got = farm.call(client.fetch, "alice", farm.jobs[0], str(farm.tmp / "got0"))
+    text = Path(got["summary.txt"]).read_text()
+    assert f"device {NEW_A}" in text and "resumed at step" in text, text
+
+
+@given("a job folder holding a checkpoint written on GPU A")
+def _g_ckpt(rk):
+    """A checkpoint sidecar (what the hello reports) naming GPU A's old uuid."""
+    folder = rk["work"] / "jobs" / JOB
+    folder.mkdir(parents=True)
+    side = {"job": JOB, "step": 20, "device": GPU_A, "written": 0}
+    (folder / "checkpoint.json").write_text(json.dumps(side))
+
+
+@then("the job's checkpoint record names the new uuid")
+def _t_ckpt_moved(rk):
+    """The sidecar's device moved; the rest stayed."""
+    data = json.loads((rk["work"] / "jobs" / JOB / "checkpoint.json").read_text())
+    assert data == {"job": JOB, "step": 20, "device": NEW_A, "written": 0}, data
+
+
+# --- the reconnect ---------------------------------------------------------------------------------------
+
+
+class _Writer:
+    """A session's writer that only counts closes."""
+
+    def __init__(self):
+        self.closes = 0
+
+    def close(self):
+        """Counts one close (an end of the session)."""
+        self.closes += 1
+
+
+@when(parsers.parse("{what} is still going on at a heartbeat"))
+def _w_busy(rk, what):
+    """Something runs on the worker: a solve (running) or a run's cleanup (_cleanups)."""
+    w = rk["worker"]
+    if "solve" in what:
+        w.running["f" * 32] = object()
+    else:
+        w._cleanups.add("a cleanup")
+    rk["writer"] = _Writer()
+    rk["ended"] = w._maybe_rehello(rk["writer"])
+
+
+@then("the worker keeps its session")
+def _t_kept(rk):
+    """No close while anything runs (a session end would stop every running solver)."""
+    assert rk["ended"] is False and rk["writer"].closes == 0 and rk["worker"]._rehello is True
+
+
+@when("nothing runs any more at the next heartbeat")
+def _w_idle(rk):
+    """The solve or cleanup is over."""
+    w = rk["worker"]
+    w.running.clear()
+    w._cleanups.clear()
+    rk["ended"] = w._maybe_rehello(rk["writer"])
+
+
+@then("the worker ends its session once, to connect again")
+def _t_ended(rk):
+    """One close; a later heartbeat does not close again."""
+    w = rk["worker"]
+    assert rk["ended"] is True and rk["writer"].closes == 1 and w._rehello is False
+    assert w._maybe_rehello(rk["writer"]) is False and rk["writer"].closes == 1

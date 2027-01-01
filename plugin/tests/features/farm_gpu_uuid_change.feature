@@ -23,8 +23,33 @@ Feature: A Vulkan GPU whose uuid changed after a restart is recorded again under
     And the recorded devices of "w1" name the new uuid and not the old one
     And the worker's log says GPU A changed uuid after a restart and was recorded again
 
+  Scenario: After a restart, a job held for its checkpoint follows the GPU to its new uuid
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "w1" offering the stub GPU A by its uuid prefix
+    When "alice" submits a job that runs for a few seconds and writes checkpoints
+    And the job has written its first checkpoint
+    And the worker "w1" stops politely
+    And the stub lists GPU A under a new uuid, as after a restart
+    And the worker "w1" starts again on the same folder
+    Then the checkpointed job finishes within 30 seconds on the new uuid, resumed at its checkpoint step
+
+  Scenario: A job paused for its owner on the old uuid is resumed on the new uuid
+    Given a farm with a coordinator
+    And a client "alice"
+    And a worker "w1" offering the stub GPU A by its uuid prefix, with a time limit of 0.04 minutes
+    When "alice" submits a job that needs two runs
+    And the job is paused at a checkpoint
+    And the stub lists GPU A under a new uuid, as after a restart
+    And "alice" submits a plain job
+    Then the job finishes within 20 seconds on the new uuid
+    And the coordinator keeps the paused job's checkpoint on the new uuid
+    When "alice" resumes the paused job
+    Then the checkpointed job finishes within 30 seconds on the new uuid, resumed at its checkpoint step
+
   Scenario: The new record keeps the GPU's speed history, its own lock and the agent settings that named it
     Given a worker folder that records the stub GPUs A and B, with a speed history for GPU A
+    And a job folder holding a checkpoint written on GPU A
     And an agent configuration offering GPU A by its uuid prefix and GPU B by its name, with its own turn for GPU A
     When the stub lists GPU A under a new uuid, as after a restart
     And the worker checks GPU A before a job
@@ -32,6 +57,7 @@ Feature: A Vulkan GPU whose uuid changed after a restart is recorded again under
     And the recorded devices name the new uuid for GPU A and keep GPU B
     And the speed history of GPU A is under the new uuid only
     And the agent configuration offers the new uuid prefix and GPU B by its name, with its own turn for the new uuid
+    And the job's checkpoint record names the new uuid
     And the worker offers GPU A under the new uuid when it next connects
     When the worker checks the old uuid again
     Then the check refuses it without listing the GPUs again
@@ -70,3 +96,17 @@ Feature: A Vulkan GPU whose uuid changed after a restart is recorded again under
     And the worker checks GPU A before a job
     Then the check refuses the job as not present, naming the fix by hand
     And nothing was recorded again
+
+  Scenario Outline: The worker connects again for the new uuid only once nothing runs on it
+    Given a worker folder that records the stub GPUs A and B, with a speed history for GPU A
+    When the stub lists GPU A under a new uuid, as after a restart
+    And the worker checks GPU A before a job
+    And <what> is still going on at a heartbeat
+    Then the worker keeps its session
+    When nothing runs any more at the next heartbeat
+    Then the worker ends its session once, to connect again
+
+    Examples:
+      | what                  |
+      | another job's solve   |
+      | a run's cleanup       |

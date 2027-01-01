@@ -535,35 +535,45 @@ after every reboot.
 
 - **Where.** Only at the pre-job check, which lists the GPUs live inside the GPU's turn. Connecting and heartbeats
   still make no GPU call.
-- **The match.** When a recorded Vulkan GPU is missing from the live list, the worker looks for a current device
+- **The match.** When a recorded Vulkan GPU is missing from the live list, the worker lists every Vulkan device once
+  more (its allow list may name only the old uuid) and looks for a current device
   that is usable and Vulkan, has the same name, the same driver text (the whole string, version included) and the
   same kind (discrete or integrated), and has a uuid no recorded device has. If there is exactly one, it is the
   same GPU.
 - **What changes.** In this order: the agent settings name both uuids (each `devices` entry and `device_locks`
   key that named the old uuid by prefix gets the new uuid's prefix of the same length, made longer if another
   recorded device starts with it; an entry that names the GPU by its name stays), the speed history moves
-  (`speed.json`), the row in `devices.json` takes the new uuid (written atomically), and the settings drop the
-  old uuid. The agent's log gets one line: `GPU <name> (<driver>) changed uuid <old4>... -> <new4>... after a
-  restart; re-recorded`. `agent status --json` shows it as `uuid_changed`. A worker started by hand (not
+  (`speed.json`), the row in `devices.json` takes the new uuid (written atomically), each job folder's checkpoint
+  record (`checkpoint.json`, what the hello reports) that named the old uuid names the new one, and the settings
+  drop the old uuid. The agent's log gets one line: `GPU <name> (<driver>) changed uuid <old4>... -> <new4>... after a
+  restart; re-recorded`. The worker's status file (`agent.status.json`) keeps it as `uuid_changed`. A worker started by hand (not
   `--from-agent`) changes only its own process's device list and `devices.json`, so give its next start the new
   `--device`.
 - **The job that found it.** It was offered for the old uuid, so it is refused with a retry ("recorded again ...
   the job goes back to the queue"), which costs it one of its two attempts. The old uuid is reported not ok. Once
   nothing runs on the worker (no solve, no cleanup), it ends its session and connects again. A coordinator learns a
   worker's devices only from the hello, and a heartbeat that names an unknown uuid is ignored. The hello then
-  offers the new uuid with the old speed. The reconnect waits for running jobs, because a session end stops every
-  running solver. A later offer for the old uuid before then is refused at once, with no GPU call.
+  offers the new uuid with the old speed. The reconnect waits for running jobs and their cleanups, because a
+  session end stops every running solver: on a worker whose eGPU runs a long job, the GPU stays unoffered until
+  that job ends. A reconnect for any other reason offers the new uuid too, and then no second one follows. A later
+  offer for the old uuid before then is refused at once, with no GPU call.
 - **When it refuses.** No look-alike, or more than one (for example two identical cards, one of them gone), is
   refused as before: "the GPU is not present any more: ... look like it (<name> (<uuid8>...), ...), so none is
   taken for it; if its uuid changed, record it by hand". The fix by hand is under "The agent window" above.
 - **Never for an eGPU.** A TinyGPU card's uuid is made from its hardware identity (docs/tinygpu.md, "Which card is
   which"), so a missing eGPU stays missing, even when a TinyGPU device with the same name and driver is listed.
-- **Limits.** A job paused with a checkpoint on the old uuid cannot resume on the new one: the solver refuses a
-  checkpoint written on another device uuid (docs/checkpoint.md). A job the coordinator holds for this worker's
-  checkpoint starts again from step 0 when its hold runs out. A job paused for its owner stays pinned to the old
-  uuid after `resume`, so use `emfdtd-farm restart JOB` instead. A job pinned by the old uuid's prefix
-  (`--device WORKER:9f0e`) no longer matches: pin by the GPU's name. The coordinator's digest of its own files
-  changes with this code, so restart it too (see "Is the solver the right build?").
+- **Checkpoints written on the old uuid.** A job the coordinator holds for this worker's checkpoint (the run
+  that was going on when the machine restarted) is the first one offered after the restart: it finds the change,
+  is refused, is held again, and after the reconnect it is offered on the new uuid (the hello reports its
+  checkpoint there). A job paused for its owner follows the same way once the coordinator has this change
+  (`_reconcile_checkpoints` takes the device the worker reports for a paused job's checkpoint; an older
+  coordinator keeps the old uuid, and such a job then waits after `resume`: use `emfdtd-farm restart JOB`). Both
+  are scenarios in `farm_gpu_uuid_change.feature`, with the stub solver. The real solver refuses a checkpoint
+  written under another device uuid (docs/checkpoint.md, exit 65), so on a real GPU the resume starts the job
+  again from step 0, which does not cost an attempt (farm_checkpoint.feature).
+- **Limits.** The job that finds the change loses one of its two attempts. The driver text must match as a whole,
+  so a restart that also updated the driver (a new Vulkan SDK) still needs the fix by hand. A job pinned by the
+  old uuid's prefix (`--device WORKER:9f0e`) no longer matches: pin by the GPU's name.
 - **A stable id from the solver (not done).** The solver prints Vulkan's `deviceUUID`, which the driver chooses. On
   macOS, Metal's `registryID` is an I/O Registry entry id, probably assigned at boot (not checked), so it is likely
   no better. An id built from the machine's own identity plus the GPU's model name would be stable for a Mac's one
@@ -576,19 +586,20 @@ A job's reason carries only about 200 characters of the solver's last lines, and
 interface for NV:0 is available ... FileNotFoun", while the real error (a GSP "Timeout waiting for RPC response"
 and the card leaving the bus) was earlier in the output.
 
-- **What is kept.** Every failed or unusual run leaves the last part of the solver's output (stdout and stderr
+- **What is kept.** Every failed or unusual solve leaves the last part of the solver's output (stdout and stderr
   together, as the worker reads them) in the worker's work folder, in `failed-runs/<job>.log`. The part is 256 KiB
   unless the agent setting `failed_log_kb` says otherwise (1 to 65536). Each run adds a header line (the time, the
   job, the device, why it was kept, the exit status, the solver build) and, if lines were left out, a line saying
   how many. A job that fails twice has both runs in one file. Only the newest 50 such files are kept
   (`failed_log_keep`, 1 to 10000); other files in that folder are never touched. Set both with
   `agent configure --failed-log-kb N --failed-log-keep N`.
-- **Which runs count.** A run counts when it ends with an exit status other than 0 or 75 that the worker did not
+- **Which runs count.** Solves only: a dry run and a task job keep their own logs as before. A solve counts when it ends with an exit status other than 0 or 75 that the worker did not
   cause. A cancel, a memory stop, a model-check stop or a CPU queue that never let it start is the worker's own
   doing. A run also counts when it has a card guard report, when it lost its eGPU while it had it open (also one
   the worker cut short, judged in its cleanup), or when the TinyGPU helper printed its close marker. A run that
   finishes, or pauses at a checkpoint, keeps nothing.
-- **Private to the worker.** The file is created readable by the worker's user only (mode 0600). It may name the
+- **Private to the worker.** The folder and the file are made readable by the worker's user only (`config.restrict`:
+  mode 0700 and 0600, or the user's own ACL on Windows). It may name the
   card. It lies outside the job folders, so it is never returned with results.
 - **Where the reasons point.** The job's reason ends with ` [full output: failed-runs/<job>.log on the worker]`:
   the cause before it is cut to fit, and the file has it in full. The worker's `last_error` (`agent status`) and an

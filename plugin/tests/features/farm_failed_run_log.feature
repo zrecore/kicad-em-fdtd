@@ -2,7 +2,7 @@ Feature: The worker keeps the solver's whole output of a failed or unusual run o
   A job's reason carries only about 200 characters of the solver's last lines, and the job's folder (with its
   run.log) is removed after a failure. On 2027-01-01 that hid why an eGPU would not open: the reason kept "No
   interface for NV:0 is available ... FileNotFoun", while the real error, a GSP "Timeout waiting for RPC
-  response" and the card leaving the bus, was earlier in the output. Now every failed or unusual run (an exit
+  response" and the card leaving the bus, was earlier in the output. Now every failed or unusual solve (an exit
   status other than 0 or 75 that the worker did not cause, a card guard report, a card lost while open, the
   TinyGPU helper's close marker) leaves the last part of the solver's output (256 KiB unless the agent setting
   failed_log_kb says otherwise) in the worker's work folder, failed-runs/<job>.log, readable by the worker's user
