@@ -245,6 +245,13 @@ log only while the Log tab is showing. Everything it does goes through the comma
   connect?" for the drive at login (System Settings, Privacy & Security, "Allow accessories to connect"). Until you
   allow it the drive is not mounted, so an agent that starts at login cannot start; once it is allowed, run
   `emfdtd-farm agent start` (and `agent doctor`). Seen 2026-12-31 on the M1 after a reboot.
+  **A Vulkan GPU whose uuid changed (seen 2027-01-01 on the M1, after the 12-31 reboot; cause not confirmed, a
+  reboot is the suspect):** every job offered to it fails at once with "the GPU is not present any more", and
+  `agent doctor` fails "The GPUs to offer are recorded". Fix: `emfdtd --list-devices --backend vulkan` (under the GPU
+  lock) for the new uuid, `agent configure --device NEW --device OTHER ...` (the whole list), then
+  `emfdtd-farm devices --solver PATH --lock-command CMD --save --device NEW --device OTHER --work WORKDIR` with the
+  agent's own work folder (the default folder is not the agent's if `work` is set), then `agent restart`; a running
+  job pauses at its checkpoint and continues by itself.
 - **Set up this machine:** the same steps as `emfdtd-farm setup`, one at a time, each opening only after the one before
   succeeded: check Python, turn the worker role on, join the farm (invitation address, fingerprint, one-time code,
   coordinator address; the code is cleared from the screen after use and is never written to any file or history), record the
