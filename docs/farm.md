@@ -245,10 +245,12 @@ log only while the Log tab is showing. Everything it does goes through the comma
   connect?" for the drive at login (System Settings, Privacy & Security, "Allow accessories to connect"). Until you
   allow it the drive is not mounted, so an agent that starts at login cannot start; once it is allowed, run
   `emfdtd-farm agent start` (and `agent doctor`). Seen 2026-12-31 on the M1 after a reboot.
-  **A Vulkan GPU whose uuid changed (seen 2027-01-01 on the M1, after the 12-31 reboot; cause not confirmed, a
-  reboot is the suspect):** every job offered to it fails at once with "the GPU is not present any more", and
-  `agent doctor` fails "The GPUs to offer are recorded". Fix: `emfdtd --list-devices --backend vulkan` (under the GPU
-  lock) for the new uuid, `agent configure --device NEW --device OTHER ...` (the whole list), then
+  **A Vulkan GPU whose uuid changed** (measured 2027-01-01 on the M1: KosmicKrisp gave its Apple GPU three different
+  uuids after three reboots; MoltenVK reports all zeros): since 2027-01-01 the worker records it again by itself
+  (below, "A Vulkan GPU whose uuid changed"). When it cannot tell which device is the GPU, every job offered to it
+  fails at once with "the GPU is not present any more: ... record it by hand", and `agent doctor` may fail "The GPUs
+  to offer are recorded". Fix by hand: `emfdtd --list-devices --backend vulkan` (under the GPU lock) for the new
+  uuid, `agent configure --device NEW --device OTHER ...` (the whole list), then
   `emfdtd-farm devices --solver PATH --lock-command CMD --save --device NEW --device OTHER --work WORKDIR` with the
   agent's own work folder (the default folder is not the agent's if `work` is set), then `agent restart`; a running
   job pauses at its checkpoint and continues by itself.
@@ -524,6 +526,77 @@ job to it like any device (`submit --device WORKER:7467`).
   then `emfdtd-farm setup ... --device <Apple GPU> --device 7467` or, on an enrolled worker, `devices --save` with both and
   `agent configure --device 7467 --device <Apple GPU> --device-lock 7467=none`; `agent doctor` checks the helper.
 
+## A Vulkan GPU whose uuid changed (built 2027-01-01)
+
+Some Vulkan drivers give a GPU another uuid at each boot: on 2027-01-01 the M1 Pro's KosmicKrisp uuid was
+different after each of three reboots. A worker offers its recorded devices by uuid (`devices.json` in its work
+folder, and `agent.json` `devices` when they name a uuid prefix), so before this such a GPU looked unplugged
+after every reboot.
+
+- **Where.** Only at the pre-job check, which lists the GPUs live inside the GPU's turn. Connecting and heartbeats
+  still make no GPU call.
+- **The match.** When a recorded Vulkan GPU is missing from the live list, the worker looks for a current device
+  that is usable and Vulkan, has the same name, the same driver text (the whole string, version included) and the
+  same kind (discrete or integrated), and has a uuid no recorded device has. If there is exactly one, it is the
+  same GPU.
+- **What changes.** In this order: the agent settings name both uuids (each `devices` entry and `device_locks`
+  key that named the old uuid by prefix gets the new uuid's prefix of the same length, made longer if another
+  recorded device starts with it; an entry that names the GPU by its name stays), the speed history moves
+  (`speed.json`), the row in `devices.json` takes the new uuid (written atomically), and the settings drop the
+  old uuid. The agent's log gets one line: `GPU <name> (<driver>) changed uuid <old4>... -> <new4>... after a
+  restart; re-recorded`. `agent status --json` shows it as `uuid_changed`. A worker started by hand (not
+  `--from-agent`) changes only its own process's device list and `devices.json`, so give its next start the new
+  `--device`.
+- **The job that found it.** It was offered for the old uuid, so it is refused with a retry ("recorded again ...
+  the job goes back to the queue"), which costs it one of its two attempts. The old uuid is reported not ok. Once
+  nothing runs on the worker (no solve, no cleanup), it ends its session and connects again. A coordinator learns a
+  worker's devices only from the hello, and a heartbeat that names an unknown uuid is ignored. The hello then
+  offers the new uuid with the old speed. The reconnect waits for running jobs, because a session end stops every
+  running solver. A later offer for the old uuid before then is refused at once, with no GPU call.
+- **When it refuses.** No look-alike, or more than one (for example two identical cards, one of them gone), is
+  refused as before: "the GPU is not present any more: ... look like it (<name> (<uuid8>...), ...), so none is
+  taken for it; if its uuid changed, record it by hand". The fix by hand is under "The agent window" above.
+- **Never for an eGPU.** A TinyGPU card's uuid is made from its hardware identity (docs/tinygpu.md, "Which card is
+  which"), so a missing eGPU stays missing, even when a TinyGPU device with the same name and driver is listed.
+- **Limits.** A job paused with a checkpoint on the old uuid cannot resume on the new one: the solver refuses a
+  checkpoint written on another device uuid (docs/checkpoint.md). A job the coordinator holds for this worker's
+  checkpoint starts again from step 0 when its hold runs out. A job paused for its owner stays pinned to the old
+  uuid after `resume`, so use `emfdtd-farm restart JOB` instead. A job pinned by the old uuid's prefix
+  (`--device WORKER:9f0e`) no longer matches: pin by the GPU's name. The coordinator's digest of its own files
+  changes with this code, so restart it too (see "Is the solver the right build?").
+- **A stable id from the solver (not done).** The solver prints Vulkan's `deviceUUID`, which the driver chooses. On
+  macOS, Metal's `registryID` is an I/O Registry entry id, probably assigned at boot (not checked), so it is likely
+  no better. An id built from the machine's own identity plus the GPU's model name would be stable for a Mac's one
+  integrated GPU, but it would be a new solver output, and it is not built.
+
+## A failed run's whole output (built 2027-01-01)
+
+A job's reason carries only about 200 characters of the solver's last lines, and the job's folder, with its
+`run.log`, is removed after a failure. On 2027-01-01 that hid why an eGPU would not open. The reason kept "... No
+interface for NV:0 is available ... FileNotFoun", while the real error (a GSP "Timeout waiting for RPC response"
+and the card leaving the bus) was earlier in the output.
+
+- **What is kept.** Every failed or unusual run leaves the last part of the solver's output (stdout and stderr
+  together, as the worker reads them) in the worker's work folder, in `failed-runs/<job>.log`. The part is 256 KiB
+  unless the agent setting `failed_log_kb` says otherwise (1 to 65536). Each run adds a header line (the time, the
+  job, the device, why it was kept, the exit status, the solver build) and, if lines were left out, a line saying
+  how many. A job that fails twice has both runs in one file. Only the newest 50 such files are kept
+  (`failed_log_keep`, 1 to 10000); other files in that folder are never touched. Set both with
+  `agent configure --failed-log-kb N --failed-log-keep N`.
+- **Which runs count.** A run counts when it ends with an exit status other than 0 or 75 that the worker did not
+  cause. A cancel, a memory stop, a model-check stop or a CPU queue that never let it start is the worker's own
+  doing. A run also counts when it has a card guard report, when it lost its eGPU while it had it open (also one
+  the worker cut short, judged in its cleanup), or when the TinyGPU helper printed its close marker. A run that
+  finishes, or pauses at a checkpoint, keeps nothing.
+- **Private to the worker.** The file is created readable by the worker's user only (mode 0600). It may name the
+  card. It lies outside the job folders, so it is never returned with results.
+- **Where the reasons point.** The job's reason ends with ` [full output: failed-runs/<job>.log on the worker]`:
+  the cause before it is cut to fit, and the file has it in full. The worker's `last_error` (`agent status`) and an
+  eGPU's stand-down record carry the same note. For a plain failure and a failed eGPU open, the note sits inside
+  the first 200 characters, which is what the coordinator's `audit.log` keeps of a failure's reason
+  (`audit.REASON_CHARS`). A card guard's or a lost card's reason keeps its re-enable command first, so there the
+  note may fall past the audit's cut (the job's reason and the stand-down record still have it).
+
 ## Using the coordinator's own GPU
 
 The coordinator machine does not offer its own GPU until you ask. One command (or the button in the Farm tab) does what you would do by hand on another machine, without the network step because the certificate authority is on the same computer:
@@ -547,6 +620,7 @@ shape, which the agent window uses.
 | `agent configure --solver PATH --device NAME [--device ...] (--no-lock \| --lock-command "CMD" \| --turn-from-coordinator) [--max-minutes N --max-steps N --max-input-mb N --max-tier T --watchdog S --work DIR --log FILE --python PATH]` | Validate and save the worker's settings in `agent.json` in the farm folder (private to you; no keys or tokens in it). The first time: a solver, a device and exactly one turn mode. **Once saved, only the flags you give change** (`agent configure --python PATH` alone changes just the Python; `--device` replaces the whole list); `--no-cpu-slot` and `--no-task-jobs` switch those off. Leaving a flag out never clears a setting: to remove a limit (`--max-minutes` and the like) or the work folder, edit the settings in the Farm window or replace them with `--json-in`. An agent has this if `agent configure --help` lists `--no-cpu-slot`; an older one needs every setting given again. The solver must exist. `--lock-command` takes one quoted string. |
 | `agent configure --device-lock PREFIX=COMMAND [--device-lock ...]` / `--no-device-locks` | A turn of its own for the GPU whose uuid starts with PREFIX (4 to 32 hex digits): its lock command as one quoted string, or `none` for no outside command (an eGPU: emfdtd takes its own TinyGPU lock). When given, the whole map is replaced; `--no-device-locks` removes it. Saved as `device_locks` ("An eGPU on a Mac" below); `setup` and `local-worker enable` add `none` for a recorded eGPU. |
 | `agent configure --enable-device UUID [--enable-device ...] [--json]` | Offer again an eGPU the worker stood down (after it failed to open twice in a row: switch its enclosure off and on first; after a card guard stop or a card lost while a run had it open: do what the reason says first): drops its record from the work folder's `stood_down.json`; a running agent offers it at its next heartbeat. Done on its own: the saved settings are not changed. Refused for a device that is not stood down ("An eGPU on a Mac" below). |
+| `agent configure --failed-log-kb N --failed-log-keep N` | How much of a failed or unusual run's output the worker keeps in its work folder (`failed-runs/JOB.log`, KiB, default 256) and how many such files (default 50): "A failed run's whole output". |
 | `agent configure --show [--json]` / `--json-in [--json]` | Print the saved settings / replace them from a JSON object on stdin (same checks). |
 | `agent doctor [--json]` | Run every check (below), each with a one-line fix. Exit 0 only if all pass. |
 | `agent start [--wait-for-coordinator]` | Run the doctor, then start `worker --from-agent` detached from the terminal, logging to `agent.log` (rotated at 10 MB at each start, and since 2026-12-29 by the worker itself while it runs: at a heartbeat past 10 MB it copies the log to `agent.log.1` and empties it in place). Refuses to start a second copy and says why it cannot start. With `--wait-for-coordinator` (what autostart runs) a coordinator that is only not reachable now (the doctor's probe ran and got no answer, so the certificate could not be checked either) does not stop it: it prints `the coordinator is not reachable yet (...): starting the agent anyway; it keeps trying ...` with the fix, and the worker keeps trying by itself (below). Every other failed check still refuses, with or without the flag; without it an unreachable coordinator refuses at once, as before. |

@@ -5,6 +5,17 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed (a farm GPU whose uuid changes at every restart, 2027-01-01)
+- Some Vulkan drivers give a GPU a new uuid after a restart, and the farm then refused every job for it until
+  someone recorded it again by hand. The worker now does that itself when exactly one device has the same name,
+  driver and kind, and otherwise says which devices it saw and how to fix it by hand. An eGPU is never matched
+  this way.
+
+### Added (a failed farm run keeps its whole output on the worker, 2027-01-01)
+- When a farm run fails or ends in an unusual way, the worker keeps the last part of the solver's output in its
+  work folder (`failed-runs/<job>.log`, private to that machine), and the job's reason names the file. Before,
+  only about 200 characters were kept, which hid the real cause of an eGPU that would not open.
+
 ### Added (the TinyGPU check counts the eGPU driver's leftover copies, 2026-12-31)
 - `emfdtd --tinygpu-check` has a new information-only row, `driver_instances`: how many copies of the TinyGPU driver
   are running. One is left behind each time the enclosure is switched on, and only a reboot clears them; a high

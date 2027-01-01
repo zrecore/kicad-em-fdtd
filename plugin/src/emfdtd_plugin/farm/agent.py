@@ -57,7 +57,17 @@ CONFIG_KEYS = (
     # a turn of its own for some GPUs (docs/farm.md, "An eGPU on a Mac"): {uuid prefix: lock command}, [] for
     # no outside command (an eGPU: emfdtd takes its own TinyGPU lock); absent: every GPU takes `turn`
     "device_locks",
+    # a failed or unusual run's output kept in the work folder (docs/farm.md, "A failed run's whole output"):
+    # the last failed_log_kb KiB of it, in at most failed_log_keep files; absent: worker.FAILED_LOG_BYTES and
+    # worker.FAILED_LOG_KEEP
+    "failed_log_kb",
+    "failed_log_keep",
 )
+# The ranges those two take: at least 1, at most 64 MiB of output per run (run.log itself is capped at
+# 5 MiB, worker.MAX_LOG_BYTES, and a failed run's cause is within its last few KB) and 10 000 files (the work
+# folder's disk is checked by `agent doctor`, MIN_FREE_BYTES).
+FAILED_LOG_KB_RANGE = (1, 64 * 1024)
+FAILED_LOG_KEEP_RANGE = (1, 10000)
 CHECK_TITLES = {
     "tls13": "Python has TLS 1.3",
     "python": "The agent's Python runs and has TLS 1.3",
@@ -186,6 +196,7 @@ def validate(cfg):
     task = _task_settings(cfg, bool(cpu))
     py = _python_setting(cfg)
     locks = _device_locks_setting(cfg)
+    failed = _failed_log_settings(cfg)
     return {
         "solver": str(Path(solver)),
         "devices": list(devices),
@@ -203,6 +214,7 @@ def validate(cfg):
             {"python": py} if py else {}
         ),  # left out when unset: an older configuration reads exactly as before
         **({"device_locks": locks} if locks else {}),
+        **failed,
     }
 
 
@@ -325,6 +337,36 @@ def _cpu_settings(cfg):
     return {"cpu_slot": True, "cpu_lock_command": list(lock), **({"cpu_threads": threads} if threads else {})}
 
 
+def _failed_log_settings(cfg):
+    """{"failed_log_kb": N, "failed_log_keep": M} with the ones that are set (absent ones are left out, so a
+    configuration without them reads exactly as before); AgentError for a value that is not a whole number in
+    FAILED_LOG_KB_RANGE or FAILED_LOG_KEEP_RANGE."""
+    out = {}
+    for key, (low, high) in (
+        ("failed_log_kb", FAILED_LOG_KB_RANGE),
+        ("failed_log_keep", FAILED_LOG_KEEP_RANGE),
+    ):
+        v = cfg.get(key)
+        if v is None:
+            continue
+        if isinstance(v, bool) or not isinstance(v, int) or not low <= v <= high:
+            raise AgentError(
+                f"{key} must be a whole number from {low} to {high} (or left out for the default)"
+            )
+        out[key] = v
+    return out
+
+
+def update_saved(change):
+    """Applies `change` (a function from the raw saved configuration to a new one) to agent.json, validates
+    the result and saves it; AgentError when there is no configuration or the result is not valid. The worker
+    uses it to write a GPU's new uuid (worker.rekey_config)."""
+    cfg = load()
+    if cfg is None:
+        raise AgentError("no agent configuration")
+    return save(change(dict(cfg)))
+
+
 def load():
     """The saved configuration as written, or None."""
     return _read_json(config_file())
@@ -386,7 +428,13 @@ def config_from_args(args):
     if py is None:  # no flag: the saved choice is kept, as task_env is ("" clears it)
         py = (load() or {}).get("python")
     locks = parse_device_locks(getattr(args, "device_lock", None))
+    failed = {
+        k: getattr(args, k)
+        for k in ("failed_log_kb", "failed_log_keep")
+        if getattr(args, k, None) is not None
+    }
     return {
+        **failed,
         **cpu,
         **task,
         **({"python": py} if py else {}),
@@ -477,6 +525,9 @@ def merge_args(saved, args):
             cfg["python"] = args.python
         else:
             cfg.pop("python", None)
+    for key in ("failed_log_kb", "failed_log_keep"):
+        if getattr(args, key, None) is not None:
+            cfg[key] = getattr(args, key)
     return cfg
 
 
@@ -1449,6 +1500,19 @@ def add_parsers(sub):
         "the whole map is replaced",
     )
     s.add_argument("--no-device-locks", action="store_true", help="every GPU takes the worker's turn again")
+    s.add_argument(
+        "--failed-log-kb",
+        type=int,
+        metavar="N",
+        help="how much of a failed or unusual run's output the worker keeps in its work folder "
+        "(failed-runs/JOB.log), in KiB; default 256",
+    )
+    s.add_argument(
+        "--failed-log-keep",
+        type=int,
+        metavar="N",
+        help="how many failed-run files the worker keeps; default 50",
+    )
     s.add_argument(
         "--enable-device",
         action="append",

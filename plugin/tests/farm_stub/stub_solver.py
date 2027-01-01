@@ -42,6 +42,12 @@ if args[:1] == ["--list-devices"] and "--json" in args:
     # a file "stub-hide" in the working folder names uuids the live listing leaves out (a GPU unplugged)
     hidden = open("stub-hide").read().split() if os.path.isfile("stub-hide") else []
     rows = [r for r in rows if r["uuid"] not in hidden]
+    # a file "stub-relist" in the working folder, {uuid: [changes, ...]}, lists that device once per change
+    # instead, each its row with the change applied ({"uuid": NEW}: the same GPU under a new uuid, as a driver
+    # that gives it another uuid at each boot; two changes: two look-alikes). Applied after the --backend
+    # filter, so a change of backend is listed as it says (the worker must not trust the filter alone).
+    relist = json.load(open("stub-relist")) if os.path.isfile("stub-relist") else {}
+    rows = [dict(r, **c) for r in rows for c in relist.get(r["uuid"], [{}])]
     print(json.dumps({"schema": 1, "tool": "emfdtd", "version": "0.0.0", "devices": rows}, indent=2))
     sys.exit(0)
 if args[:1] == ["--tinygpu-check"]:
@@ -214,6 +220,12 @@ if stub.get("open_fail_file") and os.path.exists(stub["open_fail_file"]):
         f.write("open failed\n")
     fail_open = True
 if fail_open:
+    # "open_fail_noise_kb": that many KB of note lines first, and "open_fail_cause": a line after them (a GSP
+    # error in the real helper's output), so the cause sits far from the last line
+    for i in range(int(stub.get("open_fail_noise_kb", 0)) * 1024 // 64):
+        print(f"note: stub helper chatter line {i:06d} " + "." * 28, file=sys.stderr)
+    if stub.get("open_fail_cause"):
+        print(stub["open_fail_cause"], file=sys.stderr, flush=True)
     print(
         "tinygpu_helper: ExceptionGroup: No interface for NV:0 is available is available (2 sub-exceptions)",
         file=sys.stderr,
