@@ -11,6 +11,7 @@ import contextlib
 import importlib.metadata
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -100,6 +101,60 @@ def check_driver(listing):
         ok,
         detail,
         "System Settings > General > Login Items & Extensions > Driver Extensions: turn TinyGPU on",
+    )
+
+
+# The listings the driver_instances row reads, by full path (as overrides.SYSTEMEXTENSIONSCTL: the check must
+# not depend on PATH), each with a short timeout: the real --check process must end within 30 s in its
+# scenario, and driver_listing alone may take 30 (both listings took about 0.03 s on this M1, 2026-12-31).
+PS = "/bin/ps"
+IOREG = "/usr/sbin/ioreg"
+INSTANCE_LISTING_TIMEOUT_S = 5
+# An IOUserServer node line of `ioreg -r -d 1 -c IOUserServer` for one TinyGPU driver instance; the
+# "IOUserServerName" property lines and the driver's IOUserService node do not match.
+_SERVER_NODE = re.compile(r"\+-o IOUserServer\(" + re.escape(O.TINYGPU_SERVER_NAME) + r"-0x[0-9a-fA-F]+\)")
+
+
+def _listing_text(cmd, run):
+    """The stdout of `cmd` run through `run` (subprocess.run's signature), or None when the tool is missing,
+    times out or exits nonzero (the caller then says "unavailable"). Never raises."""
+    try:
+        r = run(cmd, capture_output=True, text=True, timeout=INSTANCE_LISTING_TIMEOUT_S, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (r.stdout or "") if r.returncode == 0 else None
+
+
+def driver_instances(run=subprocess.run):
+    """{"processes", "servers"}: how many TinyGPU driver extension processes are running (rows of `ps -ww -axo
+    pid=,comm=` whose executable's file name is overrides.TINYGPU_DRIVER_ID, so TinyGPU.app or a grep for the
+    id is not counted; -ww so no COLUMNS cuts the path) and how many of its IOUserServer objects are
+    registered (`ioreg -w0 -r -d 1 -c IOUserServer` node lines named overrides.TINYGPU_SERVER_NAME-0x...).
+    Each is None when its listing cannot be read. Reads macOS's process table and registry only."""
+    procs = _listing_text([PS, "-ww", "-axo", "pid=,comm="], run)
+    if procs is not None:
+        cols = [ln.split(None, 1) for ln in procs.splitlines()]
+        procs = sum(1 for c in cols if len(c) == 2 and os.path.basename(c[1].strip()) == O.TINYGPU_DRIVER_ID)
+    servers = _listing_text([IOREG, "-w0", "-r", "-d", "1", "-c", "IOUserServer"], run)
+    if servers is not None:
+        servers = sum(1 for ln in servers.splitlines() if _SERVER_NODE.search(ln))
+    return {"processes": procs, "servers": servers}
+
+
+def check_driver_instances(found):
+    """The driver_instances row from driver_instances()'s answer: always passes (information only, no
+    threshold). TinyGPU's driver extension leaves one process per enclosure power-on, and none exits when the
+    box is switched off; with 50 running, warm opens of an RTX 5070 Ti failed and passed after a reboot, but a
+    morning with about 46 was clean, so the cause is not shown (this M1, 2026-12-31; docs/tinygpu.md, "Is it
+    ready?"). The detail is kept short: the farm doctor lists the row's id."""
+    procs, servers = found.get("processes"), found.get("servers")
+    p = "unknown (ps unavailable)" if procs is None else procs
+    s = "unknown (ioreg unavailable)" if servers is None else servers
+    return check(
+        "driver_instances",
+        True,
+        f"TinyGPU driver processes running: {p}; TinyGPU IOUserServer objects registered: {s} (information "
+        "only, no threshold: a reboot clears them; 50 were seen while warm opens failed, cause not shown)",
     )
 
 
@@ -270,15 +325,25 @@ def check_intel_mac(cache, cards, host=None):
 
 
 def run_checks(
-    cache, probe, app=APP_PATH, listing=None, downloads=None, version_of=importlib.metadata.version, host=None
+    cache,
+    probe,
+    app=APP_PATH,
+    listing=None,
+    downloads=None,
+    version_of=importlib.metadata.version,
+    host=None,
+    instances=driver_instances,
 ):
-    """Every check in a fixed order: {"python": this interpreter, "checks": [rows]}, with the bus_master row
-    right after the overrides row when an attached GB20x card keeps its GSP resident, and the intel_mac row
-    last on an Intel Mac (`host`: (system, machine), default this one). `listing` and `downloads` default to
-    the real ones (asked only here, so a test passes its own). The probe runs once."""
+    """Every check in a fixed order: {"python": this interpreter, "checks": [rows]}, with the information-only
+    driver_instances row right after the driver row, the bus_master row right after the overrides row when an
+    attached GB20x card keeps its GSP resident, and the intel_mac row last on an Intel Mac (`host`: (system,
+    machine), default this one). `listing` and `downloads` default to the real ones (asked only here, so a
+    test passes its own); `instances()` is asked for the driver's counts (default the real driver_instances).
+    The probe runs once."""
     tg = check_tinygrad(version_of)
     rows = [check_python(), tg, check_app(app)]
     rows.append(check_driver(driver_listing() if listing is None else listing))
+    rows.append(check_driver_instances(instances()))
     rows.append(check_app_zip(downloads_dir() if downloads is None and tg["ok"] else downloads))
     try:
         cards, err = probe(), None

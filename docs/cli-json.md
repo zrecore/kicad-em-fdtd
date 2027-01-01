@@ -47,11 +47,11 @@ all (the farm's device check for an eGPU job, which must not touch the Apple GPU
     "cache": "/Users/you/Library/Caches/emfdtd/tinygpu", "package": ".../share/emfdtd/tinygpu",
     "checks": [ { "id": "config", "ok": true, "detail": "python ..., kernel cache ...", "fix": "" },
                 { "id": "python", ... }, { "id": "tinygrad", ... }, { "id": "app", ... }, { "id": "driver", ... },
-                { "id": "app_zip", ... }, { "id": "kernels", ... }, { "id": "card", ... } ] } }
+                { "id": "driver_instances", ... }, { "id": "app_zip", ... }, { "id": "kernels", ... }, { "id": "card", ... } ] } }
 ```
 
 Whether the TinyGPU helper is ready, found as a run finds it (docs/tinygpu.md, "Is it ready?"). The rows after
-`config` come from the helper's own `python -m tinygpu_helper --check`, which opens no card: python, tinygrad, app, driver, app_zip, kernels, card (fails with more than one TinyGPU card attached) and overrides (added 2026-12-26), then bus_master only when an attached GB20x card has `gsp_resident_at_exit` on (added 2026-12-30: whether `bus_master_off_at_exit` is on for it; always passes, with a WARNING in its detail when it is off), then on an Intel Mac only intel_mac (added 2026-12-27: the experimental path's warning and whether `guard_card_access` is on for each attached card; fails when it is off for one). `fix` is empty on a row
+`config` come from the helper's own `python -m tinygpu_helper --check`, which opens no card: python, tinygrad, app, driver, driver_instances (added 2026-12-31: how many TinyGPU driver processes run and how many of its IOUserServer objects are registered, or unknown; information only, always passes), app_zip, kernels, card (fails with more than one TinyGPU card attached) and overrides (added 2026-12-26), then bus_master only when an attached GB20x card has `gsp_resident_at_exit` on (added 2026-12-30: whether `bus_master_off_at_exit` is on for it; always passes, with a WARNING in its detail when it is off), then on an Intel Mac only intel_mac (added 2026-12-27: the experimental path's warning and whether `guard_card_access` is on for each attached card; fails when it is off for one). `fix` is empty on a row
 that passed. Exit status 0 when `ok`, else 1; a build without the TinyGPU back end (not macOS) answers with an error
 document. The farm agent's doctor reads it.
 

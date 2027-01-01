@@ -817,6 +817,10 @@ def require_guard_on_intel_mac(names, host=None):
 POWER_PAGE_INTEL_NEEDS = ("guard_card_access", "sysmem_flush_page")
 POWER_PAGE_INTEL_DRIVER_BUILD = 4
 TINYGPU_DRIVER_ID = "org.tinygrad.tinygpu.driver2"
+# The driver extension's IOUserServerName (its Info.plist), which is not its bundle id: each running instance
+# registers an IOUserServer object named "<this>-0x<registry id>", as `ioreg -c IOUserServer` showed on this
+# M1 with tinygrad's signed build 3, 2026-12-31 (checks.check_driver_instances counts them).
+TINYGPU_SERVER_NAME = "org.tinygrad.tinygpu.Driver"
 
 
 SYSTEMEXTENSIONSCTL = "/usr/bin/systemextensionsctl"  # by full path: the check must not depend on PATH

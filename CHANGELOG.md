@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (the TinyGPU check counts the eGPU driver's leftover copies, 2026-12-31)
+- `emfdtd --tinygpu-check` has a new information-only row, `driver_instances`: how many copies of the TinyGPU driver
+  are running. One is left behind each time the enclosure is switched on, and only a reboot clears them; a high
+  count was seen while warm starts of an RTX 5070 Ti failed, but the cause is not shown, so the row never fails.
+
 ### Added (power and temperature readings for an RTX 50 eGPU, built against stand-ins, 2026-12-31)
 - An RTX 50 card whose GSP stays running between runs may now use the power page (power, temperature and the
   card guard's full watch) when bus mastering off at close is also on. Its close is checked more strictly, and a

@@ -122,10 +122,19 @@ emfdtd whose kernels changed needs the compile again (the cubins are named by th
 **Is it ready?** `emfdtd --tinygpu-check [--json]` finds the helper as a run would (`tinygpu.json` or the
 variables), then asks the helper's Python (`python -m tinygpu_helper --check`, which opens no card): python,
 tinygrad (0.14.0), app (TinyGPU.app in /Applications), driver (`systemextensionsctl` says `[activated enabled]`),
-app_zip (in tinygrad's cache), kernels (compiled for each attached card's own recorded arch from this emfdtd's kernel
+driver_instances (information only, always passes: below), app_zip (in tinygrad's cache), kernels (compiled for each attached card's own recorded arch from this emfdtd's kernel
 source), card (macOS's listings see exactly one card, each named by uuid, PCIe root and enclosure; more than one fails)
 and overrides (each attached card's override switches, named with their state). Exit 0 only when all pass; each failure
 has a fix. The farm agent's doctor runs it.
+
+The `driver_instances` row counts the TinyGPU driver extension's running processes (`ps`, executable named
+`org.tinygrad.tinygpu.driver2`) and its registered `IOUserServer` objects (`ioreg`, named
+`org.tinygrad.tinygpu.Driver-0x...`), or says `unknown (... unavailable)` when a listing cannot be read. Measured on
+the M1 (2026-12-31): the driver leaves one process per enclosure power-on and none exits when the box is switched off,
+even on a freshly rebooted Mac; a reboot clears them. In a state with 50 of each, warm opens of an RTX 5070 Ti failed
+(GSP boot timeout, card off the bus) and passed after a reboot, but a morning with about 46 was clean, so the cause is
+not shown: the row is information only, with no threshold, and never fails. A high count with failing warm opens is a
+reason to try a reboot. The farm doctor lists the row's id among the passing checks but does not relay its detail.
 
 ## Running (built: command line, macOS)
 
