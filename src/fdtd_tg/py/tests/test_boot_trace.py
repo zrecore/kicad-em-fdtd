@@ -3,12 +3,14 @@
 trace file. No card, GPU or tinygrad is needed."""
 
 import json
+import subprocess
 import types
 
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 from tinygpu_helper import access_guard as G
 from tinygpu_helper import boot_trace as BT
+from tinygpu_helper import checks as C
 from tinygpu_helper import devices as D
 from tinygpu_helper import trace as T
 
@@ -251,6 +253,7 @@ def _t_stages_end(st, a, b):
 def _t_no_buffer_lines(st):
     """The buffers only ride on lines that are written anyway."""
     assert _stages(st) == [
+        "driver_instances",
         "open_begin",
         "pci_reset_done",
         "booter_begin",
@@ -304,3 +307,98 @@ def _t_skipped(st, text):
     """Said in the trace."""
     rows = [r for r in _lines(st) if r["phase"] == "boot_hooks_skipped"]
     assert len(rows) == 1 and text in rows[0]["why"], _lines(st)
+
+
+# ---- the driver's counts before the open ---------------------------------------------------
+@given(
+    parsers.parse("the TinyGPU driver has {processes:d} processes running and {servers:d} servers registered")
+)
+def _g_counts(st, monkeypatch, processes, servers):
+    """The counter answers with these counts."""
+    monkeypatch.setattr(D, "COUNT_DRIVER_INSTANCES", lambda: {"processes": processes, "servers": servers})
+
+
+@given("a TinyGPU driver counter that records each time it is asked")
+def _g_recording_counter(st, monkeypatch):
+    """The counter notes each call in st["counted"]."""
+    st["counted"] = []
+
+    def count():
+        """Records the call; answers 1 and 1."""
+        st["counted"].append(1)
+        return {"processes": 1, "servers": 1}
+
+    monkeypatch.setattr(D, "COUNT_DRIVER_INSTANCES", count)
+
+
+def _fake_run(answers):
+    """A stand-in for subprocess.run answering by the tool's file name: a str is its stdout (exit 0), an int
+    its exit status, an exception instance is raised."""
+
+    def run(cmd, **kwargs):
+        """One command's answer."""
+        answer = answers[cmd[0].rsplit("/", 1)[-1]]
+        if isinstance(answer, BaseException):
+            raise answer
+        if isinstance(answer, int):
+            return subprocess.CompletedProcess(cmd, answer, stdout="", stderr="failed")
+        return subprocess.CompletedProcess(cmd, 0, stdout=answer, stderr="")
+
+    return run
+
+
+# A ps listing with two TinyGPU driver processes (synthetic folder id; the executable as macOS names it).
+DEXT = "/Library/SystemExtensions/00000000-0000-0000-0000-000000000001/org.tinygrad.tinygpu.driver2.dext"
+PS_TWO = f"  101 {DEXT}/org.tinygrad.tinygpu.driver2\n  102 {DEXT}/org.tinygrad.tinygpu.driver2\n"
+
+
+def _raises():
+    """A counter that fails outright (as a bug in it would)."""
+    raise RuntimeError("the counter failed")
+
+
+# How each named problem reaches the counter: the real driver_instances over failing fake tools (a missing
+# tool raises FileNotFoundError, a slow one TimeoutExpired, a failed one returns its status), or a counter
+# that raises.
+COUNT_PROBLEMS = {
+    "ps is missing and ioreg times out": lambda: C.driver_instances(
+        run=_fake_run(
+            {"ps": FileNotFoundError("/bin/ps"), "ioreg": subprocess.TimeoutExpired("/usr/sbin/ioreg", 5)}
+        )
+    ),
+    "ps lists 2 TinyGPU driver processes and ioreg exits 1": lambda: C.driver_instances(
+        run=_fake_run({"ps": PS_TWO, "ioreg": 1})
+    ),
+    "the driver counter itself raises": _raises,
+}
+
+
+@given(parsers.re("(?P<problem>" + "|".join(COUNT_PROBLEMS) + ")"))
+def _g_count_problem(st, monkeypatch, problem):
+    """The counter meets the named problem (COUNT_PROBLEMS)."""
+    monkeypatch.setattr(D, "COUNT_DRIVER_INSTANCES", COUNT_PROBLEMS[problem])
+
+
+@then(parsers.parse("the trace's stage lines start with {a} and {b} and end with {c}"))
+def _t_stages_start(st, a, b, c):
+    """The count came first, the open began after it and finished."""
+    stages = _stages(st)
+    assert stages[:2] == [a, b] and stages[-1] == c, _lines(st)
+
+
+@then(parsers.parse("the driver_instances line has processes {processes} and servers {servers}"))
+def _t_counts_line(st, processes, servers):
+    """The line's counts: numbers as numbers, "unknown" as written."""
+    line = next(r for r in _lines(st) if r["phase"] == "driver_instances")
+
+    def want(v):
+        """The expected value of one count."""
+        return int(v) if v.isdigit() else v
+
+    assert (line["processes"], line["servers"]) == (want(processes), want(servers)), line
+
+
+@then("the driver counter was not asked")
+def _t_not_counted(st):
+    """With the trace off there is no count (it would only delay the open) and no trace file."""
+    assert st["counted"] == [] and not st["trace"].exists(), st["counted"]

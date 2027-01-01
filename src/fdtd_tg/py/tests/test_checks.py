@@ -56,6 +56,7 @@ def mac(tmp_path):
         "listing": ENABLED,
         "version": "0.14.0",
         "cards": [dict(CARD)],
+        "instances": {"processes": 1, "servers": 1},
     }
 
 
@@ -149,14 +150,20 @@ def _w_run(mac):
         listing=mac["listing"],
         downloads=mac["downloads"],
         version_of=version_of,
+        instances=lambda: mac["instances"],
     )
 
 
-@then("the checks are python, tinygrad, app, driver, app_zip, kernels, card and overrides in that order")
+@then(
+    "the checks are python, tinygrad, app, driver, driver_instances, app_zip, kernels, card and overrides in "
+    "that order"
+)
 def _t_order(mac):
     """The fixed order the doctor and emfdtd print."""
     ids = [c["id"] for c in mac["report"]["checks"]]
-    assert ids == ["python", "tinygrad", "app", "driver", "app_zip", "kernels", "card", "overrides"], ids
+    want = ["python", "tinygrad", "app", "driver", "driver_instances", "app_zip", "kernels", "card"]
+    want.append("overrides")
+    assert ids == want, ids
 
 
 @then(parsers.parse('its detail says "{text}"'))
@@ -272,6 +279,14 @@ def _t_process_rows(mac):
         assert not rows[cid]["ok"] and rows[cid]["fix"], rows[cid]
 
 
+@then("the driver_instances check passes")
+def _t_process_instances(mac):
+    """The real process's row passes whatever this machine's ps and ioreg say (it reads them, read-only, and
+    says "unavailable" where one cannot be read)."""
+    row = next(c for c in mac["report"]["checks"] if c["id"] == "driver_instances")
+    assert row["ok"] and "driver processes running:" in row["detail"], row
+
+
 @given(parsers.parse('emfdtd\'s TinyGPU lock file held by "{holder}"'))
 def _g_held(mac, tmp_path, holder):
     """A lock file in this test's folder, held by an open file of this process (as emfdtd holds it)."""
@@ -334,6 +349,7 @@ def _run_as(mac, host):
         downloads=mac["downloads"],
         version_of=lambda name: mac["version"],
         host=host,
+        instances=lambda: mac["instances"],
     )
 
 
@@ -416,3 +432,137 @@ def _t_row_after_overrides(mac, cid, a, b):
 def _t_no_bm_row(mac):
     """The row exists only for a GB20x card whose record keeps its GSP resident."""
     assert "bus_master" not in [c["id"] for c in mac["report"]["checks"]], mac["report"]
+
+
+@when(
+    parsers.parse(
+        "the helper's checks run with {processes:d} TinyGPU driver processes running and {servers:d} TinyGPU "
+        "servers registered"
+    )
+)
+def _w_run_instances(mac, processes, servers):
+    """The checks with the driver's counts replaced (as on Apple silicon)."""
+    mac["instances"] = {"processes": processes, "servers": servers}
+    _run_as(mac, ("Darwin", "arm64"))
+
+
+@then(parsers.parse('the check "{cid}" passes, right after the driver check, saying "{a}" and "{b}"'))
+def _t_row_after_driver(mac, cid, a, b):
+    """The row passes, sits right after the driver row, and its detail says both texts."""
+    ids = [c["id"] for c in mac["report"]["checks"]]
+    assert cid in ids and ids.index(cid) == ids.index("driver") + 1, ids
+    row = mac["report"]["checks"][ids.index(cid)]
+    assert row["ok"] and a in row["detail"] and b in row["detail"], row
+
+
+# Listings written from the tools' own output formats (ps -o pid=,comm= prints the executable's full path;
+# ioreg prints one "+-o Name(...)  <class ...>" node line per object, then its properties), with synthetic
+# folder and registry ids, and the driver's bundle id and server name as macOS lists them (not taken from
+# the code under test).
+DEXT = "/Library/SystemExtensions/00000000-0000-0000-0000-000000000001/org.tinygrad.tinygpu.driver2.dext"
+PS_LISTING = (
+    "    1 /sbin/launchd\n"
+    f"  101 {DEXT}/org.tinygrad.tinygpu.driver2\n"
+    f"  102 {DEXT}/org.tinygrad.tinygpu.driver2\n"
+    "  103 /Applications/TinyGPU.app/Contents/MacOS/TinyGPU\n"
+    "  104 grep org.tinygrad.tinygpu.driver2\n"
+    f"  105 /usr/bin/codesign -dvvv {DEXT}\n"
+)
+IOREG_LISTING = (
+    "+-o IOUserServer(com.example.other.Driver-0x100000a01)  "
+    "<class IOUserServer, id 0x100000a02, registered>\n"
+    "    {\n"
+    '      "IOUserServerName" = "com.example.other.Driver"\n'
+    "    }\n"
+    "+-o IOUserServer(org.tinygrad.tinygpu.Driver-0x100000b01)  "
+    "<class IOUserServer, id 0x100000b02, registered>\n"
+    "    {\n"
+    '      "IOUserServerName" = "org.tinygrad.tinygpu.Driver"\n'
+    "    }\n"
+    "+-o IOUserServer(org.tinygrad.tinygpu.Driver-0x100000c01)  "
+    "<class IOUserServer, id 0x100000c02, registered>\n"
+    "    {\n"
+    '      "IOUserServerName" = "org.tinygrad.tinygpu.Driver"\n'
+    "    }\n"
+    "| +-o tinygpu  <class IOUserService, id 0x100000b01, registered, matched, active>\n"
+)
+
+
+class FakeRun:
+    """A stand-in for subprocess.run that answers ps and ioreg, keyed by the tool's file name: a str is its
+    stdout (exit 0), an int its exit status (no output), an exception instance is raised. Records every
+    command and keyword arguments it was asked."""
+
+    def __init__(self):
+        """Both tools answer with their listing (PS_LISTING, IOREG_LISTING) until a step changes one."""
+        self.answers = {"ps": PS_LISTING, "ioreg": IOREG_LISTING}
+        self.asked = []
+
+    def __call__(self, cmd, **kwargs):
+        """One command: its answer as a CompletedProcess, or the set exception raised."""
+        self.asked.append((list(cmd), kwargs))
+        answer = self.answers[os.path.basename(cmd[0])]
+        if isinstance(answer, BaseException):
+            raise answer
+        if isinstance(answer, int):
+            return subprocess.CompletedProcess(cmd, answer, stdout="", stderr="failed")
+        return subprocess.CompletedProcess(cmd, 0, stdout=answer, stderr="")
+
+
+@given("ps lists two TinyGPU driver processes, TinyGPU.app and a grep for the driver's bundle id")
+def _g_ps_listing(mac):
+    """The fake ps answers with PS_LISTING."""
+    mac.setdefault("run", FakeRun()).answers["ps"] = PS_LISTING
+
+
+@given(
+    "ioreg lists two TinyGPU servers, their server-name properties, a TinyGPU service and another driver's "
+    "server"
+)
+def _g_ioreg_listing(mac):
+    """The fake ioreg answers with IOREG_LISTING."""
+    mac.setdefault("run", FakeRun()).answers["ioreg"] = IOREG_LISTING
+
+
+# How each named listing problem fails, as subprocess.run would: a missing tool raises FileNotFoundError, a
+# slow one TimeoutExpired, a failed one returns its exit status.
+LISTING_PROBLEMS = {
+    "ps is missing": {"ps": FileNotFoundError("/bin/ps")},
+    "ps exits 1": {"ps": 1},
+    "ioreg times out": {"ioreg": subprocess.TimeoutExpired("/usr/sbin/ioreg", 5)},
+    "ioreg is missing and ps times out": {
+        "ioreg": FileNotFoundError("/usr/sbin/ioreg"),
+        "ps": subprocess.TimeoutExpired("/bin/ps", 5),
+    },
+}
+
+
+@given(parsers.re("(?P<problem>" + "|".join(LISTING_PROBLEMS) + ")"))
+def _g_listing_problem(mac, problem):
+    """The fake tools fail as the scenario names (LISTING_PROBLEMS)."""
+    mac.setdefault("run", FakeRun()).answers.update(LISTING_PROBLEMS[problem])
+
+
+@when("the driver instances are counted")
+def _w_count(mac):
+    """driver_instances with the fake tools, then the row from its answer."""
+    mac["found"] = C.driver_instances(run=mac.setdefault("run", FakeRun()))
+    mac["row"] = C.check_driver_instances(mac["found"])
+
+
+@then(parsers.parse("{processes:d} driver processes and {servers:d} servers are counted"))
+def _t_counted(mac, processes, servers):
+    """The counts, each tool asked by full path with a short timeout, and ps with -ww so no COLUMNS cuts a
+    path."""
+    assert mac["found"] == {"processes": processes, "servers": servers}, mac["found"]
+    for cmd, kwargs in mac["run"].asked:
+        assert os.path.isabs(cmd[0]) and 0 < kwargs["timeout"] <= 10, (cmd, kwargs)
+    assert "-ww" in next(cmd for cmd, _ in mac["run"].asked if os.path.basename(cmd[0]) == "ps")
+
+
+@then(parsers.parse('the driver_instances row passes saying "{a}" and "{b}"'))
+def _t_instances_row(mac, a, b):
+    """The row passes and its detail says both texts."""
+    row = mac["row"]
+    assert row["id"] == "driver_instances" and row["ok"], row
+    assert a in row["detail"] and b in row["detail"], row

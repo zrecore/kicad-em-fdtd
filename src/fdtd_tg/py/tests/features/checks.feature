@@ -6,7 +6,7 @@ Feature: The helper says whether this Mac is ready to run the TinyGPU back end, 
   Scenario: A Mac with everything in place passes every check
     Given a Mac with tinygrad 0.14.0, TinyGPU.app, its driver enabled, the app zip cached, the kernels compiled and a card attached
     When the helper's checks run
-    Then the checks are python, tinygrad, app, driver, app_zip, kernels, card and overrides in that order
+    Then the checks are python, tinygrad, app, driver, driver_instances, app_zip, kernels, card and overrides in that order
     And every check passes
 
   Scenario Outline: A missing piece fails its own check, and only that one, with a fix
@@ -32,6 +32,44 @@ Feature: The helper says whether this Mac is ready to run the TinyGPU back end, 
     When "python -m tinygpu_helper --check" runs on this test's Python with an empty kernel cache
     Then it exits 0 within 30 seconds with one JSON line
     And the tinygrad and kernels checks fail, each with a fix
+    And the driver_instances check passes
+
+  # Information only (2026-12-31, this M1): TinyGPU's driver extension leaves one process per enclosure power-on,
+  # and none exits when the box is switched off. With 50 running (and 50 of its IOUserServer objects registered),
+  # warm opens of an RTX 5070 Ti failed and passed after a reboot, but a morning with about 46 was clean, so the
+  # cause is not shown and the row never fails (docs/tinygpu.md, "Is it ready?").
+  Scenario Outline: The driver_instances row counts the driver's processes and servers and always passes
+    Given a Mac with tinygrad 0.14.0, TinyGPU.app, its driver enabled, the app zip cached, the kernels compiled and a card attached
+    When the helper's checks run with <processes> TinyGPU driver processes running and <servers> TinyGPU servers registered
+    Then the check "driver_instances" passes, right after the driver check, saying "driver processes running: <processes>" and "IOUserServer objects registered: <servers>"
+    And the check "driver_instances" passes, right after the driver check, saying "a reboot clears them" and "no threshold"
+    And every check passes
+
+    Examples:
+      | processes | servers |
+      | 0         | 0       |
+      | 1         | 1       |
+      | 50        | 50      |
+
+  Scenario: Only the driver extension's own processes and server objects are counted
+    Given ps lists two TinyGPU driver processes, TinyGPU.app and a grep for the driver's bundle id
+    And ioreg lists two TinyGPU servers, their server-name properties, a TinyGPU service and another driver's server
+    When the driver instances are counted
+    Then 2 driver processes and 2 servers are counted
+
+  Scenario Outline: A listing that cannot be read is reported as unavailable and the row still passes
+    Given ps lists two TinyGPU driver processes, TinyGPU.app and a grep for the driver's bundle id
+    And ioreg lists two TinyGPU servers, their server-name properties, a TinyGPU service and another driver's server
+    But <problem>
+    When the driver instances are counted
+    Then the driver_instances row passes saying "processes running: <processes>" and "objects registered: <servers>"
+
+    Examples:
+      | problem                           | processes                | servers                     |
+      | ps is missing                     | unknown (ps unavailable) | 2                           |
+      | ps exits 1                        | unknown (ps unavailable) | 2                           |
+      | ioreg times out                   | 2                        | unknown (ioreg unavailable) |
+      | ioreg is missing and ps times out | unknown (ps unavailable) | unknown (ioreg unavailable) |
 
   Scenario: A cache set up before per-card records fails the kernels check and says how to adopt it
     Given a Mac with tinygrad 0.14.0, TinyGPU.app, its driver enabled, the app zip cached, the kernels compiled and a card attached

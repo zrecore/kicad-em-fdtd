@@ -179,7 +179,7 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     And its PCI Status reads 0x2010
     And its GSP boot fails with "RPC call 4097 failed with result 101"
     When the helper opens it as a run does
-    Then the trace's phases after start are open_begin, open_pci_status, quiesce_done and open_failed
+    Then the trace's phases after start are driver_instances, open_begin, open_pci_status, quiesce_done and open_failed
     And the open_pci_status line has PCI Status 0x2010, read before tinygrad's own early init
     And the open_failed line names "RPC call 4097 failed with result 101"
 
@@ -190,7 +190,7 @@ Feature: A card whose boot did not complete is stopped before the helper lets go
     And its PCI Status reads 0x2010
     When the helper opens it as a run does
     And tinygrad unloads the card at exit
-    Then the trace's phases after start are open_begin, open_pci_status, open_done, unload_begin and unload_done
+    Then the trace's phases after start are driver_instances, open_begin, open_pci_status, open_done, unload_begin and unload_done
     And the unload_begin and unload_done lines have PCI Status 0x2010
     And the unload_done line carries the guard's counters
 

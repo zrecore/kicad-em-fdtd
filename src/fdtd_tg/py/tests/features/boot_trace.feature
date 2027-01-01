@@ -12,7 +12,36 @@ Feature: Trace lines inside the boot, so a card lost mid-boot is dated to a stag
   Scenario: The stages of a boot each write one synced line, in order, and nothing else inside the boot
     Given the trace is on and the boot hooks are installed on stand-ins for tinygrad
     When a stand-in boot runs: the PCI reset, the falcon work with FWSEC and the booter, then the GSP start
-    Then the trace's stage lines are open_begin, pci_reset_done, booter_begin, booter_done, gsp_status_queue_up and open_done
+    Then the trace's stage lines are driver_instances, open_begin, pci_reset_done, booter_begin, booter_done, gsp_status_queue_up and open_done
+
+  # Information only, so open outcomes can be set against the count over time: TinyGPU's driver leaves one process
+  # per enclosure power-on, and 50 were running when warm opens of an RTX 5070 Ti failed (cause not shown; the M1,
+  # 2026-12-31; docs/tinygpu.md, "Is it ready?"). The count must never delay or fail an open.
+  Scenario: Before each open the trace counts the TinyGPU driver's processes and servers, before open_begin
+    Given the trace is on and the boot hooks are installed on stand-ins for tinygrad
+    And the TinyGPU driver has 3 processes running and 3 servers registered
+    When a stand-in boot runs: the PCI reset, the falcon work with FWSEC and the booter, then the GSP start
+    Then the trace's stage lines start with driver_instances and open_begin and end with open_done
+    And the driver_instances line has processes 3 and servers 3
+
+  Scenario Outline: A count that cannot be read is written as unknown and the open goes on
+    Given the trace is on and the boot hooks are installed on stand-ins for tinygrad
+    And <problem>
+    When a stand-in boot runs: the PCI reset, the falcon work with FWSEC and the booter, then the GSP start
+    Then the trace's stage lines start with driver_instances and open_begin and end with open_done
+    And the driver_instances line has processes <processes> and servers <servers>
+
+    Examples:
+      | problem                                   | processes | servers |
+      | ps is missing and ioreg times out         | unknown   | unknown |
+      | ps lists 2 TinyGPU driver processes and ioreg exits 1 | 2 | unknown |
+      | the driver counter itself raises          | unknown   | unknown |
+
+  Scenario: With the trace off the driver's processes are not counted
+    Given stand-ins for tinygrad and no trace
+    And a TinyGPU driver counter that records each time it is asked
+    When a stand-in boot runs: the PCI reset, the falcon work with FWSEC and the booter, then the GSP start
+    Then the driver counter was not asked
 
   Scenario: A card lost in the booter is dated to the booter
     Given the trace is on and the boot hooks are installed on stand-ins for tinygrad

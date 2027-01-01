@@ -8,7 +8,9 @@ F_FULLFSYNC asks the drive to write it out (Apple's fsync(2) and fcntl(2) man pa
 os.fsync where the system has no F_FULLFSYNC.
 
 What: the phases, each with "ms" (monotonic milliseconds since the trace started), "pid" and, with
-guard_card_access on, the guard's counters under "guard": start; open_begin (immediately before the card open)
+guard_card_access on, the guard's counters under "guard": start; driver_instances (the TinyGPU driver's
+running processes and registered IOUserServer objects, or "unknown": devices.trace_driver_instances);
+open_begin (immediately before the card open)
 and open_done or open_failed; each boot override applied (sysmem_flush_page, pcie_link_pin with old and new
 values, refuse_warm_open, flush_cleared, and the refusals); quiesce_done; first_submit (immediately before the
 first kernel submission), first_launch and first_result; quit, eof or device_error; unload_begin (immediately

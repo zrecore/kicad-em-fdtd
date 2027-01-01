@@ -87,3 +87,13 @@ def _t_no_r7(capsys):
     """No line of the card guard's marker form."""
     lines = capsys.readouterr().err.splitlines()
     assert not [x for x in lines if x.startswith("emfdtd card-guard:")], lines
+
+
+@pytest.fixture(autouse=True)
+def fake_driver_instances(monkeypatch):
+    """Every scenario counts the TinyGPU driver's processes and servers with a fake (1 and 1) before a traced
+    card open, never with the real ps and ioreg (devices.COUNT_DRIVER_INSTANCES); the scenarios about the
+    count replace it again."""
+    from tinygpu_helper import devices as D
+
+    monkeypatch.setattr(D, "COUNT_DRIVER_INSTANCES", lambda: {"processes": 1, "servers": 1})
