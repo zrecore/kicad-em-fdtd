@@ -135,6 +135,8 @@ even on a freshly rebooted Mac; a reboot clears them. In a state with 50 of each
 (GSP boot timeout, card off the bus) and passed after a reboot, but a morning with about 46 was clean, so the cause is
 not shown: the row is information only, with no threshold, and never fails. A high count with failing warm opens is a
 reason to try a reboot. The farm doctor lists the row's id among the passing checks but does not relay its detail.
+With `EMFDTD_TINYGPU_TRACE` on, every card open also writes both counts in a `driver_instances` trace line before
+`open_begin` ("Tracing a freeze"), so open outcomes can be set against the count over time.
 
 ## Running (built: command line, macOS)
 
@@ -860,7 +862,7 @@ EMFDTD_TINYGPU_TRACE=out/trace-$(date +%Y%m%d-%H%M%S).jsonl emfdtd BOARD.json --
 
 Each line has `phase`, `ms` (monotonic milliseconds since the helper started), `wall` (local ISO time with its
 offset, to match other logs), `pid` and, with `guard_card_access` on, the guard's counters (`guard`). The phases, in
-order: `start` (mode, card, its overrides); `open_begin` (immediately before the card open); `open_pci_status` (PCI Status as the previous run left it, read as soon as tinygrad has the card's connection and before any reset: `open_begin` comes before the connection exists); `refuse_warm_open`,
+order: `start` (mode, card, its overrides); `driver_instances` (the TinyGPU driver's running processes and registered IOUserServer objects, as the `--tinygpu-check` row counts them, or `unknown`; only with the trace on, and never holding up or failing the open); `open_begin` (immediately before the card open); `open_pci_status` (PCI Status as the previous run left it, read as soon as tinygrad has the card's connection and before any reset: `open_begin` comes before the connection exists); `refuse_warm_open`,
 `sysmem_flush_page` (old and new `_HI` and `_ADDR`, the page), `pcie_link_pin` (old and new Link Control 2, Link
 Status), or their `..._refused` lines; inside the boot (`tinygpu_helper/boot_trace.py`): `pci_reset_done` (after
 tinygrad's PCI reset of a warm card returns), `booter_begin` (immediately before the booter, the SEC2's HS ucode in

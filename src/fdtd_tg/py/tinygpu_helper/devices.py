@@ -15,6 +15,7 @@ import os
 import time
 
 from . import boot_trace as BT
+from . import checks as C
 from . import guard as G
 from . import iokit
 from . import kernels as K
@@ -438,11 +439,38 @@ def page_timeout_s(armed):
     return G.rules(armed[0])["page_control_timeout_s"]
 
 
+# The TinyGPU driver's counts asked before each traced open (checks.driver_instances: ps and ioreg by full
+# path, 5 s timeout each); looked up at the call, so the tests' autouse fixture (tests/conftest.py) puts a
+# fake here and no test reads the real process table or registry.
+COUNT_DRIVER_INSTANCES = C.driver_instances
+
+
+def trace_driver_instances():
+    """With the trace on, one driver_instances line with "processes" and "servers" (the TinyGPU driver
+    extension's running processes and registered IOUserServer objects, COUNT_DRIVER_INSTANCES), each
+    "unknown" when it cannot be read or the counter raises; nothing, and no count, with the trace off.
+    Information only, so open outcomes can be set against the count over time (50 of each were running
+    when warm opens of an RTX 5070 Ti failed, cause not shown: the M1, 2026-12-31; docs/tinygpu.md, "Is it
+    ready?"). Never raises: it must not fail an open."""
+    if not T.active():
+        return
+    try:
+        found = COUNT_DRIVER_INSTANCES()
+    except Exception:  # noqa: BLE001 (any failure of the count is written as unknown; the open goes on)
+        found = {}
+    T.phase(
+        "driver_instances",
+        **{k: "unknown" if found.get(k) is None else found[k] for k in ("processes", "servers")},
+    )
+
+
 def traced_boot(guard, opener, **fields):
-    """guard.boot(opener) (the card open and GSP boot) between synced trace lines: open_begin with `fields`
-    immediately before, then open_done, or open_failed naming the error (after the quiesce, which runs inside
-    the boot) before the error is raised again; both carry the open's host buffers that no stage line inside
-    the boot carried (boot_trace.py). Nothing is written when the trace is off (trace.py)."""
+    """guard.boot(opener) (the card open and GSP boot) between synced trace lines: the driver's counts
+    (trace_driver_instances), then open_begin with `fields` immediately before the open, then open_done, or
+    open_failed naming the error (after the quiesce, which runs inside the boot) before the error is raised
+    again; both carry the open's host buffers that no stage line inside the boot carried (boot_trace.py).
+    Nothing is written, and nothing counted, when the trace is off (trace.py)."""
+    trace_driver_instances()
     T.phase("open_begin", **fields)
     BT.take_buffers()  # a stale list from an earlier open is not this one's
     T.boot_window(True)  # boot_trace records the host buffers until the open is over
