@@ -30,6 +30,16 @@ if TINYGPU:
          "vulkan": [0, 0], "driver": "tinygrad TinyGPU", "discrete": True, "usable": TINYGPU == "ready",
          "backend": "tinygpu"}
     )  # fmt: skip
+# A file "stub-apple" in the working folder (or STUB_APPLE) adds an Apple GPU as a Mac lists it: one integrated
+# GPU twice, once per Vulkan driver (KosmicKrisp, Vulkan 1.4; MoltenVK, 1.2, whose uuid is all zeros). Synthetic
+# uuid; the file's text is not read.
+if os.environ.get("STUB_APPLE") or os.path.isfile("stub-apple"):
+    ROWS += [
+        {"index": 3, "name": "Apple M1 Pro", "uuid": "a1e0a1e0a1e0a1e0a1e0a1e0a1e0a1e0", "memory_bytes": 12 << 30,
+         "vulkan": [1, 4], "driver": "KosmicKrisp stub", "discrete": False, "usable": True, "backend": "vulkan"},
+        {"index": 4, "name": "Apple M1 Pro", "uuid": "0" * 32, "memory_bytes": 12 << 30,
+         "vulkan": [1, 2], "driver": "MoltenVK stub", "discrete": False, "usable": True, "backend": "vulkan"},
+    ]  # fmt: skip
 if args[:1] == ["--list-devices"] and "--json" in args:
     # like the real solver (docs/cli-json.md): one indented document on stdout, the driver's chatter on stderr;
     # --backend tinygpu makes no Vulkan call (each call is logged to ./stub-list-calls for the scenarios)

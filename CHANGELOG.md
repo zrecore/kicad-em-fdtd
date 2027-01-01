@@ -8,8 +8,8 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 ### Fixed (a farm GPU whose uuid changes at every restart, 2027-01-01)
 - Some Vulkan drivers give a GPU a new uuid after a restart, and the farm then refused every job for it until
   someone recorded it again by hand. The worker now does that itself when exactly one device has the same name,
-  driver and kind, and otherwise says which devices it saw and how to fix it by hand. An eGPU is never matched
-  this way.
+  driver and kind, and otherwise says which devices it saw and how to fix it by hand. Only a built-in GPU is
+  matched this way unless you allow cards too (two identical cards look the same), and never an eGPU.
 
 ### Added (a failed farm run keeps its whole output on the worker, 2027-01-01)
 - When a farm run fails or ends in an unusual way, the worker keeps the last part of the solver's output in its

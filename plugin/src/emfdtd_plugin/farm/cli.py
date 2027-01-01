@@ -774,6 +774,9 @@ def _args_from_agent(args):
     ns.device_locks = dict(cfg.get("device_locks") or {})  # docs/farm.md, "An eGPU on a Mac"
     # docs/farm.md, "A failed run's whole output" (absent: the worker's defaults)
     ns.failed_log_kb, ns.failed_log_keep = cfg.get("failed_log_kb"), cfg.get("failed_log_keep")
+    ns.rerecord_kinds = cfg.get(
+        "rerecord_kinds"
+    )  # docs/farm.md, "A Vulkan GPU whose uuid changed" (absent: default)
     return ns
 
 
@@ -786,6 +789,13 @@ def _failed_log_args(args):
     if getattr(args, "failed_log_keep", None):
         out["failed_log_keep"] = int(args.failed_log_keep)
     return out
+
+
+def _rerecord_args(args):
+    """The Worker's rerecord_kinds from the agent setting of that name ({} when it is not set: the
+    default)."""
+    kinds = getattr(args, "rerecord_kinds", None)
+    return {} if kinds is None else {"rerecord_kinds": kinds}
 
 
 def _names(text):
@@ -1114,6 +1124,7 @@ def _farm_command(args, say):  # noqa: C901  (complexity ratchet: split when nex
                 task_capabilities=_names(args.task_capabilities), task_wrapper=args.task_wrapper,
                 task_env=getattr(args, "task_env", None), device_locks=locks,
                 **_failed_log_args(args),
+                **_rerecord_args(args),
                 # a GPU recorded again under a new uuid is written into agent.json too (docs/farm.md)
                 config_update=agent.update_saved if args.from_agent else None,
             )  # fmt: skip

@@ -539,13 +539,24 @@ after every reboot.
   more (its allow list may name only the old uuid) and looks for a current device
   that is usable and Vulkan, has the same name, the same driver text (the whole string, version included) and the
   same kind (discrete or integrated), and has a uuid no recorded device has. If there is exactly one, it is the
-  same GPU.
+  same GPU. On a Mac that lists its GPU twice (KosmicKrisp, and MoltenVK with an all-zero uuid) only the
+  recorded driver's device can match, since the driver text differs.
+- **Which kinds.** Only a GPU that is not discrete is recorded again by default (agent setting `rerecord_kinds`,
+  a list of `integrated` and `discrete`, `[]` for none; `agent configure --rerecord-kinds integrated,discrete`
+  or `none`). A machine has one integrated GPU, but two identical cards look the same: with one offered and the
+  other left out on purpose, losing the offered one would quietly put the other in its place. Discrete cards are
+  assumed to keep their uuid across restarts; that was not checked on the Intel Mac's Radeon. A missing GPU of a
+  kind not listed is refused with "a discrete GPU is not recorded again by look (agent setting
+  rerecord_kinds), so if its uuid changed, record it by hand".
 - **What changes.** In this order: the agent settings name both uuids (each `devices` entry and `device_locks`
   key that named the old uuid by prefix gets the new uuid's prefix of the same length, made longer if another
   recorded device starts with it; an entry that names the GPU by its name stays), the speed history moves
   (`speed.json`), the row in `devices.json` takes the new uuid (written atomically), each job folder's checkpoint
   record (`checkpoint.json`, what the hello reports) that named the old uuid names the new one, and the settings
-  drop the old uuid. The agent's log gets one line: `GPU <name> (<driver>) changed uuid <old4>... -> <new4>... after a
+  drop the old uuid. Each agent.json write re-reads the file, is saved through a temporary file renamed over
+  it, and holds `agent.json.lock` (an flock), which `agent configure` holds too for its own read, merge and
+  save, so neither overwrites the other's change. Windows has no flock: there each write is still whole, and
+  the later of two writes at the same moment wins. The agent's log gets one line: `GPU <name> (<driver>) changed uuid <old4>... -> <new4>... after a
   restart; re-recorded`. The worker's status file (`agent.status.json`) keeps it as `uuid_changed`. A worker started by hand (not
   `--from-agent`) changes only its own process's device list and `devices.json`, so give its next start the new
   `--device`.
@@ -631,6 +642,7 @@ shape, which the agent window uses.
 | `agent configure --solver PATH --device NAME [--device ...] (--no-lock \| --lock-command "CMD" \| --turn-from-coordinator) [--max-minutes N --max-steps N --max-input-mb N --max-tier T --watchdog S --work DIR --log FILE --python PATH]` | Validate and save the worker's settings in `agent.json` in the farm folder (private to you; no keys or tokens in it). The first time: a solver, a device and exactly one turn mode. **Once saved, only the flags you give change** (`agent configure --python PATH` alone changes just the Python; `--device` replaces the whole list); `--no-cpu-slot` and `--no-task-jobs` switch those off. Leaving a flag out never clears a setting: to remove a limit (`--max-minutes` and the like) or the work folder, edit the settings in the Farm window or replace them with `--json-in`. An agent has this if `agent configure --help` lists `--no-cpu-slot`; an older one needs every setting given again. The solver must exist. `--lock-command` takes one quoted string. |
 | `agent configure --device-lock PREFIX=COMMAND [--device-lock ...]` / `--no-device-locks` | A turn of its own for the GPU whose uuid starts with PREFIX (4 to 32 hex digits): its lock command as one quoted string, or `none` for no outside command (an eGPU: emfdtd takes its own TinyGPU lock). When given, the whole map is replaced; `--no-device-locks` removes it. Saved as `device_locks` ("An eGPU on a Mac" below); `setup` and `local-worker enable` add `none` for a recorded eGPU. |
 | `agent configure --enable-device UUID [--enable-device ...] [--json]` | Offer again an eGPU the worker stood down (after it failed to open twice in a row: switch its enclosure off and on first; after a card guard stop or a card lost while a run had it open: do what the reason says first): drops its record from the work folder's `stood_down.json`; a running agent offers it at its next heartbeat. Done on its own: the saved settings are not changed. Refused for a device that is not stood down ("An eGPU on a Mac" below). |
+| `agent configure --rerecord-kinds LIST` | Which kinds of Vulkan GPU the worker records again by itself when its uuid changed after a restart: `integrated` (the default), `discrete` too, or `none`: "A Vulkan GPU whose uuid changed". |
 | `agent configure --failed-log-kb N --failed-log-keep N` | How much of a failed or unusual run's output the worker keeps in its work folder (`failed-runs/JOB.log`, KiB, default 256) and how many such files (default 50): "A failed run's whole output". |
 | `agent configure --show [--json]` / `--json-in [--json]` | Print the saved settings / replace them from a JSON object on stdin (same checks). |
 | `agent doctor [--json]` | Run every check (below), each with a one-line fix. Exit 0 only if all pass. |

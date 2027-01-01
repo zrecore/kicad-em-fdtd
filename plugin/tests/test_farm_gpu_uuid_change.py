@@ -11,8 +11,8 @@ import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
 from conftest import spec
-from emfdtd_plugin.farm import agent, client
-from emfdtd_plugin.farm.worker import REKEY_BY_HAND, Worker
+from emfdtd_plugin.farm import agent, cli, client, pki, policy
+from emfdtd_plugin.farm.worker import REKEY_BY_HAND, REKEY_KINDS_DEFAULT, Worker
 from farm_stub.paths import STUB
 from test_farm_tinygpu import EGPU, GPU_A, _record, _work
 
@@ -23,6 +23,9 @@ NEW_A = "9f0e1d2c3b4a59687766554433221100"  # GPU A's uuid after a "restart" (sy
 NEW_A2 = "8e1d2c3b4a5968778899aabbccddeeff"  # a second look-alike's uuid (synthetic)
 NEW_EGPU = "746710de2803abcd"  # an eGPU uuid with the same vendor and device (synthetic)
 SPEED_A = 123.0  # GPU A's recorded speed history, Mcells/s
+APPLE = "a1e0a1e0a1e0a1e0a1e0a1e0a1e0a1e0"  # the stub's Apple GPU under KosmicKrisp (synthetic; stub-apple)
+NEW_APPLE = "7c3b5a6d4e2f10987766554433221100"  # its uuid after a "restart" (synthetic)
+BOTH_KINDS = ["integrated", "discrete"]  # rerecord_kinds that allows discrete cards too
 CHANGES = {  # the Examples rows: the look-alike's row besides its new uuid
     'the name "Stub GPU C"': {"name": "Stub GPU C"},
     'the driver "Stub 2.0"': {"driver": "Stub 2.0"},
@@ -56,6 +59,7 @@ def _worker(rk):
         w = Worker(
             {}, "", 0, STUB, rk["work"], rk.get("allow", ["aaaa", "eeee"]), no_lock=True,
             device_locks=rk.get("locks"), config_update=rk.get("config_update"),
+            rerecord_kinds=rk.get("kinds", REKEY_KINDS_DEFAULT),
         )  # fmt: skip
         w._load_speed()
         rk["worker"] = w
@@ -71,13 +75,38 @@ def _list_calls(work):
 # --- end to end ------------------------------------------------------------------------------------------
 
 
-@given('a worker "w1" offering the stub GPU A by its uuid prefix')
+def _apple_worker(farm, rk, limits=None, record=True, **kw):
+    """Worker "w1" on the farm's loop offering the stub's Apple GPU by its uuid prefix, recorded first (unless
+    `record` is False: a worker started again on its folder) as `devices --save` records it: the live JSON
+    listing with stub-apple in the folder, where choose keeps KosmicKrisp, the newer Vulkan driver of the one
+    integrated GPU. `limits` are the coordinator's policy limits for w1."""
+    work = _work(farm.tmp, "w1", tinygpu="")
+    (work / "stub-apple").write_text("on\n")
+    if record:
+        _record(work, [APPLE[:4]])
+    policy.add_device("worker", "w1", limits=limits)
+    bundle = pki.issue("worker", "w1")
+
+    async def make():
+        """The worker, connected."""
+        w = Worker(
+            bundle, "127.0.0.1", farm.coord.port, STUB, work, [APPLE[:4]], no_lock=True, heartbeat=0.3,
+            checkpoint_wait_s=1.0, **kw,
+        )  # fmt: skip
+        farm.workers["w1"] = w
+        farm.worker_tasks["w1"] = asyncio.ensure_future(w.run_forever())
+        await asyncio.wait_for(w.connected.wait(), 15)
+        return w
+
+    rk["work"] = work
+    return farm.run(make())
+
+
+@given('a worker "w1" offering the Apple GPU by its uuid prefix')
 def _g_w1(farm, rk, capsys):
-    """GPU A is offered by the prefix "aaaa" (as a real configuration names a GPU by its uuid's start). capsys
-    is asked for here, so it captures the worker's stdout (the agent's log) from the start."""
-    farm.add_worker("w1", "aaaa")
-    rk["work"] = farm.tmp / "work-w1"
-    rk["farm_worker"] = farm.workers["w1"]
+    """The Apple GPU is offered by its uuid prefix (as the M1's agent.json names it). capsys is asked for
+    here, so it captures the worker's stdout (the agent's log) from the start."""
+    _apple_worker(farm, rk)
 
 
 @when('"alice" submits a plain job')
@@ -95,30 +124,83 @@ def _t_done_new(farm):
     info = farm.wait_state("alice", farm.jobs[-1], ("done", "failed"), timeout=20)
     assert info["state"] == "done", info
     got = farm.call(client.fetch, "alice", farm.jobs[-1], str(farm.tmp / "got"))
-    assert f"device {NEW_A}" in Path(got["summary.txt"]).read_text()
+    assert f"device {NEW_APPLE}" in Path(got["summary.txt"]).read_text()
 
 
-@then('the coordinator shows GPU A of "w1" under the new uuid only')
+@then('the coordinator shows the Apple GPU of "w1" under the new uuid only')
 def _t_coord_new(farm):
     """The reconnect's hello offered the new uuid; the old one is not a device of w1 any more."""
     uuids = {d["uuid"] for d in farm.call(client.status, "alice")["devices"] if d["worker"] == "w1"}
-    assert NEW_A in uuids and GPU_A not in uuids, uuids
+    assert uuids == {NEW_APPLE}, uuids
 
 
 @then('the recorded devices of "w1" name the new uuid and not the old one')
 def _t_recorded_w1(rk):
     """devices.json moved the row to the new uuid."""
     uuids = [d["uuid"] for d in json.loads((rk["work"] / "devices.json").read_text())]
-    assert NEW_A in uuids and GPU_A not in uuids, uuids
+    assert uuids == [NEW_APPLE], uuids
 
 
-@then("the worker's log says GPU A changed uuid after a restart and was recorded again")
+@then("the worker's log says the Apple GPU changed uuid after a restart and was recorded again")
 def _t_log(capsys):
     """One line in the agent's log (the worker's stdout)."""
     out = capsys.readouterr().out
-    line = f"GPU Stub GPU A (Stub 1.0) changed uuid {GPU_A[:4]}... -> {NEW_A[:4]}... after a restart; "
-    line += "re-recorded"
+    line = f"GPU Apple M1 Pro (KosmicKrisp stub) changed uuid {APPLE[:4]}... -> {NEW_APPLE[:4]}... after a "
+    line += "restart; re-recorded"
     assert line in out, out
+
+
+@given("a worker folder that records the Apple GPU")
+def _g_apple_folder(rk, tmp_path):
+    """devices.json as `devices --save` writes it on a Mac that lists its GPU under two drivers."""
+    rk["work"] = _work(tmp_path, "rk-apple", tinygpu="")
+    (rk["work"] / "stub-apple").write_text("on\n")
+    _record(rk["work"], [APPLE[:4]])
+    rk["allow"] = [APPLE[:4]]
+
+
+@then(parsers.parse("the recorded devices hold the Apple GPU {how}, with its KosmicKrisp driver"))
+def _t_apple_rows(rk, how):
+    """One row: the KosmicKrisp device (MoltenVK's row of the same GPU is not recorded), under the uuid
+    named."""
+    rows = json.loads((rk["work"] / "devices.json").read_text())
+    want = NEW_APPLE if "new uuid" in how else APPLE
+    assert [(d["uuid"], d["name"], d["driver"]) for d in rows] == [(want, "Apple M1 Pro", "KosmicKrisp stub")]
+
+
+@when("the stub lists the Apple GPU under a new uuid, as after a restart")
+def _w_apple_new(rk):
+    """The KosmicKrisp device under NEW_APPLE; the MoltenVK device (same name, all-zero uuid) is still
+    listed."""
+    _relist(rk["work"], {APPLE: [{"uuid": NEW_APPLE}]})
+
+
+@then("the check refuses the job, saying the Apple GPU was recorded again under the new uuid")
+def _t_apple_why(rk):
+    """Recorded again under NEW_APPLE, not under MoltenVK's uuid."""
+    assert "recorded again" in rk["why"] and NEW_APPLE[:4] in rk["why"], rk["why"]
+
+
+@given("a worker folder that records only the stub GPU A of two identical cards")
+def _g_twin(rk, tmp_path):
+    """Only GPU A is recorded (the allow list), as on a machine whose second, identical card is left out."""
+    rk["work"] = _work(tmp_path, "rk-twin", tinygpu="")
+    _record(rk["work"], ["aaaa"])
+    rk["allow"] = ["aaaa"]
+
+
+@given("the worker records discrete GPUs again too")
+def _g_both_kinds(rk):
+    """rerecord_kinds integrated and discrete (the stub's GPUs A and B are discrete)."""
+    rk["kinds"] = BOTH_KINDS
+
+
+@then("the check refuses the job as not present, saying a discrete GPU is not recorded again by look")
+def _t_twin_why(rk):
+    """The default kinds: no discrete card is taken for another, and the fix by hand is named."""
+    why = rk["why"]
+    assert why.startswith("the GPU is not present any more"), why
+    assert "a discrete GPU is not recorded again by look" in why and REKEY_BY_HAND in why, why
 
 
 # --- the check itself --------------------------------------------------------------------------------------
@@ -135,17 +217,20 @@ def _g_folder(rk, tmp_path):
 
 @given(
     "an agent configuration offering GPU A by its uuid prefix and GPU B by its name, with its own turn for "
-    "GPU A"
+    "GPU A, and discrete GPUs recorded again"
 )
 def _g_agent(rk):
     """agent.json in the test's own farm folder (the autouse fixture), and the worker an agent start makes
-    from it: config_update writes agent.json."""
+    from it (`worker --from-agent`: config_update writes agent.json, rerecord_kinds comes from it)."""
     cfg = {
         "solver": STUB, "devices": ["aaaa", "Stub GPU B"], "turn": {"mode": "none", "lock_command": []},
-        "device_locks": {"aaaa": []}, "work": str(rk["work"]),
+        "device_locks": {"aaaa": []}, "work": str(rk["work"]), "rerecord_kinds": BOTH_KINDS,
     }  # fmt: skip
     agent.save(cfg)
-    rk.update(allow=["aaaa", "Stub GPU B"], locks={"aaaa": []}, config_update=agent.update_saved)
+    ns = cli._args_from_agent(__import__("argparse").Namespace())
+    rk.update(
+        allow=ns.device, locks=ns.device_locks, kinds=ns.rerecord_kinds, config_update=agent.update_saved
+    )
 
 
 @when("the stub lists GPU A under a new uuid, as after a restart")
@@ -191,7 +276,7 @@ def _w_check(rk, what):
     """The pre-job live check (_check_present) of GPU A or the eGPU, as _run_offer makes it."""
     w = _worker(rk)
     rk["before"] = _files(rk["work"])
-    rk["device"] = EGPU if what == "the eGPU" else GPU_A
+    rk["device"] = {"the eGPU": EGPU, "the Apple GPU": APPLE}.get(what, GPU_A)
     rk["why"] = asyncio.run(w._check_present(rk["device"]))
 
 
@@ -221,14 +306,16 @@ def _t_speed(rk):
 
 @then(
     "the agent configuration offers the new uuid prefix and GPU B by its name, with its own turn for the new "
-    "uuid"
+    "uuid, and keeps rerecord_kinds"
 )
 def _t_agent(rk):
     """agent.json: the entry that named GPU A by prefix names NEW_A's start; the name entry stays; the
-    device_locks key moved; the worker's own allow list and locks changed the same way."""
+    device_locks key moved; rerecord_kinds is kept; the worker's own allow list and locks changed the same
+    way."""
     cfg = agent.load()
     assert cfg["devices"] == [NEW_A[:4], "Stub GPU B"], cfg
     assert cfg["device_locks"] == {NEW_A[:4]: []}, cfg
+    assert cfg["rerecord_kinds"] == BOTH_KINDS, cfg
     w = rk["worker"]
     assert w.allow == [NEW_A[:4], "Stub GPU B"] and w.device_locks == {NEW_A[:4]: []}, (
         w.allow,
@@ -304,11 +391,10 @@ TWO_RUNS = {"lines": 60, "sleep": 0.05, "checkpoint_lines": 5}  # about 3 s: one
 JOB = "0123456789abcdef0123456789abcdef"  # a job id as the scheduler makes them
 
 
-@given('a worker "w1" offering the stub GPU A by its uuid prefix, with a time limit of 0.04 minutes')
+@given('a worker "w1" offering the Apple GPU by its uuid prefix, with a time limit of 0.04 minutes')
 def _g_w1_ceiling(farm, rk):
     """A 2.4 s ceiling: a longer job pauses at a checkpoint for its owner."""
-    farm.add_worker("w1", "aaaa", limits={"max_minutes": 0.04})
-    rk["work"] = farm.tmp / "work-w1"
+    _apple_worker(farm, rk, limits={"max_minutes": 0.04})
 
 
 @when('"alice" submits a job that runs for a few seconds and writes checkpoints')
@@ -351,10 +437,10 @@ def _w_polite(farm):
 
 
 @when('the worker "w1" starts again on the same folder')
-def _w_again(farm):
-    """A new worker process on w1's folder, devices.json recorded before the restart (the old uuid), as an
+def _w_again(farm, rk):
+    """A new worker process on w1's folder, devices.json as recorded before the restart (the old uuid), as an
     agent started at login after a reboot."""
-    farm.add_worker("w1", "aaaa")
+    _apple_worker(farm, rk, record=False)
 
 
 @when("the job is paused at a checkpoint")
@@ -366,9 +452,9 @@ def _w_paused(farm):
 
 @then("the coordinator keeps the paused job's checkpoint on the new uuid")
 def _t_ckpt_device(farm):
-    """The reconnect's hello reported the checkpoint on NEW_A, and the paused job took it."""
+    """The reconnect's hello reported the checkpoint on NEW_APPLE, and the paused job took it."""
     job = farm.coord.sched.jobs[farm.jobs[0]]
-    assert job.state == "paused" and job.ckpt["device"] == NEW_A, (job.state, job.ckpt)
+    assert job.state == "paused" and job.ckpt["device"] == NEW_APPLE, (job.state, job.ckpt)
 
 
 @when('"alice" resumes the paused job')
@@ -379,14 +465,14 @@ def _w_resume(farm):
 
 @then("the checkpointed job finishes within 30 seconds on the new uuid, resumed at its checkpoint step")
 def _t_resumed_new(farm):
-    """It ran on NEW_A from its checkpoint. The stub resumes a checkpoint on any device; the real solver
+    """It ran on NEW_APPLE from its checkpoint. The stub resumes a checkpoint on any device; the real solver
     refuses one written under another device uuid (exit 65, docs/checkpoint.md), and the farm then starts the
     job again from step 0 (farm_checkpoint.feature): either way it is no longer held for a gone device."""
     info = farm.wait_state("alice", farm.jobs[0], ("done", "failed"), timeout=30)
     assert info["state"] == "done", info
     got = farm.call(client.fetch, "alice", farm.jobs[0], str(farm.tmp / "got0"))
     text = Path(got["summary.txt"]).read_text()
-    assert f"device {NEW_A}" in text and "resumed at step" in text, text
+    assert f"device {NEW_APPLE}" in text and "resumed at step" in text, text
 
 
 @given("a job folder holding a checkpoint written on GPU A")
@@ -452,3 +538,43 @@ def _t_ended(rk):
     w = rk["worker"]
     assert rk["ended"] is True and rk["writer"].closes == 1 and w._rehello is False
     assert w._maybe_rehello(rk["writer"]) is False and rk["writer"].closes == 1
+
+
+# --- the setting -------------------------------------------------------------------------------------------
+
+BASE = {"solver": STUB, "devices": ["stub gpu a"], "turn": {"mode": "none", "lock_command": []}}
+
+
+@then("an agent configuration without rerecord_kinds records only integrated GPUs again")
+def _t_kinds_default(tmp_path):
+    """Absent: left out of the validated configuration; the worker's default is integrated only."""
+    assert "rerecord_kinds" not in agent.validate(BASE)
+    w = Worker({}, "", 0, STUB, tmp_path / "w", ["aaaa"], no_lock=True)
+    assert w.rerecord_kinds == ("integrated",) == REKEY_KINDS_DEFAULT
+
+
+@then("an agent configuration with rerecord_kinds integrated and discrete reaches the worker")
+def _t_kinds_set(tmp_path):
+    """Saved, then read back as `worker --from-agent` reads it."""
+    agent.save({**BASE, "rerecord_kinds": BOTH_KINDS})
+    ns = cli._args_from_agent(__import__("argparse").Namespace())
+    w = Worker({}, "", 0, STUB, tmp_path / "w", ns.device, no_lock=True, rerecord_kinds=ns.rerecord_kinds)
+    assert w.rerecord_kinds == tuple(BOTH_KINDS)
+
+
+@then("rerecord_kinds with an unknown kind, or a kind twice, is refused")
+def _t_kinds_bad():
+    """Only worker.REKEY_KINDS, each once, in a list."""
+    for bad in (["virtual"], ["discrete", "discrete"], "discrete", [True]):
+        with pytest.raises(agent.AgentError):
+            agent.validate({**BASE, "rerecord_kinds": bad})
+
+
+@then('"--rerecord-kinds none" turns it off')
+def _t_kinds_none():
+    """The flag: none gives [], a list its kinds; an unknown kind is refused."""
+    assert agent.parse_rerecord_kinds("none") == []
+    assert agent.parse_rerecord_kinds("integrated, discrete") == BOTH_KINDS
+    assert agent.validate({**BASE, "rerecord_kinds": []})["rerecord_kinds"] == []
+    with pytest.raises(agent.AgentError):
+        agent.parse_rerecord_kinds("integrated,card")

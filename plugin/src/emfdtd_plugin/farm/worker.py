@@ -737,16 +737,30 @@ def carry_speeds(speed, rates, recorded):
 # takes from the live listing (_rekey); anything else in its row stays.
 DEVICE_RECORD_KEYS = ("uuid", "name", "discrete", "memory_bytes", "vulkan", "driver", "usable", "backend")
 REKEY_BY_HAND = 'docs/farm.md, "A Vulkan GPU whose uuid changed"'
+# The kinds of Vulkan GPU the worker may record again by look (agent setting rerecord_kinds): "integrated" is
+# any GPU that is not discrete (the M1 Pro's KosmicKrisp device, whose uuid changed at each of three reboots
+# on 2027-01-01), "discrete" a card. Only integrated by default: a machine has one integrated GPU, while two
+# identical cards (one offered, one left out on purpose) look the same, so a lost card would be replaced by
+# its twin; discrete cards are assumed to keep their uuid across restarts (not checked on the Intel Mac's
+# Radeon).
+REKEY_KINDS = ("integrated", "discrete")
+REKEY_KINDS_DEFAULT = ("integrated",)
 
 
-def rekey_candidates(recorded, live, recorded_uuids):
+def device_kind(device):
+    """ "discrete" for a discrete GPU, else "integrated" (any other kind: integrated, virtual, CPU-like)."""
+    return "discrete" if device.get("discrete") else "integrated"
+
+
+def rekey_candidates(recorded, live, recorded_uuids, kinds=REKEY_KINDS_DEFAULT):
     """The live devices that may be the recorded Vulkan GPU `recorded` under a new uuid (a driver that gives a
     GPU another uuid at each boot: docs/farm.md, "A Vulkan GPU whose uuid changed"): usable, backend vulkan,
     the same name, driver text and kind (discrete or not) as the record, and a uuid that no recorded device
     has (`recorded_uuids`: a device recorded under its own uuid is that device, not this one). [] for a
     recorded row that is not a Vulkan GPU: an eGPU's uuid comes from its hardware identity, so it is never
-    matched by look (docs/tinygpu.md, "Which card is which")."""
-    if device_backend(recorded) != "vulkan":
+    matched by look (docs/tinygpu.md, "Which card is which"), and for a kind not in `kinds` (REKEY_KINDS: a
+    discrete card only when the owner allows it, since two identical cards look the same)."""
+    if device_backend(recorded) != "vulkan" or device_kind(recorded) not in kinds:
         return []
     return [
         d
@@ -908,6 +922,7 @@ class Worker:
         failed_log_bytes=FAILED_LOG_BYTES,
         failed_log_keep=FAILED_LOG_KEEP,
         config_update=None,
+        rerecord_kinds=REKEY_KINDS_DEFAULT,
     ):
         modes = [bool(lock_command), bool(no_lock), bool(turn_from_coordinator)]
         if sum(modes) != 1:
@@ -1089,6 +1104,10 @@ class Worker:
         # this process (a later offer for the old uuid is refused at once); _rehello asks for a new session,
         # once nothing runs, so the hello offers the new uuid (a heartbeat cannot add a device).
         self.config_update = config_update
+        bad = sorted(set(rerecord_kinds) - set(REKEY_KINDS))
+        if bad:
+            raise ValueError(f"rerecord_kinds takes {', '.join(REKEY_KINDS)}, not {', '.join(bad)}")
+        self.rerecord_kinds = tuple(rerecord_kinds)  # the kinds recorded again by look (REKEY_KINDS)
         self._rekeyed = {}
         self._rehello = False
 
@@ -2885,10 +2904,17 @@ class Worker:
         row = next((d for d in self._recorded_rows() if d["uuid"] == device), None)
         if row is None or kind != "vulkan" or self._is_egpu(device):
             return gone  # an eGPU that is missing stays missing (its uuid is its hardware identity)
+        if (
+            device_kind(row) not in self.rerecord_kinds
+        ):  # a twin card would look the same (REKEY_KINDS_DEFAULT)
+            return (
+                f"{gone}: a {device_kind(row)} GPU is not recorded again by look (agent setting "
+                f"rerecord_kinds), so if its uuid changed, record it by hand ({REKEY_BY_HAND})"
+            )
         # every Vulkan device this time, the allow list not applied (it may name only the old uuid's prefix):
         # one more listing, made only when a recorded GPU is missing
         live = await self.list_devices(kind, device)
-        found = rekey_candidates(row, live, {d["uuid"] for d in self._recorded_rows()})
+        found = rekey_candidates(row, live, {d["uuid"] for d in self._recorded_rows()}, self.rerecord_kinds)
         if len(found) == 1:
             self._rekey(row, found[0])
             return self._rekeyed_why(device)
