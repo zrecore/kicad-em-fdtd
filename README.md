@@ -56,6 +56,8 @@ Versions follow [Semantic Versioning](https://semver.org) (0.x: anything may cha
 
 ## Accessibility
 
+**What is checked, and what is not yet.** Automated checks confirm that every control has an accessible name and that all recorded text can be drawn (`--ui-a11y-dump`, `scripts/a11y_lint.py`), and key paths can be exercised without a screen reader (`--ui-a11y-act`, `--ui-keys`). What VoiceOver actually says has not yet been checked end to end, and **no disabled user has tested the window yet**. Please report anything that does not work for you.
+
 The window respects the system's Reduce Motion, Increase Contrast, Reduce Transparency and text-size settings (macOS exercised; Windows and GNOME readers are written but untested). In Settings, View you can override them: Appearance (Auto, Light, Dark), Text size (follow the system or 100 % to 250 %), Reduce motion, High contrast, and the field colors.
 
 **Screen readers.** The window is drawn by our own renderer, so it builds its own accessibility tree (role, name, value and help for every control) and hands it to the operating system through [AccessKit](https://github.com/AccessKit/accesskit-c). VoiceOver on macOS is wired up; Windows (Narrator, NVDA) and Linux (Orca) need only an adapter branch in `src/viz/screen_reader.cpp`. A screen reader can press controls, set setting values, step a slider up or down, and move the keyboard focus to a control (the focus ring follows; a control scrolled out of view is scrolled in first). The tree has structure: panes, headed setting groups, a tab list, and long lists named with their count.
