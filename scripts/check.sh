@@ -216,6 +216,11 @@ elif [ "$CHANGED" = 1 ]; then
         python3 scripts/catch2_loop_lint.py --selftest
         python3 scripts/catch2_loop_lint.py
         ;;
+      standards_copy)
+        # the shared standard copied unchanged: the same two lines as the full path (cheap, so always on)
+        python3 -I scripts/standards_copy_check.py --selftest >/dev/null
+        python3 -I scripts/standards_copy_check.py
+        ;;
       selftests)
         sh scripts/check_env_selftest.sh
         python3 -I scripts/test_counts.py --selftest >/dev/null
