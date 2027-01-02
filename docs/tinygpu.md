@@ -134,7 +134,7 @@ the M1 (2026-12-31): the driver leaves one process per enclosure power-on and no
 even on a freshly rebooted Mac; a reboot clears them. In a state with 50 of each, warm opens of an RTX 5070 Ti failed
 (GSP boot timeout, card off the bus) and passed after a reboot, but a morning with about 46 was clean, so the cause is
 not shown: the row is information only, with no threshold, and never fails. A high count with failing warm opens is a
-reason to try a reboot. The farm doctor lists the row's id among the passing checks but does not relay its detail.
+reason to try a reboot. **Never kill a leftover driver process or remove the extension to clear them:** Apple's developer forums report a Mac that hard-crashed when a leftover DriverKit process was killed (thread 823145; a report, not measured here); the kernel ends a dext's server only when its process exits, and the process exits only when nothing in it is still alive (xnu's IOUserServer.cpp, read by the femto project), so a reboot is the safe way. The farm doctor lists the row's id among the passing checks but does not relay its detail.
 With `EMFDTD_TINYGPU_TRACE` on, every card open also writes both counts in a `driver_instances` trace line before
 `open_begin` ("Tracing a freeze"), so open outcomes can be set against the count over time.
 
