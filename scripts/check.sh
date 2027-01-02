@@ -137,7 +137,9 @@ elif [ "$CHANGED" = 1 ]; then
     "$LOCK" nice -n 10 python3 -I scripts/guard.py --stop-only --label "check.sh --changed: GPU tests" -- env EMFDTD_TINYGPU_BACKEND=reference python3 -I scripts/test_counts.py ctest --preset ci -L "^(gpu|tg_cross)$"
   }
 
-  # The plugin suite as on the full path (ruff, pytest with an empty HOME, its floor), or a SKIPPED line.
+  # The plugin suite as on the full path (ruff, pytest with an empty HOME, its floor), or a SKIPPED line. The full
+  # path builds build/release before it, so the preflight scenario (it dry-runs that solver) always runs there; here
+  # it skips where no release build exists, which the floor need not catch, so it is named SKIPPED at the end.
   changed_plugin() {
     if [ ! -x plugin/.venv/bin/pytest ]; then
       PLUGIN_SKIPPED=1
@@ -147,6 +149,12 @@ elif [ "$CHANGED" = 1 ]; then
     CLEAN_HOME="$PWD/out/cleanhome"; mkdir -p "$CLEAN_HOME"
     (cd plugin && .venv/bin/ruff check . && .venv/bin/ruff format --check . && HOME="$CLEAN_HOME" env -u EMFDTD_FARM_HOME .venv/bin/pytest -q --cov=emfdtd_plugin --cov-fail-under=72 --junitxml=../build/plugin-junit.xml)
     python3 -I scripts/test_counts.py pytest build/plugin-junit.xml --suite plugin # its floor (docs/lessons.md 66)
+    if ! python3 -I scripts/check_plan.py junit-ran build/plugin-junit.xml plugin_solver 2>/dev/null; then
+      PREFLIGHT_SKIPPED=1
+      changed_skip "check.sh: the plugin preflight test is SKIPPED: its scenario did not run (no build/release in this checkout; the full check builds one)"
+    elif [ "$PLAN_RELEASE" = 0 ]; then
+      echo "check.sh: the plugin preflight test ran against the build/release already in this checkout (this run did not rebuild it)"
+    fi
   }
 
   # The TinyGPU helper: its ruff (the plugin venv's, from its own folder, as on the full path) and its suite in a
@@ -239,7 +247,7 @@ elif [ "$CHANGED" = 1 ]; then
   if [ -n "$SKIPPED_LINES" ]; then echo "$SKIPPED_LINES"; fi
   python3 -I scripts/check_plan.py report "$PLAN_FILE"
   if [ "$AGENT_STALE" = 1 ]; then
-    echo "check: FAILED: the farm agent's pinned solver is stale (the STALE line above says how to fix it); every other step passed"
+    echo "check --changed: FAILED: the farm agent's pinned solver is stale (the STALE line above says how to fix it); every other step passed"
     exit 1
   fi
   set --

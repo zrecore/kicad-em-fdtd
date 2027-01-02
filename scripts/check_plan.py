@@ -44,6 +44,10 @@ FAST_REFUSED = (
     "the changes cannot affect (use one or the other)"
 )
 NOT_A_GATE = "not a merge gate; run scripts/check.sh [--gpu] before merging"
+# The first words of a passing --changed run's last line. Never "check: ok": the full gate's lines are "check:
+# ok" and "check: ok (fast: ...)", and a merge command that looks for either (exactly or as a prefix) must not
+# accept a --changed run; the self-test runs check.sh in a sandbox and compares the real lines
+CHANGED_OK = "check --changed: ok"
 # How many triggering files the report names per suite before it says "and N more"
 REPORT_TRIGGERS = 3
 # How many files no rule matches the full-check line names (the coordinator, 2026-12-30: "first few")
@@ -281,7 +285,7 @@ def final_line(plan, mapping, skipped_suites=()):
         else:
             skipped.append(s)
     changed = ", ".join(plan["changed"]) or "nothing"
-    text = f"check: ok (changed: {changed}; skipped: {', '.join(gone) or 'nothing'}"
+    text = f"{CHANGED_OK} (changed: {changed}; skipped: {', '.join(gone) or 'nothing'}"
     if skipped:
         text += f"; SKIPPED: {', '.join(skipped)}"
     return text + ") — " + NOT_A_GATE
@@ -585,12 +589,11 @@ def _case_final_line(m):
     """The final line says what changed, what was skipped and that it is not the merge gate."""
     p = _plan(m, ["plugin/src/emfdtd_plugin/geometry.py", "scripts/fuzz.sh"])
     want = (
-        "check: ok (changed: plugin, scripts; skipped: C++ build, CPU ctest, TinyGPU reference ctest, "
-        "release build and window checks, slow suite, GPU, clang-tidy, clang-format, doc_check of every "
-        "file, revision check of build/ci, revision check of build/release, test_counts --selftest, helper "
-        "suite, "
-        "antenna self-test, Gerber self-tests, Eagle self-test, NanoVNA self-test, port_record self-test) "
-        "— not a merge gate; run scripts/check.sh [--gpu] before merging"
+        "check --changed: ok (changed: plugin, scripts; skipped: C++ build, CPU ctest, TinyGPU reference "
+        "ctest, release build and window checks, slow suite, GPU, clang-tidy, clang-format, doc_check of "
+        "every file, revision check of build/ci, revision check of build/release, test_counts --selftest, "
+        "helper suite, antenna self-test, Gerber self-tests, Eagle self-test, NanoVNA self-test, "
+        "port_record self-test) — not a merge gate; run scripts/check.sh [--gpu] before merging"
     )
     got = final_line(p, m)
     assert got == want, f"\n got: {got}\nwant: {want}"
@@ -786,6 +789,319 @@ def _case_format_arm(m):
     arm = text[text.index("      format)") : text.index("      format_all)")]
     assert "check_plan.py files" in arm and "| xargs" not in arm, arm
     assert "xargs -0" in arm and "<" in arm, arm
+
+
+# The files of the check itself the sandbox copies unchanged; every other scripts/ path check.sh names becomes
+# a stub that logs its arguments (and runs the command after "--" for guard.py, after the options for
+# with_cpu_lock.sh)
+SANDBOX_REAL = (
+    "scripts/check.sh",
+    "scripts/check_env.sh",
+    "scripts/check_plan.py",
+    "scripts/check_changed.json",
+)
+# A Python stub: logs "NAME ARGS" to the sandbox's stub.log; exits with the number in stubfail/NAME (with "/"
+# as "_") when that file exists; guard.py answers `jobs` with 1 and runs the command after "--"; the plugin's
+# pytest writes its --junitxml with the preflight scenario skipped, as where no build/release exists
+_PY_STUB = """import pathlib, subprocess, sys
+WORK = pathlib.Path({work!r})
+NAME = {name!r}
+argv = sys.argv[1:]
+with open(WORK / "stub.log", "a") as f:
+    f.write(NAME + " " + " ".join(argv) + "\\n")
+fail = WORK / "stubfail" / NAME.replace("/", "_")
+if fail.exists():
+    sys.exit(int(fail.read_text() or "1"))
+if NAME == "scripts/guard.py":
+    if argv[:1] == ["jobs"]:
+        print(1)
+        sys.exit(0)
+    if "--" in argv:
+        sys.exit(subprocess.run(argv[argv.index("--") + 1 :]).returncode)
+if NAME == "plugin/.venv/bin/pytest":
+    out = [a.split("=", 1)[1] for a in argv if a.startswith("--junitxml=")][0]
+    pathlib.Path(out).parent.mkdir(parents=True, exist_ok=True)
+    pathlib.Path(out).write_text(
+        '<testsuites><testsuite><testcase classname="t" name="{must_run}"><skipped/></testcase>'
+        '<testcase classname="t" name="test_other"/></testsuite></testsuites>'
+    )
+"""
+# A shell stub: logs "NAME ARGS" to stub.log, fails as the Python stub does; with_cpu_lock.sh drops its
+# options and runs the rest (the real queue is never reached: the self-test runs as a ctest inside check.sh's
+# own hold)
+_SH_STUB = """#!/bin/sh
+echo "{name} $*" >>'{work}/stub.log'
+if [ -f '{work}/stubfail/{flat}' ]; then exit 1; fi
+if [ '{name}' = scripts/with_cpu_lock.sh ]; then
+  while [ $# -gt 0 ]; do case "$1" in -l|-c|-p) shift 2 ;; *) break ;; esac; done
+  exec "$@"
+fi
+exit 0
+"""
+
+
+def _write_stub(path, work, name, python=None):
+    """Writes an executable stub at `path` that logs under `work` as `name`: a Python one (with `python` as
+    its interpreter) for a .py name or the plugin's pytest, a shell one otherwise."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if name.endswith(".py") or name.endswith("/pytest"):
+        must_run = load_mapping()["suites"]["plugin_solver"]["must_run"] + "_x"
+        body = _PY_STUB.format(work=str(work), name=name, must_run=must_run)
+        path.write_text(f"#!{python or sys.executable}\n" + body)
+    else:
+        path.write_text(_SH_STUB.format(work=str(work), name=name, flat=name.replace("/", "_")))
+    path.chmod(0o755)
+
+
+def _sandbox(name, base_files=(), venv=False):
+    """A scratch checkout under build/check-plan-sandbox/NAME for running the real check.sh: the files of
+    SANDBOX_REAL copied, a stub for every other scripts/ path check.sh names (and cmake, clang-format, the
+    plugin's ruff and pytest when `venv`), the folders its format step lists, `base_files` ({path: text}), all
+    committed as origin/develop. Returns (work, repo); stub.log and stubfail/ live in work, outside the
+    repo."""
+    work = ROOT / "build" / "check-plan-sandbox" / name
+    shutil.rmtree(work, ignore_errors=True)  # this function's own folder, made fresh each run
+    repo = work / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    for d in ("home", "tmp", "stubfail"):
+        (work / d).mkdir()
+    for rel in SANDBOX_REAL:
+        shutil.copy2(ROOT / rel, repo / rel)
+    names = set(re.findall(r"scripts/[A-Za-z0-9_./-]+\.(?:sh|py)", CHECK_SH.read_text())) - set(SANDBOX_REAL)
+    for n in sorted(names):
+        _write_stub(repo / n, work, n)
+    for tool in ("cmake", "clang-format"):
+        _write_stub(work / "bin" / tool, work, tool)
+    (work / "bin" / "python3").symlink_to(sys.executable)
+    if venv:
+        for tool in ("pytest", "ruff"):
+            _write_stub(repo / "plugin" / ".venv" / "bin" / tool, work, f"plugin/.venv/bin/{tool}")
+    for d in ("src", "apps", "tests", "fuzz"):
+        (repo / d).mkdir(exist_ok=True)
+        (repo / d / ".keep").write_text("")
+    (repo / ".gitignore").write_text("build/\nout/\nplugin/.venv/\n")
+    for rel, text in dict(base_files).items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    _scratch_git(repo, "init", "-q")
+    _scratch_git(repo, "add", "-A")
+    _scratch_git(repo, "commit", "-q", "-m", "base")
+    _scratch_git(repo, "update-ref", "refs/remotes/origin/develop", "HEAD")
+    return work, repo
+
+
+def _run_check(work, repo, *args):
+    """Runs the sandbox's check.sh with `args` in an environment built here (no caller variable reaches it:
+    PATH is the stubs, then the system's and git's folders; HOME and TMPDIR are the sandbox's); the
+    CompletedProcess, stdout and stderr as text."""
+    git_dir = os.path.dirname(shutil.which("git") or "/usr/bin/git")
+    env = {
+        "PATH": f"{work / 'bin'}:/usr/bin:/bin:{git_dir}",
+        "HOME": str(work / "home"),
+        "TMPDIR": str(work / "tmp"),
+        "EMFDTD_NO_CCACHE": "1",
+        "CLANG_FORMAT": str(work / "bin" / "clang-format"),
+        "LC_ALL": "C",
+    }
+    return subprocess.run(
+        ["sh", str(repo / "scripts" / "check.sh"), *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+    )
+
+
+def _stub_log(work):
+    """The lines the stubs logged so far ("NAME ARGS" each, stripped: a stub given no argument logs "NAME "),
+    or [] before the first."""
+    f = work / "stub.log"
+    return [x.strip() for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def _full_gate_lines():
+    """The full gate's passing last lines, read from check.sh's echo commands ("check: ok" and the --fast
+    one)."""
+    lines = re.findall(r'echo "(check: ok[^"]*)"', CHECK_SH.read_text())
+    assert sorted(lines) == ["check: ok", "check: ok (fast: the [slow] solver suite was not run)"], lines
+    return lines
+
+
+def _case_sandbox_unknown_runs_everything(m):
+    """Proof (a): a changed file no rule knows makes the real check.sh --changed run the FULL path to its end,
+    not only print a line: the full path's own lock labels, the slow suite (so not --fast), tidy, the window
+    checks, the helper suite and doc_check of every file all run, and the last line is the full gate's
+    "check: ok", which is right: everything ran."""
+    work, repo = _sandbox("unknown")
+    (repo / "mystery").mkdir()
+    (repo / "mystery" / "new.txt").write_text("no rule knows this folder\n")
+    r = _run_check(work, repo, "--changed")
+    assert r.returncode == 0, (r.returncode, r.stdout[-2000:], r.stderr[-2000:])
+    assert r.stdout.strip().splitlines()[-1] == "check: ok", r.stdout[-500:]
+    assert "check.sh --changed: running the full check" in r.stdout, r.stdout[:1000]
+    assert "mystery/new.txt" in r.stderr, r.stderr[-1000:]  # the planner names the file
+    log = _stub_log(work)
+    for want in (
+        "scripts/guard.py --wait --label check.sh: builds and CPU tests -- true",
+        "scripts/test_counts.py ctest --preset ci -L ^(cpu|tg_ref)$",
+        "scripts/test_counts.py ctest --preset release -L cpu_slow",
+        "scripts/tidy.sh",
+        "scripts/ui_farm_check.sh",
+        "scripts/ui_card_guard_check.sh",
+        "scripts/helper_suite.py",
+        "scripts/doc_check.py",
+        "scripts/port_record.py --selftest",
+    ):
+        assert want in log, f"{want!r} did not run; the stubs logged:\n" + "\n".join(log)
+    assert not any("check.sh --changed:" in line for line in log), "a --changed step ran: " + "\n".join(log)
+
+
+def _case_sandbox_changed_line(m):
+    """Proof (c): the last line of a passing --changed run (and of --dry-run) cannot be taken for the full
+    gate's: it is never either of check.sh's full lines, starts with neither, does not contain "check: ok",
+    and ends saying it is not a merge gate; none of the full path's steps ran."""
+    work, repo = _sandbox("docs", base_files={"docs/x.md": "x\n"})
+    (repo / "docs" / "x.md").write_text("changed\n")
+    r = _run_check(work, repo, "--changed")
+    assert r.returncode == 0, (r.returncode, r.stdout[-2000:], r.stderr[-2000:])
+    last = r.stdout.strip().splitlines()[-1]
+    full = _full_gate_lines()
+    for line in r.stdout.splitlines():
+        assert line not in full and not any(line.startswith(f) for f in full), f"a full gate line: {line}"
+        assert "check: ok" not in line, f"the full gate's words: {line}"
+    assert last.startswith(CHANGED_OK + " (changed: docs;") and last.endswith(NOT_A_GATE), last
+    log = _stub_log(work)
+    assert "scripts/version.sh check" in log, log  # the always-on steps ran ...
+    assert not any("check.sh: builds" in x or "cpu_slow" in x for x in log), (
+        log
+    )  # ... and nothing of the full path
+    before = len(log)
+    r = _run_check(work, repo, "--changed", "--dry-run")
+    last = r.stdout.strip().splitlines()[-1]
+    assert r.returncode == 0 and last == "check.sh --changed --dry-run: the plan only, nothing was run", last
+    assert len(_stub_log(work)) == before, "the dry run ran a step"
+
+
+def _case_sandbox_counts(m):
+    """Proof (b), run for real: a solver change hands ctest to scripts/test_counts.py with the planned labels,
+    and when the count check fails (a run of nothing, or fewer tests than selected) check.sh --changed fails
+    with no passing line; a plugin change runs the plugin floor, and a preflight scenario that skipped (no
+    build/release) is named SKIPPED in the last line rather than passing quietly."""
+    work, repo = _sandbox("solver")
+    (repo / "src" / "fdtd").mkdir()
+    (repo / "src" / "fdtd" / "x.cpp").write_text("int x;\n")
+    r = _run_check(work, repo, "--changed")
+    assert r.returncode == 0, (r.returncode, r.stdout[-2000:], r.stderr[-2000:])
+    assert "scripts/test_counts.py ctest --preset ci -L ^(cpu|tg_ref)$" in _stub_log(work), _stub_log(work)
+    assert r.stdout.strip().splitlines()[-1].startswith(CHANGED_OK), r.stdout[-500:]
+    (work / "stubfail" / "scripts_test_counts.py").write_text("1")
+    r = _run_check(work, repo, "--changed")
+    assert r.returncode != 0, "a failed count check passed"
+    assert not [x for x in r.stdout.splitlines() if x.startswith("check") and ": ok" in x], r.stdout[-500:]
+    work, repo = _sandbox("plugin", venv=True)
+    (repo / "plugin" / "x.py").write_text("x = 1\n")
+    r = _run_check(work, repo, "--changed")
+    assert r.returncode == 0, (r.returncode, r.stdout[-2000:], r.stderr[-2000:])
+    assert "scripts/test_counts.py pytest build/plugin-junit.xml --suite plugin" in _stub_log(work)
+    last = r.stdout.strip().splitlines()[-1]
+    assert "SKIPPED: plugin preflight test" in last and last.endswith(NOT_A_GATE), last
+    (work / "stubfail" / "scripts_test_counts.py").write_text("1")
+    r = _run_check(work, repo, "--changed")
+    assert r.returncode != 0, "a plugin suite under its floor passed"
+
+
+def _case_changed_block_counts(m):
+    """Proof (b), in the text: every ctest in check.sh's --changed path goes through scripts/test_counts.py
+    ctest, and every pytest run is followed (within three lines) by its count check or junit-ran."""
+    text = CHECK_SH.read_text()
+    block = text[text.index("# The --changed path") : text.index("check_plan.py final")].splitlines()
+    code = [line for line in block if not line.lstrip().startswith("#")]
+    ctests = [line for line in code if re.search(r"(^|\s)ctest\s", line)]
+    assert ctests and all("test_counts.py ctest" in line for line in ctests), ctests
+    for i, line in enumerate(code):
+        if ".venv/bin/pytest" in line and "-x " not in line and "[ " not in line:
+            after = " ".join(code[i + 1 : i + 4])
+            assert "test_counts.py pytest" in after or "junit-ran" in after, (line, after)
+
+
+# The Python suites whose code reads other files of the checkout by a path literal ("a" / "b" chains), with
+# the folders they live in: such a read must plan the suite (found missing twice by the 2027-01-01 replay)
+CROSS_READERS = {"plugin": ("plugin/",), "helper": ("src/fdtd_tg/py/",)}
+
+
+def _tracked():
+    """The tracked files of the checkout, as a set (the case fails when git cannot list them)."""
+    r = _git(ROOT, "ls-files", "-z")
+    assert r.returncode == 0 and r.stdout, f"git ls-files failed: {r.stderr}"
+    return {f for f in r.stdout.split("\0") if f}
+
+
+def _cross_reads(tracked, ignore=()):
+    """(reader, suite, path) for each tracked file a Python suite's code names by a path literal: a chain of
+    two or more quoted parts joined by "/" (REPO / "src" / "x.py"), or one quoted part with a "/" after a "/"
+    operator (ROOT / "plugin/tests/features"). `ignore` holds (reader, path) pairs that name a path in the
+    test's own scratch folder, not the checkout's file (check_changed.json, cross_read_ignore, each with
+    why)."""
+    chain = re.compile(
+        r'"[A-Za-z0-9_.\-/]+"(?:\s*/\s*"[A-Za-z0-9_.\-/]+")+|/\s*"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-/]+"'
+    )
+    out = []
+    for suite, dirs in CROSS_READERS.items():
+        for reader in sorted(f for f in tracked if f.endswith(".py") and f.startswith(dirs)):
+            for hit in chain.findall((ROOT / reader).read_text(errors="replace")):
+                path = "/".join(p.strip("/") for p in re.findall(r'"([^"]+)"', hit))
+                if path in tracked and (reader, path) not in ignore:
+                    out.append((reader, suite, path))
+    return out
+
+
+def _case_cross_reads(m):
+    """Every tracked file a plugin or helper test (or module) reads by a path literal plans that suite: a
+    change to it reaches the test that pins it. The scan must find the reads the replay found by hand."""
+    ignore = {(x["reader"], x["path"]) for x in m["cross_read_ignore"]}
+    assert all(x.get("why") for x in m["cross_read_ignore"]), "every cross_read_ignore entry says why"
+    reads = _cross_reads(_tracked(), ignore)
+    found = {(s, p) for _, s, p in reads}
+    for want in (
+        ("plugin", "src/fdtd_tg/py/tinygpu_helper/power_page.py"),
+        ("plugin", "src/fdtd_tg/helper_process.hpp"),
+        ("plugin", "scripts/farm_wait.py"),
+        ("helper", "data/card_guard.json"),
+        ("helper", "scripts/tinygpu/setup.sh"),
+    ):
+        assert want in found, f"the scan no longer sees {want}"
+    bad = []
+    for reader, suite, path in reads:
+        p = make_plan([path], m, gpu=True)
+        if not p["full"] and suite not in p["suites"]:
+            bad.append(f"{path} (read by {reader}) does not plan {suite}")
+    assert not bad, "\n".join(bad)
+
+
+def _case_replay(m):
+    """Proof (d): the rules replayed over every file a commit in check_changed.json's replay range changed
+    (develop between this branch's first base and the tip it was rebased onto): none is unknown, and the files
+    the replay found mis-routed now plan the suites that read them. Skipped, saying so, in a shallow clone."""
+    rng = m["replay"]
+    shallow = _git(ROOT, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
+    for sha in (rng["since"], rng["until"]):
+        if _git(ROOT, "merge-base", "--is-ancestor", sha, "HEAD").returncode != 0:
+            assert shallow, f"the replay commit {sha} is not an ancestor of HEAD"
+            print(f"check_plan selftest: the replay is SKIPPED: shallow clone, {sha[:12]} not here")
+            return
+    r = _git(ROOT, "log", "--no-renames", "--name-only", "--format=", f"{rng['since']}..{rng['until']}")
+    files = sorted({f for f in r.stdout.splitlines() if f})
+    assert r.returncode == 0 and len(files) > 100, (r.returncode, len(files))
+    unknown = [f for f in files if _plan(m, [f])["unknown"]]
+    assert not unknown, f"files no rule knows: {unknown}"
+    pins = {
+        "src/fdtd_tg/py/tinygpu_helper/power_page.py": "plugin",
+        "src/fdtd_tg/helper_process.hpp": "plugin",
+        "src/fdtd_tg/CMakeLists.txt": "tidy",
+    }
+    for f, suite in pins.items():
+        assert suite in _suites(_plan(m, [f])), (f, suite)
+    assert _plan(m, ["plugin/src/emfdtd_plugin/farm/memguard.py"])["full"], "memguard.py runs the full check"
 
 
 def selftest():

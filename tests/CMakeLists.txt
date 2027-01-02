@@ -84,9 +84,11 @@ fdtd_sh_test(cli_json cpu ${CMAKE_SOURCE_DIR}/scripts/cli_json_check.sh $<TARGET
 # options are removed or forced safe, the CPU queue's variables kept (env only, well under a second)
 fdtd_sh_test(check_env cpu ${CMAKE_SOURCE_DIR}/scripts/check_env_selftest.sh)
 # check.sh --changed's plan (scripts/check_plan.py --selftest): planted file lists against the suites they must run,
-# a scratch git repository for the changed-file rules, the mapping against check.sh and the tracked files (0.3 s,
-# measured 2026-12-30). Not on Windows: it runs check.sh through sh. Without a Python it is registered but disabled,
-# which scripts/test_counts.py fails loudly.
+# a scratch git repository for the changed-file rules, the mapping against check.sh and the tracked files, the real
+# check.sh run in stubbed sandboxes (a file no rule knows runs the full path; the last line is never the gate's; a
+# failed count check fails the run) and the rules replayed over develop's files since 0d29bda (about 9 s, measured
+# 2027-01-01). Not on Windows: it runs check.sh through sh. Without a Python it is registered but disabled, which
+# scripts/test_counts.py fails loudly.
 if(NOT WIN32)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_EXECUTABLE)

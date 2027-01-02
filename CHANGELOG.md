@@ -5,10 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
-### Added (a quicker health check for work in progress, 2026-12-30)
+### Added (a quicker health check for work in progress, 2027-01-01)
 - `scripts/check.sh --changed` runs only the test suites the changed files can affect, plus the quick lints,
   and says which ran and why; a file it has no rule for runs the full check. It is for checking work in
-  progress, not for merging: the full `scripts/check.sh` still runs before every merge. (#TBD)
+  progress, not for merging: its last line starts with `check --changed: ok`, never the full check's `check: ok`,
+  and the full `scripts/check.sh` still runs before every merge.
 
 ### Fixed (a farm GPU whose uuid changes at every restart, 2027-01-01)
 - Some Vulkan drivers give a GPU a new uuid after a restart, and the farm then refused every job for it until
