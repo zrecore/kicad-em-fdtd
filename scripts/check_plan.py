@@ -986,7 +986,8 @@ def _case_sandbox_counts(m):
     """Proof (b), run for real: a solver change hands ctest to scripts/test_counts.py with the planned labels,
     and when the count check fails (a run of nothing, or fewer tests than selected) check.sh --changed fails
     with no passing line; a plugin change runs the plugin floor, and a preflight scenario that skipped (no
-    build/release) is named SKIPPED in the last line rather than passing quietly."""
+    build/release) is named SKIPPED in the last line rather than passing quietly, or fails the run when the
+    run built build/release itself (a data change)."""
     work, repo = _sandbox("solver")
     (repo / "src" / "fdtd").mkdir()
     (repo / "src" / "fdtd" / "x.cpp").write_text("int x;\n")
@@ -1008,6 +1009,14 @@ def _case_sandbox_counts(m):
     (work / "stubfail" / "scripts_test_counts.py").write_text("1")
     r = _run_check(work, repo, "--changed")
     assert r.returncode != 0, "a plugin suite under its floor passed"
+    (work / "stubfail" / "scripts_test_counts.py").unlink()
+    (repo / "plugin" / "x.py").unlink()
+    (repo / "data").mkdir()
+    # data: the release build and the whole plugin suite both run
+    (repo / "data" / "x.json").write_text("{}\n")
+    r = _run_check(work, repo, "--changed")
+    assert r.returncode != 0, "the preflight scenario skipped although this run built build/release"
+    assert "cmake --build --preset release" in _stub_log(work), _stub_log(work)
 
 
 def _case_changed_block_counts(m):
@@ -1027,6 +1036,12 @@ def _case_changed_block_counts(m):
 # The Python suites whose code reads other files of the checkout by a path literal ("a" / "b" chains), with
 # the folders they live in: such a read must plan the suite (found missing twice by the 2027-01-01 replay)
 CROSS_READERS = {"plugin": ("plugin/",), "helper": ("src/fdtd_tg/py/",)}
+
+
+def _in_git_checkout():
+    """Whether ROOT is a git work tree (a source archive, such as a farm task job's extracted tree, is
+    not)."""
+    return _git(ROOT, "rev-parse", "--is-inside-work-tree").stdout.strip() == "true"
 
 
 def _tracked():
@@ -1060,6 +1075,9 @@ def _case_cross_reads(m):
     change to it reaches the test that pins it. The scan must find the reads the replay found by hand."""
     ignore = {(x["reader"], x["path"]) for x in m["cross_read_ignore"]}
     assert all(x.get("why") for x in m["cross_read_ignore"]), "every cross_read_ignore entry says why"
+    if not _in_git_checkout():
+        print("check_plan selftest: the cross-read scan is SKIPPED: not a git checkout (no tracked files)")
+        return
     reads = _cross_reads(_tracked(), ignore)
     found = {(s, p) for _, s, p in reads}
     for want in (
@@ -1079,29 +1097,33 @@ def _case_cross_reads(m):
 
 
 def _case_replay(m):
-    """Proof (d): the rules replayed over every file a commit in check_changed.json's replay range changed
-    (develop between this branch's first base and the tip it was rebased onto): none is unknown, and the files
-    the replay found mis-routed now plan the suites that read them. Skipped, saying so, in a shallow clone."""
+    """Proof (d): the files the replay found mis-routed plan the suites that read them (no git needed), and
+    the rules replayed over every file a commit in check_changed.json's replay range changed (develop between
+    this branch's first base and the tip it was rebased onto) leave none unknown. The replay itself is
+    SKIPPED, saying so, where git or the range is not at hand (a source archive, a shallow clone, rewritten
+    history)."""
+    pins = {
+        "src/fdtd_tg/py/tinygpu_helper/power_page.py": "plugin",
+        "src/fdtd_tg/helper_process.hpp": "plugin",
+        "src/fdtd_tg/CMakeLists.txt": "tidy",
+        "apps/emfdtd/CMakeLists.txt": "tidy",
+    }
+    for f, suite in pins.items():
+        assert suite in _suites(_plan(m, [f])), (f, suite)
+    assert _plan(m, ["plugin/src/emfdtd_plugin/farm/memguard.py"])["full"], "memguard.py runs the full check"
     rng = m["replay"]
-    shallow = _git(ROOT, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
+    if not _in_git_checkout():
+        print("check_plan selftest: the replay is SKIPPED: not a git checkout")
+        return
     for sha in (rng["since"], rng["until"]):
         if _git(ROOT, "merge-base", "--is-ancestor", sha, "HEAD").returncode != 0:
-            assert shallow, f"the replay commit {sha} is not an ancestor of HEAD"
-            print(f"check_plan selftest: the replay is SKIPPED: shallow clone, {sha[:12]} not here")
+            print(f"check_plan selftest: the replay is SKIPPED: {sha[:12]} is not an ancestor of HEAD here")
             return
     r = _git(ROOT, "log", "--no-renames", "--name-only", "--format=", f"{rng['since']}..{rng['until']}")
     files = sorted({f for f in r.stdout.splitlines() if f})
     assert r.returncode == 0 and len(files) > 100, (r.returncode, len(files))
     unknown = [f for f in files if _plan(m, [f])["unknown"]]
     assert not unknown, f"files no rule knows: {unknown}"
-    pins = {
-        "src/fdtd_tg/py/tinygpu_helper/power_page.py": "plugin",
-        "src/fdtd_tg/helper_process.hpp": "plugin",
-        "src/fdtd_tg/CMakeLists.txt": "tidy",
-    }
-    for f, suite in pins.items():
-        assert suite in _suites(_plan(m, [f])), (f, suite)
-    assert _plan(m, ["plugin/src/emfdtd_plugin/farm/memguard.py"])["full"], "memguard.py runs the full check"
 
 
 def selftest():

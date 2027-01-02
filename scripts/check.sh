@@ -139,7 +139,8 @@ elif [ "$CHANGED" = 1 ]; then
 
   # The plugin suite as on the full path (ruff, pytest with an empty HOME, its floor), or a SKIPPED line. The full
   # path builds build/release before it, so the preflight scenario (it dry-runs that solver) always runs there; here
-  # it skips where no release build exists, which the floor need not catch, so it is named SKIPPED at the end.
+  # it skips where no release build exists, which the floor need not catch: named SKIPPED at the end, or a failure
+  # when this run built build/release itself.
   changed_plugin() {
     if [ ! -x plugin/.venv/bin/pytest ]; then
       PLUGIN_SKIPPED=1
@@ -149,10 +150,14 @@ elif [ "$CHANGED" = 1 ]; then
     CLEAN_HOME="$PWD/out/cleanhome"; mkdir -p "$CLEAN_HOME"
     (cd plugin && .venv/bin/ruff check . && .venv/bin/ruff format --check . && HOME="$CLEAN_HOME" env -u EMFDTD_FARM_HOME .venv/bin/pytest -q --cov=emfdtd_plugin --cov-fail-under=72 --junitxml=../build/plugin-junit.xml)
     python3 -I scripts/test_counts.py pytest build/plugin-junit.xml --suite plugin # its floor (docs/lessons.md 66)
-    if ! python3 -I scripts/check_plan.py junit-ran build/plugin-junit.xml plugin_solver 2>/dev/null; then
+    if [ "$PLAN_RELEASE" = 1 ]; then
+      # this run built build/release (the cpp step comes first), so the scenario must have run, as the
+      # plugin_solver step requires
+      python3 -I scripts/check_plan.py junit-ran build/plugin-junit.xml plugin_solver
+    elif ! python3 -I scripts/check_plan.py junit-ran build/plugin-junit.xml plugin_solver 2>/dev/null; then
       PREFLIGHT_SKIPPED=1
       changed_skip "check.sh: the plugin preflight test is SKIPPED: its scenario did not run (no build/release in this checkout; the full check builds one)"
-    elif [ "$PLAN_RELEASE" = 0 ]; then
+    else
       echo "check.sh: the plugin preflight test ran against the build/release already in this checkout (this run did not rebuild it)"
     fi
   }
