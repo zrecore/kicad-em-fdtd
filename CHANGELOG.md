@@ -5,6 +5,11 @@ major version is 0, anything may change in a minor release. Format: [Keep a Chan
 
 ## [Unreleased]
 
+### Added (a shared coding standard, 2027-01-01)
+- The project now follows a coding standard shared with other repositories, `CODING-STANDARDS.md`, copied
+  unchanged. `docs/standards-enforcement.md` lists, for every rule, how this project checks it and whether that
+  check is in place yet, and `scripts/check.sh` (also with `--changed`) fails if the copy is edited here. (#45)
+
 ### Added (a quicker health check for work in progress, 2027-01-01)
 - `scripts/check.sh --changed` runs only the test suites the changed files can affect, plus the quick lints,
   and says which ran and why; a file it has no rule for runs the full check. It is for checking work in

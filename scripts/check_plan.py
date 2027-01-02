@@ -548,6 +548,19 @@ def _case_docs_only(m):
     assert not p["full"] and _suites(p) == set(m["always"]), _suites(p)
 
 
+def _case_standards_copy(m):
+    """The shared standard (CODING-STANDARDS.md G-5): the copy, its enforcement map and the copy check each
+    plan the copy check with that file named among its triggers, never the full check; the check is always on
+    too, so a docs-only run still compares the copy with its pinned SHA-256; and its self-test runs in that
+    step only, not a second time as a changed script's."""
+    for f in ("CODING-STANDARDS.md", "docs/standards-enforcement.md", "scripts/standards_copy_check.py"):
+        p = _plan(m, [f])
+        assert not p["full"], (f, p["full_why"])
+        assert any(t["file"] == f for t in p["suites"].get("standards_copy", [])), (f, p["suites"])
+        assert p["selftest_scripts"] == [], (f, p["selftest_scripts"])
+    assert "standards_copy" in m["always"], m["always"]
+
+
 def _case_changelog(m):
     """CHANGELOG.md names version.sh check among its triggers."""
     p = _plan(m, ["CHANGELOG.md"])
