@@ -368,6 +368,10 @@ python3 scripts/bdd_check.py # BDD conformance: every scenario has a Then, no ne
 # two lines, not `a && b`: under set -e a failing `a` in an && list does not stop the script (lessons 64)
 python3 scripts/catch2_loop_lint.py --selftest # the lint's own examples and gates (cheap)
 python3 scripts/catch2_loop_lint.py # a section in a loop names the loop's value (cheap; docs/lessons.md 64)
+# CODING-STANDARDS.md is the shared standard copied unchanged: its SHA-256 must be the one pinned in
+# docs/standards-enforcement.md (an edit goes to the shared draft first); the self-test plants an edited copy (cheap)
+python3 -I scripts/standards_copy_check.py --selftest >/dev/null
+python3 -I scripts/standards_copy_check.py
 # Test counts and shell scripts (docs/lessons.md 66), each on its own line: the count check's planted mismatches
 # must fail; every shell script parses with its shebang's shell (/bin/bash is bash 3.2 on macOS), then the ratchet
 # of shellcheck findings (scripts/shellcheck_baseline.json). --require-version: while GitHub CI is paused this run
