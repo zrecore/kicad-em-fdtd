@@ -71,9 +71,9 @@ The window respects the system's Reduce Motion, Increase Contrast, Reduce Transp
 | Esc | close a drop-down or leave a text field |
 | Tab, Shift+Tab | the next or previous control, across both panes |
 | Ctrl+Tab | cycle panels; with the tab strip focused, switch tabs |
-| Ctrl + arrows, or Ctrl+click | adjust a focused slider, or type its value |
+| Space, then arrows; or Ctrl+click | adjust a focused slider (Ctrl + arrows alone do not step it yet), or type its value |
 
-Tab to the field slice, then arrows pan, + and - zoom, Home resets; Tab to the 3D view, then arrows rotate 15°, Shift+arrows pan, + and - zoom, Home refits, 1 to 6 and 0 snap to standard views. On the S11, Smith and impedance plots the arrows move a readout cursor that is read aloud. With a pointer: drag rotates the 3D view, right-drag or Shift+drag pans it, the wheel zooms, double-click refits; in the field slice drag pans and the wheel zooms.
+**Known gap (measured 2027-01-01, being fixed):** the field slice, the 3D view and the S11, Smith and impedance plots cannot yet be reached with Tab or the arrow keys, and once a screen reader moves focus onto a plot, Tab does not leave it. When one of them does have focus (today only through a screen reader), the keys work: in the field slice the arrows pan, + and - zoom and Home resets; in the 3D view the arrows rotate 15°, Shift+arrows pan, + and - zoom, Home refits and 1 to 6 and 0 snap to standard views; on the plots the arrows move a readout cursor that is read aloud. With a pointer: drag rotates the 3D view, right-drag or Shift+drag pans it, the wheel zooms, double-click refits; in the field slice drag pans and the wheel zooms.
 
 **Checking it.** `emfdtd SNAPSHOT.json --ui-screenshot out.png --ui-a11y-dump tree.txt` writes what a screen reader is told and exits 1 if any control has no name. Not yet tried with VoiceOver itself (Cmd+F5 on macOS).
 
