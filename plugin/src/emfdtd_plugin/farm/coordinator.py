@@ -696,7 +696,7 @@ class Coordinator:
                 memory=bool(msg.get("memory")),
                 card_lost=bool(msg.get("card_lost")),
             ):
-                audit.record(ident, "job_failed", True, msg["job"], str(msg["reason"])[:200])
+                audit.record(ident, "job_failed", True, msg["job"], str(msg["reason"])[: audit.REASON_CHARS])
             self._dispatch()
 
     def _finish(self, ident, msg, now):

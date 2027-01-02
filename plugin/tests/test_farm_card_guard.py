@@ -431,7 +431,8 @@ def _t_queue_text(farm, monkeypatch, capsys):
     config.set_enabled("client", True)
     cli.main(["queue"])
     out = capsys.readouterr().out
-    line = next(ln for ln in out.splitlines() if farm.jobs[0] in ln)
+    # the job's own row starts with its id (the eGPU's stand-down line names the job's failed-run file too)
+    line = next(ln for ln in out.splitlines() if ln.strip().startswith(farm.jobs[0]))
     assert "paused" in line and "card guard" in line and "rule=R2" in line, out
 
 

@@ -7,6 +7,7 @@ backoff; any job it was running is the coordinator's to requeue.
 """
 
 import asyncio
+import collections
 import concurrent.futures
 import contextlib
 import json
@@ -18,12 +19,15 @@ import signal
 import ssl
 import stat
 import statistics
+import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
 
 from . import (
+    audit,
+    config,
     diskspace,
     hostmem,
     jobs,
@@ -60,6 +64,19 @@ ESTIMATE_MB = re.compile(r"estimate:.*?(\d+(?:\.\d+)?) (MB|GB)")
 CKPT_LINE = re.compile(r"^checkpoint: step (\d+) written")  # the solver's line after each checkpoint
 PAUSED_LINE = re.compile(r"^paused: checkpoint at step (\d+)")
 MAX_LOG_BYTES = 5 * 1024 * 1024
+# A failed or unusual run's output, kept on the worker (docs/farm.md, "A failed run's whole output"): the
+# job's reason carries about 200 characters and its folder (run.log, which keeps the first MAX_LOG_BYTES, not
+# the last) is removed after a failure, which on 2027-01-01 hid the real error of an eGPU that would not open
+# (a GSP "Timeout waiting for RPC response" and the card leaving the bus, some KB before the last line). The
+# last FAILED_LOG_BYTES of the output go to FAILED_RUNS_DIR/<job>.log in the work folder, mode 0600 (it may
+# name the card), never returned with results; only the newest FAILED_LOG_KEEP such files stay. 256 KiB is
+# thousands of solver lines (a helper traceback is a few KB), and 50 files are at most 12.5 MiB of the work
+# folder's disk; the agent settings failed_log_kb and failed_log_keep change them.
+FAILED_RUNS_DIR = "failed-runs"
+FAILED_LOG_BYTES = 256 * 1024
+FAILED_LOG_KEEP = 50
+WEDGE_SAID_WITH_NOTE = 60  # the helper's words in a failed open's reason when the note to its file follows
+FAILED_LOG_NAME = re.compile(r"^[0-9a-f]{32}\.log$")  # a job id (store.JOB_ID) + .log: the only files pruned
 MAX_TASK_LOG_BYTES = (
     16 * 1024 * 1024
 )  # a task job's log (a whole build's output); task.json says if it was cut
@@ -430,6 +447,64 @@ def last_words(lines, n=3, limit=200):
     return " | ".join(reversed(lines[-n:]))[:limit]
 
 
+class OutputTail:
+    """The last `max_bytes` (UTF-8) of a run's output lines, whole lines only, newest last: what a failed run
+    keeps (FAILED_LOG_BYTES). It sees every line, also those past run.log's cap."""
+
+    def __init__(self, max_bytes):
+        self.max_bytes = int(max_bytes)
+        self.lines = collections.deque()
+        self.size = 0
+        self.dropped = 0  # lines that fell out at the front
+
+    def add(self, line):
+        """Adds one line (its newline counted), dropping the oldest lines while the total is over the cap."""
+        n = len(line.encode("utf-8", "replace")) + 1
+        self.lines.append(line)
+        self.size += n
+        while self.size > self.max_bytes and len(self.lines) > 1:
+            self.size -= len(self.lines.popleft().encode("utf-8", "replace")) + 1
+            self.dropped += 1
+        if self.size > self.max_bytes:  # one line longer than the cap: its end is kept
+            last = self.lines[-1].encode("utf-8", "replace")[-(self.max_bytes - 1) :]
+            self.lines[-1] = last.decode("utf-8", "replace")
+            self.size = len(self.lines[-1].encode("utf-8", "replace")) + 1
+
+    def text(self):
+        """The kept lines, one per line."""
+        return "".join(x + "\n" for x in self.lines)
+
+
+def failed_log_note(name):
+    """What a job's reason or a stand-down record says to point at a failed run's file `name` (relative: the
+    worker's folder is not told to the coordinator's clients)."""
+    return f" [full output: {FAILED_RUNS_DIR}/{name} on the worker]"
+
+
+def with_note(reason, note, limit=300):
+    """`reason` cut so that it and `note` fit in `limit` characters, `note` last: the cut falls on the end of
+    the reason, the solver's cause, which the file `note` names holds in full. No note: the reason cut at
+    `limit`, as before."""
+    if not note:
+        return reason[:limit]
+    return reason[: max(0, limit - len(note))] + note
+
+
+def prune_failed_logs(folder, keep):
+    """Removes the oldest failed-run files in `folder` (by modification time) so that at most `keep` remain;
+    only files named like a job id + .log (FAILED_LOG_NAME) are counted or removed. Errors are ignored."""
+    files = []
+    with contextlib.suppress(OSError):
+        for p in Path(folder).iterdir():
+            if FAILED_LOG_NAME.match(p.name) and p.is_file():
+                with contextlib.suppress(OSError):
+                    files.append((p.stat().st_mtime_ns, p.name, p))
+    files.sort()
+    for _, _, p in files[: max(0, len(files) - int(keep))]:
+        with contextlib.suppress(OSError):
+            p.unlink()
+
+
 def clamp_limits(offered, caps):
     """The limits a job runs under: the coordinator may tighten the worker's ceilings, never raise them."""
     out = dict(caps)
@@ -658,6 +733,93 @@ def carry_speeds(speed, rates, recorded):
     return moved
 
 
+# The fields of a device record (parse_device_document's shape) that a GPU recorded again under a new uuid
+# takes from the live listing (_rekey); anything else in its row stays.
+DEVICE_RECORD_KEYS = ("uuid", "name", "discrete", "memory_bytes", "vulkan", "driver", "usable", "backend")
+REKEY_BY_HAND = 'docs/farm.md, "A Vulkan GPU whose uuid changed"'
+# The kinds of Vulkan GPU the worker may record again by look (agent setting rerecord_kinds): "integrated" is
+# any GPU that is not discrete (the M1 Pro's KosmicKrisp device, whose uuid changed at each of three reboots
+# on 2027-01-01), "discrete" a card. Only integrated by default: a machine has one integrated GPU, while two
+# identical cards (one offered, one left out on purpose) look the same, so a lost card would be replaced by
+# its twin; discrete cards are assumed to keep their uuid across restarts (not checked on the Intel Mac's
+# Radeon).
+REKEY_KINDS = ("integrated", "discrete")
+REKEY_KINDS_DEFAULT = ("integrated",)
+
+
+def device_kind(device):
+    """ "discrete" for a discrete GPU, else "integrated" (any other kind: integrated, virtual, CPU-like)."""
+    return "discrete" if device.get("discrete") else "integrated"
+
+
+def rekey_candidates(recorded, live, recorded_uuids, kinds=REKEY_KINDS_DEFAULT):
+    """The live devices that may be the recorded Vulkan GPU `recorded` under a new uuid (a driver that gives a
+    GPU another uuid at each boot: docs/farm.md, "A Vulkan GPU whose uuid changed"): usable, backend vulkan,
+    the same name, driver text and kind (discrete or not) as the record, and a uuid that no recorded device
+    has (`recorded_uuids`: a device recorded under its own uuid is that device, not this one). [] for a
+    recorded row that is not a Vulkan GPU: an eGPU's uuid comes from its hardware identity, so it is never
+    matched by look (docs/tinygpu.md, "Which card is which"), and for a kind not in `kinds` (REKEY_KINDS: a
+    discrete card only when the owner allows it, since two identical cards look the same)."""
+    if device_backend(recorded) != "vulkan" or device_kind(recorded) not in kinds:
+        return []
+    return [
+        d
+        for d in live
+        if d.get("usable")
+        and device_backend(d) == "vulkan"
+        and d.get("uuid")
+        and d["uuid"] not in recorded_uuids
+        and d.get("name") == recorded.get("name")
+        and d.get("driver") == recorded.get("driver")
+        and bool(d.get("discrete")) == bool(recorded.get("discrete"))
+    ]
+
+
+def rekey_prefix(new, length, others):
+    """The first `length` hex digits of the new uuid `new`, made longer while one of `others` (the other
+    recorded uuids) starts with it, so an allow entry or a device_locks key written for the new uuid never
+    covers another device."""
+    n = max(1, min(length, len(new)))
+    while n < len(new) and any(o.startswith(new[:n]) for o in others):
+        n += 1
+    return new[:n]
+
+
+def rekey_config(cfg, old, new, name, others, keep_old):
+    """The agent configuration `cfg` (a raw agent.json dict, not changed) with the entries that named the old
+    uuid `old` by prefix also naming `new`: each `devices` entry that `old` starts with (and that is not part
+    of the GPU's `name`) and each `device_locks` key that `old` starts with get a new-uuid entry
+    (rekey_prefix, against `others`); with keep_old False the old entries go, unless another of `others`
+    starts with them too. Returns the new dict."""
+    out = dict(cfg)
+    devices = []
+    for entry in cfg.get("devices") or []:
+        low = str(entry).lower()
+        by_uuid = old.startswith(low) and low not in str(name).lower()
+        if by_uuid:
+            fresh = rekey_prefix(new, len(low), others)
+            if fresh not in devices:
+                devices.append(fresh)
+            if not keep_old and not any(o.startswith(low) for o in others):
+                continue
+        if entry not in devices:
+            devices.append(entry)
+    if "devices" in cfg:
+        out["devices"] = devices
+    locks = cfg.get("device_locks")
+    if isinstance(locks, dict):
+        new_locks = {}
+        for key, command in locks.items():
+            low = str(key).lower()
+            if old.startswith(low):
+                new_locks.setdefault(rekey_prefix(new, len(low), others), list(command))
+                if not keep_old and not any(o.startswith(low) for o in others):
+                    continue
+            new_locks.setdefault(key, command)
+        out["device_locks"] = new_locks
+    return out
+
+
 def device_lock_for(device_locks, uuid_):
     """The lock command of the longest prefix in `device_locks` that `uuid_` starts with ([] is a turn of its
     own with no outside command), or None when no entry covers the device (it then takes the worker's own
@@ -757,6 +919,10 @@ class Worker:
         task_wrapper=(),
         task_env=None,
         device_locks=None,
+        failed_log_bytes=FAILED_LOG_BYTES,
+        failed_log_keep=FAILED_LOG_KEEP,
+        config_update=None,
+        rerecord_kinds=REKEY_KINDS_DEFAULT,
     ):
         modes = [bool(lock_command), bool(no_lock), bool(turn_from_coordinator)]
         if sum(modes) != 1:
@@ -924,6 +1090,26 @@ class Worker:
         self.backoff = Backoff()
         self._sleep = asyncio.sleep
         self.platform = None
+        # A failed or unusual run's output kept in the work folder (FAILED_LOG_BYTES, FAILED_LOG_KEEP)
+        if isinstance(failed_log_bytes, bool) or int(failed_log_bytes) < 1:
+            raise ValueError("failed_log_bytes must be a whole number of at least 1")
+        if isinstance(failed_log_keep, bool) or int(failed_log_keep) < 1:
+            raise ValueError("failed_log_keep must be a whole number of at least 1")
+        self.failed_log_bytes = int(failed_log_bytes)
+        self.failed_log_keep = int(failed_log_keep)
+        # A Vulkan GPU recorded again under a new uuid (docs/farm.md, "A Vulkan GPU whose uuid changed"):
+        # `config_update` (`worker --from-agent`: a function taking a function that maps the raw agent.json
+        # dict to a new one, validated and saved) writes the new uuid into the agent settings too; None: only
+        # this process's allow list and device_locks change. _rekeyed maps each old uuid to its new one for
+        # this process (a later offer for the old uuid is refused at once); _rehello asks for a new session,
+        # once nothing runs, so the hello offers the new uuid (a heartbeat cannot add a device).
+        self.config_update = config_update
+        bad = sorted(set(rerecord_kinds) - set(REKEY_KINDS))
+        if bad:
+            raise ValueError(f"rerecord_kinds takes {', '.join(REKEY_KINDS)}, not {', '.join(bad)}")
+        self.rerecord_kinds = tuple(rerecord_kinds)  # the kinds recorded again by look (REKEY_KINDS)
+        self._rekeyed = {}
+        self._rehello = False
 
     @property
     def connected(self):
@@ -1141,7 +1327,20 @@ class Worker:
         return self.work_root / "devices.json"
 
     def save_devices(self, devs):
-        self._devices_file().write_text(json.dumps(devs))
+        """Writes the recorded devices (devices.json) atomically: a worker that re-records a GPU (_rekey)
+        while an agent start reads the file must never leave it half written."""
+        path = self._devices_file()
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(devs))
+        os.replace(str(tmp), str(path))
+
+    def _recorded_rows(self):
+        """Every row of devices.json that is a device with a uuid ([] when the file cannot be read)."""
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            rows = json.loads(self._devices_file().read_text())
+            if isinstance(rows, list):
+                return [d for d in rows if isinstance(d, dict) and isinstance(d.get("uuid"), str)]
+        return []
 
     async def devices_for_hello(self):
         """The devices offered at connect time, in every turn mode: the ones recorded earlier with
@@ -1617,6 +1816,7 @@ class Worker:
             self._expire_wedged()
             self.sweep_jobs()  # before the hello lists what is held: nothing past its retention is reported
             await self._send(writer, self.hello(devs, data_hash, solver_version))
+            self._rehello = False  # this hello offers every re-recorded GPU's new uuid already (_rekey)
             # after the hello: a large tree's removal must not hold it past the coordinator's 30 s wait
             asyncio.ensure_future(self.sweep_builds()).add_done_callback(_report_sweep)
             self._heard = asyncio.get_running_loop().time()
@@ -1829,7 +2029,8 @@ class Worker:
             self._status()  # the file's "updated" time is the agent's proof of life
             if self.log_file is not None:
                 rotate_log(self.log_file, sys.stdout)
-            await self._maybe_switch_solver(writer)
+            if not await self._maybe_switch_solver(writer):
+                self._maybe_rehello(writer)
 
     def _heartbeat_message(self, also=()):
         """A heartbeat: each known device's health and speed (and, for a stood-down device, why and how to
@@ -2375,6 +2576,8 @@ class Worker:
                 raise jobs.JobError("this worker offers no CPU slot")
             if cpu != jobs.wants_cpu(offer.get("spec")):
                 raise jobs.JobError("this job and the device it was offered disagree on CPU or GPU")
+            if not cpu and device in self._rekeyed:  # recorded again under a new uuid (_rekey): no GPU call
+                await self._refuse_device(ctl, device, self._rekeyed_why(device))
             own_turn = not cpu and self._own_lock(device) is not None  # device_locks: its own turn
             if not cpu and not own_turn and self.mode == "coordinator" and offer.get("turn") is not True:
                 raise jobs.JobError("this worker only runs jobs while the coordinator holds the GPU turn")
@@ -2469,11 +2672,9 @@ class Worker:
                 )
             if not cpu:  # a live check, inside this device's turn; the CPU slot needs none
                 await self._phase(ctl, job, lease, "checking that the GPU is present")
-                # only this device's kind: an eGPU's check makes no Vulkan call (the Apple GPU is another
-                # turn)
-                kind = self.recorded_backend(device)
-                if device not in {d["uuid"] for d in await self.devices(kind, device)}:
-                    await self._refuse_device(ctl, device, "the GPU is not present any more")
+                why = await self._check_present(device)
+                if why:
+                    await self._refuse_device(ctl, device, why)
                 self.bad_devices.discard(device)
             if ckpt and ckpt["resume"]:
                 # its owner resumed it and the device passed every check above: the card guard's mark and a
@@ -2685,6 +2886,130 @@ class Worker:
             await self._send(ctl, self._heartbeat_message())
         raise DeviceGone(reason)
 
+    async def _check_present(self, device):
+        """The pre-job live check of the GPU `device`, inside its turn, listing only its kind (an eGPU's check
+        makes no Vulkan call: the Apple GPU is another turn): "" when the solver lists it, else why the job is
+        refused. A recorded Vulkan GPU that is missing while exactly one current device looks like it
+        (rekey_candidates) is recorded again under that device's uuid first (_rekey); the job is refused all
+        the same (it was offered for the old uuid, which the solver no longer knows) and goes back to the
+        queue, and the worker connects again once nothing runs here (_maybe_rehello), so its hello offers the
+        new uuid. No look-alike, or more than one, is refused as before, naming them and the fix by hand. An
+        old uuid already recorded again is refused at once, with no GPU call."""
+        if device in self._rekeyed:
+            return self._rekeyed_why(device)
+        kind = self.recorded_backend(device)
+        if device in {d["uuid"] for d in await self.devices(kind, device)}:
+            return ""
+        gone = "the GPU is not present any more"
+        row = next((d for d in self._recorded_rows() if d["uuid"] == device), None)
+        if row is None or kind != "vulkan" or self._is_egpu(device):
+            return gone  # an eGPU that is missing stays missing (its uuid is its hardware identity)
+        if (
+            device_kind(row) not in self.rerecord_kinds
+        ):  # a twin card would look the same (REKEY_KINDS_DEFAULT)
+            return (
+                f"{gone}: a {device_kind(row)} GPU is not recorded again by look (agent setting "
+                f"rerecord_kinds), so if its uuid changed, record it by hand ({REKEY_BY_HAND})"
+            )
+        # every Vulkan device this time, the allow list not applied (it may name only the old uuid's prefix):
+        # one more listing, made only when a recorded GPU is missing
+        live = await self.list_devices(kind, device)
+        found = rekey_candidates(row, live, {d["uuid"] for d in self._recorded_rows()}, self.rerecord_kinds)
+        if len(found) == 1:
+            self._rekey(row, found[0])
+            return self._rekeyed_why(device)
+        named = ", ".join(f"{d['name']} ({d['uuid'][:8]}...)" for d in found[:4])
+        looks = (
+            f"{len(found)} devices look like it ({named}), so none is taken for it"
+            if found
+            else "no device with its name, driver and kind is listed"
+        )
+        return f"{gone}: {looks}; if its uuid changed, record it by hand ({REKEY_BY_HAND})"
+
+    def _rekeyed_why(self, device):
+        """The reason a job offered for the old uuid `device` of a GPU recorded again (_rekey) is refused."""
+        return (
+            f"the GPU is not present any more under uuid {device[:4]}...: recorded again as "
+            f"{self._rekeyed[device][:4]}... (its uuid changed after a restart); this worker offers it "
+            "under the new uuid once it has reconnected, and the job goes back to the queue"
+        )
+
+    def _rekey(self, row, new):
+        """Records the Vulkan GPU of devices.json row `row` under the uuid of the live device `new` (the same
+        GPU: rekey_candidates): its speed history, its row, this process's allow list and device_locks, and,
+        through config_update, the agent settings (`devices` and `device_locks` entries that named the old
+        uuid by prefix); then logs one line and asks for a new session (_maybe_rehello). No await inside, so
+        two checks cannot interleave. The order keeps a worker stopped half way working: the settings first
+        name both uuids, then the speed and devices.json move, then the settings drop the old uuid; stopped
+        before the row moved, the old row is still offered and the next job's check records it again."""
+        old, fresh, name = row["uuid"], new["uuid"], row.get("name", "")
+        rows = self._recorded_rows()
+        others = [d["uuid"] for d in rows if d["uuid"] not in (old, fresh)]
+        self._rekey_settings(old, fresh, name, others, keep_old=True)
+        if old in self._speed and fresh not in self._speed:
+            self._speed[fresh] = self._speed.pop(old)
+            if old in self._rates:
+                self._rates[fresh] = self._rates.pop(old)
+            with contextlib.suppress(OSError):
+                self._speed_file().write_text(json.dumps({"speed": self._speed, "rates": self._rates}))
+        record = {**row, **{k: new[k] for k in DEVICE_RECORD_KEYS if k in new}}
+        self.save_devices([record if d["uuid"] == old else d for d in rows])
+        self._move_checkpoints(old, fresh)
+        self._rekey_settings(old, fresh, name, others, keep_old=False)
+        self._rekeyed[old] = fresh
+        self._rehello = True
+        line = (
+            f"GPU {name} ({row.get('driver', '')}) changed uuid {old[:4]}... -> {fresh[:4]}... after a "
+            "restart; re-recorded"
+        )
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}", flush=True)
+        self._status(uuid_changed={"old": old, "new": fresh, "name": name, "at": time.time()})
+
+    def _move_checkpoints(self, old, fresh):
+        """Rewrites `device` from `old` to `fresh` in every job folder's checkpoint.json (the sidecar the
+        hello reports, _write_sidecar), so the coordinator's hold or pause for such a checkpoint names the
+        GPU's new uuid after the reconnect (Scheduler._reconcile_checkpoints) instead of waiting for a device
+        that is gone. The solver itself refuses a checkpoint written under another device uuid
+        (docs/checkpoint.md, exit 65): the resume then starts the job again from step 0, as after any refused
+        checkpoint. Written atomically; errors are ignored (the job then waits out its hold, as before)."""
+        for side in sorted((self.work_root / "jobs").glob("*/checkpoint.json")):
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+                data = json.loads(side.read_text())
+                if data.get("device") != old:
+                    continue
+                data["device"] = fresh
+                tmp = side.with_name("checkpoint.tmp")
+                tmp.write_text(json.dumps(data))
+                os.replace(str(tmp), str(side))
+
+    def _rekey_settings(self, old, fresh, name, others, keep_old):
+        """rekey_config applied to this process's allow list and device_locks, and to the agent settings when
+        the worker has config_update (a failure there is put in the status, not raised: the recorded devices
+        and this process already use the new uuid, and `agent doctor` names what the settings lack)."""
+        self.allow = rekey_config({"devices": self.allow}, old, fresh, name, others, keep_old)["devices"]
+        locks = rekey_config({"device_locks": self.device_locks}, old, fresh, name, others, keep_old)
+        self.device_locks = locks["device_locks"]
+        if self.config_update is None:
+            return
+        try:
+            self.config_update(lambda cfg: rekey_config(cfg, old, fresh, name, others, keep_old))
+        except Exception as e:  # noqa: BLE001  a bad agent.json must not stop a working worker
+            self._status(last_error=f"agent settings not updated for the GPU's new uuid: {e}"[:300])
+
+    def _maybe_rehello(self, writer):
+        """Between jobs only: after a GPU was recorded again under a new uuid (_rekey), ends the session once
+        nothing runs or is being cleaned up here, so the reconnect's hello offers the new uuid (a coordinator
+        learns a worker's devices only from its hello; a heartbeat naming an unknown uuid is ignored). Never
+        while a run goes on: a session end kills every running solver (_on_session_end). Returns True when it
+        ended the session."""
+        if not self._rehello or self.tasks or self.running or self._cleanups:
+            return False
+        self._rehello = False
+        for old in self._rekeyed:
+            self.bad_devices.discard(old)  # the old uuid is not a device any more: no heartbeat names it
+        writer.close()  # the session ends; run_forever reconnects and sends the hello with the new uuid
+        return True
+
     def _checkpoint_plan(self, offer, work):
         """{"every", "resume"} when the coordinator offered checkpointing (only to a worker that said
         it can), else None: the job then runs as it always did."""
@@ -2839,6 +3164,9 @@ class Worker:
         state.update(opened=None, opens=0, closes=0, tail=[])
         # the TinyGPU helper's close marker (GUARD_CLOSE_RULE), kept apart from a STOP, and its close number
         state.update(close=None, close_code=None)
+        # the last part of the output, for a failed or unusual run's file (FAILED_LOG_BYTES), and the note
+        # that points at that file in reasons ("" when none was written)
+        state.update(out=OutputTail(self.failed_log_bytes), note="")
         self._solves[job] = {"running": running, "state": state, "device": device, "work": work}
         self._solves[job]["judged"] = False
         resumed = bool(ckpt and ckpt["resume"])
@@ -2850,6 +3178,7 @@ class Worker:
             self._watch_card(state, line, job, device, running)
             state["tail"].append(line)
             del state["tail"][:-20]
+            state["out"].add(line)
             c = CKPT_LINE.match(line)
             if c:
                 state["ckpt_step"] = int(c.group(1))
@@ -2888,6 +3217,11 @@ class Worker:
             cancel_wait=REAP_WAIT_S + (running.grace_s or 0.0),
         )
         self._solves[job]["judged"] = True  # the exit status is read here, not in the cleanup
+        # before any verdict is sent: a failed or unusual run's output goes to the worker's own file first
+        unusual = self._unusual_end(job, device, code, timed_out, state, running)
+        if unusual:
+            state["note"] = self._keep_failed_run(job, device, code, unusual, state["out"])
+        note = state["note"]
         if await self._turn_never_came(running, ctl, job, lease, marker, code, last):
             return
         if code == EXIT_CARD_GUARD or state["guard"] is not None:
@@ -2931,9 +3265,8 @@ class Worker:
             return
         fail = {"type": "fail", "job": job, "lease": lease, "retry": False}
         if timed_out:
-            await self._send(
-                ctl, {**fail, "reason": f"over the time limit of {limits['max_minutes']} minutes"}
-            )
+            reason = f"over the time limit of {limits['max_minutes']} minutes"
+            await self._send(ctl, {**fail, "reason": with_note(reason, note)})
             return
         if lost is not None and (code not in CLEAN_OPEN_EXITS or state.get("close") is not None):
             # a failed end, or any end with the TinyGPU helper's R7 close marker (its close was not confirmed:
@@ -2947,22 +3280,27 @@ class Worker:
                 why = refusal.split(":", 1)[1].strip()  # the reason, after "emfdtd:"
                 if why.startswith(CHECKPOINT_REFUSED):
                     why = why[len(CHECKPOINT_REFUSED) :].strip()
-                await self._send(ctl, {**fail, "reason": f"{CHECKPOINT_REFUSED} {why}"[:300]})
+                reason = with_note(f"{CHECKPOINT_REFUSED} {why}", note, audit.REASON_CHARS if note else 300)
+                await self._send(ctl, {**fail, "reason": reason})
                 return
-            if await self._wedge_check(ctl, job, lease, device, last):
+            if await self._wedge_check(ctl, job, lease, device, last, note):
                 return "wedged"  # the job goes back to the queue, held for this worker's checkpoint
-            await self._send(ctl, {**fail, "reason": f"the solver exited with {code}: " + last_words(last)})
+            head = f"the solver exited with {code}: "
+            # with a failed run's file, the last words are cut so the note fits in the audit's line too
+            room = audit.REASON_CHARS - len(head) - len(note)
+            reason = head + (last_words(last, 3, max(room, 0)) + note if note else last_words(last))
+            await self._send(ctl, {**fail, "reason": reason[:300]})
             return
         await self._deliver(job, lease, ctl, work, "--keep-fields" in argv, limits)
         if state["speed"]:
             self._note_speed(device, state["speed"], state["seconds"], resumed)
 
-    async def _wedge_check(self, ctl, job, lease, device, last):
+    async def _wedge_check(self, ctl, job, lease, device, last, note=""):
         """True when an eGPU run failed because the card would not open (WEDGE_MARKERS in its last lines): the
         device is reported not ok at once (a heartbeat before the failure, so the job is not offered straight
         back to it) and the job goes back to the queue. The first failed open offers it again after
         wedge_retry_s; the second in a row (STAND_DOWN_AFTER) stands it down until a person re-enables it,
-        recorded in the work folder."""
+        recorded in the work folder. `note` (failed_log_note) points the reasons at the run's whole output."""
         if self.recorded_backend(device) != "tinygpu" or not any(
             m in x for x in last[-6:] for m in WEDGE_MARKERS
         ):
@@ -2971,7 +3309,9 @@ class Worker:
         entry = dict(self._stand_downs.get(device) or {"failures": 0})
         entry["failures"] = int(entry.get("failures", 0)) + 1
         self.bad_devices.add(device)
-        said = last_words(last, 1, 120)
+        # with a failed run's file (`note`), the helper's words are cut shorter and the note follows them, so
+        # it is inside the coordinator's audit line (audit.REASON_CHARS) as well as the job's reason
+        said = last_words(last, 1, 120) if not note else last_words(last, 1, WEDGE_SAID_WITH_NOTE) + note
         if entry["failures"] >= STAND_DOWN_AFTER:
             entry.update(
                 stood_down=True,
@@ -2984,7 +3324,7 @@ class Worker:
             self._wedged.pop(device, None)
             self._save_wedged()
             reason = (
-                f"the eGPU would not open again; this worker STANDS IT DOWN (no more attempts): "
+                f"the eGPU would not open again{note}; this worker STANDS IT DOWN (no more attempts): "
                 f"{STAND_DOWN_HOW.format(uuid=device)}; the job goes back to the queue if it has an attempt "
                 "left (after two, it fails and its checkpoint is dropped)"
             )
@@ -3001,10 +3341,9 @@ class Worker:
         self._set_stand_down(device, entry)
         with contextlib.suppress(Exception):
             await self._send(ctl, self._heartbeat_message())
-        await self._send(
-            ctl, {"type": "fail", "job": job, "lease": lease, "retry": True, "reason": reason[:300]}
-        )
-        self._status(last_error=reason[:300])
+        reason = reason[:300]
+        await self._send(ctl, {"type": "fail", "job": job, "lease": lease, "retry": True, "reason": reason})
+        self._status(last_error=reason)
         return True
 
     def _watch_guard(self, state, line, job, device, ctl, lease):
@@ -3115,6 +3454,8 @@ class Worker:
         retry (a paused job needs its checkpoint: a resume asks for one, and a hello without it fails the
         job). Returns "paused" (the folder is kept) or None."""
         v = self._guard_verdict(code, state, job, device)
+        note = state.get("note") or ""
+        v = {**v, "why": v["why"] + note, "job": with_note(v["job"], note)}
         if device and not jobs.is_cpu_device(device):
             self._stand_down(device, v["why"], v["how"])
             self._journal_close(device, job)  # its end is judged: the guard's stand-down is recorded
@@ -3247,6 +3588,8 @@ class Worker:
             self._journal_close(device, job)
             return None
         v = self._lost_verdict(code, last, job, device, close=state.get("close"))
+        note = state.get("note") or ""
+        v = {**v, "why": v["why"] + note, "job": with_note(v["job"], note)}
         self._stand_down(device, v["why"], v["how"])
         self._journal_close(device, job)
         self._wedged.pop(device, None)  # a person's re-enable offers it again at once, as after a stand-down
@@ -3284,10 +3627,62 @@ class Worker:
         run["judged"] = True
         running = run["running"]
         tail = list(run["state"].get("tail") or [])
+        state, code = run["state"], running.proc.returncode
+        if state.get("out") and self._card_lost(run["device"], code, state, running.output_complete):
+            why = "the eGPU was lost while the run had it open (a run this worker cut short)"
+            state["note"] = self._keep_failed_run(job, run["device"], code, why, state["out"])
         await self._note_card_lost(
             job, self._ctl_writer, run["work"], run["device"], running.proc.returncode, run["state"], tail,
             running.output_complete,
         )  # fmt: skip
+
+    def _unusual_end(self, job, device, code, timed_out, state, running):
+        """Why a solve's end is failed or unusual, so its output is kept (_keep_failed_run), or None: a card
+        guard report, the TinyGPU helper's close marker, an eGPU lost while open (_card_lost), or an exit
+        status other than 0 and 75 that this worker did not cause (a cancel, a memory or model stop, a CPU
+        queue that never let it start are its own doing: their output says nothing about the device)."""
+        if state.get("guard") is not None:
+            return "a card guard report"
+        if state.get("close") is not None:
+            return "the TinyGPU helper's close marker"
+        if self._card_lost(device, code, state, running.output_complete):
+            return "the eGPU was lost while the run had it open"
+        stopped_here = job in self.cancelled or (running.killed and not timed_out) or running.turn_timed_out
+        if code not in (0, EXIT_PAUSED) and not stopped_here:
+            return f"exit {code}" + (" at the time limit" if timed_out else "")
+        return None
+
+    def _keep_failed_run(self, job, device, code, why, out):
+        """Appends a run's kept output (`out`, an OutputTail) to FAILED_RUNS_DIR/<job>.log in the work folder,
+        after a header (time, job, device, exit status, `why`, solver build), creating the file readable by
+        this user only (it may name the card; it is never returned with results), then keeps only the newest
+        failed_log_keep such files. Returns the note for reasons (failed_log_note), or "" when nothing could
+        be written (an OSError is put in the status, never raised: the job's report must still go)."""
+        name = store.job_dir(job).name + ".log"  # a scheduler job id (store.JOB_ID), or ValueError
+        folder = self.work_root / FAILED_RUNS_DIR
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        cut = ""
+        if out.dropped:
+            cut = f"[{out.dropped} earlier lines not kept: the last {out.max_bytes} bytes follow]\n"
+        dirty = " dirty" if self.build[1] else ""
+        head = (
+            f"===== {stamp} job {job} on {device}: {why} (exit {code}); build {self.build[0]}{dirty} =====\n"
+        )
+        try:
+            fresh = not folder.exists()
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if fresh:
+                config.restrict(folder, directory=True)  # the repo's helper: mode bits, or ACLs on Windows
+            path = folder / name
+            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8", errors="replace") as f:
+                f.write(head + cut + out.text())
+            config.restrict(path)  # a file made before (or under another umask) is made private too
+        except (OSError, subprocess.SubprocessError) as e:
+            self._status(last_error=f"a failed run's output was not kept: {e}"[:300])
+            return ""
+        prune_failed_logs(folder, self.failed_log_keep)
+        return failed_log_note(name)
 
     def _wrap(self, job, device, argv):
         """(command, start marker or None) for a solver run on `device`. A GPU run goes behind the GPU's lock

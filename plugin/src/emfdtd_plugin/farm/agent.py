@@ -57,7 +57,20 @@ CONFIG_KEYS = (
     # a turn of its own for some GPUs (docs/farm.md, "An eGPU on a Mac"): {uuid prefix: lock command}, [] for
     # no outside command (an eGPU: emfdtd takes its own TinyGPU lock); absent: every GPU takes `turn`
     "device_locks",
+    # a failed or unusual run's output kept in the work folder (docs/farm.md, "A failed run's whole output"):
+    # the last failed_log_kb KiB of it, in at most failed_log_keep files; absent: worker.FAILED_LOG_BYTES and
+    # worker.FAILED_LOG_KEEP
+    "failed_log_kb",
+    "failed_log_keep",
+    # the kinds of Vulkan GPU the worker records again when its uuid changed (docs/farm.md, "A Vulkan GPU
+    # whose uuid changed"): a list of worker.REKEY_KINDS, [] for none; absent: worker.REKEY_KINDS_DEFAULT
+    "rerecord_kinds",
 )
+# The ranges those two take: at least 1, at most 64 MiB of output per run (run.log itself is capped at
+# 5 MiB, worker.MAX_LOG_BYTES, and a failed run's cause is within its last few KB) and 10 000 files (the work
+# folder's disk is checked by `agent doctor`, MIN_FREE_BYTES).
+FAILED_LOG_KB_RANGE = (1, 64 * 1024)
+FAILED_LOG_KEEP_RANGE = (1, 10000)
 CHECK_TITLES = {
     "tls13": "Python has TLS 1.3",
     "python": "The agent's Python runs and has TLS 1.3",
@@ -186,6 +199,8 @@ def validate(cfg):
     task = _task_settings(cfg, bool(cpu))
     py = _python_setting(cfg)
     locks = _device_locks_setting(cfg)
+    failed = _failed_log_settings(cfg)
+    kinds = _rerecord_kinds_setting(cfg)
     return {
         "solver": str(Path(solver)),
         "devices": list(devices),
@@ -203,6 +218,8 @@ def validate(cfg):
             {"python": py} if py else {}
         ),  # left out when unset: an older configuration reads exactly as before
         **({"device_locks": locks} if locks else {}),
+        **failed,
+        **kinds,
     }
 
 
@@ -325,6 +342,92 @@ def _cpu_settings(cfg):
     return {"cpu_slot": True, "cpu_lock_command": list(lock), **({"cpu_threads": threads} if threads else {})}
 
 
+def _failed_log_settings(cfg):
+    """{"failed_log_kb": N, "failed_log_keep": M} with the ones that are set (absent ones are left out, so a
+    configuration without them reads exactly as before); AgentError for a value that is not a whole number in
+    FAILED_LOG_KB_RANGE or FAILED_LOG_KEEP_RANGE."""
+    out = {}
+    for key, (low, high) in (
+        ("failed_log_kb", FAILED_LOG_KB_RANGE),
+        ("failed_log_keep", FAILED_LOG_KEEP_RANGE),
+    ):
+        v = cfg.get(key)
+        if v is None:
+            continue
+        if isinstance(v, bool) or not isinstance(v, int) or not low <= v <= high:
+            raise AgentError(
+                f"{key} must be a whole number from {low} to {high} (or left out for the default)"
+            )
+        out[key] = v
+    return out
+
+
+def _rerecord_kinds_setting(cfg):
+    """{"rerecord_kinds": [...]} when set (a list of worker.REKEY_KINDS, no repeats; [] turns re-recording
+    off), else {}; AgentError for anything else."""
+    from .worker import REKEY_KINDS
+
+    kinds = cfg.get("rerecord_kinds")
+    if kinds is None:
+        return {}
+    if not (
+        isinstance(kinds, list)
+        and all(isinstance(k, str) and k in REKEY_KINDS for k in kinds)
+        and len(set(kinds)) == len(kinds)
+    ):
+        raise AgentError(f"rerecord_kinds must be a list of: {', '.join(REKEY_KINDS)} (or [] for none)")
+    return {"rerecord_kinds": list(kinds)}
+
+
+def parse_rerecord_kinds(text):
+    """`--rerecord-kinds` as a list: comma-separated kinds, or `none` for []; AgentError for an unknown
+    kind."""
+    from .worker import REKEY_KINDS
+
+    words = [] if text.strip() == NO_LOCK_WORD else [w.strip() for w in text.split(",") if w.strip()]
+    bad = [w for w in words if w not in REKEY_KINDS]
+    if bad:
+        raise AgentError(
+            f"--rerecord-kinds takes {', '.join(REKEY_KINDS)} or {NO_LOCK_WORD}, not {', '.join(bad)}"
+        )
+    return list(dict.fromkeys(words))
+
+
+@contextlib.contextmanager
+def config_lock():
+    """Serializes the read-change-write of agent.json between `agent configure` and the worker (which writes a
+    GPU's new uuid, update_saved): an flock on agent.json.lock beside it, so neither overwrites a change the
+    other made at the same moment. Where there is no fcntl (Windows) it takes no lock: each write is still
+    atomic (a temporary file renamed over agent.json, _write_json), and the window is a person's command
+    against a worker's write of a few milliseconds; the later of the two then wins whole."""
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    config.ensure_home()
+    fd = os.open(str(config_file()) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def update_saved(change):
+    """Applies `change` (a function from the raw saved configuration to a new one) to agent.json, read again
+    under config_lock, validates the result and saves it atomically (_write_json: a temporary file renamed
+    over it); AgentError when there is no configuration or the result is not valid. The worker uses it to
+    write a GPU's new uuid (worker.rekey_config)."""
+    with config_lock():
+        cfg = load()
+        if cfg is None:
+            raise AgentError("no agent configuration")
+        return save(change(dict(cfg)))
+
+
 def load():
     """The saved configuration as written, or None."""
     return _read_json(config_file())
@@ -386,7 +489,15 @@ def config_from_args(args):
     if py is None:  # no flag: the saved choice is kept, as task_env is ("" clears it)
         py = (load() or {}).get("python")
     locks = parse_device_locks(getattr(args, "device_lock", None))
+    failed = {
+        k: getattr(args, k)
+        for k in ("failed_log_kb", "failed_log_keep")
+        if getattr(args, k, None) is not None
+    }
+    if getattr(args, "rerecord_kinds", None) is not None:
+        failed["rerecord_kinds"] = parse_rerecord_kinds(args.rerecord_kinds)
     return {
+        **failed,
         **cpu,
         **task,
         **({"python": py} if py else {}),
@@ -477,6 +588,11 @@ def merge_args(saved, args):
             cfg["python"] = args.python
         else:
             cfg.pop("python", None)
+    for key in ("failed_log_kb", "failed_log_keep"):
+        if getattr(args, key, None) is not None:
+            cfg[key] = getattr(args, key)
+    if getattr(args, "rerecord_kinds", None) is not None:
+        cfg["rerecord_kinds"] = parse_rerecord_kinds(args.rerecord_kinds)
     return cfg
 
 
@@ -1450,6 +1566,25 @@ def add_parsers(sub):
     )
     s.add_argument("--no-device-locks", action="store_true", help="every GPU takes the worker's turn again")
     s.add_argument(
+        "--failed-log-kb",
+        type=int,
+        metavar="N",
+        help="how much of a failed or unusual run's output the worker keeps in its work folder "
+        "(failed-runs/JOB.log), in KiB; default 256",
+    )
+    s.add_argument(
+        "--rerecord-kinds",
+        metavar="LIST",
+        help="the kinds of Vulkan GPU the worker records again by itself when its uuid changed after a "
+        "restart: integrated (the default), discrete (only if no two of your cards are alike), or none",
+    )
+    s.add_argument(
+        "--failed-log-keep",
+        type=int,
+        metavar="N",
+        help="how many failed-run files the worker keeps; default 50",
+    )
+    s.add_argument(
         "--enable-device",
         action="append",
         default=[],
@@ -1598,9 +1733,11 @@ def _agent(args, out, stdin):
                 new = json.loads(stdin.read())
             except ValueError as e:
                 raise AgentError(f"stdin is not JSON: {e}") from None
+            with config_lock():
+                cfg = save(new)
         else:
-            new = _configure_document(args)
-        cfg = save(new)
+            with config_lock():  # read, merge and save in one turn against the worker's own writes
+                cfg = save(_configure_document(args))
         _emit(args, out, cfg, "saved " + str(config_file()))
         return 0
     if cmd == "doctor":

@@ -7,6 +7,9 @@ import time
 from . import config
 
 MAX_BYTES = 10 * 1024 * 1024
+# How much of a worker's failure reason a "job_failed" line keeps (the job's own reason keeps 300): a worker
+# puts what must reach this record, such as the name of a failed run's output file, inside it.
+REASON_CHARS = 200
 
 
 def _file():

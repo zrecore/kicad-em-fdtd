@@ -149,7 +149,24 @@ def _private():
 
 @then("the configuration holds no key, token or certificate")
 def _no_secret():
-    text = agent.config_file().read_text().lower()
+    """Every key and every value of agent.json, except file paths (the solver, the work folder: a checkout's
+    path may itself hold "key" or "cert"), is free of secret words."""
+    words = []
+
+    def walk(v, key=None):
+        """Collects the keys and the string values that are not paths."""
+        if isinstance(v, dict):
+            for k, x in v.items():
+                words.append(str(k))
+                walk(x, k)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, key)
+        elif isinstance(v, str) and not (os.path.isabs(v) or os.sep in v or "/" in v):
+            words.append(v)
+
+    walk(json.loads(agent.config_file().read_text()))
+    text = "\n".join(words).lower()
     for word in ("key", "token", "cert", "password", "secret", "begin "):
         assert word not in text, word
 
